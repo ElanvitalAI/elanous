@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"supervisors/GOAL-SELF-WAKE-CANCEL-DOOR-PROOF":{"expect":"green","greenSince":"2026-12-19 SELF-WAKE-CANCEL-DOOR","reason":"The real host cancel-all door cancels 15 persisted wakeups, prevents firing and restart resurrection, and preserves a separate session."}}}

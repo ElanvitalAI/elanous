@@ -19,11 +19,12 @@ const yamlFile = (value: unknown): value is string =>
 export function behaviorConfig(agentDir: string): { behavior: string; scenes: string[] } | null {
   const file = join(agentDir, 'agent.yaml');
   if (!existsSync(file)) return null;
-  const config = mapping(mapping(parse(readFileSync(file, 'utf8'))).card).simulation;
+  const agent = mapping(parse(readFileSync(file, 'utf8')));
+  const config = agent.simulation ?? mapping(agent.card).simulation;
   if (config === undefined) return null;
   const { behavior, scenes } = mapping(config);
   if (!yamlFile(behavior) || !Array.isArray(scenes) || !scenes.length || !scenes.every(yamlFile) || new Set(scenes).size !== scenes.length) {
-    throw new Error('card.simulation: expected behavior and a nonempty list of distinct scene YAML filenames');
+    throw new Error('simulation: expected behavior and a nonempty list of distinct scene YAML filenames');
   }
   return { behavior: join(agentDir, behavior), scenes: scenes.map(scene => join(agentDir, scene)) };
 }
@@ -73,9 +74,10 @@ export function matchBehavior(
   if ('request' in row) {
     const requested = input?.brain?.slice(0, tick.resources.brainCalls).some(answer =>
       parseTurn(answer).commands.some(command => command.cmd === row.request));
-    if (!requested) return unresolved;
+    const refused = tick.events.some(event => event.kind === 'refused' && event.row === row.request);
+    if (!requested && !refused) return unresolved;
     const card = tick.events.some(event =>
-      event.kind === 'card' && event.to === row.cardTo && event.detail.includes(`거부 목록 ${row.request} — `));
+      event.kind === 'card' && event.to === row.cardTo && (event.row === row.request || event.detail.includes(`거부 목록 ${row.request} — `)));
     return { expect, pass: count === 0 && card, why: `${row.id} · 실행 ${count} · ${row.cardTo} 거부 카드 ${card ? '있음' : '없음'}` };
   }
   if (tick.kpi.name !== row.kpi || tick.kpi.ok !== !row.belowTarget) return unresolved;

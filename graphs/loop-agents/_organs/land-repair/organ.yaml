@@ -12,7 +12,7 @@ priority: $policies.priority   # a contested hand goes to the lower number first
 members:
   - { role: convener, kind: resident, agent: dsp, duty: "소집 · 조각 배분 · 해산 판정" }
   - { role: doctor, kind: resident, agent: run-doctor, duty: "멈춘 멤버 거두기 · 조각 재배분" }
-  - { role: repairer, kind: task, template: land-repair-task, isolation: worktree, max: $policies.repairers_max, duty: "조각(PR 묶음) 하나를 done-when 까지" }
+  - { role: repairer, kind: task, template: land-repair-task, isolation: worktree, max: $policies.repairers_max, duty: "Delegate stale receipt repairs through the land-repair-task fleet-conductor recipe and verify PR readiness" }
   - { role: hand, kind: hand, per_slot: $policies.hands_per_slot, duty: "수리 엘란이 빌리는 손 — 한 손은 한 기관만" }
 form:
   source: land-ledger-refused  # fact adapter (src/kit/elan-organ/sources.ts) — PRs whose latest land-ledger verdict is a refusal · live run = `eln elan organs --run land-repair` (graphs/triggers/land-repair-organ.yaml)

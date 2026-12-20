@@ -1,0 +1,112 @@
+// POSIX gate hosts already require Perl for remoteSupervisorScript. A kernel lease distinguishes
+// a live session from a reboot even after PID reuse. The receipt is immutable across lost reads.
+import { decodeRemoteRun, type GateRemoteRunner, type RemoteRunOutcome, type SshResult } from '../../self-implement/gate-remote.js';
+
+export interface RemoteHandle {
+  host: string;
+  id: string;
+  ssh: GateRemoteRunner['ssh'];
+  timeoutMs: number;
+}
+
+function directory(id: string): string {
+  if (!/^[a-f0-9]{32}$/u.test(id)) throw new Error('Invalid remote run id');
+  return `"$HOME/.elanous/gate-runs/${id}"`;
+}
+
+export function launchScript(id: string, script: string, keepDays: number): string {
+  const delimiter = `END_${id}`;
+  return `{
+umask 077
+d=${directory(id)}
+mkdir -p "$HOME/.elanous/gate-runs" && mkdir "$d" && cd "$d" || exit 1
+cat > run <<'${delimiter}' || exit 1
+${script}
+${delimiter}
+perl -MPOSIX -MFcntl=:flock -MTime::HiRes=time -e '
+  use strict;
+  open my $lease, ">", "lease" or die $!;
+  flock($lease, LOCK_EX) or die $!;
+  $SIG{HUP} = "IGNORE";
+  my $pid = fork(); defined $pid or die $!;
+  if ($pid) { print "$ARGV[0]\\n"; exit }
+  POSIX::setsid() >= 0 or die $!;
+  open STDIN, "<", "/dev/null" or die $!;
+  open STDOUT, ">", "stdout" or die $!;
+  open STDERR, ">", "stderr" or die $!;
+  $SIG{HUP} = "DEFAULT";
+  my $start = time;
+  my $status = system("sh", "run");
+  my $rc = $status == -1 || ($status & 127) ? 125 : $status >> 8;
+  open my $f, ">", "tmp" or die $!;
+  print $f "$rc ", int((time - $start)*1000), "\\n";
+  close $f or die $!;
+  rename "tmp", "receipt" or die $!;
+  unlink "run";
+  for my $path (glob("../*/lease")) {
+    next unless $path =~ m{^([.][.]/[a-f0-9]{32})/lease$} && -M $path > $ARGV[1];
+    my $dir = $1;
+    next unless -f "$dir/collected";
+    open my $old, "<", $path or next;
+    next unless flock($old, LOCK_EX | LOCK_NB);
+    unlink map { "$dir/$_" } qw(run stdout stderr tmp receipt collected lease);
+    rmdir $dir;
+  }
+' '${id}' ${keepDays}
+}
+`;
+}
+
+export type Pending = { kind: 'pending'; why: string; confirmed?: boolean };
+export function launchRemote(h: RemoteHandle, script: string, keepDays: number): Pending | Extract<RemoteRunOutcome, {kind: 'infra'}> {
+  const r = h.ssh(h.host, launchScript(h.id, script, keepDays), h.timeoutMs);
+  // A dropped acknowledgement is ambiguous. The desk saved the id before sending the script.
+  if (r.error || r.rc === null || r.rc === 255) return { kind: 'pending', why: 'infra launch acknowledgement lost' };
+  if (r.rc !== 0 || String(r.stdout).trim() !== h.id) return { kind: 'infra', reason: 'remote launch failed' };
+  return { kind: 'pending', why: 'launched', confirmed: true };
+}
+
+// Only the desk can authorize cleanup, after its terminal row is durable.
+export function markCollected(h: RemoteHandle): boolean {
+  try {
+    const r = h.ssh(h.host, `cd ${directory(h.id)} && test -f receipt && touch collected\n`, h.timeoutMs);
+    return r.rc === 0 && !r.error;
+  } catch { return false; }
+}
+
+export function pollRemote(h: RemoteHandle, head: string): Pending | { kind: 'missing' } | RemoteRunOutcome {
+  const script = `{
+d=${directory(h.id)}
+if [ ! -d "$d" ]; then echo missing; exit; fi
+cd "$d" || exit 1
+perl -MFcntl=:flock -e '
+  use strict;
+  if (!-e "receipt") {
+    if (!-e "lease") { print "missing\\n"; exit }
+    open my $f, "<", "lease" or die $!;
+    unless (flock($f, LOCK_EX | LOCK_NB)) { print "running\\n"; exit }
+    unless (-e "receipt") { print "missing\\n"; exit }
+  }
+  open my $r, "<", "receipt" or die $!;
+  $| = 1;
+  print scalar(<$r>);
+  printf "%d %d\\n", -s "stdout", -s "stderr";
+  exec "cat", "stdout", "stderr";
+'
+}
+`;
+  let r: SshResult;
+  try { r = h.ssh(h.host, script, h.timeoutMs); }
+  catch (e) { return { kind: 'pending', why: `infra poll: ${String(e)}` }; }
+  const bytes = Buffer.from(r.stdout);
+  const header = bytes.subarray(0, 100).toString();
+  const retry = { kind: 'pending' as const, why: `infra poll: ${r.error ?? r.rc}` };
+  if (r.rc !== 0 || r.error) return retry;
+  if (header === 'running\n') return { kind: 'pending', why: 'running', confirmed: true };
+  if (header === 'missing\n') return { kind: 'missing' };
+  const m = /^(\d+) (\d+)\n(\d+) (\d+)\n/u.exec(header);
+  if (!m) return retry;
+  const end = m[0].length + Number(m[3]);
+  if (end + Number(m[4]) !== bytes.length) return retry;
+  return decodeRemoteRun({ rc: Number(m[1]), stdout: bytes.subarray(m[0].length, end), stderr: bytes.subarray(end) }, head, h.host, Number(m[2]));
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/RTCU-RECIPE-TAIL-ALIGN-FU": {
+      "expect": "green",
+      "reason": "Repeated Next is kept for explicit tails and verified restatements. Ambiguous plans execute no new steps.",
+      "greenSince": "2026-12-19"
+    }
+  }
+}

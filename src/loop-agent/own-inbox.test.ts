@@ -23,6 +23,8 @@ test('busItemFor: decision intent → decision · request with a done condition 
   expect(busItemFor({ intent: 'decision', kind: 'question' })).toBe('decision');
   expect(busItemFor({ intent: 'request', kind: 'request', doneWhen: '답 한 줄' })).toBe('commitment');
   expect(busItemFor({ intent: 'request', kind: 'question' })).toBe(null);
+  // TM-ORDER-COMMITMENT-CLOSE: a request with a reply-duty deadline (no done condition) is an order → a commitment row
+  expect(busItemFor({ intent: 'request', kind: 'request', deadlineAt: '2026-12-20T10:00:00.000Z' })).toBe('commitment');
   expect(busItemFor({ intent: 'info', kind: 'info' })).toBe(null);
 });
 
@@ -44,7 +46,7 @@ test('a tab question → delivered → one-line reply (reply_to) → seen ⊕ ac
       expect(replies.length).toBe(1);
       expect(replies[0]!.body).toBe(`답 ${id} · 둘째 줄 · 근거 msg:${id}`);
       expect(replies[0]!.refs).toEqual([`msg:${id}`]);
-      expect(states(store, id)).toEqual(['posted:ledger', 'delivered:loop-agent', 'seen:loop-agent']);
+      expect(states(store, id)).toEqual(['posted:ledger', 'delivered:loop-agent', 'seen:loop-agent', ...(id === d ? [] : ['accepted:loop-agent'])]);
       expect(store.explicitAck('COS', id)).toBe('acked');
     }
     expect(states(store, hand)).toEqual(['posted:ledger']);

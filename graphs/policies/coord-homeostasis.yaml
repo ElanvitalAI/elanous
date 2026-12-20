@@ -17,6 +17,8 @@ version: 1
 cycle:
   # The cadence lives in the wake cron of graphs/loop-agents/fed-auditor/agent.yaml (*/30) — this window is the dump's activity window.
   window_min: 60
+  # Sustained missing supervisor readings raise an owner warning through the normal card path.
+  unknown_alarm_min: 60
   # Hourly rollup into `eln fed snapshot` (the probe writes the rollup at most once per this many minutes).
   rollup_every_min: 60
   # Cards per cycle to owners (the rest wait for the next cycle — no flood) · one COS digest per cycle (only when something changed).

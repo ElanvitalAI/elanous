@@ -150,7 +150,7 @@ describe('buildOverlay — reuse extra roots', () => {
     } finally { rmSync(scratch, { recursive: true, force: true }); }
   });
 
-  test('graphs/ imports resolve as source without adding unimported graphs/ files as roots', () => {
+  test('graph and plugin imports resolve as source without adding unrelated files as roots', () => {
     const scratch = mkdtempSync(join(tmpdir(), 'tsc-overlay-graphs-'));
     try {
       const tree = join(scratch, 'tree'); const cache = join(scratch, 'cache');
@@ -158,14 +158,16 @@ describe('buildOverlay — reuse extra roots', () => {
         'tsconfig.json': JSON.stringify({ compilerOptions: { module: 'ESNext', moduleResolution: 'bundler', strict: true, skipLibCheck: true, types: [], noEmit: true, resolveJsonModule: true }, include: ['src/**/*.ts'] }),
         'tsconfig.gate.json': JSON.stringify({ extends: './tsconfig.json', include: ['src/**/*.ts', 'scripts/**/*.ts', 'test/**/*.ts'] }),
         'src/shared.ts': 'export const shared: string = "ok";\n',
-        'src/a.test.ts': "import { x } from '../graphs/nodes/mirror.js';\nimport policy from '../graphs/policies/sample.json';\nexport const s: string = x;\nexport const kind: string = policy.kind;\n",
+        'src/a.test.ts': "import { x } from '../plugins/view/handlers/render.js';\nimport policy from '../graphs/policies/sample.json';\nexport const s: string = x;\nexport const kind: string = policy.kind;\n",
+        'plugins/view/handlers/render.ts': "export { x } from '../../../graphs/nodes/mirror.js';\n",
+        'plugins/unimported.ts': "const n: number = 'not a root';\nexport {};\n",
         'graphs/nodes/mirror.ts': "import { shared } from '../../src/shared.js';\nexport const x: string = shared;\n",
         'graphs/policies/sample.json': '{"kind":"mirror"}\n',
         'graphs/unimported.ts': "const n: number = 'not a root';\nexport {};\n",
       });
       write(cache, { 'src/shared.d.ts': 'export declare const shared: string;\n' });
       spawnSync('git', ['init', '-q'], { cwd: tree });
-      spawnSync('git', ['add', 'tsconfig.json', 'tsconfig.gate.json', 'src', 'graphs'], { cwd: tree });
+      spawnSync('git', ['add', 'tsconfig.json', 'tsconfig.gate.json', 'src', 'graphs', 'plugins'], { cwd: tree });
       mkdirSync(join(tree, 'node_modules'));
       const policy = loadTscRadiusPolicy(); policy.dts.dir = join(scratch, 'dts');
       const ov = buildOverlay(tree, { dir: cache, main: 'main0', kind: 'reuse', extraRoots: [], ms: 0 }, ['src/a.test.ts'], policy, { extendsConfig: 'tsconfig.gate.json', sourcePrefixes: ['test/'] });

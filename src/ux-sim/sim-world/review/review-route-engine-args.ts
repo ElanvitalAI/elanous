@@ -6,14 +6,15 @@
 // A: real code over the live policies (graphs/policies/llm/review.yaml reviewers · resource-facts routes): agy-claude-acp → agy ACP
 //    with its catalog model · gemini-neon-acp → agy ACP · terra/grok stay native `--model` · a verdict whose responder is another
 //    family (or unreported) is refused (assessReviewEngineValidity · fail-closed).
-import { isPlacedFallback, routedReviewInvalid, runRoutedReview, selfReviewArgsFor } from '../../../llm-route/route-cli.js';
+import { isPlacedFallback, REVIEWER_ROWS_UNREADABLE, routedReviewInvalid, runRoutedReview, selfReviewArgsFor, type ReviewerChannelRow } from '../../../llm-route/route-cli.js';
 import type { RouterPorts, RouterState } from '../../../llm-route/router.js';
 import { DEFAULT_ROUTE_POLICY } from '../../../llm-route/route-store.js';
 import { mkdtempSync, rmSync, appendFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { BrainDoor } from '../../../kit/brain-door/live.js';
-import { loadReviewMixPolicy } from '../../../kit/review-mix/index.js';
+import { loadReviewMixPolicy, parseReviewMixPolicy } from '../../../kit/review-mix/index.js';
+import { llmPackView } from '../../../kit/resource-facts/llm-pack.js';
 import type { SimWorldScenario } from '../types.js';
 
 /** REVIEW-AGY-CLAUDE-CATALOG-ROUTE: the placement door's per-host choice for the agy-claude reviewer (live catalog ⊕ review.yaml) on
@@ -59,8 +60,10 @@ export function engineMismatchScene(): { mismatch: string | null; unreported: st
  *  model it was asked for (a valid verdict of its own route).
  *  gemini-approved = the placement approved gemini-acp (fallback mark) and gemini answered · grok-approved-other = the placement
  *  approved grok but another engine answered · gemini = another engine answered with no placement approval · unreported. */
-export function routedReviewScene(answer: 'gemini-approved' | 'grok-approved-other' | 'gemini' | 'unreported'): {
-  code: number; routes: string[]; persisted: string[]; ok: string[]; out: Record<string, unknown> | null; refused: string[] } {
+export function routedReviewScene(answer: 'gemini-approved' | 'grok-approved-other' | 'gemini' | 'unreported',
+  /** failure paths: the reviewer rows the loop gets (null = review.yaml gave none) · absent = the live policy rows */
+  rows?: Readonly<Record<string, ReviewerChannelRow>> | null): {
+  code: number; routes: string[]; persisted: string[]; ok: string[]; out: Record<string, unknown> | null; refused: string[]; errs: string[] } {
   const HEAD = 'a'.repeat(40);
   const now = Date.parse('2026-12-17T00:00:00Z');
   let state: RouterState = { health: {}, alarms: {} };
@@ -71,12 +74,12 @@ export function routedReviewScene(answer: 'gemini-approved' | 'grok-approved-oth
   const reviewers = loadReviewMixPolicy().reviewers;
   const ac = DEFAULT_ROUTE_POLICY.routes['agy-claude-acp']!;
   const modelOf = (reviewer: string) => DEFAULT_ROUTE_POLICY.routes[reviewers[reviewer as keyof typeof reviewers]!.engine]!.model;
-  const routes: string[] = []; const persisted: string[] = []; const ok: string[] = []; const refused: string[] = [];
+  const routes: string[] = []; const persisted: string[] = []; const ok: string[] = []; const refused: string[] = []; const errs: string[] = [];
   let out: Record<string, unknown> | null = null;
   const verdict = (o: Record<string, unknown>) => JSON.stringify({ reviewed: true, verdict: 'pass', headCommit: HEAD, ...o });
   const asked = (args: readonly string[]) => { const i = args.indexOf('--acp-model'); return i >= 0 ? args[i + 1]! : args[args.indexOf('--model') + 1]!; };
   const code = runRoutedReview('47135', [], {
-    prHead: () => HEAD, ports, engines: reviewers,
+    prHead: () => HEAD, ports, engines: rows === undefined ? reviewers : rows,
     mix: { reviewer: 'agy-claude', order: ['agy-claude', 'gemini-acp'], fallback: ['grok'], blocked: {}, line: 'sim mix' },
     spawn: (args) => {
       const model = asked(args);
@@ -90,9 +93,18 @@ export function routedReviewScene(answer: 'gemini-approved' | 'grok-approved-oth
     persist: (route) => { persisted.push(route); },
     report: (_p, route, r) => { if (r.ok) ok.push(route); return { class: 'ok', unhealthy: false } as never; },
     out: (text) => { try { out = JSON.parse(text.trim().split('\n').at(-1) ?? 'null'); } catch { out = null; } },
-    err: (line) => { if (line.includes('verdict refused')) refused.push(line); },
+    err: (line) => { errs.push(line); if (line.includes('verdict refused')) refused.push(line); },
   });
-  return { code, routes, persisted, ok, out, refused };
+  return { code, routes, persisted, ok, out, refused, errs };
+}
+
+/** The reviewer rows `eln review` gets when review.yaml fails: unreadable (a path that is not there) · a reviewer row with no engine
+ *  (the live pack with reviewers.agy-claude = {}) — the same loader / parser the CLI uses; a refused table = null. */
+export function failedReviewerRows(root: string): { unreadable: Readonly<Record<string, ReviewerChannelRow>> | null; emptyRow: Readonly<Record<string, ReviewerChannelRow>> | null } {
+  const rows = (f: () => { reviewers: Readonly<Record<string, ReviewerChannelRow>> }) => { try { return f().reviewers; } catch { return null; } };
+  const doc = JSON.parse(JSON.stringify(llmPackView('review-mix'))) as { reviewers: Record<string, unknown> };
+  doc.reviewers['agy-claude'] = {};
+  return { unreadable: rows(() => loadReviewMixPolicy(join(root, 'no-such-review.yaml'))), emptyRow: rows(() => parseReviewMixPolicy(doc)) };
 }
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
@@ -133,6 +145,16 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const fb = isPlacedFallback(DEFAULT_ROUTE_POLICY.routes['agy-claude-acp']!, { reviewer: 'gemini-acp', fallback: 'agy-claude placement: no eligible host' });
     ctx.recorder.event('review.route.placed-fallback', { agyClaude: fb });
     if (!fb) return { ok: false, reason: 'an agy-claude placement fallback to another reviewer is never saved as agy-claude', diff: JSON.stringify({ fb }) };
+    // failure paths: review.yaml unreadable · an empty reviewer row → no reviewer rows → no route (nothing spawned · no verdict ·
+    // waiver path 3), never a `--model` run of an ACP-only reviewer
+    const failed = failedReviewerRows(ctx.universeRoot);
+    for (const [path, rows] of [['review.yaml unreadable', failed.unreadable], ['empty reviewer row', failed.emptyRow]] as const) {
+      const f = routedReviewScene('gemini', rows);
+      ctx.recorder.event('review.route.failure-path', { path, rows: rows === null ? null : Object.keys(rows), code: f.code, routes: f.routes, persisted: f.persisted, refusal: f.errs.find(l => l.startsWith(REVIEWER_ROWS_UNREADABLE)) ?? null });
+      if (rows !== null || f.code !== 3 || f.routes.length || f.persisted.length || f.ok.length || !f.errs.some(l => l.startsWith(REVIEWER_ROWS_UNREADABLE))) {
+        return { ok: false, reason: `${path}: no reviewer rows → no route (waiver path) · nothing spawned`, diff: JSON.stringify({ rows: rows && Object.keys(rows), ...f }) };
+      }
+    }
     return { ok: true };
   },
 }];

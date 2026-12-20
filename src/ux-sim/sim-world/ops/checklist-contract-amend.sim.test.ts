@@ -24,3 +24,29 @@ test('ops/CHECKLIST-CONTRACT-AMEND passes and is registered green', async () => 
     expect(r).toEqual({ ok: true });
   } finally { rmSync(universeRoot, { recursive: true, force: true }); }
 }, 120_000);
+
+test('ops/CHECKLIST-CONTRACT-AMEND verifies complete persisted signed revisions through rev 3', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'sim-contract-amend-rev3-'));
+  try {
+    const { observed, expected } = await contractAmendScene(join(dir, 'config'));
+    const expectedRevisions = [
+      {
+        from: 1,
+        to: 2,
+        by: 'OP',
+        reason: '계약 개정 rev 2 · core +C2 · edges ~E1 · 서명 무효 → yellow · by OP · 사유: review: the contract proves one direction only',
+      },
+      {
+        from: 2,
+        to: 3,
+        by: 'OP',
+        reason: '계약 개정 rev 3 · core \u2212C2 · edges ~E1 · by OP · 사유: back to one direction',
+      },
+    ];
+    expect(observed.signed.revisions).toHaveLength(2);
+    expect(observed.signed.revisions).toEqual(expectedRevisions);
+    expect(expected.signed.revisions).toEqual(expectedRevisions);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 120_000);

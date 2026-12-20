@@ -1,0 +1,36 @@
+graph_id: guardian-pod-pool-gate
+# GUARDIAN-POD-POOL-GATE-WIRE (OP 12-17 «래퍼 은퇴 공백 · 다음 판으로 미루지 않음»): the retired launchd pool-gate.py (5 min) as the
+# guardian's act door — every 10 min one pull of `harness-pod-pool-gate` (kit/elan-organ/guardian-pod-pool-gate.ts): probe each
+# member of the CURRENT harness.podPool (registry · image tag == pin · credential) → RED member :0 (cap remembered) · GREEN = proposal card ·
+# unmeasured untouched · written only by compare-and-set under the shared config lock (user-config/cas). rc 1 = the door refused
+# (no change · unmeasured · cap reached) — a normal outcome, never this graph's failure.
+supervisors:
+  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [repair, hitl] }
+loop:
+  title: Guardian Pod pool gate (10 min)
+  root: 수호자
+  owner: GUARDIAN
+  description: >-
+    One pull of the guardian act door harness-pod-pool-gate — probes the members of harness.podPool, takes a RED member to cap 0 (a GREEN one
+    at 0 becomes one restore-proposal card — no automatic restore), through the shared-lock compare-and-set; the act row, the undo record and the
+    verdict state live under the guardian organ (eln guardian lever-undo <undo file> restores).
+  managed_by: trigger-registry
+  trigger:
+    cron: '7,17,27,37,47,57 * * * *'
+    events: [manual]
+  goal:
+    kind: file-mtime
+    path: '{stateRoot}/elan/organs/guardian/pod-pool-gate-state.json'
+  failure:
+    goal_deadline_min: 20
+    max_attempts: 1
+    backoff_sec: [60]
+version: 1
+entry_node: gate
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: gate, kind: agent, recipe: 'cmd:ops-step', max_visits: 1, input: { run: 'ELANOUS_ACTOR=GUARDIAN eln guardian lever harness-pod-pool-gate --from GUARDIAN --reason "pod pool gate tick"', timeout_ms: 900000, partial_rc: [1] } }
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+edges:
+  - { from: gate, on: outcome, map: { ok: done, partial: done, fail: failed, error: failed, denied: failed } }

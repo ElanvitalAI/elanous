@@ -36,7 +36,7 @@ const back = (s: MsgStore, id: number, created: string, expires: string | null):
 describe('policy — graphs/policies/hand-stuck.yaml', () => {
   test('the numbers the rule reads', () => {
     // 출처: #40999 graphs/policies/hand-stuck.yaml (decision · supply)
-    expect(POLICY.decision).toEqual({ ttlH: 24, maxH: 72, lookbackH: 96, reviewHandsMin: 3, deciderDepthMax: 2, sender: 'ORCHESTRATOR' });
+    expect(POLICY.decision).toEqual({ decisionWaitMin: 30, ttlH: 24, maxH: 72, lookbackH: 96, reviewHandsMin: 3, deciderDepthMax: 2, sender: 'ORCHESTRATOR' });
     expect(POLICY.supply).toEqual({ reasons: ['OWNER_UNKNOWN', 'NO_WORK', 'DEPENDENCY_WAIT'], margin: 0, space: 'board' });
   });
   test('msg post stamps a decision mail 24 h ahead; flags still win', () => {

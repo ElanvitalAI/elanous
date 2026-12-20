@@ -207,13 +207,28 @@ export async function runSimWorldPackInProcess(request: SimWorldPackRequest, rec
   return { rows, events };
 }
 
-/** Apply `env` to this process for one inline pack run and restore every key after (also on throw). */
+// Operational train paths must never cross the kernel boundary, including empty values
+// and explicit pack environment overrides. Add new operational namespaces here.
+const OPERATIONAL_ENV_PREFIXES = ['LAND_TRAIN_'] as const;
+function isOperationalEnv(key: string): boolean {
+  return OPERATIONAL_ENV_PREFIXES.some((prefix) => key.startsWith(prefix));
+}
+function stripOperationalEnv(env: Record<string, string | undefined>): void {
+  for (const key of Object.keys(env)) if (isOperationalEnv(key)) delete env[key];
+}
+
+/** Apply the isolated environment for one inline pack run and restore it even on throw. */
 async function withEnv<T>(env: Readonly<Record<string, string>> | undefined, run: () => Promise<T>): Promise<T> {
-  if (!env) return run();
-  const prior = new Map(Object.keys(env).map((key) => [key, process.env[key]] as const));
-  Object.assign(process.env, env);
+  const prior = { ...process.env };
+  const overrides = { ...env };
+  stripOperationalEnv(overrides);
+  stripOperationalEnv(process.env);
+  Object.assign(process.env, overrides);
   try { return await run(); }
-  finally { for (const [key, value] of prior) { if (value === undefined) delete process.env[key]; else process.env[key] = value; } }
+  finally {
+    for (const key of Object.keys(process.env)) if (isOperationalEnv(key) || (env && key in env)) delete process.env[key];
+    for (const [key, value] of Object.entries(prior)) if ((isOperationalEnv(key) || (env && key in env)) && value !== undefined) process.env[key] = value;
+  }
 }
 
 /** SIM-RUNNER-WALL-CAP: one pack process past this wall time is killed (a hung scene must not spin a gate slot for hours). */
@@ -252,8 +267,10 @@ export function runPackInSandbox(request: SimWorldPackRequest, stateRoot: string
   const sandbox = sandboxedRunnerCommand(stateRoot, process.cwd());
   const { command, args } = sandbox;
   return new Promise((resolveRun, reject) => {
+    const env = { ...process.env, ...(sandbox.env ?? {}), ...extraEnv };
+    stripOperationalEnv(env);
     const child = spawn(command, [...args, runner], { cwd: process.cwd(), stdio: ['ignore', 'pipe', 'pipe'], detached: true,
-      env: { ...process.env, ...(sandbox.env ?? {}), ...extraEnv, ELANOUS_SIM_WORLD_STATE_ROOT: stateRoot, ELANOUS_SIM_WORLD_OS_SANDBOXED: '1', ELANOUS_SIM_WORLD_KERNEL_REQUEST: JSON.stringify(request) } });
+      env: { ...env, ELANOUS_SIM_WORLD_STATE_ROOT: stateRoot, ELANOUS_SIM_WORLD_OS_SANDBOXED: '1', ELANOUS_SIM_WORLD_KERNEL_REQUEST: JSON.stringify(request) } });
     armReapOnExit();
     const pid = child.pid;
     if (pid !== undefined) liveSandboxRunners.add(pid);

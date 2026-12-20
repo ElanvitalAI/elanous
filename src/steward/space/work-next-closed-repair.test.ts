@@ -118,12 +118,12 @@ describe('LAND-REPAIR-CLOSED-PR-CLAIMABLE', () => {
     expect([r.code, r.code === 4 ? r.cell.id : null]).toEqual([4, 'LAND-REPAIR-102']);
   });
 
-  test('r3 ③ a MERGED cell an open successor PR names stays off the pool and is not settled', () => {
+  test('r3 ③ a MERGED cell an open successor PR names stays off the pool and is settled done', () => {
     ledger();
     addItem(V, { id: 'LAND-REPAIR-203', title: 'merged · rebuilt', priority: 'P0' });
     const r = workNext('HAND-01', deps({ prMerged: (pr) => pr === 203, prClosed: () => false, successorPrOf: () => 9002 }));
     expect(r.code).toBe(3);
-    expect(listChecklist(V).items.find((c) => c.id === 'LAND-REPAIR-203')?.status).toBe('yellow');
+    expect(listChecklist(V).items.find((c) => c.id === 'LAND-REPAIR-203')).toMatchObject({ status: 'done', evidence: 'PR #203 merged' });
   });
 
   test('r3 ① an unwritten closed-PR board cell is settled even when the caller just continues its own WIP', () => {
@@ -203,6 +203,25 @@ describe('wired path (closedRepairDeps as the CLI builds it · gh and the open s
     closedRepairDeps({ pullKey, version: V, seat: 'HAND-01', now: NOW, cachePath: join(dir, 'closed-prs.json'), budget: over.budget ?? 4,
       clock: () => NOW, openPrs: () => open.map((number) => ({ number, title: `pr ${number}`, branch: `b/${number}` })),
       stateOf: (pr) => { over.calls?.push(pr); return states[pr] ?? null; } });
+
+  test('an open rebuild protects CLOSED WIP across boards even if a second snapshot read would fail', () => {
+    const dir = ledger();
+    addItem(V, { id: 'LAND-REPAIR-701', title: 'repair 701', owner: 'HAND-01', priority: 'P0' });
+    let reads = 0;
+    const input = {
+      pullKey: {}, version: V, seat: 'HAND-01', now: NOW, cachePath: join(dir, 'closed-prs.json'),
+      openPrs: () => {
+        if (++reads > 1) throw new Error('snapshot unavailable');
+        return [{ number: 702, title: 'Rebuild', branch: 'hand/land-repair-701' }];
+      },
+      stateOf: () => 'CLOSED',
+    };
+    expect(closedRepairDeps(input).prClosed(700)).toBe(true);
+    const r = workNext('HAND-01', deps({ prMerged: () => false, ...closedRepairDeps(input) }));
+    expect(listChecklist(V).items[0]).toMatchObject({ status: 'yellow', owner: 'HAND-01' });
+    expect(r.code).toBe(4);
+    expect(reads).toBe(1);
+  });
 
   test('r4 ① consecutive pulls with different open snapshots: the second pull sees the new CLOSED state', () => {
     const dir = ledger();

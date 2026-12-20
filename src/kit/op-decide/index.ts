@@ -48,6 +48,8 @@ export interface Decision {
   readonly ref?: string;
   /** how many times OP already tried this inbox case (OP's ladder · cover_retry_max) */
   readonly attempt?: number;
+  /** Successful cover action awaiting a later sub-loop tick. */
+  readonly verifyAfter?: string;
   readonly key: string; readonly kind: string; readonly subject: string; readonly why: string; readonly evidence: string;
   readonly source: 'tick' | 'inbox'; readonly tags?: readonly string[]; readonly vars?: Readonly<Record<string, string>>;
 }
@@ -118,12 +120,14 @@ export interface InboxRow {
   /** the sender's own card key (super-cover:<SUPER>:<case>:<opened at>) — OP joins its outcome to the carded rows */
   readonly ref?: string;
   readonly attempt?: number;
+  /** Successful cover action awaiting a later sub-loop tick. */
+  readonly verifyAfter?: string;
   readonly ask?: { readonly kind: string; readonly subject?: string; readonly tags?: readonly string[]; readonly vars?: Readonly<Record<string, string>> };
 }
 /** order target of an inbox case: the sub's liaison deputy, else the card's sender (a reading owner · never a no-reader address). */
 export function decisionsFromInbox(r: InboxRow, p: OpDecidePolicy, deputyOf: (a: string) => string | null): Decision[] {
   const evidence = `${r.from} · ${r.body}`.slice(0, 400);
-  const ref = { ...(r.ref ? { ref: r.ref } : {}), ...(r.attempt ? { attempt: r.attempt } : {}) };
+  const ref = { ...(r.verifyAfter ? { verifyAfter: r.verifyAfter } : {}), ...(r.ref ? { ref: r.ref } : {}), ...(r.attempt ? { attempt: r.attempt } : {}) };
   if (r.ask) return [{ ...ref, key: r.key, kind: r.ask.kind, subject: r.ask.subject ?? r.from, why: r.body.slice(0, 200), evidence, source: 'inbox', ...(r.ask.tags ? { tags: r.ask.tags } : {}), ...(r.ask.vars ? { vars: r.ask.vars } : {}) }];
   const [prefix, sub] = [r.key.split(':')[0]!, r.key.split(':').slice(1).join(':')];
   const kinds = p.cases[prefix];

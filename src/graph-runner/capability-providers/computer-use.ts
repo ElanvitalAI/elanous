@@ -109,6 +109,8 @@ export function createComputerUseProvider(host?: ComputerUseHost): GraphCapabili
     const startedAt = new Date().toISOString();
     const request = nodeInput ?? input;
     const lines: string[] = [];
+    // Only expose the bounded recipe protocol, never arbitrary brain command IDs.
+    const recipeIds: (string | null)[] = [];
     const frameHashes: string[] = [];
     const finish = (outcome: 'rejected' | 'needs-human' | 'failed' | 'done', stopReason: string,
       supervision?: Fields) => {
@@ -117,7 +119,7 @@ export function createComputerUseProvider(host?: ComputerUseHost): GraphCapabili
         lines, frameHashes, stopReason, startedAt, endedAt: new Date().toISOString(),
         ...(supervision && { supervisor: supervision }) };
       // A handled domain outcome must reach the graph's outcome map, including rejection.
-      return { ok: true, outcome, result: { outcome, ...evidence }, evidence };
+      return { ok: true, outcome, result: { outcome, ...evidence, ...(recipeIds.some(Boolean) && { recipeIds }) }, evidence };
     };
     if (!record(request)) return finish('rejected', 'invalid request');
     if (request.mode !== undefined && request.mode !== 'dry-run') {
@@ -256,7 +258,7 @@ export function createComputerUseProvider(host?: ComputerUseHost): GraphCapabili
           commands.push(...envelope.data.cmds);
         }
         if (commands.length < reviewed) return decision('failed', 'command stream rewound');
-        for (const cmd of commands.slice(reviewed) as { line: string; mode?: string; frame_seq?: number }[]) {
+        for (const cmd of commands.slice(reviewed) as { cmd_id: string; line: string; mode?: string; frame_seq?: number }[]) {
           reviewed++;
           if (cmd.mode !== undefined && cmd.mode !== 'dry-run') return decision('rejected', 'unsafe command');
           if (!cmd.line.trim() || /[\r\n]/.test(cmd.line)) return decision('failed', 'invalid command line');
@@ -264,6 +266,8 @@ export function createComputerUseProvider(host?: ComputerUseHost): GraphCapabili
           // reaches the executor; the stop also sends freefall_stop while the task runs.
           const verdict = watch(() => supervisor.command(cmd));
           if (verdict) return halt(verdict);
+          recipeIds.push(cmd.cmd_id.startsWith('recipe:')
+            ? (/^recipe:(tail|restate):[1-9]\d{0,15}$/.test(cmd.cmd_id) ? cmd.cmd_id : 'invalid') : null);
           lines.push(redactSecretText(cmd.line.replaceAll(key, '[redacted]')));
           // The run's abort signal (caller · host deadline · supervisor deadline) cancels the execution itself.
           inflight = bound.execute({ ...cmd }, abort);

@@ -11,6 +11,9 @@
 // 세 얼굴: 관측 = registry row host ⊕ `els ls` remote panes ⊕ the first-turn readback (work-next row of the seat on HQ) ·
 //          판단 근거 = burst-actuators.yaml lanes.hands placement · 수복과 인계 = a hand without a first turn is closed and
 //          quarantined by the same pool rule (closer = `els pane close <host:address>`).
+import { createHash } from 'node:crypto';
+import { liveHqMailPolicy } from './hq-mail-policy.js';
+import { hostGateLines } from './host-gate.js';
 import { HQ_FEDERATION_WORDS } from './cli-forward.js';
 import { spawnSync } from 'node:child_process';
 import { remoteEnsureCommand } from '../hand-workspace/index.js';
@@ -29,7 +32,7 @@ const GATE_DOMAIN = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[
 /** HQ-QUERY-GATE (대표 12-02 «조회 관문을 둬서 캐시가 쓰이도록 · 원격손들») — the wrapper's read path: `work next` · `msg list`
  *  ⊕ (HQ-CLI-RESIDENT) the ledger door `work hq-tool` (seat ⊕ this host = the marks the ssh line sets) go to the HQ nexus (`GET https://<hq>.<tailnet domain>:31415/hq/q` · kit/hq-query-gate) — no ssh, no new process on HQ.
  *  Only a 200 with an exit code is an answer; anything else (nexus down · 400 not a gate query · 409 a claim · 503 busy ·
- *  curl missing · ELANOUS_HQ_GATE_OFF=1) falls through to the ssh path unchanged. ELANOUS_HQ_GATE_URL overrides the base. */
+ *  curl missing · ELANOUS_HQ_GATE_OFF=1) uses the host-limited CLI fallback. ELANOUS_HQ_GATE_URL overrides the base. */
 function hqGateLines(domain: string): string[] {
   return [
     `GATE_DOMAIN=${domain}`,
@@ -39,16 +42,27 @@ function hqGateLines(domain: string): string[] {
     '  [ -z "${ELANOUS_HQ_GATE_OFF:-}" ] || return 1',
     '  command -v curl >/dev/null 2>&1 || return 1',
     `  local base="\${ELANOUS_HQ_GATE_URL:-https://$hq.$GATE_DOMAIN:${DEFAULT_NEXUS_HTTP_PORT}}" d st e a`,
+    '  if [ -n "$via_ssh" ] || [ -z "$GATE_DOMAIN${ELANOUS_HQ_GATE_URL:-}" ]; then',
+    '    case "$1 $2" in "work hq-tool") [ "$4" = --args-b64 ] || return 1 ;; "work next") ;; *) return 1 ;; esac',
+    '    base=',
+    '  fi',
+    '  if [ "$1 $2 $3" = "work hq-tool seat-mail-rest" ] && [ "$4" = --args-b64 ] && [ "$6" = --surface ] && { [ "$#" = 7 ] || { [ "$#" = 9 ] && [ "$8" = --request-id ]; }; }; then',
+    '    mail_poll "$base" "${@:2}"; return',
+    '  fi',
     '  d=$(mktemp -d 2>/dev/null) || return 1',
     '  local args=(--data-urlencode "seat=$SEAT" --data-urlencode "host=$(hostname -s 2>/dev/null || hostname)")',
     '  for a in "$@"; do args+=(--data-urlencode "a=$a"); done',
-    '  st=$(curl -sS -G --connect-timeout 3 --max-time "${ELANOUS_HQ_GATE_MAX_TIME:-6}" -o "$d/b" -D "$d/h" -w \'%{http_code}\' "${args[@]}" "$base/hq/q" 2>/dev/null)',
+    '  st=$(gate_fetch "$base" "$d" "${args[@]}")',
     '  case "$st" in [0-9][0-9][0-9]) gate_last=$st ;; *) gate_last=error ;; esac',
     '  if [ "$gate_status" = none ]; then gate_status=$gate_last; else gate_status="$gate_status,$gate_last"; fi',
     '  gate_rc=$(tr -d \'\\r\' < "$d/h" 2>/dev/null | grep -i \'^x-eln-exit:\' | tail -1 | sed \'s/^[^:]*: *//\')',
     '  if [ "$st" != 200 ] || ! printf \'%s\' "$gate_rc" | grep -qE \'^[0-9]+$\'; then rm -rf "$d"; return 1; fi',
     '  e=$(tr -d \'\\r\' < "$d/h" | grep -i \'^x-eln-stderr-b64:\' | tail -1 | sed \'s/^[^:]*: *//\')',
     '  [ -n "${ELANOUS_HQ_WRAPPER_TRACE:-}" ] && note "→ HQ gate $base (age $(tr -d \'\\r\' < "$d/h" | grep -i \'^x-eln-age-ms:\' | sed \'s/^[^:]*: *//\') ms)"',
+    '  if [ -n "$snapshot" ]; then',
+    '    if [ "$gate_rc" = 0 ] && snapshot_ok "$d/b"; then cp "$d/b" "$snapshot.$$" && snapshot_store "$snapshot.$$"',
+    '    elif snapshot_hit "$stale_ttl"; then touch "$snapshot.failed"; transport=stale; cat "$snapshot"; rm -rf "$d"; exit 0; fi',
+    '  fi',
     '  cat "$d/b"',
     '  [ -n "$e" ] && { printf \'%s\' "$e" | base64 -d 2>/dev/null || printf \'%s\' "$e" | base64 -D 2>/dev/null; } >&2',
     '  rm -rf "$d"',
@@ -81,7 +95,8 @@ export function remoteHandWrapper(
   if (!SEAT.test(seat)) throw new Error(`remote hand: invalid seat ${seat}`);
   if (/[\s'"$`\\]/.test(hqSeatsRoot)) throw new Error(`remote hand: unsafe seats root ${hqSeatsRoot}`);
   if (opts.gateDomain !== undefined && !GATE_DOMAIN.test(opts.gateDomain)) throw new Error(`remote hand: invalid gate domain ${opts.gateDomain}`);
-  return [
+  const ttl = liveHqMailPolicy().holderTtlSeconds;
+  const script = [
     '#!/usr/bin/env bash',
     '# REMOTE-HAND-TABS · HQ-FOLLOWS-LEASE — written by the hand door (src/kit/remote-hand). Federation stores live on HQ:',
     '# Federation commands use this seat at HQ; everything else runs on this host.',
@@ -120,8 +135,8 @@ export function remoteHandWrapper(
     // HQ-HOLDER-TTL-CACHE (12-10 msb1·minih load): every federation verb ran a full `eln hq lease status` cold start
     // (minih 30~50/min · 1~10 s at 50~200% CPU each). A holder seen < TTL s ago is reused; any failed hop (255/75) or
     // «no holder» re-asks the arbiter (skip_cache), so an HQ move is still followed within one retry. TTL 0 = always ask.
-    'TTL=${ELANOUS_HQ_HOLDER_TTL:-60}',
-    'case "$TTL" in \'\'|*[!0-9]*) TTL=60 ;; esac',
+    `TTL=\${ELANOUS_HQ_HOLDER_TTL:-${ttl}}`,
+    'case "$TTL" in \'\'|*[!0-9]*) TTL=' + ttl + ' ;; esac',
     'TTL=$(( 10#$TTL ))',
     'skip_cache=',
     'mtime_of() {',
@@ -135,7 +150,7 @@ export function remoteHandWrapper(
     '  [ "$TTL" -gt 0 ] && [ -z "$skip_cache" ] && [ -s "$CACHE" ] || return 1',
     '  local a',
     '  a=$(age_of "$CACHE") || return 1',
-    '  [ "$a" -lt "$TTL" ]',
+    '  [ "$a" -ge 0 ] && [ "$a" -lt "$TTL" ]',
     '}',
     // HQ-LEASE-ASK-CAP (12-16 minih load 180: 23~40 `hq lease status` children alive at once, some 17 min+). The ask had no
     // wall clock (bun cold start + arbiter ssh starve under load) and every call that missed the cache asked at once.
@@ -147,7 +162,7 @@ export function remoteHandWrapper(
     //    «os-lock-unavailable» line (never silent).
     //    The ask runs in THIS shell (no subshell): SIGTERM at CAP s, SIGKILL after GRACE s more. The wrapper's EXIT trap
     //    (TERM/INT/HUP exit through it) stops a running ask and lets the lock go. A call that finds an ask in flight uses the
-    //    last holder seen; after a failed hop (skip_cache) it waits for that ask (≤ STALE s) and takes its answer.
+    //    last holder seen; with no cached holder or after a failed hop (skip_cache) it waits for that ask (≤ STALE s) and takes its answer.
     // 세 얼굴: 관측 = stderr «arbiter ask over N s — stopped» ⊕ forward.jsonl ⊕ .ask.fallback · 판단 근거 = lock held ·
     //          ask elapsed · 수복과 인계 = last-seen holder fallback · the kernel frees a dead asker's lock.
     'CAP=${ELANOUS_HQ_LEASE_ASK_CAP:-20}',
@@ -197,6 +212,8 @@ export function remoteHandWrapper(
     'ask_arbiter() {',
     '  ask_json=',
     '  lock_take || return 1',
+    // A peer may have published between fresh_cache and lock_take. Hold through publication.
+    '  if fresh_cache; then from_cache=1; resolved=$(head -1 "$CACHE"); lock_give; return 0; fi',
     '  ASK_OUT=$(mktemp 2>/dev/null) || { lock_give; return 1; }',
     '  "$REAL" hq lease status --json > "$ASK_OUT" 2>/dev/null &',
     '  ASK_PID=$!',
@@ -207,7 +224,6 @@ export function remoteHandWrapper(
     '  done',
     '  [ -n "$ASK_PID" ] && { wait "$ASK_PID" 2>/dev/null; ASK_PID=; }',
     '  ask_json=$(tr -d \'\\n\' < "$ASK_OUT")',
-    '  ask_cleanup',
     '  return 0',
     '}',
     'wait_flight() {',
@@ -222,42 +238,68 @@ export function remoteHandWrapper(
     '  if [ -n "${ELANOUS_HQ_HOLDER:-}" ]; then resolved=$ELANOUS_HQ_HOLDER; return; fi',
     '  if fresh_cache; then from_cache=1; resolved=$(head -1 "$CACHE"); return; fi',
     '  local h',
-    '  if ! ask_arbiter && [ -n "$skip_cache" ]; then',
+    '  if ! ask_arbiter && { [ -n "$skip_cache" ] || [ ! -s "$CACHE" ]; }; then',
     '    if wait_flight; then resolved=$(head -1 "$CACHE"); return; fi',
     '    ask_arbiter',
     '  fi',
+    '  [ -z "$from_cache" ] || return',
     '  if printf \'%s\' "$ask_json" | grep -q \'"ok": *true\'; then',
     '    h=$(printf \'%s\' "$ask_json" | sed -n \'s/.*"holder": *"\\([A-Za-z0-9._-]*\\)".*/\\1/p\')',
     '    if [ -n "$h" ] && printf \'%s\' "$ask_json" | grep -q \'"expired": *false\'; then',
     '      printf \'%s\\n\' "$h" > "$CACHE.tmp.$$" 2>/dev/null && mv -f "$CACHE.tmp.$$" "$CACHE" 2>/dev/null',
     '      resolved=$h',
     '    fi',
-    '    return',
+    '    ask_cleanup; return',
     '  fi',
+    '  ask_cleanup',
     // keep «else printf '%s' <maker>; fi» verbatim — hq-mail-client wrapperFacts reads the maker from it
     `  resolved=$(if [ -s "$CACHE" ]; then head -1 "$CACHE"; else printf '%s' ${hqSsh}; fi)`,
     '}',
-    ...(opts.gateDomain ? hqGateLines(opts.gateDomain) : []),
+    ...hostGateLines(),
+    ...hqGateLines(opts.gateDomain ?? ''),
+    'followed=',
     'while :; do',
     '  resolve_hq; hq=$resolved',
     '  if [ -n "$hq" ]; then',
     '    [ -n "${ELANOUS_HQ_WRAPPER_TRACE:-}" ] && note "→ HQ $hq"',
-    ...(opts.gateDomain ? [
-      '    gate_last=',
-      '    if gate_try "$hq" "$@"; then transport=gate; exit "$gate_rc"; fi',
-      // A concurrent lease lookup may have replaced our cached holder during the denied request.
-      // Follow that publication once. Never reissue an ambiguous timeout or override a pinned endpoint.
-      '    if [ "$gate_last" = 403 ] && [ -n "$from_cache" ] && [ -z "${ELANOUS_HQ_GATE_URL:-}" ] && fresh_cache; then',
-      '      current=$(head -1 "$CACHE")',
-      `      if [ "$current" != "$hq" ] && [[ "$current" =~ ${HOST.source} ]]; then`,
-      '        hq=$current',
-      '        if gate_try "$hq" "$@"; then transport=gate; exit "$gate_rc"; fi',
-      '      fi',
-      '    fi',
-    ] : []),
+    '    snapshot= limited= via_ssh=',
+    '    case "$1 $2" in',
+    '      "work hq-tool"|"work next"|"msg list")',
+    '        limited=1; umask 077; host_prepare || exit 255',
+    '        case "$1 $2 $3" in',
+    '          "work hq-tool account-pace"|"work hq-tool llm-state")',
+    '            snapshot="$pool/$3"; host_lock "$snapshot.lock" || exit 255',
+    '            if snapshot_hit "$read_ttl"; then transport=cache; cat "$snapshot"; exit 0; fi',
+    '            if snapshot_hit "$stale_ttl" && [ -e "$snapshot.failed" ] && [ "$(age_of "$snapshot.failed")" -lt "$read_ttl" ]; then transport=stale; cat "$snapshot"; exit 0; fi ;;',
+    '        esac ;;',
+    '    esac',
+    '    gate_last=',
+    '    if gate_try "$hq" "$@"; then transport=gate; exit "$gate_rc"; fi',
+    // A concurrent lease lookup may have replaced our cached holder during the denied request.
+    // Follow that publication once. Never reissue an ambiguous timeout or override a pinned endpoint.
+    '    if [ "$gate_last" = 403 ] && [ -z "$followed" ] && [ -n "$from_cache" ] && [ -z "${ELANOUS_HQ_GATE_URL:-}" ] && fresh_cache; then',
+    '      current=$(head -1 "$CACHE")',
+    `      if [ "$current" != "$hq" ] && [[ "$current" =~ ${HOST.source} ]]; then`,
+    '        lock_give; followed=1; continue',
+    '      fi',
+    '    fi',
+    // An HTTP denial did not execute the tool. Try the already authorized SSH transport
+    // against the same holder's resident gate before paying for a CLI. Respect a pinned URL.
+    '    if [ "$gate_last" = 403 ] && [ "$1 $2" = "work hq-tool" ] && [ -n "$GATE_DOMAIN" ] && [ -z "${ELANOUS_HQ_GATE_URL:-}" ]; then',
+    '      via_ssh=1',
+    '      if gate_try "$hq" "$@"; then transport=ssh-gate; exit "$gate_rc"; fi',
+    '    fi',
+    '    if [ -n "$snapshot" ]; then',
+    '      if snapshot_hit "$stale_ttl"; then touch "$snapshot.failed"; transport=stale; cat "$snapshot"; exit 0; fi',
+    '    fi',
+    '    if [ -n "$limited" ] && ! (reserve_cli); then transport=limited; note "HQ CLI fallback rate limited"; exit 255; fi',
     `    run_ssh() { ssh -o BatchMode=yes -o ConnectTimeout=8 "$hq" "if [ -e \\"\\$HOME/.elanous/hq/WRITE-FREEZE\\" ]; then echo 'HQ write freeze' >&2; exit 75; fi; mkdir -p ${hqSeatsRoot}/$SEAT && cd ${hqSeatsRoot}/$SEAT && ELANOUS_TRACK=$SEAT ELANOUS_REMOTE_HOST=\\$(hostname -s) ~/.local/share/elanous/bin/eln $q"; }`,
     '    transport=ssh',
-    '    if [ -n "$body_file" ] && [ "$body_file" != - ]; then',
+    '    if [ -n "$snapshot" ]; then',
+    '      run_ssh > "$snapshot.$$"; rc=$?; cat "$snapshot.$$"',
+    '      if [ "$rc" = 0 ]; then snapshot_store "$snapshot.$$"; fi',
+    '      rm -f "$snapshot.$$"; (exit "$rc")',
+    '    elif [ -n "$body_file" ] && [ "$body_file" != - ]; then',
     '      if [ ! -r "$body_file" ] || [ ! -f "$body_file" ]; then note "Cannot read message body file"; exit 1; fi',
     '      run_ssh < "$body_file"',
     '    else',
@@ -265,6 +307,7 @@ export function remoteHandWrapper(
     '    fi',
     '    rc=$?',
     '    [ "$rc" -ne 255 ] && [ "$rc" -ne 75 ] && exit "$rc"',
+    '    lock_give',
     '    why="HQ $hq $([ "$rc" -eq 75 ] && echo \'write freeze\' || echo \'ssh down\')"',
     '  else',
     "    why='no lease holder (HQ moving)'",
@@ -279,6 +322,9 @@ export function remoteHandWrapper(
     'done',
     '',
   ].join('\n');
+  const normalized = script.replace(/^SEAT=.*$/m, 'SEAT=PLACEHOLDER');
+  const rev = createHash('sha256').update(normalized).digest('hex').slice(0, 12);
+  return script.replace('\n', '\n# hq-wrapper-rev: ' + rev + '\n');
 }
 
 /** The tab command: PATH=<seat folder>/.hq-bin first, then the installed eln · the seat fixed (not read from $PWD). Pure.

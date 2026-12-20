@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/LAND-GATE-REQUIRE-CONTRACT-SCENE": {
+      "expect": "green",
+      "reason": "A same-head receipt whose contract proof scene ran green lands; a receipt whose scene is missing, red, or was never checked is refused contract-scene-absent. Dropping the contract-scene record (the pre-fix gate) lands the same focused-green bytes.",
+      "greenSince": "2026-12-19"
+    }
+  }
+}

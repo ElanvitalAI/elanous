@@ -21,7 +21,7 @@ manifest:
   requires:
     executor: loop-agent@3
     kits: [kpi]
-    node_kinds: [dsp.observe, loop-agent.act, loop-agent.learn, loop-agent.judge, loop-agent.finish, gate, reflect, plan, learn-knowhow, retro, risk-report.respond, dsp.supply-watermark, dsp.supply-refill, dsp.orphan-adopt]
+    node_kinds: [dsp.observe, loop-agent.act, loop-agent.learn, loop-agent.judge, loop-agent.finish, gate, reflect, plan, learn-knowhow, retro, risk-report.respond, dsp.supply-watermark, dsp.supply-refill, dsp.orphan-adopt, dsp.elan-implement]
     facts: []
   provides:
     agent: dsp
@@ -251,6 +251,7 @@ body:   # tier ① routing — observe outcome → steps (ok · breach · unknow
     - { node_id: supply-watermark, kind: dsp.supply-watermark, max_visits: 1 }
     - { node_id: supply-refill, kind: dsp.supply-refill, max_visits: 1 }   # DSP-CONDUCTOR-QUEUE-PIN-REFILL: pipeline-check supply line → pinned goals (graphs/policies/supply-refill.yaml)
     - { node_id: orphan-adopt, kind: dsp.orphan-adopt, max_visits: 1 }    # ORPHAN-FAIL-PR-ADOPTION: review-FAILed PR · author body ended (kit/owner-body) → repair cell back into supply (graphs/policies/orphan-fail-pr.yaml)
+    - { node_id: elan-implement, kind: dsp.elan-implement, max_visits: 1 }   # ELAN-IMPLEMENTS-VIA-BODY: unpulled repair cell → the Elan leases a body (tab main thread → harness child ≈ subagent) and supervises commits (graphs/policies/elan-implement.yaml)
     - { node_id: done, kind: gate }
     - { node_id: reflect, kind: reflect, optional: true }        # v3: did my actions work? same failure N× → a pattern with its cause
     - { node_id: plan, kind: plan, optional: true }              # v3: the body plan ⊕ learned knowhow → fallback · soul do_not · cited memory
@@ -265,7 +266,8 @@ body:   # tier ① routing — observe outcome → steps (ok · breach · unknow
     - { from: risk-respond, on: outcome, map: { ok: supply-watermark } }
     - { from: supply-watermark, on: outcome, map: { ok: supply-refill, error: supply-refill } }
     - { from: supply-refill, on: outcome, map: { ok: orphan-adopt, error: orphan-adopt } }
-    - { from: orphan-adopt, on: outcome, map: { ok: done, error: done } }
+    - { from: orphan-adopt, on: outcome, map: { ok: elan-implement, error: elan-implement } }
+    - { from: elan-implement, on: outcome, map: { ok: done, error: done } }
 actions:   # v3 plan (LOOP-AGENT-V3-SMART-2): the card rights as plan choices · fallback = what the plan runs once a knowhow line says the action keeps failing
   - { id: assign, channel: self, target: self, serves: [idle_hands_with_ready_cells], cost: $policies.cost_act, default: true }
   - { id: unassign, channel: self, target: self, serves: [idle_hands_with_ready_cells], cost: $policies.cost_act }

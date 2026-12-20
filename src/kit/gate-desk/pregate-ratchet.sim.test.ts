@@ -16,6 +16,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildPregateLightScript, loadPregateRatchet, parsePregateLightPolicy, type PregateRatchet } from './live.js';
 
+import { checkLightPregate } from '../../ux-sim/sim-world/supervisors/GOAL-FLEET-E2E-PREGATE-GATE-PROOF.js';
+
 const SHIPPED = loadPregateRatchet();
 /** the shipped policy narrowed to the one glob the throwaway checkout carries (scripts/ratchets/*.test.ts) */
 const ONLY_RATCHETS: PregateRatchet = { ...SHIPPED!, tests: ['scripts/ratchets/*.test.ts'] };
@@ -133,4 +135,10 @@ describe('TRAIN-RATCHET-BEFORE-BOARD (shipped pregate-light.yaml · real pregate
     expect([withoutLimit.failure, rWithout?.exit !== 0]).toEqual(['ratchet', true]);
     expect([withLimit.failure, withLimit.steps.map((s) => [s.name, s.exit])]).toEqual([null, [['diff-check', 0], ['ratchet', 0]]]);
   }, 30_000);
+});
+
+describe('path-required scenes through the light job and persisted receipt', () => {
+  for (const event of ['worker', 'policy', 'unrelated', 'missing', 'delta', 'mixed', 'rename'] as const) {
+    test(event, () => { checkLightPregate(event); });
+  }
 });

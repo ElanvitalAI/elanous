@@ -38,13 +38,14 @@ import { claimedWithoutTurn } from '../../kit/work-pull/claim-for.js';
 import { readLoopThreads, threadBacklog, type LoopThreadsDecl, type ThreadStat } from '../../kit/loop-threads/index.js';
 import { cardsRoot, type AgentCard } from '../card.js';
 import type { BodyEnv } from '../registry.js';
+import type { DSP_HANDLERS, HandlerTable } from '../registry.js';
 import type { ActionResult, AgentBody, Observation, PlannedAction, Subject } from '../runtime.js';
 import { fileAgentMemory } from '../memory.js';
 import { livePost } from '../live.js';
 import { pn } from '../policy-context.js';
 import { blockedHandsIncidents, type StuckHandsTally } from '../../kit/stuck-hands/index.js';
 import { recoveryCovers, type RecoveryHold } from '../../kit/op-phase/index.js';
-import { isSupplyReadyCell } from '../../kit/supply-ready/index.js';
+import { isSupplyReadyCell, waitingForOrder } from '../../kit/supply-ready/index.js';
 import type { ContractKpi, ElanObservation } from '../../kit/elan-resident/index.js';
 import { withHandActionLease } from '../../kit/elan-resident/hand-action-lease.js';
 import type { ElanDecision, ElanDecisionInput } from '../../kit/elan-resident/decide.js';
@@ -960,7 +961,7 @@ export function createBody(env: BodyEnv, deps: DspDeps = liveDeps(env.stateRoot,
           return { ok: true, line: `spawn-hand 요청 · 준비 ${ready.length}개 · 쉬는 손 0${id !== null ? ` · 우편 ${cardLabel(id)}` : ''}`, ...(id !== null ? { ref: postedMsgRef(id) } : {}), undo: 'observe-only' };
         },
       },
-    },
+    } satisfies HandlerTable<typeof DSP_HANDLERS>,
   };
 }
 
@@ -1130,7 +1131,7 @@ export function liveDeps(stateRoot: string, card?: AgentCard, io: { readonly wor
         const rosterRank = live.error ? undefined : pp.rosterRank(pp.readRoster(instanceRoot()), version);
         const nowMs = Date.now();
         const writing = (i: (typeof items)[number]): boolean => !live.error && !!i.writer && pp.claimUntilMs({ claim: Date.parse(i.writer.at), 'cell-change': Date.parse(i.updatedAt) }, live.policy) >= nowMs;
-        const kept = items.filter(i => live.error || i.status !== 'yellow' || (pp.pullClass(i, live.policy) !== 'never' && !writing(i)));
+        const kept = items.filter(i => !waitingForOrder(i)).filter(i => live.error || i.status !== 'yellow' || (pp.pullClass(i, live.policy) !== 'never' && !writing(i)));
         const order = live.error ? new Map<string, number>() : new Map([...kept].sort((a, b) => pp.comparePull(a, b, live.policy, rosterRank) || a.id.localeCompare(b.id)).map((i, n) => [i.id, n]));
         // DUP-PR-SAME-CELL-SUPERSEDE — cells that already have an open PR are excluded from DSP assignment.
         const openByCell = (() => {

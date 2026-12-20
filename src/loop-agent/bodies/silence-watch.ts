@@ -33,6 +33,7 @@
 //          stored before the policy (needsAck=1) is closed by `close-notice` (the per-id ack `done` · at most
 //          notice_close_max per seat a run · journaled with the prior ack state · undo = `reopen-notice` puts it back).
 import { readFileSync } from 'node:fs';
+import { debug } from '../../debug/log.js';
 import { cardLabel, postedMsgRef } from '../posted-ref.js';
 import { join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
@@ -41,6 +42,8 @@ import { isMissionMessageAddress, messageRouteFor } from '../../loops/msg-addres
 import { liveSystemSenders, PACKAGE_ROOT } from '../../kit/mail-route/system-senders.js';
 import type { BodyEnv } from '../registry.js';
 import type { ActionResult, AgentBody, Observation, PlannedAction, Subject } from '../runtime.js';
+import { loadFederationLadder, type FederationLadder } from '../../msg/hand-raise-ladder.js';
+import { MSG_SLA_ALERTS_SCHEMA, type MsgStore } from '../../msg/msg-store.js';
 import { pn } from '../policy-context.js';
 import { mayCloseNoticeFor, noticeReason, passiveStoredKinds } from '../../kit/mail-route/notice.js';
 import {
@@ -69,6 +72,7 @@ export type PriorAck = 'acked' | 'none';
 /** Where the cell ledger already answered this request (null = it says nothing · the receiver still owes the decision). */
 export interface LedgerAnswer { readonly cell: string; readonly why: 'receiver-wrote' | 'cell-closed' | 'owner-moved'; readonly evidence: string }
 export interface SilenceDeps {
+  successionCards?(now: Date, counts: { due_cards: number; rejected_cards: number }): string | void;
   /** Requests past the SLA nobody decided (null = store unreadable). */
   overdue(now: Date, slaMin: number): OverdueMail[] | null;
   /** Per address: true = a reading body exists · false = none in 24 h · missing/null = unknown. */
@@ -164,9 +168,11 @@ export function createBody(env: BodyEnv, deps: SilenceDeps = liveDeps(env.stateR
     return by;
   };
 
+  let counts = { due_cards: 0, rejected_cards: 0 };
   const observe = (ctx: { now: Date; state: { acted: Record<string, string> } }): Observation => {
     // YAML-OPS-SCRIPTS-ABSORB: a request from OP is due after sla_min_op (the retired op-overdue-doorbell.py's 15 min) · any
     // other sender after sla_min — the store read uses the smaller one, the filter below decides per mail.
+    counts = { due_cards: 0, rejected_cards: 0 };
     const slaAll = pn('sla_min'); const slaOp = pn('sla_min_op');
     const all = deps.overdue(ctx.now, Math.min(slaAll, slaOp));
     // The policy and declared senders are the basis for the tick summary and every mail action.
@@ -218,7 +224,7 @@ export function createBody(env: BodyEnv, deps: SilenceDeps = liveDeps(env.stateR
     ];
     const patterns = [...byTo].filter(([, n]) => n >= 3).map(([to]) => ({ key: `silent:${to}`,
       lesson: `${to} 는 요청을 반복해서 ${pn('sla_min')}분 넘게 묵힌다 — 초인종으로는 안 깨어난다. 그 자리의 깨움 경로(탭·초인종 감시)를 OP 가 먼저 본다.` }));
-    return { kpi: open.length, subjects, facts, patterns, summary };
+    return { cardCounts: counts, kpi: open.length, subjects, facts, patterns, summary };
   };
 
   const plan = (obs: Observation, ctx: { state: { acted: Record<string, string> } }): PlannedAction[] => {
@@ -237,6 +243,7 @@ export function createBody(env: BodyEnv, deps: SilenceDeps = liveDeps(env.stateR
       else if (!ctx.state.acted[redeliverKey(m.id)]) ring.set(m.to, [...(ring.get(m.to) ?? []), m]);
     }
     return [
+      ...(deps.successionCards ? [{ action: 'succession-cards', target: 'requests', why: 'Check deadlines and recent rejections' }] : []),
       ...close.map(to => { const ns = noticesByTo().get(to) ?? []; return { action: 'close-notice', target: to, why: `${to} 앞 알림 ${ns.length}통은 회신을 기다리지 않는다(notice-policy · ${[...new Set(ns.map(n => n.reason))].slice(0, 2).join(' · ')}) — 요청 SLA 에서 닫는다` }; }),
       ...[...settle].map(([to, ms]) => ({ action: 'settle', target: to, why: `${to} 앞 ${ms.length}통은 칸 원장이 이미 답함(${ms.slice(0, 3).map(m => `#${m.id} ${m.cells![0]}`).join(' · ')}${ms.length > 3 ? ` 외 ${ms.length - 3}` : ''})` })),
       ...reroutes.map(m => ({ action: 'reroute', target: String(m.id), why: `${m.to} 읽는 몸 없음 · 미결 #${m.id}` })),
@@ -252,6 +259,16 @@ export function createBody(env: BodyEnv, deps: SilenceDeps = liveDeps(env.stateR
   };
 
   const actions: AgentBody['actions'] = {
+    'succession-cards': {
+      describe: 'Route overdue requests and rejected receipts once per SLA ledger key',
+      cooldownMin: () => 0, // The ledger deduplicates individual requests across ticks.
+      run(_target, ctx) {
+        const failure = deps.successionCards!(ctx.now, counts);
+        // The batch changes each tick. Defer unsent rows without parking all future orders.
+        if (failure) return { ok: false, deferred: true, line: failure };
+        return { ok: true, line: `Sent ${counts.due_cards} due and ${counts.rejected_cards} rejection cards` };
+      },
+    },
     redeliver: {
       describe: 'SLA 넘은 미결 요청이 있는 자리의 초인종을 한 번 울린다(그 자리 미결 전부 · 원장 그대로) — 되돌림 없음(멱등)',
       run(target, ctx): ActionResult {
@@ -373,13 +390,14 @@ export function createBody(env: BodyEnv, deps: SilenceDeps = liveDeps(env.stateR
   };
   return {
     observe, plan, actions,
+    slotLimitedActions: new Set(['succession-cards']),
     // Historical readbacks may predate the policy. Skip their checks without writing a receipt.
     skipReadback: rb => (rb.action === 'redeliver' || rb.action === 'bounce') && (skipsRecipient(rb.target) || (rb.action === 'bounce' && isMissionMessageAddress(rb.target))),
   };
 }
 
 // ── live deps ────────────────────────────────────────────────────────────────────────────────────────────────────────
-export function liveDeps(stateRoot: string, address: string, storePath?: string): SilenceDeps {
+export function liveDeps(stateRoot: string, address: string, storePath?: string, ladder?: Pick<FederationLadder, 'parentOf'>): SilenceDeps {
   type MsgMod = typeof import('../../msg/msg-store.js');
   const msgMod = (): MsgMod => require('../../msg/msg-store.js') as MsgMod;
   const withStore = <T>(fn: (s: import('../../msg/msg-store.js').MsgStore) => T): T | null => {
@@ -410,6 +428,7 @@ export function liveDeps(stateRoot: string, address: string, storePath?: string)
   };
   let posting: ((key: string, to: string, body: string, kind?: string) => number | string | null) | null = null;
   return {
+    successionCards: (now, counts) => writable(store => postSuccessionCards(store, now, counts, ladder)),
     truncated: () => cut,
     overdue: (now, slaMin) => withStore(store => {
       const rows = waiting(store, now, slaMin, passiveStoredKinds()).filter(r => noticeReason({ kind: r.message.kind ?? null, refs: r.message.refs ?? null }) === null);
@@ -507,4 +526,73 @@ export function ledgerAnswerFrom(m: Pick<OverdueMail, 'to' | 'at' | 'cells'>, hi
     if (moved) return { cell, why: 'owner-moved', evidence: `cell:${cell} claim → ${String(moved.to)} by ${moved.by} @${moved.at}` };
   }
   return null;
+}
+
+function orderRefPrefixes(): string[] {
+  try {
+    const policy = parseYaml(readFileSync(join(PACKAGE_ROOT, 'graphs/policies/order-receipt.yaml'), 'utf8'));
+    const prefixes: unknown = policy?.act_ref_prefixes;
+    if (!Array.isArray(prefixes) || !prefixes.length ||
+        !prefixes.every(p => typeof p === 'string' && /^[a-z][a-z-]*:$/.test(p)))
+      throw new Error('Invalid order receipt prefixes');
+    return prefixes;
+  } catch (error) {
+    debug.log('loop', 'silence-watch-order-policy-unavailable', { reason: String(error) }, { level: 'warn' });
+    return [];
+  }
+}
+
+const slaSender = 'MSG-SLA';
+type Candidate = { id: number; sender: string; recipient: string; deadline_at: string | null; state: string | null; reason: string | null };
+
+/** Accepted is still unfinished. Exclude sent rows before LIMIT so the backlog drains across ticks. */
+function postSuccessionCards(store: MsgStore, now: Date, counts: { due_cards: number; rejected_cards: number },
+  ladder: Pick<FederationLadder, 'parentOf'> = loadFederationLadder()): string | void {
+  const limit = Math.max(1, Math.floor(Math.min(pn('succession_cards_max'), pn('page_rows'))));
+  const since = new Date(now.getTime() - Math.max(0, pn('lookback_h')) * 3_600_000);
+  const prefixes = orderRefPrefixes();
+  if (!prefixes.length) return;
+  const prefixJson = JSON.stringify(prefixes);
+  // Match structured refs before LIMIT so unrelated mail cannot displace orders.
+  const isOrder = `EXISTS (
+    SELECT 1 FROM json_each(CASE WHEN json_valid(m.refs_json) THEN m.refs_json ELSE '[]' END) ref
+    JOIN json_each(?) prefix ON instr(ref.value, prefix.value) = 1
+    WHERE ref.type = 'text' AND typeof(ref.key) = 'integer')`;
+  store.db.exec(MSG_SLA_ALERTS_SCHEMA);
+  const due = store.db.query(`SELECT m.id, m.sender, m.recipient, m.deadline_at, NULL AS reason,
+      (SELECT state FROM msg_receipts WHERE message_id=m.id AND recipient=m.recipient AND state <> 'overdue'
+       ORDER BY id DESC LIMIT 1) AS state
+    FROM msg_messages m
+    WHERE m.intent='request' AND m.needs_ack=1 AND m.deadline_at IS NOT NULL
+      AND julianday(m.deadline_at) >= julianday(?) AND julianday(m.deadline_at) < julianday(?)
+      AND m.recipient <> 'ALL' AND m.recipient NOT LIKE 'group:%'
+      AND NOT EXISTS (SELECT 1 FROM msg_receipts WHERE message_id=m.id AND recipient=m.recipient
+        AND state IN ('done','rejected','expired'))
+      AND NOT EXISTS (SELECT 1 FROM msg_message_acks WHERE message_id=m.id AND recipient=m.recipient AND status='done')
+      AND ${isOrder}
+      AND NOT EXISTS (SELECT 1 FROM msg_sla_alerts WHERE message_id=m.id AND recipient=m.recipient AND stage='due')
+    ORDER BY julianday(m.deadline_at), m.id LIMIT ?`).all(since.toISOString(), now.toISOString(), prefixJson, limit) as Candidate[];
+  const rejected = store.db.query(`SELECT m.id, m.sender, r.recipient, m.deadline_at, r.state, r.reason
+    FROM msg_receipts r JOIN msg_messages m ON m.id=r.message_id
+    WHERE r.state='rejected' AND r.at > ? AND r.at <= ? AND m.intent='request'
+      AND ${isOrder}
+      AND NOT EXISTS (SELECT 1 FROM msg_sla_alerts WHERE message_id=m.id AND recipient=r.recipient
+        AND stage='rejected' AND target=m.sender)
+    ORDER BY r.at, r.id LIMIT ?`).all(since.toISOString(), now.toISOString(), prefixJson, limit) as Candidate[];
+
+  const failures: number[] = [];
+  for (const row of [...due, ...rejected]) {
+    const stage = row.state === 'rejected' ? 'rejected' : 'due';
+    const parent = stage === 'due' ? ladder.parentOf(row.recipient) : null;
+    const target = parent && parent !== row.recipient ? parent : row.sender;
+    const body = `[Request ${stage}] #${row.id} ${row.sender}→${row.recipient}` +
+      `${row.deadline_at ? ` · due ${row.deadline_at}` : ''} · receipt ${row.state ?? 'none'}` +
+      (row.reason ? ` · reason ${row.reason}` : '');
+    try {
+      const sent = store.postSlaAlertOnce({ messageId: row.id, recipient: row.recipient, stage, target },
+        { from: slaSender, to: target, kind: 'alert', intent: 'alert', body, refs: [`msg#${row.id}`], origin: { kind: 'system', seat: slaSender } });
+      if (sent) counts[`${stage}_cards`]++;
+    } catch { failures.push(row.id); }
+  }
+  if (failures.length) return `SLA card delivery failed for requests ${failures.join(', ')}`;
 }

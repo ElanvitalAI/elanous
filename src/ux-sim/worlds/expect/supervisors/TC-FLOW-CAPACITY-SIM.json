@@ -7,9 +7,10 @@
       "redReason": "baseline-red"
     },
     "supervisors/TC-FLOW-S2-REVIEWER-DEATH": {
-      "expect": "red",
-      "reason": "TC-FLOW-CAPACITY-SIM baseline: one reviewer-swap per stage head (1 of 2 dead reviewers) — lands hold at 20/h · review/self-breach rows climb to OP · stage-capacity absent.",
-      "redReason": "baseline-red"
+      "expect": "green",
+      "reason": "TC-RX-MULTI-SUBJECT-AND-SUBJECT-FIELD ④: one reviewer-swap pull takes every dead reviewer of the cause (never the last one) — both dead reviewers out within 45 min · lands recover ≥25/h · no OP page.",
+      "redReason": "baseline-red",
+      "greenSince": "2026-12-20 TC-RX-MULTI-SUBJECT-AND-SUBJECT-FIELD"
     },
     "supervisors/TC-FLOW-S3-STALE-RX": {
       "expect": "red",

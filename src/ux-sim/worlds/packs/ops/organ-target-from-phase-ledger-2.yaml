@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: ORGAN-TARGET-FROM-PHASE-LEDGER-2
+    module: src/ux-sim/sim-world/ops/organ-target-from-phase-ledger-2.ts

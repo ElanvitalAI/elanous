@@ -985,6 +985,24 @@ describe('release checklist CLI', () => {
     }
   });
 
+  test('set replaces the stored proof as a pair and list returns it on the same cell', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'release-set-proof-'));
+    setElanousConfigDir(dir);
+    const run = (...args: string[]) => simCli(['release', 'checklist', '--version', '9.9.9', ...args], {
+      allowPaths: [['release', 'checklist']], stateRoot: dir,
+    });
+    try {
+      expect((await run('add', 'PROOF', 'Original', '--kind', 'ops', '--proof-universe', 'sim', '--proof-command', 'eln sim run ops/OLD')).exitCode).toBe(0);
+      expect((await run('set', 'PROOF', '--proof-universe', 'test', '--proof-command', 'bun test src/new.test.ts')).exitCode).toBe(0);
+      for (const args of [['--proof-universe', 'sim'], ['--proof-command', 'bun test src/wrong.test.ts']]) {
+        expect((await run('set', 'PROOF', ...args)).exitCode).toBe(1);
+      }
+      const { items } = JSON.parse((await run('list', '--json')).stdout);
+      expect(items).toHaveLength(1);
+      expect(items[0]).toMatchObject({ id: 'PROOF', title: 'Original', doneProof: { universe: 'test', command: 'bun test src/new.test.ts' } });
+    } finally { resetElanousConfigDir(); rmSync(dir, { recursive: true, force: true }); }
+  });
+
   test('add/set --kind postpub persists; bogus remains rejected and help identifies the post-publication gate exception', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'release-postpub-cli-'));
     setElanousConfigDir(dir);
@@ -994,6 +1012,8 @@ describe('release checklist CLI', () => {
       await run('add', 'POSTPUB-VERIFY', '발행 뒤 실측', '--kind', 'postpub', '--proof-universe', 'ops-synthetic', '--proof-command', 'eln sim run postpub');
       expect(listChecklist('9.9.9').items[0]?.kind).toBe('postpub');
       await run('add', 'SCREEN', '다섯 화면', '--kind', 'screen');
+      await expect(run('set', 'SCREEN', '--proof-universe', 'sim')).rejects.toThrow('Provide both');
+      await expect(run('set', 'SCREEN', '--proof-command', 'bun test src/x.test.ts')).rejects.toThrow('Provide both');
       await run('set', 'SCREEN', '--kind', 'postpub', '--proof-universe', 'test', '--proof-command', 'bun test src/x.test.ts');
       expect(listChecklist('9.9.9').items.find((item) => item.id === 'SCREEN')?.kind).toBe('postpub');
       await expect(run('add', 'INVALID', 'invalid', '--kind', 'bogus')).rejects.toThrow('잘못된 발사 종류: bogus');
@@ -1160,7 +1180,12 @@ describe('release checklist CLI', () => {
       expect(listChecklist('0.2.9').items).toEqual([]);
       expect(listChecklist('0.2.10').items[0]).toMatchObject({ title: '새 제목', status: 'green', evidence: '#123' });
       await run('export', '--version', '0.2.10');
-      expect(JSON.parse(readFileSync(join(dir, 'release/0.2.10/checklist.json'), 'utf8'))).toEqual(listChecklist('0.2.10'));
+      // The list view derives claim fields from history. The SQLite export stores the claim event itself.
+      const snapshot = listChecklist('0.2.10');
+      const [{ claimedBy, claimedAt, ...stored }] = snapshot.items;
+      expect(claimedBy).toBe('TC');
+      expect(claimedAt).toBe(snapshot.history.find(row => row.field === 'claim')!.at);
+      expect(JSON.parse(readFileSync(join(dir, 'release/0.2.10/checklist.json'), 'utf8'))).toEqual({ ...snapshot, items: [stored] });
     } finally {
       output.mockRestore(); resetElanousConfigDir(); rmSync(dir, { recursive: true, force: true });
       if (oldTrack === undefined) delete process.env.ELANOUS_TRACK; else process.env.ELANOUS_TRACK = oldTrack;

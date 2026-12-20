@@ -391,15 +391,21 @@ const gitLandCache = new Map<string, { at: number; facts: Fact[] }>();
 /** The HQ checkout the land counts read (ELANOUS_FED_GIT_DIR overrides) — one place for both git readers below. */
 export const fedGitDir = (): string => process.env.ELANOUS_FED_GIT_DIR || join(homedir(), 'elanous-hq', 'repo.git');
 export function gitLandFacts(start: Date, end: Date, gitDir: string = fedGitDir()): Fact[] {
-  const key = `${gitDir}|${Math.floor(start.getTime() / 60_000)}|${Math.floor(end.getTime() / 60_000)}`;
+  return readGitLandFacts(start, end, gitDir) ?? [];
+}
+
+/** A null result indicates that the Git range could not be read. */
+export function readGitLandFacts(start: Date, end: Date, gitDir: string = fedGitDir()): Fact[] | null {
+  const key = `${gitDir}|${start.getTime()}|${end.getTime()}`;
   const hit = gitLandCache.get(key);
   if (hit && Date.now() - hit.at < 60_000) return hit.facts;
-  let facts: Fact[] = [];
+  let facts: Fact[];
   try {
-    if (!existsSync(gitDir)) return [];
+    if (!existsSync(gitDir)) return null;
     const r = spawnSync('git', ['--git-dir', gitDir, 'log', 'origin/main', '--first-parent', `--since=${start.toISOString()}`, `--until=${end.toISOString()}`, '--format=%x1e%cI%x1f%s%x1f%b'], { encoding: 'utf8', timeout: 5_000 });
-    if (r.status === 0) facts = parseGitLandLog(r.stdout, start, end);
-  } catch { facts = []; }
+    if (r.status !== 0) return null;
+    facts = parseGitLandLog(r.stdout, start, end);
+  } catch { return null; }
   if (gitLandCache.size > 64) gitLandCache.clear();
   gitLandCache.set(key, { at: Date.now(), facts });
   return facts;

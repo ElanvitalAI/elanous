@@ -29,12 +29,14 @@ export interface Requisition {
   readonly spot_ok?: boolean;
   /** a preferred brain: a contract brain name or a model ref (`agy:claude-opus-5-5`) — tried first */
   readonly brain?: string;
+  readonly tierLadder?: readonly string[];
 }
 
 /** One brain as a launch rides it: the catalog route (or an ad-hoc ACP ref), the model ref the body gets, its billing. */
 export interface BrainEntry { readonly name: string; readonly model: string; readonly provider?: string; readonly billing: string; readonly account?: string }
 export interface ShapePreset { readonly needs: readonly string[]; readonly ladder: readonly string[]; readonly receiptTtlMin: number }
 export interface SupplyContract {
+  readonly fleet?: { tiers: Partial<Record<'hard' | 'medium' | 'easy', string[]>> };
   readonly pingTimeoutS: number;
   readonly shapes: Readonly<Record<string, ShapePreset>>;
   readonly defaultShape: string;
@@ -89,7 +91,14 @@ export function parseSupplyContract(text: string): { contract: SupplyContract | 
   if (!pingTimeoutS) errors.push('ping_timeout_s: a number > 0 is required');
   const defaultShape = typeof doc.default_shape === 'string' ? doc.default_shape : '';
   if (!shapes[defaultShape]) errors.push(`default_shape: must name a shape (${defaultShape || 'unset'})`);
-  return errors.length ? { contract: null, errors } : { contract: { pingTimeoutS, shapes, defaultShape }, errors };
+  const fleet = obj(doc.fleet);
+  const tiers: NonNullable<SupplyContract['fleet']>['tiers'] = {};
+  for (const [tier, tokens] of Object.entries(obj(fleet.tier_rules))) {
+    if ((tier === 'hard' || tier === 'medium' || tier === 'easy') && Array.isArray(tokens)
+      && tokens.every(t => typeof t === 'string' && t.trim())) tiers[tier] = tokens.map(t => t.toLowerCase());
+    else errors.push('fleet.tier_rules: expected a difficulty tier and a list of words');
+  }
+  return errors.length ? { contract: null, errors } : { contract: { pingTimeoutS, shapes, defaultShape, ...(doc.fleet ? { fleet: { tiers } } : {}) }, errors };
 }
 
 export function loadSupplyContract(path = supplyContractsPath()): SupplyContract {
@@ -99,7 +108,7 @@ export function loadSupplyContract(path = supplyContractsPath()): SupplyContract
 }
 
 export function requisitionId(req: Requisition): string {
-  const key = [req.who, req.what, req.shape, req.how_many, req.spot_ok ? 'spot' : '', req.brain ?? ''].join('\0');
+  const key = [req.who, req.what, req.shape, req.how_many, req.spot_ok ? 'spot' : '', req.brain ?? '', ...(req.tierLadder ?? [])].join('\0');
   return `req-${createHash('sha256').update(key).digest('hex').slice(0, 12)}`;
 }
 
@@ -107,7 +116,7 @@ export function requisitionId(req: Requisition): string {
 export function brainLadder(req: Requisition, contract: SupplyContract): { shape: string; preset: ShapePreset; names: string[] } {
   const shape = contract.shapes[req.shape] ? req.shape : contract.defaultShape;
   const preset = contract.shapes[shape]!;
-  return { shape, preset, names: [...new Set([...(req.brain ? [req.brain] : []), ...preset.ladder])] };
+  return { shape, preset, names: [...new Set([...(req.brain ? [req.brain] : []), ...(req.tierLadder ?? preset.ladder)])] };
 }
 
 /** The one brain-receipt function. Pure over the port (seed · ping · clock). */

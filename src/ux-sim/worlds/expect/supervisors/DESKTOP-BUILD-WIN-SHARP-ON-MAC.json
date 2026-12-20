@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/DESKTOP-BUILD-WIN-SHARP-ON-MAC": {
+      "expect": "green",
+      "greenSince": "DESKTOP-BUILD-WIN-SHARP-ON-MAC",
+      "reason": "Mac cross-build installs Windows native optional dependencies and preserves both installer paths."
+    }
+  }
+}

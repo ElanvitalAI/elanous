@@ -34,21 +34,23 @@ export function proposalProof(root: string) {
   }
   const ports: Partial<ConductorPorts> = {
     ...proposalLedgerPorts(root, root, policy),
-    openProposals: () => ids.filter(n => !closed.includes(n + 100)).map(n => ({
-      number: n + 100, headRefName: 'fleet/proposal-' + n + '-aaaaaaaaaaaa', baseRefName: 'UX/work-' + n,
-      headRefOid: head, isDraft: true, isCrossRepository: false, createdAt,
-    })),
-    prView: n => n > 100 ? {
-      state: 'OPEN', branch: 'fleet/proposal-' + (n - 100) + '-aaaaaaaaaaaa', base: 'UX/work-' + (n - 100),
-      isDraft: true, isCrossRepository: false, head,
-    } : ({
-      state: n === 3 || (n === 1 && landed) ? 'MERGED' : n === 12 ? 'CLOSED' : 'OPEN', branch: 'UX/work-' + n,
-      title: '[UX] work', head: n === 10 ? 'c'.repeat(40) : base, isDraft: false, isCrossRepository: false,
-      updatedAt: n === 4 ? '2026-12-16T01:59:00Z' : createdAt,
-    }),
+    proposalSnapshot: () => [
+      ...ids.filter(n => !closed.includes(n + 100)).map(n => ({
+        state: 'OPEN', number: n + 100, headRefName: 'fleet/proposal-' + n + '-aaaaaaaaaaaa', baseRefName: 'UX/work-' + n,
+        headRefOid: head, isDraft: true, isCrossRepository: false, createdAt,
+      })),
+      ...ids.filter(n => n !== 3 && n !== 12).map(number => ({
+        number, state: 'OPEN', headRefName: 'UX/work-' + number, title: '[UX] work',
+        headRefOid: number === 10 ? 'c'.repeat(40) : base, isDraft: false, isCrossRepository: false,
+        updatedAt: number === 4 ? '2026-12-16T01:59:00Z' : createdAt,
+      })),
+    ],
+    endedParents: ns => new Map(ns.filter(n => n === 3 || n === 12 || (n === 1 && landed)).map(number =>
+      [number, { number, state: number === 12 ? 'CLOSED' : 'MERGED', headRefName: 'UX/work-' + number, isCrossRepository: false }])),
+    retargetProposal: n => n === 103,
     ownerBusy: (_, branch) => branch === 'UX/work-2',
     hqLaneText: () => '8| head=aaaaaaaaaaaa receipt=sealed',
-    proposalGit: args => {
+    proposalGit: (args, expected) => {
       const [cmd] = args;
       if (cmd === 'push') pushes.push(args);
       const refused = cmd === 'push' && args.at(-1)?.endsWith('work-5');
@@ -56,7 +58,7 @@ export function proposalProof(root: string) {
       // The owner pushes an intermediate ancestor after ls-remote. A plain FF would succeed.
       if (cmd === 'push' && args.at(-1)?.endsWith('work-13')) {
         raceHead = intermediate;
-        rejected = args.includes('--force-with-lease=refs/heads/UX/work-13:' + base);
+        rejected = expected === base && expected !== raceHead;
         if (!rejected) raceHead = head;
         return { status: rejected ? 1 : 0, stdout: '', stderr: rejected ? '[rejected] (stale info)' : '' };
       }
@@ -76,12 +78,12 @@ export function proposalProof(root: string) {
   const review = fileReviewLedgerStore(root).read();
   const request = review.ok && projectReviewLedger(review.rows).byPr.get(1);
   const checks = [
-    { ok: eq(tick, { adopted: 1, 'landed-after-adopt': 0, 'closed-stale': 1, open: 1, oldestOpenMin: 120 }) &&
-        eq(tick, first?.counts) && eq(closed, [101, 103]) && first?.rows[103]?.why === 'owner-merged' &&
+    { ok: eq(tick, { adopted: 1, 'landed-after-adopt': 0, 'closed-stale': 0, open: 1, oldestOpenMin: 120 }) &&
+        eq(tick, first?.counts) && eq(closed, [101]) && first?.rows[103]?.why === 'retargeted-to-pr-steward' &&
         first.rows[102]?.why === 'owner-busy-or-unknown', reason: 'U1 tick, busy owner or stale closure' },
     { ok: !!request && request.head === head && request.since === base && request.state === 'requested' &&
         ledger.pregates[1]?.state === 'queued' && ledger.pregates[1]?.verifyOnly === true &&
-        eq(comments, [[101, 'Adopted ' + head + ' into #1.']]), reason: 'C1 comment or review delta' },
+        comments.length === 0, reason: 'C1 comment or review delta' },
   ];
   landed = true;
   ids = [4, 5, 6, 7, 8, 10, 12];
@@ -89,15 +91,15 @@ export function proposalProof(root: string) {
   const second = readLedger(d).proposalSweep!;
   checks.push(
     { ok: second.counts?.['landed-after-adopt'] === 1 && second.rows[104]?.why === 'recent-or-unknown-activity' &&
-        second.rows[108]?.why === 'lane-held-or-unread' && comments.length === 1, reason: 'C3 landing or E1 recent push / lane' },
+        second.rows[108]?.why === 'lane-held-or-unread' && comments.length === 0, reason: 'C3 landing or E1 recent push / lane' },
     { ok: second.rows[105]?.why === 'moved-during-adopt' && second.rows[105].recheckHead === base && second.rows[106]?.why === 'no-sealed-green' &&
-        second.rows[107]?.why === 'no-sealed-green' && eq(closed, [101, 103, 110, 112]), reason: 'E2 refused push, RED, missing or stale owner' },
+        second.rows[107]?.why === 'no-sealed-green' && eq(closed, [101, 112]) && second.rows[110]?.why === 'no-sealed-green', reason: 'E2 refused push, RED, missing or stale owner' },
   );
   ids = [11];
   nodeHarvest(d);
   checks.push({ ok: readLedger(d).proposalSweep?.rows[111]?.why === 'ancestry-unverified' && eq(pushes, [
-      ['push', '--force-with-lease=refs/heads/UX/work-1:' + base, 'origin', head + ':refs/heads/UX/work-1'],
-      ['push', '--force-with-lease=refs/heads/UX/work-5:' + base, 'origin', head + ':refs/heads/UX/work-5'],
+      ['push', 'origin', head + ':refs/heads/UX/work-1'],
+      ['push', 'origin', head + ':refs/heads/UX/work-5'],
     ]),
     reason: 'E2 unexpected push or force retry' });
   ids = [13];
@@ -110,8 +112,8 @@ export function proposalProof(root: string) {
   const retry = after.ok && projectReviewLedger(after.rows).byPr.get(13);
   checks.push({ ok: raced.proposalSweep?.rows[113]?.why === 'moved-during-adopt' &&
       eq(refusals, [105, 113]) && rejected && raceHead === intermediate && pushes.length === 3 &&
-      eq(pushes[2], ['push', '--force-with-lease=refs/heads/UX/work-13:' + base, 'origin', head + ':refs/heads/UX/work-13']) &&
-      !raced.proposalSweep.rows[113].adopted && !closed.includes(113) && comments.length === 1 &&
+      eq(pushes[2], ['push', 'origin', head + ':refs/heads/UX/work-13']) &&
+      !raced.proposalSweep.rows[113].adopted && !closed.includes(113) && comments.length === 0 &&
       raced.pregates[13]?.state === 'queued' && raced.pregates[13]?.verifyOnly === true &&
       !!retry && retry.state === 'requested' && retry.head === intermediate && !retry.since,
     reason: 'push-refused: intermediate owner push must keep proposal open and recheck the new head' });
@@ -120,7 +122,7 @@ export function proposalProof(root: string) {
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'GOAL-FLEET-PROPOSAL-ADOPT-PROOF',
-  title: 'A verified proposal fast-forwards an idle owner, waits on activity and closes when stale',
+  title: 'A verified proposal fast-forwards an idle owner, waits on activity and hands merged-parent drafts to PR Steward',
   async run(ctx) {
     ctx.recorder.step('fleet-proposal-adopt');
     const checks = proposalProof(ctx.universeRoot);

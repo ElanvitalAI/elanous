@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-OP-DECIDE-RESOLVE-AFTER-VERIFY-PROOF": {
+      "expect": "green",
+      "reason": "Only a post-action sub-loop tick with a healthy KPI resolves the card (contract scene for cell OP-DECIDE-RESOLVE-AFTER-VERIFY).",
+      "greenSince": "2026-12-19"
+    }
+  }
+}

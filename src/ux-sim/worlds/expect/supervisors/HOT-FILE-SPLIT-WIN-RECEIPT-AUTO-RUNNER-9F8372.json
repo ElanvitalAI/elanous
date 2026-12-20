@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HOT-FILE-SPLIT-WIN-RECEIPT-AUTO-RUNNER-9F8372": {
+      "expect": "green",
+      "greenSince": "2026-12-20",
+      "reason": "The Windows receipt scene imports a repo seed and a fake remote, both leaves, with zero import cycles."
+    }
+  }
+}

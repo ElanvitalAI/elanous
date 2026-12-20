@@ -135,18 +135,7 @@ drivers:
       max_wait_min: 30
       max_rounds: 3
       result_chars: 1500
-    # CHILD-HARNESS-SALVAGE-PUSH (fleet 12-04: #40781 ×3 «197/0 · staged, not pushed» · #42432 · #42166 · #42108 — verified
-    # changes vanished with the capsule). At the capsule's end, BEFORE cleanup: a capsule that did not finish with its PR but
-    # left commits or uncommitted changes is committed and pushed to `branch_prefix<id>` and opened as a DRAFT PR (the landing
-    # train still needs its pregate) — the end then names that PR (done → done with the PR · otherwise its reason says
-    # «salvaged to PR N — continue there»). Stopped capsules (a supervisor's stop) are not pushed.
-    salvage_push:
-      remote: origin
-      branch_prefix: capsule/
-      title_prefix: 'capsule salvage:'   # the title is «<prefix> <goal's first line>»
-    # CHILD-HARNESS-TIMEOUT-SALVAGE (fleet 12-04: 3 capsules past batch.goal_timeout_min ended «timeout», work never pushed): the
-    # batch's timeout stop is «goal timeout: …» — salvaged like a budget end (above); the batch envelope is then `done` with a
-    # CHILD_RESULT line. Only a supervisor's / the batch's abort stop is not pushed.
+    salvage_push: capsule-salvage-push.yaml
     # SPOT-SHIP-VIA-HQ (12-04 live: spot batch fc-202612041328-1spot passed implement · gate · judge, then open-pr died «gh: command
     # not found» — a spot image has no gh and no GitHub login, and GitHub credentials are never copied between hosts). A capsule the
     # fleet conductor launched with `env`=`value` (it does so on a host whose resource fact says `preemptible`) never pushes and never
@@ -169,33 +158,7 @@ drivers:
       test_argv: [bun, test, test/rules-contract.test.ts]
       timeout_min: 15        # one rules test run (pregate's rules step takes 2–6 min on a gate host)
       autofix_rounds: 1      # the land autofix lane fixes in one pass; a second red is not mechanical
-    # CHILD-HARNESS-REPAIR-ON-PR-BRANCH (fleet 12-04 05:2x–05:4x: 10/10 land-repair capsules failed — PR-only files «ungrounded»
-    # against the default branch · a push to the PR branch left the capsule worktree clean → «no change», no CHILD_RESULT).
-    # A goal that names `pr` (the open PR it repairs) starts on that PR's head and runs `runtime`; after the run the capsule pushes
-    # the child's commits back to the PR branch (never forced · a done run only) and judges the change by the PR branch's head
-    # (moved = repaired, whoever pushed) — the end carries `CHILD_RESULT <id> pr=<n> head=<new>`. The note is the goal's first
-    # paragraph ({pr} · {branch} · {head} filled). Salvage-push never runs for a repair (its work belongs to the PR branch).
-    repair_target:
-      runtime: graph-repair
-      remote: origin
-      note: >-
-        This capsule repairs open PR #{pr} on its own branch `{branch}`. Your worktree already starts at that PR's head ({head}) —
-        do not check out another branch, do not open a new PR and do not `git push` yourself: commit your repair here and the
-        capsule pushes your commits to `{branch}` (never forced). Only a commit in this worktree counts as this repair — do not run
-        `land smart-merge-graph {pr}` (it pushes from elsewhere): when the branch is behind main, merge origin/main here and commit. `gh pr view {pr} --comments` and `gh pr checks {pr}` show why it was refused.
-        If main already has the change, merge origin/main into this branch and commit a proof scene or test that shows it on the
-        real entrypoint (the same-head GREEN receipt is the evidence) — a comment alone with no commit is a failed repair.
-      # FLEET-BATCH-PR-REPAIR-NO-COMMIT C1 (12-15 02:42 batch-49319: 4 of 5 «no commit reached»): a worktree-only completion
-      # (`--no-open-pr`) leaves the repair UNCOMMITTED in its self-implement checkout (by design: the worktree is the deliverable) —
-      # the capsule commits it there with this message ({pr} · {branch} · {head} filled) before the push-back. A failed run is
-      # committed too (kept, never pushed) so its work has a sha the end names («stranded <branch> <sha>»).
-      commit_message: 'repair #{pr}: capsule work on {branch} (from {head})'
-      # TRAIN-MANAGER-REVIEW-FAIL-REPAIR-LEVER ① (12-15~17: 9 of the last 40 review-reject repairs ended «stranded self-impl/… <sha> —
-      # not on <PR branch> · the run did not end done — not pushed (run: terminal gate-failed)» — the fix commit stayed on the capsule
-      # host, the PR stayed FAILED, 0 of 40 repairs succeeded): a run that ended at one of these terminal stages still pushes its
-      # committed repair to the PR branch (plain push · never forced · an E2 closed/merged PR is still never pushed) — the PR's own
-      # pregate ⊕ r2 review judge the new head, the CHILD_RESULT says `tests=red`. Stops · timeouts · aborts are never pushed.
-      push_on_terminal: [gate-failed]
+    repair_target: capsule-repair-target.yaml
     cost: { rss_mb: null, minutes: null, source: 'pilot pending (CAPSULE-LADDER-RAM-PER-RESULT)' }
   ta:
     label: TA graph run (graph runner · its nodes may be Pod harness jobs)

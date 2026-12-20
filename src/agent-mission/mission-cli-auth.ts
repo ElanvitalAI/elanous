@@ -9,10 +9,11 @@ import { resolveStaticLeaseCopy, staticLeaseCopyPath, type ActiveStaticLease } f
  * `eln secret` static lease only when that host has no native login (policy = graphs/policies/mission-cli-auth.yaml).
  * The native probe reads key presence only, never a credential value.
  */
-export type MissionCliAgent = 'codex' | 'claude';
+export type MissionCliAgent = 'codex' | 'claude' | 'grok';
 
 interface NativeProbe { dirEnv: string; dirDefault: string; file: string; requireAny: readonly string[] }
-interface AgentAuthPolicy { native: readonly NativeProbe[]; lease: { item: string; env: string } }
+/** lease = null → subscription login only (grok: MISSION-AGENT-GROK — no API-key door, no shadow billing path). */
+interface AgentAuthPolicy { native: readonly NativeProbe[]; lease: { item: string; env: string } | null }
 export interface MissionCliAuthPolicy { order: readonly ('native' | 'lease')[]; agents: Record<MissionCliAgent, AgentAuthPolicy> }
 
 export const MISSION_CLI_AUTH_POLICY_PATH = fileURLToPath(new URL('../../graphs/policies/mission-cli-auth.yaml', import.meta.url));
@@ -30,19 +31,23 @@ export function loadMissionCliAuthPolicy(path = MISSION_CLI_AUTH_POLICY_PATH): M
   if (!order.length) throw new Error('mission-cli-auth policy: order must list native and/or lease');
   const agent = (name: MissionCliAgent): AgentAuthPolicy => {
     const a = raw?.agents?.[name];
-    if (!a?.lease) throw new Error(`mission-cli-auth policy: agents.${name}.lease is required`);
-    const native = (Array.isArray(a.native) ? a.native : []).map((p: Record<string, unknown>, i: number) => ({
+    const noLease = name === 'grok';
+    if (!a?.lease && !noLease) throw new Error(`mission-cli-auth policy: agents.${name}.lease is required`);
+    if (noLease && a?.lease) throw new Error('mission-cli-auth policy: agents.grok.lease must be absent (subscription only)');
+    const native = (Array.isArray(a?.native) ? a.native : []).map((p: Record<string, unknown>, i: number) => ({
       dirEnv: str(p.dir_env, `agents.${name}.native[${i}].dir_env`),
       dirDefault: str(p.dir_default, `agents.${name}.native[${i}].dir_default`),
       file: str(p.file, `agents.${name}.native[${i}].file`),
       requireAny: Array.isArray(p.require_any) ? p.require_any.filter((k): k is string => typeof k === 'string') : [],
     }));
-    return { native, lease: { item: str(a.lease.item, `agents.${name}.lease.item`), env: str(a.lease.env, `agents.${name}.lease.env`) } };
+    return { native, lease: a?.lease ? { item: str(a.lease.item, `agents.${name}.lease.item`), env: str(a.lease.env, `agents.${name}.lease.env`) } : null };
   };
-  return { order, agents: { codex: agent('codex'), claude: agent('claude') } };
+  return { order, agents: { codex: agent('codex'), claude: agent('claude'), grok: agent('grok') } };
 }
 
 function hasKey(value: unknown, dotted: string): boolean {
+  // '*' = any top-level entry with a non-empty value (grok keys its login by auth-server origin · only presence is read)
+  if (dotted === '*') return !!value && typeof value === 'object' && !Array.isArray(value) && Object.values(value as Record<string, unknown>).some((v) => hasKey({ v }, 'v'));
   let cur: unknown = value;
   for (const part of dotted.split('.')) {
     if (!cur || typeof cur !== 'object' || Array.isArray(cur)) return false;
@@ -73,16 +78,18 @@ export type MissionCliAuth =
 
 /** Native login → no key · else an active lease · else MissionLeaseMissingError (expired/revoked → StaticLeaseExpiredError). */
 export function resolveMissionCliAuth(root: string, agent: MissionCliAgent, env: Readonly<Record<string, string | undefined>>, policy = loadMissionCliAuthPolicy()): MissionCliAuth {
-  const { item, env: envName } = policy.agents[agent].lease;
+  const leasePolicy = policy.agents[agent].lease;
   for (const step of policy.order) {
     if (step === 'native') {
       const probe = findNativeCliLogin(agent, env, policy);
       if (probe) return { kind: 'native', probe };
-    } else {
+    } else if (leasePolicy) {
+      const { item, env: envName } = leasePolicy;
       const cacheName = item.toLowerCase();
       const lease = resolveStaticLeaseCopy(cacheName, { roots: [root], cacheFilePath: staticLeaseCopyPath(root, cacheName) });
       if (lease) return { kind: 'lease', envName, ...lease };
     }
   }
-  throw new MissionLeaseMissingError(`Missing ${agent} credential lease. This host has no native ${agent} subscription login — run \`${agent} login\` on the host, or issue \`eln secret lease ${item} --to <mission config-dir>\`.`);
+  if (!leasePolicy) throw new MissionLeaseMissingError(`This host has no native ${agent} subscription login — run \`${agent} login\` on the host (${agent} missions never use an API key).`);
+  throw new MissionLeaseMissingError(`Missing ${agent} credential lease. This host has no native ${agent} subscription login — run \`${agent} login\` on the host, or issue \`eln secret lease ${leasePolicy.item} --to <mission config-dir>\`.`);
 }

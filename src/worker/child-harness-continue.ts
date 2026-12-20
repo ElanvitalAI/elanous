@@ -170,7 +170,7 @@ export async function continueChildHarness(opts: {
     if (end?.state === 'done') {
       const gap = opts.rejectDone?.(reply) ?? null;
       if (!gap) return { state: 'done', turns, sessionId, reply, reason: end.text || 'done' };
-      if (i + 1 >= limit) return { state: 'blocked', turns, sessionId, reply, reason: gap };
+      if (i + 1 >= limit) return { state: 'blocked', turns, sessionId, reply, reason: end.text ? `${gap} (${end.text})` : gap };
       continue;
     }
     // Only override a blocked line whose own reason is a per-turn tool cap. A historical

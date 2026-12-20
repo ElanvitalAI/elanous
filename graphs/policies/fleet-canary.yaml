@@ -1,0 +1,7 @@
+min_spot: 1
+file: .fleet-canary/probe.txt
+pass: { stage: S10, reason: ok }
+goals:
+  - { kind: implement, task: Create the probe file. }
+  - { kind: repair, task: Replace the pending marker in the probe file. }
+  - { kind: repair, task: Correct the pending marker in the probe file. }

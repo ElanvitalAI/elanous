@@ -550,6 +550,14 @@ export function seedGateRefsFromForge(runner: GateRemoteRunner, p: { host: strin
 }
 
 export function runOnRemote(opts: RemoteRunOptions, runner: GateRemoteRunner = realGateRemoteRunner): RemoteRunOutcome {
+  const prepared = prepareRemoteRun(opts, runner);
+  if (prepared.kind !== 'prepared') return prepared;
+  const run = runner.ssh(opts.host, prepared.script, prepared.sshTimeoutMs);
+  return decodeRemoteRun(run, prepared.commit, opts.host, Date.now() - prepared.started);
+}
+
+export function prepareRemoteRun(opts: RemoteRunOptions, runner: GateRemoteRunner, detached = false):
+    Extract<RemoteRunOutcome, { kind: 'infra' }> | { kind: 'prepared'; script: string; commit: string; sshTimeoutMs: number; started: number } {
   const started = Date.now();
   let commit: string;
   if (opts.commit !== undefined) {
@@ -596,8 +604,11 @@ export function runOnRemote(opts: RemoteRunOptions, runner: GateRemoteRunner = r
   if (push.rc !== 0 || push.error) return { kind: 'infra', stage: 'push', rc: push.rc, stderr: push.stderr || push.error || '', reason: `push-failed rc=${push.rc}: ${(push.stderr || push.error || '').trim().split('\n').slice(-2).join(' | ')}` };
   const sshTimeoutMs = opts.timeoutMs ?? 120 * 60_000;
   const script = remoteScript({ mirror: opts.mirror, commit, fetchShas: shas, mainSha, argv, installPwa: opts.installPwa ?? false, ...(opts.installPackages?.length ? { installPackages: opts.installPackages } : {}), stableCheckout: opts.stableCheckout, payloadFiles: opts.payloadFiles, repositoryIdentity, hostCap: opts.hostCap, slotDir: opts.slotDir,
-    runLimitSeconds: Math.min(REMOTE_RUN_LIMIT_SECONDS, Math.max(1, Math.floor((sshTimeoutMs - 30_000) / 1000))) });
-  const run = runner.ssh(opts.host, script, sshTimeoutMs);
+    runLimitSeconds: Math.min(REMOTE_RUN_LIMIT_SECONDS, Math.max(1, Math.floor((detached ? sshTimeoutMs : sshTimeoutMs - 30_000) / 1000))) });
+  return { kind: 'prepared', script, commit, sshTimeoutMs, started };
+}
+
+export function decodeRemoteRun(run: SshResult, commit: string, host: string, ms: number): RemoteRunOutcome {
   // The script prints "\n<marker><rc>\n": everything before that leading newline is the tool's own stderr, byte for byte.
   const stdoutBytes = Buffer.from(run.stdout);
   const rawStderr = Buffer.from(run.stderr);
@@ -632,7 +643,7 @@ export function runOnRemote(opts: RemoteRunOptions, runner: GateRemoteRunner = r
   const rc = tail ? Number(tail[1]) : NaN;
   if (!(rc >= 0 && rc <= 255)) return { kind: 'infra', stage: 'rc-unparsed', rc: run.rc, stderr: stderrText, reason: 'rc-unparsed' };
   // The tool's stderr is exactly what came before the marker line.
-  return { kind: 'ran', rc, stdout: stdoutBytes, stderr: stderrBytes.subarray(0, marker), commit, host: opts.host, ms: Date.now() - started };
+  return { kind: 'ran', rc, stdout: stdoutBytes, stderr: stderrBytes.subarray(0, marker), commit, host, ms };
 }
 
 /** An absolute argument outside the repo names a file the remote checkout does not have — such a run is not reproducible. */

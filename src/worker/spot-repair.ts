@@ -15,8 +15,9 @@ import { collectChild } from './subagent-overflow-ssh.js';
 export type ReadPr = (pr: number, repo: string) => RepairPrHead | null;
 
 export async function sendRepairBundle(repo: string, pr: number, read: ReadPr, policy: FleetConductorPolicy,
-  workerHead: string | undefined, open: (script: string) => ChildProcessWithoutNullStreams): Promise<RepairTarget> {
-  const result = repairTargetOf(pr, read(pr, repo));
+  workerHead: string | undefined, open: (script: string) => ChildProcessWithoutNullStreams): Promise<RepairTarget & { comparison?: string }> {
+  const view = read(pr, repo);
+  const result = repairTargetOf(pr, view);
   if ('refused' in result) throw new Error(result.refused);
   const { target } = result;
   const git = (...args: string[]) => realChildHarnessHost.git(repo, args).trim();
@@ -26,6 +27,13 @@ export async function sendRepairBundle(repo: string, pr: number, read: ReadPr, p
   try {
     git('fetch', '-q', '--no-tags', '--no-write-fetch-head', '--refmap=', policy.ship.remote, `refs/heads/${target.branch}:${ref}`);
     if (git('rev-parse', ref) !== target.head) throw new Error('repair head moved before bundle');
+    // The merge base is in the bundled history, even when the worker cannot fetch the PR base.
+    let comparison: string | undefined;
+    if (view?.base && /^[a-f0-9]{40}$/.test(view.base)) {
+      try { git('cat-file', '-e', view.base); }
+      catch { git('fetch', '-q', '--no-tags', '--no-write-fetch-head', policy.ship.remote, view.base); }
+      comparison = git('merge-base', view.base, target.head);
+    }
     // Reuse history the worker already has. An unrelated or newer checkout can take a self-contained bundle.
     let base = '';
     if (workerHead && /^[a-f0-9]{40}$/.test(workerHead)) {
@@ -38,7 +46,7 @@ cat > "$file" && git fetch -q --no-tags --no-write-fetch-head "$file" ${ref}:ref
     const [r] = await Promise.all([collectChild(child, null, { keepStdin: true, timeoutMs: policy.ship.timeoutSec * 1000, capBytes: 65536 }),
       pipeline(createReadStream(file), child.stdin)]);
     if (r.code !== 0) throw new Error(`repair bundle import failed: ${r.stderr.slice(-300)}`);
-    return target;
+    return { ...target, comparison };
   } finally {
     rmSync(dir, { recursive: true, force: true });
     git('update-ref', '-d', ref);

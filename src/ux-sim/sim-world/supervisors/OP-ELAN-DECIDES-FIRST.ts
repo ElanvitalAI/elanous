@@ -17,7 +17,7 @@
 //              not decided · a cause that only climbed to OP-DECIDE keeps its cooldown · one Director card per case per card_repeat_min ·
 //              m3 a row with a missing / mistyped field = unreadable (fail closed · no crash · the cursor moves on)
 //   COVER     (#47630 splice) the real liveCoverPorts.card to OP lands on the decide inbox (case key · no mail) · OP closes the case
-//              itself (relaunch ⊕ order rc 0) → the carded Rx rows get OP's outcome «resolved» · a critical case leaves them pending
+//              itself (relaunch ⊕ order rc 0) → the carded Rx rows await recovery verification · a critical case leaves them pending
 //              E1 queue write failure → mail fallback «결정 큐 쓰기 실패» · E2 a failed step → retry ladder → one card · carded pending ·
 //              E3 a proposal / no-op is never «resolved»
 //   MUTANT        a policy with no critical tags executes the budget ask → the BUDGET check goes RED
@@ -256,8 +256,8 @@ function cover(ctx: SimWorldScenarioContext, p: OpDecidePolicy): SimWorldScenari
   const a = one('cover-tm', 'TRAIN-MANAGER', 'breach:TRAIN-MANAGER');
   if (!a.ok || a.inbox.length !== 1 || a.inbox[0]!.key !== 'breach:TRAIN-MANAGER' || !a.inbox[0]!.ref?.startsWith('super-cover:TC:') || existsSync(join(a.w.root, 'msg')))
     return fail('COVER: the super-cover card to OP lands on the decide inbox with the case key — never a mail', a.inbox);
-  if (a.r.rows.map(x => `${x.kind}:${x.tier}`).join(' ') !== 'relaunch:act order:act' || a.state?.pending !== false || a.state.outcome !== 'resolved')
-    return fail('COVER: OP closes the case itself → the carded rows get «resolved»', { rows: a.r.rows, state: a.state });
+  if (a.r.rows.map(x => `${x.kind}:${x.tier}`).join(' ') !== 'relaunch:act order:act' || a.state?.pending !== true || a.state.outcome !== null)
+    return fail('COVER: successful doors leave the carded rows pending verification', { rows: a.r.rows, state: a.state });
   const b = one('cover-crit', 'NO-SUCH-LOOP', 'stalled:NO-SUCH-LOOP');
   if (b.r.rows[0]?.tier !== 'critical' || b.state?.pending !== true || b.w.sent.filter(isCard).length !== 1)
     return fail('COVER: a critical case → one Director card · the carded rows stay pending (the Director decides)', { rows: b.r.rows, state: b.state });

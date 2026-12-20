@@ -59,6 +59,7 @@ import { cellMergedPrNumber, parseRepairPrNumber } from '../../../scripts/releas
 import { isSeatCoordinator, type SeatRolesPolicy } from '../../kit/seat-area/index.js';
 import type { AtomicWipGuard } from '../../release-loop/checklist.js';
 import type { ClaimOverlapDecision } from '../../kit/feature-overlap/claim-ops.js';
+import { waitingForOrder } from '../../kit/supply-ready/index.js';
 import type { BoardCell } from '../../kit/work-pull/board-cell.js';
 import { liftRosterRank } from '../../kit/work-pull/roster-lift.js';
 import { isRepairLaneCell } from '../../kit/work-pull/claim-freeze.js';
@@ -174,9 +175,9 @@ export interface WorkNextDeps {
    *  never a hand's WIP (12-19: 165 of 0.4.20's yellow LAND-REPAIR cells named closed PRs; hands claimed and sat on them). */
   readonly prClosed?: (pr: number) => boolean;
   /** LAND-REPAIR-CLOSED-PR-CLAIMABLE: an OPEN PR other than `#N` that names the cell id (a rebuild of the closed PR) — the cell
-   *  carries on through it · undefined = none. Absent/throws = none. */
+   *  carries on through it · undefined = none. Absent = none · a failed lookup keeps the cell live. */
   readonly successorPrOf?: (cell: BoardCell, pr: number) => number | undefined;
-  /** LAND-REPAIR-CLOSED-PR-CLAIMABLE: settle an obsolete repair cell (its PR merged or closed, no successor) as done ·
+  /** LAND-REPAIR-CLOSED-PR-CLAIMABLE: settle an obsolete repair cell (its PR merged, or closed without a successor) as done ·
    *  best effort — a refused write leaves the cell skipped. */
   readonly closeObsoleteRepair?: (cell: BoardCell, pr: number, state: 'merged' | 'closed') => boolean | void;
   /** Optional open PR numbers set (keeps multi-PR cells active while another cited PR is still open). */
@@ -234,7 +235,7 @@ function cmpVersion(a: string | undefined, b: string | undefined): number {
 export function readyCells(cells: readonly BoardCell[], input: { seat: string; scope: string; nowMs: number; scopeOf: (seat: string) => string; lastActiveMs: (seat: string) => number | undefined; waitOf?: (cell: BoardCell) => CellWait | null | undefined; lanes?: CellLanes; externalStatusById?: ReadonlyMap<string, string> }): BoardCell[] {
   const status = new Map(cells.map((c) => [c.id, c.status]));
   return cells
-    .filter((c) => c.status === 'yellow' && c.dispatchKind !== 'decision' && c.dispatchKind !== 'umbrella' && c.disposition !== 'block')
+    .filter((c) => c.status === 'yellow' && c.dispatchKind !== 'decision' && c.dispatchKind !== 'umbrella' && c.disposition !== 'block' && !waitingForOrder(c))
     .filter((c) => predecessorsSatisfied(c, status, input.externalStatusById))
     .filter((c) => !input.waitOf?.(c))
     .filter((c) => {
@@ -330,7 +331,9 @@ export function workNext(seatRaw: string, deps: WorkNextDeps, opts: WorkNextOpti
   const handPull = opts.handPull === true;
   const blockOf = (cell: BoardCell) => {
     if (cell.disposition === 'block') return 'blocked' as const;
-    try { return deps.blockOf?.(cell); } catch { return undefined; }
+    const status = (() => { try { return deps.blockOf?.(cell); } catch { return undefined; } })();
+    if (!cell.owner && (!status || status === 'ready') && /^answered-order:msg#\d+$/m.test(cell.evidence ?? '')) return 'reoffer' as const;
+    return status;
   };
   const parkedOf = (cell: BoardCell): 'parked' | null => {
     const block = blockOf(cell);
@@ -350,9 +353,8 @@ export function workNext(seatRaw: string, deps: WorkNextDeps, opts: WorkNextOpti
   const isMergedPrCell = (c: BoardCell): boolean => !!deps.prMerged && cellMergedPrNumber(c, isPrMerged, openPrs()) !== null;
   const isPrClosed = (pr: number): boolean => { try { return deps.prClosed?.(pr) === true; } catch { return false; } };
   // LAND-REPAIR-CLOSED-PR-CLAIMABLE — a LAND-REPAIR-N cell is off the pool when #N merged (whatever else is open · the pre-existing
-  // merged skip) or closed with no open PR naming the cell (a rebuild PR keeps it live). It is settled done only when no open
-  // successor PR names it (merged or closed), so a rebuild's evidence is never cut.
-  type Obsolete = { pr: number; state: 'merged' | 'closed'; successor?: number };
+  // merged skip) or closed with no open PR naming the cell (a rebuild PR keeps it live).
+  type Obsolete = { pr: number; state: 'merged' | 'closed' };
   const obsoleteRepairMemo = new Map<string, Obsolete | null>();
   const obsoleteRepairOf = (c: BoardCell): Obsolete | null => {
     if (obsoleteRepairMemo.has(c.id)) return obsoleteRepairMemo.get(c.id)!;
@@ -360,10 +362,11 @@ export function workNext(seatRaw: string, deps: WorkNextDeps, opts: WorkNextOpti
     const pr = parseRepairPrNumber(c.id);
     if (pr !== null && (deps.prMerged || deps.prClosed)) {
       const state = isPrMerged(pr) ? 'merged' : isPrClosed(pr) ? 'closed' : null;
-      if (state) {
-        let successor: number | undefined;
-        try { successor = deps.successorPrOf?.(c, pr); } catch { successor = undefined; }
-        if (state === 'merged' || successor === undefined) out = { pr, state, ...(successor !== undefined ? { successor } : {}) };
+      if (state === 'merged') out = { pr, state };
+      if (state === 'closed') {
+        try {
+          if (deps.successorPrOf?.(c, pr) === undefined) out = { pr, state };
+        } catch { /* Unknown successor: keep the repair live. */ }
       }
     }
     obsoleteRepairMemo.set(c.id, out);
@@ -375,20 +378,13 @@ export function workNext(seatRaw: string, deps: WorkNextDeps, opts: WorkNextOpti
   const settledObsolete = new Map<string, boolean>();
   const settleObsolete = (c: BoardCell): boolean => {
     const o = obsoleteRepairOf(c);
-    if (!o || o.successor !== undefined) return false;
+    if (!o) return false;
     if (settledObsolete.has(c.id)) return settledObsolete.get(c.id)!;
     let ok = false;
     try { ok = deps.closeObsoleteRepair ? deps.closeObsoleteRepair(c, o.pr, o.state) !== false : false; } catch { ok = false; }
     settledObsolete.set(c.id, ok);
     return ok;
   };
-  // r3 ① — the unwritten board repair cells are settled first, before any «continue your own cell» return, whether or not the
-  // pool would reach them (a wait · an open predecessor · the caller's own WIP).
-  for (const c of cells) {
-    if (c.status !== 'yellow' || parseRepairPrNumber(c.id) === null || writerOf(c) || c.writer?.seat) continue;
-    if (!unowned(c.owner) && !isCoordinator(ownerSeat(c.owner))) continue;
-    settleObsolete(c);
-  }
   // SEAT-WORK-PULL-SKIP-COORDINATOR:
   // 1) A coordinator-owned yellow cell with no self-writer (`owner === seat && !ownWriter(c)`) is the coordinator's board
   //    queue for hands — never the coordinator's own active WIP-1 (a coordinator claiming a cell for itself sets writer=self).
@@ -417,6 +413,13 @@ export function workNext(seatRaw: string, deps: WorkNextDeps, opts: WorkNextOpti
   const obsoleteMine = mineAll.map((c) => ({ c, o: obsoleteRepairOf(c) }))
     .filter((x): x is { c: BoardCell; o: Obsolete } => x.o !== null)
     .filter(({ c, o }) => { const settled = settleObsolete(c); return o.state === 'merged' || settled; });
+  // Spend the bounded live reads on held WIP first. Still settle unwritten repairs before any
+  // continuation return, including cells blocked by a wait or predecessor.
+  for (const c of cells) {
+    if (c.status !== 'yellow' || parseRepairPrNumber(c.id) === null || writerOf(c) || c.writer?.seat) continue;
+    if (!unowned(c.owner) && !isCoordinator(ownerSeat(c.owner))) continue;
+    settleObsolete(c);
+  }
   for (const { c } of obsoleteMine) mergedPrSet.add(c.id);
   if (obsoleteMine.length) record({ outcome: 'obsolete-repair-release', cells: obsoleteMine.map(({ c, o }) => `${c.id}:#${o.pr}:${o.state}`) });
   // One park row per own parked cell (the ledger reader dedupes by cell ⊕ pr ⊕ head · peek writes none).
@@ -457,7 +460,7 @@ export function workNext(seatRaw: string, deps: WorkNextDeps, opts: WorkNextOpti
   try { ownPrs = deps.ownPrCells?.() ?? []; } catch { ownPrs = []; }
   const byId = new Map(cells.map((c) => [c.id, c]));
   const activePrs = ownPrs.map((o) => ({ o, c: byId.get(o.cell) })).filter(({ o, c }) => {
-    if (!c || c.status !== 'yellow' || isMergedPrCell(c) || isPrMerged(o.pr) || !predecessorsMet(c) || deps.waitOf?.(c)) return false;
+    if (!c || c.status !== 'yellow' || waitingForOrder(c) || isMergedPrCell(c) || isPrMerged(o.pr) || !predecessorsMet(c) || deps.waitOf?.(c)) return false;
     if (parkedOf(c)) return false;
     const h = writerOf(c) ?? (unowned(c.owner) ? undefined : ownerSeat(c.owner));
     return !h || h === seat || isCoordinator(h);
@@ -938,7 +941,7 @@ export function poolCandidates(cells: readonly BoardCell[], input: { seat: strin
   const status = new Map(cells.map((c) => [c.id, c.status]));
   const space = (c: BoardCell): string | null => cellSpace(c, input.scopeOf, input.isCoordinator);
   const eligible = cells
-    .filter((c) => c.status === 'yellow' && c.dispatchKind !== 'decision' && c.dispatchKind !== 'umbrella' && c.disposition !== 'block')
+    .filter((c) => c.status === 'yellow' && c.dispatchKind !== 'decision' && c.dispatchKind !== 'umbrella' && c.disposition !== 'block' && !waitingForOrder(c))
     .filter((c) => !input.only || input.only(c))
     .filter((c) => predecessorsSatisfied(c, status, input.externalStatusById))
     .filter((c) => !input.waitOf?.(c))

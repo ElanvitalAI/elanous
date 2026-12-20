@@ -45,6 +45,7 @@ edges:
     acp: syntheticDoor('acp'),
     'fleet-child-harness': syntheticDoor('fleet-child-harness'),
     native: syntheticDoor('native'),
+    subagent: syntheticDoor('subagent'),
   } satisfies Record<HeteroDoor, BodyDoor>;
   const handler = createBodyHandler({ doors, installed: () => true, fallbackWeights: () => null });
   const expected = loadHeteroBodyContract().doors;

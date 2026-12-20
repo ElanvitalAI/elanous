@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/HOT-FILE-SPLIT-WORKER-FLEET-72008B": {
+      "expect": "green",
+      "reason": "Shipped modules preserve repair and salvage settings. A back-reference fails validation and inline policies still load.",
+      "greenSince": "2026-12-19"
+    }
+  }
+}

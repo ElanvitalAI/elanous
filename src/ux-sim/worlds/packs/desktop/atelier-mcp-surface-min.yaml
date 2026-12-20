@@ -8,4 +8,4 @@ scenarios:
   - id: ATELIER-MCP-SURFACE-MIN-CONNECT
     module: src/ux-sim/sim-world/desktop/atelier-mcp-surface-min.ts
   - id: ATELIER-STUDIO-MCP-IMAGE
-    module: src/ux-sim/sim-world/desktop/atelier-mcp-surface-min.ts
+    module: src/ux-sim/sim-world/ops/atelier-studio-mcp-image.ts

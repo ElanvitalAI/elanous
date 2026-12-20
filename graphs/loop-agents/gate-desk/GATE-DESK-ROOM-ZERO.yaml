@@ -1,0 +1,13 @@
+schema: elan-sim-scene@1
+id: GATE-DESK-ROOM-ZERO
+title: room 0 · 줄 3 · 히스테리시스 경과 뒤 증원 요청 1건
+agent: gate-desk
+assumptions: { clock: "2026-12-12T12:00:00+09:00", llm: stub }
+world: { job_kind: pregate-light, queued: 3, room: 0 }
+ticks:
+  - {}
+  - {}
+expect:
+  - { tick: 1, kind: acted, none: true }
+  - { tick: 2, kind: behavior, row: room-zero-scale-out }
+  - { kind: acted, row: scale-up, count: 1 }

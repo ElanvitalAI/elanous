@@ -4,7 +4,7 @@ import { Command } from 'commander';
 import { registerDecisionsCommands } from '../../src/cli/decisions-cli.js';
 import { getElanousConfigDirOverride, getElanousConfigDirOverrideSource, resetElanousConfigDir, setElanousConfigDir } from '../../src/elanous-config-dir.js';
 import { spawnSync } from 'node:child_process';
-import { createHash, generateKeyPairSync } from 'node:crypto';
+import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, sign as edSign } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { signFixtureRoot } from '../../src/ux-sim/sim-world/release/desktop-win-sign-rail.js';
@@ -12,7 +12,8 @@ import { join, win32 } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import type { ResourceFacts } from '../../src/kit/resource-facts/types.js';
 import { loadFeedPolicy } from './desktop-feed-publish.js';
-import { runWindowsFeedNode, stageWindowsFeed, systemCaBundle } from './desktop-win-feed-stage.js';
+import { FeedKeyMismatch, readWindowsFeedKey, runWindowsFeedNode, stageWindowsFeed, systemCaBundle } from './desktop-win-feed-stage.js';
+import { fixtureFeedKey } from './desktop-win-feed-key.fixture.js';
 import type { GraphContext } from './node-verdict.js';
 import {
   buildRemoteCleanupCommand,
@@ -137,6 +138,23 @@ function sha256Hex(content: string | Buffer): string {
 
 function makeFacts(hosts: ResourceFacts['hosts']): ResourceFacts {
   return { hosts, source: 'test-fixture', loadedAt: '2026-12-16T00:00:00.000Z' } as unknown as ResourceFacts;
+}
+
+/** Synthetic vault behind `eln secret desktop-update-key` (lookup · sign): the stage never sees the private key text it signs with. */
+function feedKeyVault(privatePem: string) {
+  const key = createPrivateKey(privatePem);
+  const spki = createPublicKey(key).export({ type: 'spki', format: 'der' });
+  const kid = createHash('sha256').update(spki).digest('hex');
+  const secretId = 'desktop-update-signing-' + kid;
+  return {
+    trustedKeys: [{ kid, spki: spki.toString('base64') }],
+    run(args: string[], input?: string) {
+      if (args.includes('--lookup')) {
+        return { status: 0, stderr: '', stdout: JSON.stringify({ secretId, publicKey: createPublicKey(key).export({ type: 'spki', format: 'pem' }), manifest: { kid }, verified: true }) };
+      }
+      return { status: 0, stderr: '', stdout: JSON.stringify({ kid, signature: edSign(null, Buffer.from(input!), key).toString('base64') }) };
+    },
+  };
 }
 
 function createFixture(root: string, version = '0.4.17') {
@@ -473,23 +491,31 @@ describe('DESKTOP-WIN-SIGN-RAIL node execution paths', () => {
       }
       expect(serialized).not.toContain('fake-region.codesigning.azure.net');
 
+      const feedKey = fixtureFeedKey();
       const env = { ...process.env, ELANOUS_WINDOWS_SIGNING_PUBLISHER: FAKE_SECRETS.ELANOUS_WINDOWS_SIGNING_PUBLISHER,
-        ELANOUS_DESKTOP_FEED_SIGNING_KID: 'fixture',
-        ELANOUS_DESKTOP_FEED_SIGNING_KEY: generateKeyPairSync('ed25519').privateKey.export({ type: 'pkcs8', format: 'pem' }).toString() };
+        ELANOUS_DESKTOP_FEED_SIGNING_KID: feedKey.kid, ELANOUS_DESKTOP_FEED_SIGNING_KEY: feedKey.publicPem };
       const policy = loadFeedPolicy();
       for (const publisherCn of [undefined, 'Untrusted']) {
         expect(() => stageWindowsFeed({ ...result, verification: { ...result.verification!, publisherCn } },
-          policy, 'elanous', env)).toThrow('Invalid Windows signing receipt');
+          policy, 'elanous', env, feedKey.signer)).toThrow('Invalid Windows signing receipt');
       }
       const caBundle = join(root, 'fixture-ca.pem');
       writeFileSync(caBundle, 'fixture CA');
       const badPolicy = loadFeedPolicy();
       const auth = badPolicy.windows_authenticode;
       auth.trust_bundle = { ...auth.trust_bundle, sha256: auth.trust_bundle.sha256.replace(/^../, '00') };
-      expect(() => stageWindowsFeed(result, badPolicy, 'elanous', env, undefined, undefined, {
+      expect(() => stageWindowsFeed(result, badPolicy, 'elanous', env, feedKey.signer, undefined, undefined, {
         platform: 'darwin', caBundle, run: () => { throw new Error('Verifier must not run'); },
       })).toThrow('Root certificate fingerprint mismatch');
-      const staged = stageWindowsFeed(result, policy, 'elanous', env, undefined, undefined, {
+      // a signer that did not come through the vault check is refused — the public entry never signs with a PEM
+      const forged = { kid: feedKey.kid, publicKey: feedKey.publicPem, sign: () => 'x' } as unknown as typeof feedKey.signer;
+      expect(() => stageWindowsFeed(result, policy, 'elanous', env, forged)).toThrow('Feed signing needs the vault key');
+      // no trust set → no signer: the trust gate cannot be skipped to mint one; the publish-side public key cannot sign
+      const vaultRun = () => { throw new Error('vault must not be asked without a trust set'); };
+      for (const none of [null, []] as const) expect(() => readWindowsFeedKey(vaultRun, none as never)).toThrow(FeedKeyMismatch);
+      expect(() => stageWindowsFeed(result, policy, 'elanous', env, { kid: feedKey.kid, publicKey: feedKey.publicPem } as never))
+        .toThrow('Feed signing needs the vault key');
+      const staged = stageWindowsFeed(result, policy, 'elanous', env, feedKey.signer, undefined, undefined, {
         platform: 'darwin', caBundle, run: () => ({ status: 0, stderr: '', stdout: validProof.replace('Fixture Publisher', env.ELANOUS_WINDOWS_SIGNING_PUBLISHER!) }),
       });
       expect(readdirSync(join(staged, policy.windows_stable_path)).filter(name => name.endsWith('.exe'))).toEqual([fx.exeName]);
@@ -2443,14 +2469,17 @@ describe('Windows feed Authenticode at staging', () => {
       }));
       const env = { ELANOUS_WINDOWS_SIGNING_PUBLISHER: publisher, ELANOUS_DESKTOP_FEED_SIGNING_KID: 'fixture',
         ELANOUS_DESKTOP_FEED_SIGNING_KEY: generateKeyPairSync('ed25519').privateKey.export({ type: 'pkcs8', format: 'pem' }).toString() };
+      const feedVault = feedKeyVault(env.ELANOUS_DESKTOP_FEED_SIGNING_KEY);
       let output: Record<string, unknown> = {};
       let checked: string | undefined;
       let bundle: string | undefined;
       let combined = false;
       await runWindowsFeedNode({ ...fx.context, nodeId: 'desktop-win-feed-stage', input: { version, previousVersion: '0.4.17', app: 'atelier' },
         outputs: { ...fx.context.outputs, 'version-release': { commit: fx.commit } } }, {
-        run: (_, args) => {
-          if (args[0] === 'secret') return { status: 0, stdout: secretEnvStdout(env), stderr: '' };
+        trustedKeys: feedVault.trustedKeys,
+        run: (_, args, __, ___, input) => {
+          if (args[1] === 'desktop-update-key') return feedVault.run(args, input);
+          if (args[0] === 'secret') return { status: 0, stdout: secretEnvStdout({ ELANOUS_WINDOWS_SIGNING_PUBLISHER: publisher }), stderr: '' };
           if (args[0] !== 'decisions' || args[1] !== 'raise') throw new Error('Unexpected command');
           const prior = getElanousConfigDirOverride();
           const source = getElanousConfigDirOverrideSource();

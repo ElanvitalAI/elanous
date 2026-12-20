@@ -67,6 +67,7 @@ incident:
     - baseline-failing-focused
     - base-not-main
     - content-vanished
+    - contract-scene-absent
     - stale-base-revert
   branch_owners:
     - { match: '^(tc|op|ux|mk|jud|res|rel)-h-(cx|cc|pool)-(\d+)/', seat: '$1-H-$2-$3' }

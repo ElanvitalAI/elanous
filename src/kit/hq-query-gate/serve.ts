@@ -13,7 +13,17 @@ export function liveHqGate(): ReturnType<typeof createHqGate> {
     try { debug.log('hq.gate', event, { lane, ...fields }, { level: 'warn' }); } catch { /* observation is fail-soft */ }
   };
   const lanes = { walk: createWorkerRunner(() => liveHqGatePolicy(), { log: log('walk') }), door: createWorkerRunner(() => liveHqGatePolicy(), { log: log('door') }) };
+  let bells: ReturnType<typeof import('../remote-hand/hq-mail-stream.js').createSharedBellHub> | undefined;
   gate = createHqGate({
+    watchBell(seat, ring) {
+      if (!bells) {
+        const { createSharedBellHub } = require('../remote-hand/hq-mail-stream.js') as typeof import('../remote-hand/hq-mail-stream.js');
+        const { seatBellDir } = require('../../msg/seat-bell.js') as typeof import('../../msg/seat-bell.js');
+        const { defaultMsgStorePath } = require('../../msg/msg-path.js') as typeof import('../../msg/msg-path.js');
+        bells = createSharedBellHub(seatBellDir(defaultMsgStorePath()));
+      }
+      return bells.subscribe(seat, ring);
+    },
     run: (q, timeoutMs) => lanes[laneOf(q)].run(q, timeoutMs),
     modelStats: async () => {
       const [walk, door] = await Promise.all([lanes.walk.stats(), lanes.door.stats()]);

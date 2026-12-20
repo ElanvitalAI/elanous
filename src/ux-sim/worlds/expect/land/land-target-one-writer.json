@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/LAND-TARGET-ONE-WRITER": {
+      "expect": "green",
+      "greenSince": "2026-12-18 LAND-TARGET-ONE-WRITER",
+      "reason": "The phase decider alone sets targets; hourly capacity resumptions carry the decision, including after expiry, and competing explicit writers are refused."
+    }
+  }
+}

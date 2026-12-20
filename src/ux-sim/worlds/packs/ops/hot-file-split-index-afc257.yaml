@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: HOT-FILE-SPLIT-INDEX-AFC257
+    module: src/ux-sim/sim-world/ops/hot-file-split-index-afc257.ts

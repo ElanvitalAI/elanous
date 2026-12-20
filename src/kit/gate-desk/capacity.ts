@@ -78,7 +78,7 @@ export interface ScaleReason { readonly queued: number; readonly oldestAgeMin: n
   /** DESK-ROOM-AVOID-HONEST: free slots left out of `room` because every queued job of the group avoids that host · absent = 0. */
   readonly avoidedRoom?: number }
 export interface RequestRow extends RowBase { readonly type: 'request'; readonly kind: 'scale-up' | 'scale-down'; readonly lane: string; readonly slots: number; readonly reason: ScaleReason; readonly jobKind?: string; readonly requiredHostTag?: string; readonly excludedHostTag?: string; readonly ttlMin: number; readonly expiresAt: string; readonly leaseIds?: readonly string[] }
-export interface ResponseRow extends RowBase { readonly type: 'response'; readonly requestId: string; readonly requestKind: RequestRow['kind']; readonly lane: string; readonly decision: 'approved' | 'partial' | 'refused' | 'expired'; readonly grantedSlots: number; readonly hosts: readonly string[]; readonly leaseIds: readonly string[]; readonly costEstKrw: number; readonly card?: string; readonly refusalClass?: RefusalClass; readonly cardKey?: string }
+export interface ResponseRow extends RowBase { readonly type: 'response'; readonly requestId: string; readonly requestKind: RequestRow['kind']; readonly lane: string; readonly decision: 'approved' | 'partial' | 'refused' | 'expired'; readonly grantedSlots: number; readonly hosts: readonly string[]; readonly leaseIds: readonly string[]; readonly costEstKrw: number; readonly noCandidateNeed?: number; readonly card?: string; readonly refusalClass?: RefusalClass; readonly cardKey?: string }
 export interface RoomEntry { readonly host: string; readonly slots: number; readonly freeSlots: number; readonly leaseId: string; readonly grantedAt: string; readonly expiresAt: string | null }
 export interface RoomRow extends RowBase { readonly type: 'room'; readonly lanes: Readonly<Record<string, readonly RoomEntry[]>> }
 export interface CooldownRow extends RowBase { readonly type: 'cooldown'; readonly host: string; readonly fails: number; readonly until: string }
@@ -392,7 +392,7 @@ export function decideCapacity(i: CapacityInput, ports: CapacityPorts): Capacity
     const row: CooldownRow = { v: 1, id: rid('cooldown', now, host), type: 'cooldown', at, by, host, fails: c.fails, until: iso(c.until), why: `준비 실패 ${c.fails}회(${policy.flap.windowMin}분 안) → ${policy.flap.cooldownMin}분 쿨다운 — 깜빡임 방지` };
     rows.push(row); cooldowns.push(row);
   }
-  const answer = (req: RequestRow, decision: ResponseRow['decision'], why: string, extra: Partial<Pick<ResponseRow, 'grantedSlots' | 'hosts' | 'leaseIds' | 'costEstKrw' | 'card' | 'cardKey' | 'refusalClass'>> = {}) => {
+  const answer = (req: RequestRow, decision: ResponseRow['decision'], why: string, extra: Partial<Pick<ResponseRow, 'grantedSlots' | 'hosts' | 'leaseIds' | 'costEstKrw' | 'card' | 'cardKey' | 'refusalClass' | 'noCandidateNeed'>> = {}) => {
     const row: ResponseRow = { v: 1, id: rid('response', now, req.id.slice(-12)), type: 'response', at, by, why, requestId: req.id, requestKind: req.kind, lane: req.lane, decision,
       grantedSlots: extra.grantedSlots ?? 0, hosts: extra.hosts ?? [], leaseIds: extra.leaseIds ?? [], costEstKrw: extra.costEstKrw ?? 0, ...extra };
     rows.push(row); responses.push(row);
@@ -426,7 +426,7 @@ export function decideCapacity(i: CapacityInput, ports: CapacityPorts): Capacity
         i.spend.capKrw === null || i.spend.usdKrw === null || spentKrw >= i.spend.capKrw);
       const why = `빈 후보 호스트 없음${facts} · 카탈로그·보류 검사 통과 ${laneCandidates.length} · 활성 임대 ${leased}${cooling.length ? ` · ${cooling.join(', ')}` : ''} · ${cls} · ${detail}`;
       const escalation = cls === 'spot-held-readiness' ? readinessCard([...i.rows, ...responses], req.lane, at, policy.refusalCardAfter, why, ports) : {};
-      answer(req, 'refused', why, { refusalClass: cls, ...escalation }); continue;
+      answer(req, 'refused', why, { noCandidateNeed: req.reason.needSlots, refusalClass: cls, ...escalation }); continue;
     }
     if (i.spend.capKrw === null || i.spend.usdKrw === null) { answer(req, 'refused', '예산 상한 모름(graphs/policies/res-budget.yaml) — 유료 임대 안 함 · budget', { refusalClass: 'budget' }); continue; }
     const hoursOf = policy.leaseTtlMin / 60;

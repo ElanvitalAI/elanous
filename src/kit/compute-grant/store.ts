@@ -1,6 +1,6 @@
 // kit/compute-grant — the grant ledger (SQLite on the sharer's machine). 🔗 내부 문서 `COMPUTE-GRANT` §3
 //
-// Five tables: grants · share codes (seat tickets) · seats (one per redeeming install) · money ledger (hold → settle ⊕ release,
+// Tables: grants · share codes (seat tickets) · seats (one per redeeming install) · money ledger (hold → settle ⊕ release,
 // append-only, idempotent on (grant, job_ref, kind)) · nothing else. The provider key is never a column — only the
 // `eln secret` id it is read from at run time on this machine. Amounts are integer micro-USD.
 //
@@ -34,6 +34,9 @@ export type RefusalCode =
   | 'unknown-seat' | 'seat-revoked' | 'grant-revoked' | 'grant-expired' | 'grant-paused'
   | 'job-not-allowed' | 'job-not-ready' | 'budget-exhausted' | 'seat-cap-reached' | 'rate-limited' | 'busy' | 'not-yet-open';
 
+export interface DesktopReport { version: string; platform: 'win32' | 'darwin'; update_outcome: string }
+export interface DesktopSeen extends DesktopReport { grant: string; seat: string; name: string; seen_at: string }
+
 export class GrantStore {
   readonly db: Database;
   constructor(path: string, private readonly now: () => Date = () => new Date()) {
@@ -50,6 +53,9 @@ export class GrantStore {
       CREATE TABLE IF NOT EXISTS compute_grant_seats (
         id TEXT PRIMARY KEY, grant_id TEXT NOT NULL, code TEXT NOT NULL, install_hash TEXT NOT NULL, name TEXT NOT NULL,
         token_sha256 TEXT NOT NULL UNIQUE, redeemed_at TEXT NOT NULL, revoked_at TEXT, UNIQUE (grant_id, install_hash));
+      CREATE TABLE IF NOT EXISTS compute_grant_desktop_seen (
+        "grant" TEXT NOT NULL, seat TEXT NOT NULL, version TEXT NOT NULL, platform TEXT NOT NULL,
+        update_outcome TEXT NOT NULL, seen_at TEXT NOT NULL, PRIMARY KEY ("grant", seat));
       CREATE TABLE IF NOT EXISTS compute_grant_ledger (
         entry_id TEXT PRIMARY KEY, grant_id TEXT NOT NULL, seat_id TEXT NOT NULL, job_ref TEXT NOT NULL, job TEXT NOT NULL,
         kind TEXT NOT NULL CHECK (kind IN ('hold','settle','release')), delta_micros INTEGER NOT NULL, seconds REAL,
@@ -143,7 +149,33 @@ export class GrantStore {
     return this.db.query('UPDATE compute_grant_seats SET revoked_at = COALESCE(revoked_at, ?), released_at = ? WHERE id = ? AND released_at IS NULL').run(iso, iso, seatId).changes > 0;
   }
   seats(grantId: string): SeatRow[] { return this.db.query<SeatRow, [string]>('SELECT * FROM compute_grant_seats WHERE grant_id = ? ORDER BY redeemed_at').all(grantId); }
+  /** Direct-delivery Codex can present only a live key issued here. Never mint from this lookup. */
+  seatByLiveKey(key: string): SeatRow | null {
+    return this.db.query<SeatRow, [string, string]>(`SELECT s.* FROM compute_grant_seats s
+      JOIN compute_grant_keys k ON k.seat_id = s.id AND k.grant_id = s.grant_id
+      WHERE k.key_sha256 = ? AND k.disabled_at IS NULL AND k.waiting_until IS NULL AND k.expires_at > ?`)
+      .get(sha256(key), this.iso()) ?? null;
+  }
   seatByToken(token: string): SeatRow | null { return this.db.query<SeatRow, [string]>('SELECT * FROM compute_grant_seats WHERE token_sha256 = ?').get(sha256(token)) ?? null; }
+
+  recordDesktop(seat: SeatRow, report: DesktopReport, intervalMs: number) {
+    const now = this.now();
+    const cutoff = new Date(now.getTime() - intervalMs).toISOString();
+    // Skip the write lock on hot seats. The conflict predicate also guards competing relay processes.
+    const last = this.db.query<{ seen_at: string }, [string, string]>(
+      'SELECT seen_at FROM compute_grant_desktop_seen WHERE "grant"=? AND seat=?').get(seat.grant_id, seat.id);
+    if (last && last.seen_at > cutoff) return;
+    this.db.query(`INSERT INTO compute_grant_desktop_seen ("grant", seat, version, platform, update_outcome, seen_at)
+      VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT ("grant", seat) DO UPDATE SET version=excluded.version,
+      platform=excluded.platform, update_outcome=excluded.update_outcome, seen_at=excluded.seen_at WHERE seen_at <= ?`)
+      .run(seat.grant_id, seat.id, report.version, report.platform, report.update_outcome, now.toISOString(), cutoff);
+  }
+
+  desktopSeen(grant?: string): DesktopSeen[] {
+    return this.db.query<DesktopSeen, [string | null, string | null]>(`SELECT d.*, s.name FROM compute_grant_desktop_seen d
+      JOIN compute_grant_seats s ON s.id=d.seat AND s.grant_id=d."grant"
+      WHERE (? IS NULL OR d."grant"=?) ORDER BY d."grant", s.name, d.seat`).all(grant ?? null, grant ?? null);
+  }
 
   /** Why a code cannot be used now (null = usable). Does not consume a seat. */
   codeRefusal(code: string): RefusalCode | null {

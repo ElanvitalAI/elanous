@@ -51,7 +51,7 @@ export function ineligible(p: Pick<PrInfo, 'head' | 'base' | 'draft' | 'state' |
 /** The lanes to pin now · pure. #47380 r1: per FILE (every slot hog on a file stays behind the waiting cars · m4) · a decide-budget
  *  victim makes its own lane (m2) · a hog that is not eligible is never put in a pin (m1) · the «newest verdict» is the latest by time
  *  on the PR's CURRENT head (m3). Lane order: hog lanes · victim lanes · churn lanes (cap = room). */
-export function orderPinPlan(i: OrderPinPlanIn, nowMs: number): { pins: PlannedPin[]; hogs: number[]; victims: number[]; churn: number[]; left: Array<[number, string]> } {
+export function orderPinPlan(i: OrderPinPlanIn, nowMs: number, prIds?: readonly number[]): { pins: PlannedPin[]; hogs: number[]; victims: number[]; churn: number[]; left: Array<[number, string]> } {
   const rows = i.ledger.filter(r => !r.synthetic && !r.persist && Date.parse(r.at) <= nowMs);
   const open = new Map(i.prs.filter(p => p.state === 'OPEN').map(p => [p.number, p] as const));
   const verdict = new Map<number, OrderPinPlanIn['ledger'][number]>();
@@ -78,18 +78,27 @@ export function orderPinPlan(i: OrderPinPlanIn, nowMs: number): { pins: PlannedP
   const on = (f: string) => [...eligible].filter(n => open.get(n)!.files.includes(f));
   const filesOf = (prs: readonly number[]) => [...new Set(prs.flatMap(n => open.get(n)!.files))].sort();
   const pins: PlannedPin[] = []; const taken = new Set(i.pinned);
-  const lane = (f: string, kind: 'hog' | 'victim' | 'churn') => {
+  const lane = (f: string, kind: 'hog' | 'victim' | 'churn' | 'refusal') => {
     if (pins.length >= i.room || taken.has(f)) return;
     const all = on(f); const hogsOn = all.filter(n => hogs.includes(n)); const cars = all.filter(n => !hogs.includes(n)).sort((a, b) => firstRank(a) - firstRank(b) || a - b);
     if (!cars.length || all.length < 2) return;
+    if (prIds) {
+      if (!cars.some(n => prIds.includes(n))) return;
+      cars.sort((a, b) => Number(prIds.includes(b)) - Number(prIds.includes(a)));
+    }
     if (kind === 'hog' && !hogsOn.length) return;
     if (kind === 'victim' && !cars.some(n => victims.includes(n))) return;
     if (kind === 'churn' && !cars.some(n => churn.includes(n))) return;
-    const why = kind === 'hog' ? `${hogsOn.map(n => `#${n}`).join(', ')} took the land slot ≥${REPEAT_MIN}× this hour on one head without landing — ${cars.map(n => `#${n}`).join(', ')} first`
+    const why = kind === 'refusal' ? `refused #${cars[0]} first on ${f}`
+      : kind === 'hog' ? `${hogsOn.map(n => `#${n}`).join(', ')} took the land slot ≥${REPEAT_MIN}× this hour on one head without landing — ${cars.map(n => `#${n}`).join(', ')} first`
       : kind === 'victim' ? `decide budget spent ≥${REPEAT_MIN}× on ${cars.filter(n => victims.includes(n)).map(n => `#${n}`).join(', ')} — first on ${f}`
       : `${cars.filter(n => churn.includes(n)).map(n => `#${n}`).join(', ')} refused for same-file churn this hour — first on ${f}, the rest rebase on it`;
     pins.push({ file: f, prs: [...cars, ...hogsOn], why }); taken.add(f);
   };
+  if (prIds) {
+    for (const f of filesOf(prIds.filter(n => eligible.has(n)))) lane(f, 'refusal');
+    return { pins, hogs, victims, churn, left };
+  }
   for (const f of filesOf(hogs)) lane(f, 'hog');
   for (const f of filesOf(victims)) lane(f, 'victim');
   for (const f of filesOf(churn)) lane(f, 'churn');
@@ -112,7 +121,7 @@ export function landOrderPinLever(ports: OrderPinPorts, by = 'TRAIN-MANAGER'): S
     snapshot: () => ({ runtimePins: ports.runtimePins(Date.now()) }),
     // SELF-BREACH-SILENCE-AND-RETRY: the limits in force are this lever's inputs — a phase move (pins 4 → 6) lifts «refused this hour»
     inputKey: (now) => { const lim = ports.limits(now.getTime()); return lim ? `pins ${lim.activeMax} · ttl ${lim.ttlMin}` : 'limits ?'; },
-    pull: ({ now }) => {
+    pull: ({ now, prIds }) => {
       const nowMs = now.getTime();
       const lim = ports.limits(nowMs);
       if (!lim) return { ok: false, why: 'train-manager agent.yaml pin_ttl_min / pins_active_max unreadable' };
@@ -123,7 +132,7 @@ export function landOrderPinLever(ports: OrderPinPorts, by = 'TRAIN-MANAGER'): S
       if (!room) return { ok: false, why: `runtime pins at pins_active_max ${lim.activeMax} — nothing more to pin` };
       const pack = ports.pack();
       if (!pack) return { ok: false, why: 'land-steward policy pack unreadable — a lane it orders could be re-pinned (fail closed)' };
-      const plan = orderPinPlan({ ledger: ports.ledger(), prs, pinned: new Set([...pack, ...live.map(p => p.file)]), room }, nowMs);
+      const plan = orderPinPlan({ ledger: ports.ledger(), prs, pinned: new Set([...pack, ...live.map(p => p.file)]), room }, nowMs, prIds);
       if (!plan.pins.length) return { ok: false, why: `no lane to order — slot hogs ${plan.hogs.map(n => `#${n}`).join(', ') || 0} · decide-budget victims ${plan.victims.length} · churn ${plan.churn.length} · left out (never put ahead) ${plan.left.length}` };
       const at = now.toISOString(); const until = new Date(nowMs + lim.ttlMin * 60_000).toISOString(); // not-policy: unit conversion
       for (const p of plan.pins) ports.putPin({ file: p.file, prs: [...p.prs], by, at, until }, nowMs);
@@ -183,7 +192,19 @@ export function trainSelfLevers(order: OrderPinPorts, repair: LandRepairPorts, a
     for (const p of order.prs() ?? []) { const why = ineligible(p, undefined); if (why) m.set(`${p.number}@${p.head}`, why); }
     return m;
   } };
-  return { 'land-order-pin': landOrderPinLever(order, actor), 'land-repair-lane': fromRxLever(landRepairLaneLever(ports), () => ({ repairWake: repair.wake() })) };
+  const lane: SelfLever = {
+    snapshot: () => ({ repairWake: repair.wake() }),
+    pull(ctx) {
+      if (!ctx.refusalCode) return fromRxLever(landRepairLaneLever(ports, ctx.prIds)).pull(ctx);
+      if (ctx.refusalCode !== 'train.conflict') return { ok: false, why: `repair lane cannot supply ${ctx.refusalCode}` };
+      const open = new Map((order.prs() ?? []).map(p => [p.number, p.head]));
+      const conflicts = [...(ctx.trainHistory ?? []), ...ports.ledger()].flatMap(r =>
+        r.event === 'train.conflict' && typeof r.pr === 'number' && typeof r.head === 'string' && typeof r.at === 'string'
+        && open.get(r.pr) === r.head && !r.synthetic && !r.persist ? [{ pr: r.pr, head: r.head, at: r.at }] : []);
+      return fromRxLever(landRepairLaneLever(ports, ctx.prIds, conflicts)).pull(ctx);
+    },
+  };
+  return { 'land-order-pin': landOrderPinLever(order, actor), 'land-repair-lane': lane };
 }
 
 // ── land-stack-rebind (TRAIN-MANAGER-STACK-REBIND-LEVER · 대표 12-17 20:0x «착지 30/h 향해 파이프라인별 용량 확장») ──────────────────────────
@@ -225,7 +246,7 @@ export type StackKind = 'merged' | 'closed' | 'stalled';
 export interface StackMove { readonly pr: number; readonly head: string; readonly branch: string; readonly base: string; readonly basePr: number; readonly baseHead: string; readonly kind: StackKind; readonly why: string }
 
 /** Which stacked PRs to rebind now · pure. Everything not provably merged / closed / stalled stays where it is (left · with why). */
-export function stackRebindPlan(i: StackRebindIn, nowMs: number): { moves: StackMove[]; left: Array<[number, string]> } {
+export function stackRebindPlan(i: StackRebindIn, nowMs: number, prIds?: readonly number[]): { moves: StackMove[]; left: Array<[number, string]> } {
   const rows = i.ledger.filter(r => !r.synthetic && !r.persist && Date.parse(r.at) <= nowMs);
   const open = new Map(i.prs.filter(p => p.state === 'OPEN').map(p => [p.number, p] as const));
   const byRef = new Map<string, (typeof i.prs)[number]>();
@@ -249,7 +270,7 @@ export function stackRebindPlan(i: StackRebindIn, nowMs: number): { moves: Stack
   const moves: StackMove[] = []; const left: Array<[number, string]> = [];
   const stallMs = i.stallH * HOUR_MS;
   for (const p of [...open.values()].sort((a, b) => a.number - b.number)) {
-    if (p.base === 'main') continue;
+    if (p.base === 'main' || (prIds && !prIds.includes(p.number))) continue;
     const v = verdict.get(p.number);
     if (v?.cls !== 'waits-on-base') { left.push([p.number, `newest verdict on its head is ${v?.cls ?? v?.action ?? 'none'}, not waits-on-base`]); continue; }
     if (p.draft) { left.push([p.number, 'draft']); continue; }
@@ -323,14 +344,16 @@ export function landStackRebindLever(ports: StackRebindPorts): SelfLever {
   return {
     snapshot: () => ({ stacked: (ports.prs() ?? []).filter(p => p.state === 'OPEN' && p.base !== 'main').map(p => ({ pr: p.number, base: p.base, head: p.head })) }),
     verify: (pulled) => stackRebindVerify(ports.ledger(), pulled),
-    pull: ({ now }) => {
+    pull: ({ now, prIds, refusalCode }) => {
+      // A waits-on-base decision alone cannot establish why a receipt is missing.
+      if (refusalCode && refusalCode !== 'waits-on-base') return { ok: false, why: `stack rebind requires waits-on-base, got ${refusalCode}` };
       const lim = ports.limits();
       if (!lim) return { ok: false, why: 'train-manager agent.yaml stack_stall_h / stack_rebind_per_pull unreadable — fail closed' };
       const prs = ports.prs();
       if (!prs) return { ok: false, why: 'open PR snapshot unreadable — no stack to read' };
       const holds = ports.holds();
       if (!holds) return { ok: false, why: 'land holds unreadable — a held base could be bypassed (fail closed)' };
-      const plan = stackRebindPlan({ ledger: ports.ledger(), prs, stallH: lim.stallH, max: lim.perPull, handedOn: ports.handedOn(now.getTime(), lim.stallH), holds }, now.getTime());
+      const plan = stackRebindPlan({ ledger: ports.ledger(), prs, stallH: lim.stallH, max: lim.perPull, handedOn: ports.handedOn(now.getTime(), lim.stallH), holds }, now.getTime(), prIds);
       const leftNote = `left ${plan.left.length}${plan.left.length ? ` (${plan.left.slice(0, 4).map(([n, w]) => `#${n} ${w}`).join(' · ')}${plan.left.length > 4 ? ' …' : ''})` : ''}`;
       if (!plan.moves.length) return { ok: false, why: `no stack to rebind — ${leftNote}`.slice(0, 900) };
       const done: string[] = []; const goals: string[] = []; const stuck: string[] = []; const left: string[] = [];

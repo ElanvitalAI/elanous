@@ -49,7 +49,7 @@ for (const id of ['M4-ELASTIC-L1-PER-STAGE', 'M4-ELASTIC-SHIFT-GATE-LAND', 'M4-E
         expect(event.reviewRows).toHaveLength(9);
         expect(event.observations).toHaveLength(4);
         for (const observation of event.observations) {
-          expect(observation.review).toMatchObject({ cap: 0, blocked: 'host-room' });
+          expect(observation.review).toMatchObject({ cap: 0, blocked: 'reviewer-slots' });
           expect(observation.land).toMatchObject({ cap: 0, blocked: 'host-room' });
         }
       }

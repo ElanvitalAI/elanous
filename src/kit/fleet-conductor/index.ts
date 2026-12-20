@@ -1,3 +1,4 @@
+import { classifyCapsuleStage, type CapsuleCode } from '../../worker/capsule-stage.js';
 // FLEET-CONDUCTOR-AS-ELAN (0.4.5 P0 · 대표 12-04) — the fleet conductor's pure verbs (no I/O). The graph
 // graphs/triggers/fleet-conductor.yaml runs them through its code nodes (./graph-nodes.ts); every number and every word they
 // match on is graphs/policies/fleet-conductor.yaml.
@@ -677,7 +678,7 @@ export function verifyGoal(id: string, goal: string, p: FleetConductorPolicy): s
 }
 
 // ── harvest (parse.py · harvest.sh) ─────────────────────────────────────────────────────────────────────────────────
-export interface BatchEnvelopeLite { readonly id: string; readonly state: string; readonly summary: string }
+export interface BatchEnvelopeLite extends Partial<CapsuleCode> { readonly id: string; readonly state: string; readonly summary: string }
 export interface BatchOut { readonly slots: number | null; readonly envelopes: readonly BatchEnvelopeLite[] }
 
 /** `eln fleet batch --json` output (noise before the first `{` allowed) → slots ⊕ envelopes · null = not a batch result. */
@@ -690,7 +691,7 @@ export function parseBatchOut(text: string): BatchOut | null {
   const plan = isRec(d.plan) ? d.plan : {};
   const slotsRec = isRec(plan.slots) ? plan.slots : {};
   const slots = typeof slotsRec.slots === 'number' ? slotsRec.slots : null;
-  const envelopes = d.envelopes.filter(isRec).map(e => ({ id: String(e.id ?? ''), state: String(e.state ?? ''), summary: String(e.summary ?? '') }));
+  const envelopes = d.envelopes.filter(isRec).map(e => ({ ...classifyCapsuleStage(e), id: String(e.id ?? ''), state: String(e.state ?? ''), summary: String(e.summary ?? '') }));
   return { slots, envelopes };
 }
 
@@ -736,7 +737,8 @@ export function infraFailureOf(text: string, p: FleetConductorPolicy): string | 
   return null;
 }
 
-export function classifyEnvelope(summary: string, p: FleetConductorPolicy): { cls: string; action: FailureAction; organ: string | null; pr?: number; onMain?: 'judge'; avoidHost?: boolean } {
+export function classifyEnvelope(summary: string, p: FleetConductorPolicy, row?: Partial<CapsuleCode>): { cls: string; action: FailureAction; organ: string | null; pr?: number; onMain?: 'judge'; avoidHost?: boolean } {
+  if (row && (!row.reason || row.reason === 'ok')) Object.assign(row, classifyCapsuleStage(summary));
   for (const c of p.autopsy.classes) {
     const m = c.match.exec(summary);
     if (!m) continue;

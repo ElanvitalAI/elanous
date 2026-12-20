@@ -139,7 +139,7 @@ test('G: an order from above on the ladder is never folded at a busy receiver ·
     const above = senderAboveOnLadder(ladder, from, to);
     return gatePost({ envelope: { from, to, body: 'line', ...extra }, entrance: 'cli', ...(above === undefined ? {} : { senderAbove: above }) }, deps);
   };
-  const order = gate('OP', 'TC', { kind: 'request' });
+  const order = gate('OP', 'TC', { kind: 'request', refs: ['act:mail-drain'] });
   expect([order.action, order.action === 'post' && order.urgent]).toEqual(['post', true]);
   const peer = gate('MK', 'TC', { kind: 'info' });
   expect([peer.action, peer.action === 'divert' && peer.ledger]).toEqual(['divert', 'folded']);

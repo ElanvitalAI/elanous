@@ -13,8 +13,9 @@ import { appendOnce } from '../../msg/append-once.js';
 import { openMsgStore } from '../../msg/msg-store.js';
 import { loadElanLedgerPolicy, rxRow } from '../elan-ledger/index.js';
 import {
-  evalSignal, foldTable, frontRed, minutesLine, parseCouncilPolicy, prescribe, reviewRx,
-  type CouncilPolicy, type CouncilState, type LadderAction, type Readings, type SignalVerdict, type SourceSpec, type StageRow,
+  chairDecision, evalSignal, foldTable, frontRed, minutesLine, parseCouncilPolicy, prescribe, redLineOf, reviewRx,
+  type CouncilPolicy, type CouncilState, type LadderAction, type PriorMeeting, type Readings,
+  type SignalVerdict, type SourceSpec, type StageRow,
 } from './index.js';
 
 export const ADDRESS = 'COS';
@@ -81,6 +82,31 @@ function writeState(root: string, state: CouncilState) {
   renameSync(`${path}.${process.pid}.tmp`, path);
 }
 const append = (path: string, row: unknown) => { mkdirSync(dirname(path), { recursive: true }); appendFileSync(path, JSON.stringify(row) + '\n'); };
+
+interface StoredMeeting extends PriorMeeting { readonly prescribed?: string; readonly decision_kind?: string }
+
+/** Earlier meetings, oldest first, as the minutes ledger stored them (a torn line is skipped, never invented). */
+function priorMeetings(root: string): StoredMeeting[] {
+  try {
+    return readFileSync(join(councilHome(root), 'minutes.jsonl'), 'utf8').split('\n').flatMap(line => {
+      try {
+        const row = JSON.parse(line) as { red?: unknown; prescribed?: unknown; decision_kind?: unknown };
+        return typeof row.red === 'string' ? [{ red: row.red,
+          ...(typeof row.prescribed === 'string' ? { prescribed: row.prescribed } : {}),
+          ...(typeof row.decision_kind === 'string' ? { decision_kind: row.decision_kind } : {}) }] : [];
+      } catch { return []; }
+    });
+  } catch { return []; }
+}
+
+/** The first line of a meeting: whether the previous meeting's prescription closed (COUNCIL-MUST-DECIDE). */
+function priorResultLine(prior: readonly StoredMeeting[], openNow: boolean): string {
+  const last = prior.at(-1);
+  if (!last) return '';
+  const named = typeof last.prescribed === 'string' && last.prescribed !== '';
+  const closed = named && !openNow;
+  return named ? (closed ? `prior: closed ${last.prescribed}` : `prior: open ${last.prescribed}`) : 'prior: none';
+}
 
 export interface Io {
   readSources(policy: CouncilPolicy, root: string, now: number): Promise<Readings>;
@@ -181,13 +207,28 @@ export async function runCouncilNode(context: Context, io: Io = liveIo, loaded =
     }
     if (op === 'minutes') {
       const p = context.outputs.prescribe ?? {};
-      const row = { at: new Date(g.at).toISOString(), chair: ADDRESS, line: (context.outputs.gather as Record<string, unknown>).line, table: g.table,
-        unreadable: g.unreadable, prescribed: p.opened ?? '', folded: p.folded ?? '', signal: p.signal ?? '', owner: p.owner ?? '',
+      // COUNCIL-MUST-DECIDE: the same front red `same_red_decide` meetings in a row is one chair line on THIS meeting,
+      // whether or not the graph opened an Rx (a tie whose cause node could not choose still decides).
+      const prior = priorMeetings(root);
+      const decision = chairDecision(policy, g.table, prior, g.at);
+      const red = redLineOf(g.table);
+      const openNow = red !== '' && (prior.at(-1)?.red ?? '') === red;
+      if (decision?.kind === 'blocked') {
+        io.post(root, `council:undecided:${red}:${new Date(g.at).toISOString().slice(0, 13)}`, decision.cardTo!,
+          `[COS pipeline council · cannot decide] ${decision.line}`, 'decision');
+      }
+      const prescribed = (typeof p.opened === 'string' && p.opened) ? p.opened
+        : decision?.kind === 'decided' ? `chair:${decision.stage}:${decision.signal}` : '';
+      const priorLine = priorResultLine(prior, openNow);
+      const row = { at: new Date(g.at).toISOString(), chair: ADDRESS, line: `${priorLine ? priorLine + ' | ' : ''}${minutesLine(g.table, decision)}`, table: g.table,
+        unreadable: g.unreadable, prescribed, folded: p.folded ?? '', signal: (typeof p.signal === 'string' && p.signal) ? p.signal : decision?.signal ?? '',
+        owner: (typeof p.owner === 'string' && p.owner) ? p.owner : decision?.owner ?? '',
+        red, prior: priorLine, decision: decision?.line ?? '', decision_kind: decision?.kind ?? '',
         verified: context.outputs.review?.verified ?? [], stepped: (context.outputs.review?.cards as unknown[] | undefined)?.length ?? 0,
         capacity: context.outputs.capacity?.lines ?? null };
       append(join(home, 'minutes.jsonl'), row);
-      writeFileSync(join(home, 'last-tick.json'), JSON.stringify({ at: row.at, line: row.line, prescribed: row.prescribed, folded: row.folded }));
-      return { outcome: 'ok', minutes: row.line };
+      writeFileSync(join(home, 'last-tick.json'), JSON.stringify({ at: row.at, line: row.line, prescribed: row.prescribed, folded: row.folded, red, decision: row.decision }));
+      return { outcome: 'ok', minutes: row.line, prescribed: row.prescribed, decision: row.decision, decision_kind: row.decision_kind };
     }
     throw new Error(`pipeline council: unknown operation ${op}`);
   } finally { release(); }

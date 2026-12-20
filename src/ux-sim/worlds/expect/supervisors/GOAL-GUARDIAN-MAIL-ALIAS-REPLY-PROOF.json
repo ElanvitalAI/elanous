@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-GUARDIAN-MAIL-ALIAS-REPLY-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-19 GUARDIAN-MAIL-ALIAS-REPLY",
+      "reason": "Alias requests reach the canonical voice and retain their mailbox receipts across restart."
+    }
+  }
+}

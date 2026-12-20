@@ -17,6 +17,7 @@ import { emitDecision } from '../live/detail-switch.js';
 import { debug } from '../debug/log.js';
 import type { CodexAccountResolution } from './codex-account.js';
 import { createHash } from 'node:crypto';
+import { curveFactorFor } from '../kit/resource-facts/llm-mix.js';
 
 /** 회전이 고를 수 있는 후보 하나. ⛔ 홈을 모르는 계정은 «후보가 아니다». */
 export interface RotationCandidate {
@@ -141,10 +142,12 @@ export const DEFAULT_ROTATION_THRESHOLD_PERCENT = 85;
 function balancedCandidate(
   candidates: readonly RotationCandidate[], key: string, weights: Readonly<Record<string, number>> | undefined,
 ): RotationCandidate | undefined {
-  return candidates.map((candidate) => {
+  // LLM-CURVE-BYPASS-PATHS: the openai-codex usage curve scales each account's draw (×0 = never drawn).
+  const curve = (c: RotationCandidate) => curveFactorFor('openai-codex', c.usedPercent ?? null);
+  return candidates.filter((candidate) => curve(candidate) > 0).map((candidate) => {
     const weight = weights?.[candidate.name];
     const available = Math.max(1, 100 - (candidate.usedPercent ?? 100));
-    const effectiveWeight = available * (typeof weight === 'number' && Number.isFinite(weight) && weight > 0 ? weight : 1);
+    const effectiveWeight = available * curve(candidate) * (typeof weight === 'number' && Number.isFinite(weight) && weight > 0 ? weight : 1);
     const hash = createHash('sha256').update(`${key}\u0000${candidate.name}`).digest();
     const sample = (hash.readUInt32BE(0) + 1) / 0x100000001;
     return { candidate, score: -Math.log(sample) / effectiveWeight };

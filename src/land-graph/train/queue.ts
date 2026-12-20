@@ -12,7 +12,7 @@ import type { Car, LandTrainPolicy } from './plan.js';
 import { composeTrain } from './plan.js';
 import { STACK_PARENT_MARK, stackParentOf } from './stacks.js';
 import { isInfraOutage, isTransientRead, noteOutage, releaseAfterOutage } from './infra-outage.js';
-import type { TrainAutopsyCard, TrainRunResult } from './body.js';
+import type { CarOutcome, TrainAutopsyCard, TrainRunResult } from './body.js';
 import type { TrainReviewDispatch } from './review-dispatch.js';
 import type { UpgradePending } from '../../kit/serve-upgrade-watch/index.js';
 import type { TrainReservations } from './upgrade-handoff.js';
@@ -286,7 +286,7 @@ export interface ServeDeps {
     /** TRAIN-QUEUE-RESOLUTION-CLAIM-BUSY: a named wait (e.g. 'receipt-regate') — stays queued, not struck, logged as a defer */
     wait?: string }[] }>;
   /** `hooks.onCarLeft` (TRAIN-CAR-LEFT-FREES-FILES): the run calls it once per car the moment that car has its outcome · optional. */
-  runTrain(cars: readonly Car[], hooks?: { onCarLeft?(pr: number): void; signal?: AbortSignal; beforeLand?(): boolean; drillAdmission?: DepartureLease }): Promise<TrainRunResult>;
+  runTrain(cars: readonly Car[], hooks?: { onCarLeft?(pr: number, outcome: CarOutcome): void; signal?: AbortSignal; beforeLand?(): boolean; drillAdmission?: DepartureLease }): Promise<TrainRunResult>;
   previousDrillTakeovers?(): ReadonlySet<string>;
   rememberDrillCase?(card: TrainAutopsyCard): Promise<void> | void;
   ledger(event: Record<string, unknown>): void;
@@ -709,14 +709,14 @@ export async function serveQueue(deps: ServeDeps, policy: LandTrainPolicy): Prom
     // run ends (its queue line comes back only then). `held` is what the run-end release deletes: never a file already handed on.
     const held = new Set(files);
     const aboard = new Set(train.map((c) => c.pr));
-    const onCarLeft = (pr: number): void => {
+    const onCarLeft = (pr: number, outcome: CarOutcome): void => {
       if (!aboard.delete(pr)) return;
       const still = new Set([...aboard].flatMap((n) => byPr.get(n)?.files ?? []));
       const freed = (byPr.get(pr)?.files ?? []).filter((f) => held.has(f) && !still.has(f));
       for (const f of freed) { held.delete(f); busyFiles.delete(f); }
       // the next pick (≤ intake.idle_sec) sees them · a draining serve hands the shrunk set to its successor on its next drain tick ·
       // Only actual releases get a row; a shared-only departure still updates aboard above.
-      if (freed.length) deps.ledger({ event: 'train.car-left', pr, freed: freed.length, aboard: [...aboard] });
+      if (freed.length) deps.ledger({ event: 'train.car-left', pr, outcome, reason: outcome, freed: freed.length, aboard: [...aboard] });
     };
     sum.trains++;
     deps.handoff?.composed();

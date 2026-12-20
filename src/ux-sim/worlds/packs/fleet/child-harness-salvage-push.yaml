@@ -3,6 +3,7 @@ world: fleet
 scenarios:
   - id: CHILD-HARNESS-SALVAGE-PUSH
     module: src/ux-sim/sim-world/fleet/child-harness-salvage-push.ts
+draftBase: https://sim.invalid/capsule/pull/
 seeds:
   - id: done-needs-artifact-push-ok
     axis: DONE-NEEDS-ARTIFACT

@@ -98,7 +98,8 @@ async function sceneRequestOverdueRow(ctx: SimWorldScenarioContext): Promise<Sim
   let clock = min(0);
   const now = () => clock;
   const post = (from: string, to: string, body: string, kind: string, p: PostGateDeps['prescription'], deadlineAt?: string) => {
-    const g = gatePost({ envelope: { from, to, body, kind, ...(deadlineAt ? { deadlineAt } : {}) }, entrance: 'cli' }, gateDeps(now, p));
+    const refs = to === 'DSP' ? ['act:dsp-reassign'] : ['act:rail-downgrade-guard'];
+    const g = gatePost({ envelope: { from, to, body, kind, refs, ...(deadlineAt ? { deadlineAt } : {}) }, entrance: 'cli' }, gateDeps(now, p));
     if (g.action !== 'post') throw new Error(`gate ${g.action}`);
     const store = openStore(storePath, now);
     try { return store.post(g.envelope, { dedupe: false }); } finally { store.close(); }

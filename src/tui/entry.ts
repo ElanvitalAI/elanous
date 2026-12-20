@@ -1340,6 +1340,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
       const seat = resolveSeatId(process.cwd());
       if (!seat) return null;
       const mod = require('../kit/remote-hand/hq-mail-client.js') as typeof import('../kit/remote-hand/hq-mail-client.js');
+      (require('../kit/remote-hand/cli-forward.js') as typeof import('../kit/remote-hand/cli-forward.js')).refreshAdoptedWrapper(hqEln);
       const client = mod.liveHqMailClient(seat, hqEln);
       mod.setActiveHqMailClient(client);
       client.start();

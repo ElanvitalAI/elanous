@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: TM-LEVERS-SUPPRESS-WHEN-MAIN-RED
+    module: src/ux-sim/sim-world/ops/tm-levers-suppress-when-main-red.ts

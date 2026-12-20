@@ -54,10 +54,14 @@ export interface RecipeReplanContext {
   readonly title: string;
   readonly visible: readonly string[];
   readonly why: string;
+  readonly completedIds?: readonly number[];
   readonly remaining: readonly string[];
 }
+// One-based positions in the signed sequence distinguish repeated targets. Replacing a
+// suffix leaves all completed IDs stable, without changing the stored recipe format.
+type Alignment = { readonly mode: 'tail' | 'restate'; readonly stepIds: readonly number[] };
 export type RecipePlanner = (request: { goal: string; target_app: string; irreversible?: readonly string[]; from?: RecipeReplanContext }) =>
-  Promise<{ ok: true; lines: readonly string[] } | { ok: false; reason: string }>;
+  Promise<({ ok: true; lines: readonly string[] } & (Alignment | { mode?: never; stepIds?: never })) | { ok: false; reason: string }>;
 
 export type RecipePath = 'model' | 'recipe' | 'replan';
 export interface ReactionRow {
@@ -204,12 +208,21 @@ export function plannerFromProvider(provider: GraphCapabilityProvider,
     // The capability hands the model one goal line: a re-plan carries the screen, the reason and what is left in it.
     const task = from ? redactSecretText(`${goal} · continue from the current screen «${from.title}» (visible: ${from.visible.join(', ')})`
       + ` · the stored recipe stopped: ${from.why} · still to do: ${from.remaining.join(' → ') || 'only the final check'}`
-      + ' · plan only what is left from this screen') : goal;
+      + ` · use cmd_id recipe:tail:N for only the remaining steps starting at N=${(from.completedIds?.length ?? 0) + 1}`
+      + ' or recipe:restate:N for the whole plan starting at N=1. Increment N by one per command.') : goal;
     const reply = await provider({ ...context, outputs: {}, input: { goal: task, target_app, mode: 'dry-run', ...(irreversible ? { irreversible: [...irreversible] } : {}) } });
-    const result = (reply.result ?? {}) as { lines?: unknown; stopReason?: unknown };
+    const result = (reply.result ?? {}) as { lines?: unknown; recipeIds?: unknown; stopReason?: unknown };
     if (reply.outcome !== 'done' || !Array.isArray(result.lines) || !result.lines.every(text))
       return { ok: false, reason: `plan ${reply.outcome}: ${String(result.stopReason ?? 'no plan')}` };
-    return { ok: true, lines: result.lines as string[] };
+    if (from && result.recipeIds !== undefined) {
+      const ids = result.recipeIds;
+      const mode = Array.isArray(ids) && typeof ids[0] === 'string' ? ids[0].split(':')[1] : undefined;
+      if ((mode !== 'tail' && mode !== 'restate') || !Array.isArray(ids)
+        || !ids.every(id => typeof id === 'string' && id.startsWith(`recipe:${mode}:`)))
+        return { ok: false, reason: 'invalid recipe command IDs' };
+      return { ok: true, lines: result.lines, mode, stepIds: ids.map(id => Number(id.split(':')[2])) };
+    }
+    return { ok: true, lines: result.lines };
   };
 }
 
@@ -218,24 +231,27 @@ type Walk = { ok: true; steps: RecipeStep[]; done: { title: string }; storable: 
 type Gate = (step: RecipeStep) => Promise<boolean>;
 const IRREVERSIBLE = 'irreversible step needs confirmation';
 
-/** A re-plan against the steps already done this run (`kept`, each taken on the screen `seen[i]`), whatever the planner
- *  returned. The first click is hit-tested on the current screen:
- *  - it lands on none of the done steps → the plan is a tail from here and runs as is;
- *  - it lands on a done step's target here → a restatement and a real tail that repeats that target (a wizard's second Next)
- *    cannot be told apart, so nothing runs (fail closed · no done target is clicked again);
- *  - it lands on nothing here (a plan from the first screen) → the plan restates the job from the top: EVERY prefix line i must land on kept[i]'s own
- *    target on the screen kept[i] was taken on (same layer · role · name — the identity the recipe pins), and something must be
- *    left after the prefix; only then the rest runs;
- *  - anything else (a later done step, one prefix line on another target or on nothing, nothing left) cannot be aligned → nothing
- *    runs (fail closed). Pure (no input). */
-export function trimToTail(lines: readonly string[], kept: readonly RecipeStep[], view: ScreenView, seen: readonly ScreenView[]):
+/** Explicit tails never lose a step. A restatement also has to match every historical
+ * hit. For untagged plans, retain only the unambiguous screen-based cases. */
+export function trimToTail(lines: readonly string[], kept: readonly RecipeStep[], view: ScreenView, seen: readonly ScreenView[],
+  alignment?: Partial<Alignment>):
   { ok: true; tail: readonly string[] } | { ok: false; reason: string } {
-  if (!kept.length) return lines.length ? { ok: true, tail: lines } : { ok: false, reason: 'empty plan' };
-  const click = /^click (-?\d+) (-?\d+)$/.exec(lines[0] ?? '');
-  if (!click) return lines.length ? { ok: true, tail: lines } : { ok: false, reason: 'empty re-plan' };
-  const el = hitTest(view, Number(click[1]), Number(click[2]));
-  if (el && kept.some(step => sameTarget(step.target, el))) return { ok: false, reason: `re-plan starts on a done target ${describe({ verb: 'click', target: el, expect: { title: view.title } })} (restated or repeated: cannot tell)` };
-  if (el) return { ok: true, tail: lines };
+  if (!lines.length) return { ok: false, reason: 'empty plan' };
+  const { mode, stepIds } = alignment ?? {};
+  if (mode !== undefined || stepIds !== undefined) {
+    const start = mode === 'tail' ? kept.length + 1 : 1;
+    if ((mode !== 'tail' && mode !== 'restate') || !Array.isArray(stepIds) || stepIds.length !== lines.length
+      || lines.some((_, i) => stepIds[i] !== start + i))
+      return { ok: false, reason: 'ambiguous recipe step IDs' };
+    if (mode === 'tail') return { ok: true, tail: lines };
+  } else {
+    if (!kept.length) return { ok: true, tail: lines };
+    const click = /^click (-?\d+) (-?\d+)$/.exec(lines[0]!);
+    if (!click) return { ok: false, reason: 'cannot align re-plan without a click' };
+    const el = hitTest(view, Number(click[1]), Number(click[2]));
+    if (el && kept.some(step => sameTarget(step.target, el))) return { ok: false, reason: 're-plan starts on a done target' };
+    if (el) return { ok: true, tail: lines };
+  }
   if (lines.length <= kept.length) return { ok: false, reason: 're-plan only restates steps already done' };
   for (const [i, step] of kept.entries()) {
     const line = lines[i]!;
@@ -245,14 +261,13 @@ export function trimToTail(lines: readonly string[], kept: readonly RecipeStep[]
       : !!xy && !!screen && (hit => !!hit && sameTarget(hit, step.target))(hitTest(screen, Number(xy[1]), Number(xy[2])));
     if (!same) return { ok: false, reason: `re-plan line ${i + 1} is not the done step ${describe(step)}` };
   }
-  // The restated tail runs on the current screen: its first click must land on an element there, and never on a done
-  // target (another Save with the same layer·role·name). Otherwise nothing runs (fail closed instead of guessing).
+  // Only explicit IDs can disambiguate another occurrence of a completed target.
   const tail = lines.slice(kept.length);
   const next = /^click (-?\d+) (-?\d+)$/.exec(tail[0] ?? '');
   if (next) {
     const hit = hitTest(view, Number(next[1]), Number(next[2]));
     if (!hit) return { ok: false, reason: 're-plan tail starts on nothing on the current screen' };
-    if (kept.some(step => sameTarget(step.target, hit))) return { ok: false, reason: `re-plan tail starts on a done target ${describe({ verb: 'click', target: hit, expect: { title: view.title } })}` };
+    if (!mode && kept.some(step => sameTarget(step.target, hit))) return { ok: false, reason: `re-plan tail starts on a done target ${describe({ verb: 'click', target: hit, expect: { title: view.title } })}` };
   }
   return { ok: true, tail };
 }
@@ -357,12 +372,13 @@ export async function runWithRecipe(request: { goal: string; target_app: string;
   if (saved && mismatch) {
     const view = here = await deps.driver.observe();
     from = { title: view.title, why: mismatch.why, remaining: saved.steps.slice(mismatch.at).map(describe),
+      ...(kept.length ? { completedIds: kept.map((_, i) => i + 1) } : {}),
       visible: view.elements.filter(e => e.layer !== 'pixel').slice(0, MAX_VISIBLE).map(e => `${e.role} «${e.name}»`) };
   }
   modelCalls += 1;
   const plan = await deps.planner({ goal, target_app, ...(irreversible.length ? { irreversible } : {}), ...(from ? { from } : {}) });
   if (!plan.ok) return finish({ outcome: 'failed', path, reason: plan.reason, recipeSaved: false });
-  const trimmed = here ? trimToTail(plan.lines, kept, here, seen) : { ok: true as const, tail: plan.lines };
+  const trimmed = here ? trimToTail(plan.lines, kept, here, seen, plan) : { ok: true as const, tail: plan.lines };
   if (!trimmed.ok) return finish({ outcome: 'failed', path, reason: trimmed.reason, recipeSaved: false });
   const walk = await record(trimmed.tail, deps.driver, target_app, lines, gate);
   if (!walk.ok) return finish({ outcome: walk.human ? 'needs-human' : 'failed', path, reason: walk.reason, recipeSaved: false });

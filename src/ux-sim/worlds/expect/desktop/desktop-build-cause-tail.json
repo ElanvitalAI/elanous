@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-BUILD-CAUSE-TAIL": {
+      "expect": "green",
+      "reason": "A failed Bun install retains the masked stderr diagnostic in the daily build receipt.",
+      "greenSince": "DESKTOP-BUILD-CAUSE-TAIL"
+    }
+  }
+}

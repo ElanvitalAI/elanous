@@ -471,7 +471,7 @@ test('run usage is available before required run options are provided', async ()
   cli.exitOverride();
   registerMissionOutCommand(cli, { stateRoot: makeRoot, write: (line) => output.push(line) });
   await cli.parseAsync(['node', 'eln', 'mission', 'run', '--usage']);
-  expect(JSON.parse(output[0])).toMatchObject({ args: [], flags: expect.arrayContaining(['--agent codex|claude|agy|acp-hq-relay', '--out <path>']) });
+  expect(JSON.parse(output[0])).toMatchObject({ args: [], flags: expect.arrayContaining(['--agent codex|claude|agy|grok|acp-hq-relay', '--out <path>']) });
 });
 
 test('run accepts the agy ACP hand and still rejects unknown agents', async () => {
@@ -483,8 +483,11 @@ test('run accepts the agy ACP hand and still rejects unknown agents', async () =
   await cli.parseAsync(['node', 'eln', 'mission', 'run', '--agent', 'agy', '--prompt', missionContract, '--out', '/tmp/agy-dry.md', '--dry-run', '--json']);
   expect(JSON.parse(output[0])).toMatchObject({ agent: 'agy', resolved: true });
   process.exitCode = 0;
+  await cli.parseAsync(['node', 'eln', 'mission', 'run', '--agent', 'grok', '--prompt', missionContract, '--out', '/tmp/grok-dry.md', '--dry-run', '--json']);
+  expect(JSON.parse(output.at(-1)!)).toMatchObject({ agent: 'grok', resolved: true });
+  process.exitCode = 0;
   await cli.parseAsync(['node', 'eln', 'mission', 'run', '--agent', 'gemini', '--prompt', 'x', '--out', '/tmp/agy-dry.md', '--dry-run']);
-  expect(errors.at(-1)).toBe('--agent: codex · claude · agy · acp-hq-relay\n');
+  expect(errors.at(-1)).toBe('--agent: codex · claude · agy · grok · acp-hq-relay\n');
   expect(process.exitCode).toBe(2);
   process.exitCode = 0;
 });
@@ -1125,4 +1128,12 @@ test('deadline-boundary correction retains all metadata and persists final timeo
   expect(createMissionOutStore(root).replies(record.missionId).find(e => e.done)?.text).toBe(expected);
   writeFileSync(record.outputPath, 'result');
   expect((await store.complete(record.missionId)).result).toBe(expected);
+});
+
+test('MISSION-AGENT-GROK: --agent accepts grok and scrubGrokBillingEnv shuts the xAI key door', async () => {
+  const { scrubGrokBillingEnv, GROK_MISSION_ARGS } = await import('./mission-out.js');
+  const env: Record<string, string | undefined> = { XAI_API_KEY: 'a', GROK_API_KEY: 'b', GROK_CODE_XAI_API_KEY: 'c', PATH: '/bin' };
+  scrubGrokBillingEnv(env);
+  expect(env).toEqual({ PATH: '/bin', GROK_DISABLE_API_KEY_AUTH: '1' });
+  expect([...GROK_MISSION_ARGS]).toEqual(['-p', '--output-format', 'stream-json', '--always-approve']);
 });

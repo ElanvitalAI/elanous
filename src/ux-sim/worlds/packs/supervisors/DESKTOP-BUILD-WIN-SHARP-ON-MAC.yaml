@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: DESKTOP-BUILD-WIN-SHARP-ON-MAC
+    module: src/ux-sim/sim-world/supervisors/DESKTOP-BUILD-WIN-SHARP-ON-MAC.ts

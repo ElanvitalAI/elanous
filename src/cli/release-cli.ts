@@ -1020,6 +1020,14 @@ export async function stageReleaseNotes(
 export function registerReleaseCommands(program: Command, releaseRunDeps: UnattendedReleaseDeps = {}, landedDeps: LandedButYellowDeps = {}, hqDeps: HqDeps = {}, lightRcDeps: LightRcDeps = {}, rehearsalDeps: RehearsalDeps = {}, resumeDeps: RecoverReleaseDeps = {}, checklistEvidenceReader?: ChecklistEvidenceReader, manualSeatClaimDeps: ManualSeatClaimDeps = {}): void {
   registerRfcCommands(program);
   const release = program.command('release').description('공개 배포 한 판 — prepare(로컬) → publish(--yes) → verify (docs/manual/MANUAL-versioning-and-release-2026-09-25.md)');
+  release.command('roster-reconcile').description('Repair release evidence and remove landed train entries')
+    .requiredOption('--version <v>', 'Release board').option('--since <iso>', 'Start of the landing window')
+    .option('--repo <dir>', 'Repository checkout').option('--json', 'Print JSON')
+    .action(async options => {
+      const { reconcileRoster } = await import('../release-loop/roster-reconcile.js');
+      const result = reconcileRoster(options);
+      await writeStdoutJson(JSON.stringify(result, null, options.json ? undefined : 2) + '\n');
+    });
   registerReleaseRunStatusCommand(release);
   registerReleaseCritpathCommand(release);
   registerReleaseGraphCommands(release);
@@ -1502,7 +1510,7 @@ export function registerReleaseCommands(program: Command, releaseRunDeps: Unatte
       const { version, json } = context(cmd);
       if (opts.status !== undefined && !['green', 'yellow', 'red', 'done'].includes(opts.status)) throw new CliUserError(`잘못된 상태: ${opts.status}`, 'green|yellow|red|done');
       if (opts.disposition !== undefined && !['move', 'known-issue', 'block'].includes(opts.disposition)) throw new CliUserError(`잘못된 처분: ${opts.disposition}`, 'move|known-issue|block');
-      if (opts.contract === undefined && doneProofOpt(opts) === undefined && opts.status === undefined && opts.evidence === undefined && opts.owner === undefined && opts.disposition === undefined && opts.kind === undefined && opts.priority === undefined && opts.deadlineVersion === undefined && opts.predecessor === undefined && opts.ceoMinutes === undefined && opts.ceoDate === undefined && opts.accelerator === undefined && opts.reserve === undefined && opts.ref === undefined && opts.body === undefined && opts.done === undefined && opts.source === undefined) throw new CliUserError('갱신할 칸을 지정하라', '--ref · --body · --done · --proof-universe · --source · --status · --evidence · --owner · --disposition · --kind · --priority · --deadline-version · --predecessor · --ceo-minutes · --ceo-date · --accelerator · --no-accelerator · --reserve · --no-reserve 중 하나');
+      if (opts.contract === undefined && opts.proofUniverse === undefined && opts.proofCommand === undefined && opts.status === undefined && opts.evidence === undefined && opts.owner === undefined && opts.disposition === undefined && opts.kind === undefined && opts.priority === undefined && opts.deadlineVersion === undefined && opts.predecessor === undefined && opts.ceoMinutes === undefined && opts.ceoDate === undefined && opts.accelerator === undefined && opts.reserve === undefined && opts.ref === undefined && opts.body === undefined && opts.done === undefined && opts.source === undefined) throw new CliUserError('갱신할 칸을 지정하라', '--ref · --body · --done · --proof-universe · --source · --status · --evidence · --owner · --disposition · --kind · --priority · --deadline-version · --predecessor · --ceo-minutes · --ceo-date · --accelerator · --no-accelerator · --reserve · --no-reserve 중 하나');
       // JUD-GREEN-CREDENTIAL: the same writer rule as the light leaf (judges JUD*/REVIEW* ⊕ OP — judging.yaml authority.green_writers);
       // this path used to allow OP/OPC only, so a judge seat signing through the full entry was refused.
       const { resolveChecklistWriter } = await import('./release-checklist-set-cli.js');

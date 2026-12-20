@@ -11,6 +11,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const sentinel = join(root, 'parent-queue');
     const explicit = join(root, 'child-queue');
     const wrapper = join(root, 'queue-env.ts');
+    // Observe the actual pack environment before installing the CLI sentinel.
+    const inherited = Object.keys(process.env).filter(key => key.startsWith('LAND_TRAIN_'));
     const previous = process.env.LAND_TRAIN_QUEUE;
     writeFileSync(sentinel, 'untouched');
     writeFileSync(wrapper, 'console.log(JSON.stringify({queue: process.env.LAND_TRAIN_QUEUE ?? null}));\n');
@@ -31,9 +33,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         }
       }
       const untouched = readFileSync(sentinel, 'utf8') === 'untouched';
-      ctx.recorder.event('sim.land-queue-isolation', { observed, untouched });
-      const ok = untouched && observed.every((x: any) => x.exit === 0 && x.matches && x.restored);
-      return ok ? { ok: true } : { ok: false, diff: JSON.stringify({ observed, untouched }) };
+      ctx.recorder.event('sim.land-queue-isolation', { inherited, observed, untouched });
+      const ok = inherited.length === 0 && untouched && observed.every((x: any) => x.exit === 0 && x.matches && x.restored);
+      return ok ? { ok: true } : { ok: false, diff: JSON.stringify({ inherited, observed, untouched }) };
     } finally {
       if (previous === undefined) delete process.env.LAND_TRAIN_QUEUE;
       else process.env.LAND_TRAIN_QUEUE = previous;

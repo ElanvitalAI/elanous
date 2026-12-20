@@ -68,7 +68,7 @@ export function batchLogDoc(text: string): BatchDoc | null {
 }
 
 // capsule-repair-target.ts repairPushBack's stranded line ⊕ endAfterRepair's «(run: <end reason>)»
-const STRANDED = /repair: stranded (\S+) ([0-9a-f]{7,40}) — not on (\S+)/u;
+const STRANDED = /repair: stranded (\S+) ([0-9a-f]{7,40}) — not on (\S+)(?: · source=([A-Za-z0-9._-]+))?/u;
 const GATE = /\(run: (?:terminal )?([^()·]+?)\s*[()]/u;
 const HOST = /^([A-Za-z0-9._-]+): /u;
 const LOST = /(?:^|· )([A-Za-z0-9._-]+) lease expired: /gu;
@@ -89,7 +89,7 @@ export function repairAttemptOf(batch: string, text: string): RepairAttempt {
   // nothing ran: a placement wait / refusal · a refused spawn (e.g. a PR the host cannot read) · a lost claim · a dry «placed»
   if (state === 'refused' || state === 'placed' || state === 'planned') return { batch, at, kind: 'refused', host, detail };
   const s = STRANDED.exec(summary);
-  if (s) return { batch, at, kind: 'stranded', host, detail, stranded: { host, branch: s[1]!, commit: s[2]!, gate: GATE.exec(summary.slice(s.index))?.[1]?.trim() || 'unknown' } };
+  if (s) return { batch, at, kind: 'stranded', host, detail, stranded: { host: s[4] ?? host, branch: s[1]!, commit: s[2]!, gate: GATE.exec(summary.slice(s.index))?.[1]?.trim() || 'unknown' } };
   // ③ the batch door's remote dispatch lost every worker it tried («<host> lease expired: … · no reachable census host remains»)
   const lostHosts = [...summary.matchAll(LOST)].map(m => m[1]!);
   if (lostHosts.length && state !== 'done' && state !== 'timeout' && LOST_END.test(summary.trim())) {

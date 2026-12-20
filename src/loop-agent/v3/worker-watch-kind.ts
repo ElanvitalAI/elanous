@@ -32,7 +32,7 @@ export function parseWorkersTarget(value: unknown): WorkersTarget {
 }
 
 export interface WorkerWatchDoors {
-  readonly restart: (id: string) => Promise<void>;
+  readonly restart: (id: string, expectedSeat?: string) => Promise<void>;
   readonly stop: (id: string) => Promise<void>;
   readonly card: (id: string) => Promise<void>;
 }
@@ -67,9 +67,9 @@ export function liveWorkerWatchDeps(card: AgentCard, ports: AgentPorts, stateRoo
   return {
     census,
     doors: {
-      async restart(id) {
+      async restart(id, expectedSeat) {
         const profile = (await census()).profiles.find(p => p.id === id);
-        if (!profile?.seat || !profile.address) throw new Error(`${id}: no restartable seat and address in census`);
+        if (!profile?.seat || !profile.address || (expectedSeat && profile.seat !== expectedSeat)) throw new Error(`${id}: no restartable seat and address in census`);
         const { liveTabHealthDeps } = await import('./tab-health-kind.js');
         const result = await liveTabHealthDeps({ stateRoot, card }).restart(profile.seat, { seat: profile.seat, reasons: ['stalled'], working: false, session: null, pane: profile.address, cls: 'stale-build' }, new Date());
         if (!result.ok) throw new Error(result.line);
@@ -90,6 +90,26 @@ export function liveWorkerWatchDeps(card: AgentCard, ports: AgentPorts, stateRoo
       },
     },
   };
+}
+
+// Bodies and injected runners can be created independently in the same process.
+// Reserve the actual seat, not the body or worker id, until the restart settles.
+const restartingSeats = new Set<string>();
+
+async function dispatchWorkerDoor(profile: WorkerProfile, target: WorkersTarget, doors: WorkerWatchDoors): Promise<boolean> {
+  if (target.door !== 'restart') {
+    await doors[target.door](profile.id);
+    return true;
+  }
+  const key = profile.seat!;
+  if (restartingSeats.has(key)) return false;
+  restartingSeats.add(key);
+  try {
+    await doors.restart(profile.id, profile.seat!);
+    return true;
+  } finally {
+    restartingSeats.delete(key);
+  }
 }
 
 /** Compose the shared census observer with an existing body; the shell still owns rights, HOLD and cooldown. */
@@ -120,8 +140,9 @@ export function createWorkerWatchBody(base: AgentBody, target: WorkersTarget, de
           if (!id.startsWith(prefix)) return original ? original.run(id, ctx) : { ok: false, line: `${id}: not a worker target` };
           const workerId = id.slice(prefix.length);
           const fresh = selectWorkerTargets(await deps.census(ctx.now.getTime()), target, ctx.now.getTime());
-          if (!fresh.some(p => p.id === workerId)) return { ok: false, line: `${workerId}: no longer matches workers policy` };
-          await deps.doors[target.door](workerId);
+          const profile = fresh.find(p => p.id === workerId);
+          if (!profile) return { ok: false, line: `${workerId}: no longer matches workers policy` };
+          if (!await dispatchWorkerDoor(profile, target, deps.doors)) return { ok: false, line: `${workerId}: restart already in progress` };
           return { ok: true, line: `${target.door}:${workerId}` };
         },
       },
@@ -138,6 +159,9 @@ export async function runWorkerWatch(input: {
 }): Promise<readonly WorkerProfile[]> {
   const census = await (input.census ?? (() => readLiveCensus(input.now)))();
   const targets = selectWorkerTargets(census, input.target, input.now);
-  for (const target of targets) await input.doors[input.target.door](target.id);
-  return targets;
+  const dispatched: WorkerProfile[] = [];
+  for (const target of targets) {
+    if (await dispatchWorkerDoor(target, input.target, input.doors)) dispatched.push(target);
+  }
+  return dispatched;
 }

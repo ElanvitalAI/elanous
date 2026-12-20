@@ -3,12 +3,12 @@ import { join } from 'node:path';
 import { submit } from '../../../kit/gate-desk/index.js';
 import { liveDeskStore, loadJobKinds } from '../../../kit/gate-desk/live.js';
 import { opCoreWaiverFile, opCoreWaiverMutation, OP_CORE_SCOPE } from '../../../land-graph/op-core-waiver.js';
-import { loadReviewHoldPolicy } from '../../../land-graph/review-hold.js';
+import { loadReviewHoldPolicy, scopedReviewFile } from '../../../land-graph/review-hold.js';
 import type { SimWorldScenario } from '../types.js';
 
-export const simWorldScenarios: readonly SimWorldScenario[] = [{
-  id: 'GOAL-PREGATE-HOLD-IGNORES-OP-WAIVER-PROOF',
-  title: 'Pregate accepts a FAIL only when OP disposes all three musts on this head',
+const scenario = (scoped: boolean): SimWorldScenario => ({
+  id: scoped ? 'GOAL-PREGATE-HOLD-IGNORES-OP-WAIVER-2-PROOF' : 'GOAL-PREGATE-HOLD-IGNORES-OP-WAIVER-PROOF',
+  title: scoped ? 'Pregate checks both newer scoped delta FAILs alongside the full review' : 'Pregate accepts a FAIL only when OP disposes all three musts on this head',
   async run(ctx) {
     const dir = join(ctx.universeRoot, 'review-results');
     mkdirSync(dir, { recursive: true });
@@ -17,12 +17,23 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const pr = 1, head = 'a'.repeat(40);
     const mustFix = ['Lost queue entry', 'Duplicate delivery', 'Stale receipt'];
     const at = '2026-12-20T01:00:00Z';
-    writeFileSync(join(dir, `review-${pr}-${head.slice(0, 12)}.json`), JSON.stringify({
-      pr, headCommit: head, reviewed: true, verdict: 'FAIL', at, mustFix,
-      findings: mustFix.map(text => ({ class: 'core', text })), securityFindings: [],
-    }));
+    const review = (file: string, at: string, mustFix: string[]) =>
+      writeFileSync(join(dir, file), JSON.stringify({
+        pr, headCommit: head, reviewed: true, verdict: 'FAIL', at, mustFix,
+        findings: mustFix.map(text => ({ class: 'core', text })), securityFindings: [],
+      }));
+    review(`${scoped ? 'pr' : 'review'}-${pr}-${head.slice(0, 12)}.json`, at, mustFix);
+    const all = [...mustFix];
+    if (scoped) {
+      const delta = scopedReviewFile('delta', pr, head);
+      const first = ['Lost retry', 'Missing acknowledgement'];
+      const second = ['Wrong owner', 'Expired lease', 'Missing handoff'];
+      review(delta, '2026-12-20T01:00:10Z', first);
+      review(delta.replace('.json', '.00000000-0000-4000-8000-000000000001.json'), '2026-12-20T01:00:20Z', second);
+      all.push(...first, ...second);
+    }
     const approvedBy = loadReviewHoldPolicy().opCoreScope!.approvedByMarker;
-    const stamp = (headCommit: string, texts = mustFix, time = '2026-12-20T01:01:00Z') =>
+    const stamp = (headCommit: string, texts = all, time = '2026-12-20T01:01:00Z') =>
       writeFileSync(join(dir, opCoreWaiverFile(pr, headCommit)), JSON.stringify({
         pr, headCommit, waiver: { by: 'OP', approvedBy, scope: OP_CORE_SCOPE, at: time,
           dispositions: texts.map((must, i) => ({ finding: i + 1, must,
@@ -37,11 +48,16 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const missing = attempt();
     stamp(head.slice(0, 12) + 'b'.repeat(28));
     const other = attempt();
-    stamp(head, mustFix.slice(1));
+    stamp(head, all.slice(0, -1));
     const partial = attempt();
-    stamp(head, [mustFix[0]!, mustFix[1]!, mustFix[1]!]);
+    let fullOnly;
+    if (scoped) {
+      stamp(head, mustFix);
+      fullOnly = attempt();
+    }
+    stamp(head, [...all.slice(0, -1), all[0]!]);
     const duplicate = attempt();
-    stamp(head, mustFix, at);
+    stamp(head, all, scoped ? '2026-12-20T01:00:15Z' : at);
     const stale = attempt();
     stamp(head);
     const saved = opCoreWaiverMutation.off;
@@ -49,12 +65,14 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     try { opCoreWaiverMutation.off = true; mutation = attempt(); }
     finally { opCoreWaiverMutation.off = saved; }
     const allowed = attempt();
-    const results = { missing, other, partial, duplicate, stale, mutation, allowed };
+    const results = { missing, other, partial, fullOnly, duplicate, stale, mutation, allowed };
     ctx.recorder.event('pregate-waiver', results);
-    if (allowed !== 'queued' || [missing, other, partial, duplicate, stale, mutation].some(
+    if (allowed !== 'queued' || [missing, other, partial, duplicate, stale, mutation, ...(scoped ? [fullOnly] : [])].some(
       r => r !== `review-must-open: PR #${pr} head ${head} review FAIL must 3`)) {
       return { ok: false, reason: 'Unexpected pregate waiver decision', diff: JSON.stringify(results) };
     }
     return { ok: true };
   },
-}];
+});
+
+export const simWorldScenarios = [scenario(false), scenario(true)];

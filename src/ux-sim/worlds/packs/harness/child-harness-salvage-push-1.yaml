@@ -1,0 +1,5 @@
+schema: 1
+world: harness
+scenarios:
+  - id: CHILD-HARNESS-SALVAGE-PUSH-1
+    module: src/ux-sim/sim-world/harness/child-harness-salvage-push-1.ts

@@ -194,12 +194,12 @@ async function stageSlots(ctx: SimWorldScenarioContext): Promise<SimWorldScenari
   for (let m = 5; m <= 40; m += 5) { busy.step(5); const c = carriedSignalOf(busy.rows, 'land', new Date(busy.now), 'land tick holds the lock'); if (c) busy.rows.push(c); const l = busy.tick(); busyCaps.push(l.cap); if (l.blocked === 'no-signal') return fail('BUSY-silent', { m, l }); }
   if (busyCaps[busyCaps.length - 1]! <= 1) return fail('BUSY-climb', busyCaps);
 
-  // TGT — STAGE-SLOTS-AUTO ④: lands/h 5 of 20 (behind) · waiting 6 at slot 1 → one period → ⌈6 ÷ 1⌉ = 6 in one jump · on target the
+  // TGT — STAGE-SLOTS-AUTO ④: lands/h 5 of 20 (behind) · waiting 6 at slot 1 → one period → ⌈6 ÷ 1⌉ = 6 in one jump, then +1 per queued period (step_up_on_queue) · on target the
   // plain bar 2 → ⌈6 ÷ 2⌉ = 3 and there it stops (6 ÷ 3 = 2 is not over 2).
   const tgtRun = (lands: number) => { const w = new StageSlotsWorld(); w.seed(1, ['gate-a', 'gate-b']); w.lands = lands; const at: string[] = [];
     for (let m = 0; m <= 20; m += 5) { w.signal(6); const l = w.tick(); at.push(`${m}:${l.cap}`); w.step(5); } return at.join(' '); };
   const behindCaps = tgtRun(FAR_BEHIND); const onCaps = tgtRun(ON_TARGET);
-  if (behindCaps !== '0:1 5:6 10:6 15:6 20:6' || onCaps !== '0:1 5:3 10:3 15:3 20:3') return fail('TGT-target-link', { behindCaps, onCaps });
+  if (behindCaps !== '0:1 5:6 10:7 15:8 20:9' || onCaps !== '0:1 5:3 10:3 15:3 20:3') return fail('TGT-target-link', { behindCaps, onCaps });
 
   // REV — STAGE-SLOTS-AUTO ③: review waiting 8 · both halves free → 2 → 4 · one half blocked → bound 4 · overload deaths > 30 % → −2.
   const rev = new StageSlotsWorld(); rev.reviewers = ['terra', 'claude-acp'];

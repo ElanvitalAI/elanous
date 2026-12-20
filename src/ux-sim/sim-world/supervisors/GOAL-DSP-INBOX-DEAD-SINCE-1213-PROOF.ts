@@ -65,7 +65,8 @@ async function tick(w: World, repaired: boolean, voiced: number[]): Promise<void
   };
   await withTickBudget(budget('mail', { mail: 600 }), () => liveOwnInboxPass('dsp', {
     stateRoot: w.root, now: new Date(w.clock.now), voice, fallback: { address: 'DSP', l0: 'OP' }, l0: 'OP',
-    openStore: () => ({ store: w.store, close() {} }), ...(repaired ? {} : { legacyPager: true }),
+    openStore: () => ({ store: w.store, close() {} }), requestCells: false, // the pager is under test, not the supply-order door
+    ...(repaired ? {} : { legacyPager: true }),
   }));
   w.clock.now += 5 * MIN;
 }

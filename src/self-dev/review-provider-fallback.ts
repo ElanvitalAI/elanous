@@ -218,6 +218,10 @@ export function subscriptionReviewerAvailability(
     const used = usedPercent();
     if (!Number.isFinite(cap) || cap < 0 || cap > 100 || used === undefined
       || !Number.isFinite(used) || used < 0 || used >= cap) return { reason: `Claude subscription usage unavailable or at harness cap (${cap}%)` };
+    // LLM-CURVE-BYPASS-PATHS: below the harness cap the usage curve can already have turned the Claude payer off.
+    if ((require('../kit/resource-facts/llm-mix.js') as typeof import('../kit/resource-facts/llm-mix.js')).curveFactorFor('claude', used) <= 0) {
+      return { reason: `Claude subscription ${used}% used — usage curve ×0 (mix.yaml usage_curve)` };
+    }
     if (executor === 'cc') return { spawn: { ...spawn, resolvedCommand: bin.path, binResolution: bin } };
     const proxy = runStatus('teamclaude', ['env', '--no-mitm'], spawn.env);
     const baseUrl = proxy.status === 0 ? parseTeamclaudeBaseUrl(String(proxy.stdout ?? '')) : undefined;

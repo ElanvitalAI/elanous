@@ -12,9 +12,9 @@
 //   IDEMPOTENT the same pulse again +5 min → no second door run, no second OP line (the hour key)
 //   UNREADABLE every family unreadable → «못 읽은 원천» line · no door · no line (CHECKLIST 6)
 //   REPAIR-OFF act_after_min past every age (the ladder off) → no door ran — the DISK/BOOT assertions would be RED
-//   DR        golden-ledger.tsv 71 h old (> 26 h) and image 0.4.17 ≠ installed 0.4.20 → «비상 전환 준비도» line ⊕ OP line with the rebake
+//   DR        golden-ledger.tsv 71 h old (> 26 h) and image 0.4.17 ≠ installed 0.4.20 → «비상 전환 준비도» line ⊕ one repair attempt
 // Fakes are boundaries only: the clock, the door exec (ssh / the eln door CLI), the mail port. No shadow mode.
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterEach, setDefaultTimeout, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -29,6 +29,8 @@ const T0 = new Date('2026-12-19T00:00:00.000Z');
 const MIN = 60_000; // 출처: #40065 test clock unit — one minute in ms
 const at = (m: number): Date => new Date(T0.getTime() + m * MIN);
 const iso = (m: number): string => at(m).toISOString();
+// R-TST17: multi-tick simulations reopen the full guardian and its on-disk ledgers.
+setDefaultTimeout(60_000);
 const roots: string[] = [];
 afterEach(() => { for (const r of roots.splice(0)) rmSync(r, { recursive: true, force: true }); });
 
@@ -142,14 +144,15 @@ describe('GUARDIAN-SITUATION-BOARD-HEAL', () => {
     expect(s.seenHosts[0]).toEqual(['msb1:ready', 'minim5:reserved', 'mshq:ready', `${SPOT}:ready`]);
     const acts = readActs(s.root).acts.filter(a => a.line.startsWith('[ladder]'));
     expect(acts.map(a => `${a.action} ${a.target} ${a.ok}`)).toEqual(['disk-reclaim minim5 true', `host-quarantine ${SPOT} true`]);
-    // no guardian door: freeze (the parent decides) · runaway (#48157 scaleUpInspection) · DR (rebake) → ONE L0 line this hour
+    // no guardian door: freeze (the parent decides) · runaway (#48157 scaleUpInspection) → ONE L0 line this hour
     const lines = boardPosts(s.posts);
     expect(lines.length).toBe(1);
     // the L0 line rides the guardian's declared voice door (agent.yaml voice.door → COS · «OP 수신 = COS 한 문»)
     expect(lines[0]!.to).toBe('COS');
     expect(lines[0]!.body).toContain('eln elan knob unfreeze GUARDIAN stage-slots.impl.cap --by OP');
     expect(lines[0]!.body).toMatch(/spot-fleet .*failed 6 counted/u);
-    expect(lines[0]!.body).toContain('골든 재굽기');
+    expect(lines[0]!.body).not.toContain('golden-image');
+    expect(r1.elan?.situation?.ladder.filter(l => l.includes('hq-golden-daily'))).toHaveLength(1);
     expect(lines[0]!.body).not.toContain('minim5');   // the guardian repairs that one itself
     expect(r1.elan?.situation?.ladder.some(l => l.startsWith('disk-reclaim minim5 ok'))).toBe(true);
     const posted = boardPosts(s.posts).length;

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-48270-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-20",
+      "reason": "The signing probe requires the identity inside the named keychain, and a symlink to the login keychain is refused before unlock."
+    }
+  }
+}

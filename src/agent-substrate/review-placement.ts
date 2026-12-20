@@ -3,6 +3,7 @@
 // HQ can hold a policy-bounded slot for Claude ACP. SSH refusals try the next eligible host, then mixed reviews try
 // the next policy reviewer on the same PR. Placement polling is interruptible.
 // Observation: self-review.placement logs the reviewer, host and fallback. Saved results and stage rows return in the outbox.
+import { readOpReviewOverCapAllow, JUD_SIGN_OUTBOX_FILE } from './review-transfer.js';
 import { readFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { parse } from 'yaml';
@@ -34,6 +35,7 @@ export interface ReviewPlacementPolicy {
   /** REVIEW-TERRA-LOCAL-SLOT: per reviewer, the bounded local lane on the HQ (review_cap 0) — a reviewer whose only usable
    *  account lives on the HQ (12-09: codex team · third re-logged on mshq only, every review host holds the spent default). */
   readonly localSlots?: Readonly<Partial<Record<Reviewer, number>>>;
+  readonly loopBodyLimitSec?: number;
   readonly remoteEntry: string; readonly remoteConfigDir: string; readonly remoteCwd: string;
   readonly sshConnectTimeoutSec: number; readonly hostsTriedMax: number; readonly waitPollSec: number; readonly waitMaxMin: number;
   /** REVIEW-ON-SPOT-VIA-RELAY: credential-less remote bodies (spots) that think through the HQ relay · absent = none. */
@@ -87,6 +89,7 @@ export function parseReviewPlacementPolicy(doc: unknown): ReviewPlacementPolicy 
   }
   return {
     localSlots,
+    ...(p.loop_body_limit_sec === undefined ? {} : { loopBodyLimitSec: Math.min(420, Math.max(1, Math.floor(num(p.loop_body_limit_sec, 'loop_body_limit_sec', 0)))) }),
     remoteEntry: str(p.remote_entry, 'remote_entry'), remoteConfigDir: str(p.remote_config_dir, 'remote_config_dir'), remoteCwd: `$HOME/${DEFAULT_HQ_REPO_SEGMENTS.join('/')}`, // the host's HQ bare repo (the `eln hq seat` layout)
     sshConnectTimeoutSec: num(p.ssh_connect_timeout_sec, 'ssh_connect_timeout_sec', 1), hostsTriedMax: num(p.hosts_tried_max, 'hosts_tried_max', 1),
     waitPollSec: num(p.wait_poll_sec, 'wait_poll_sec', 1), waitMaxMin: num(p.wait_max_min, 'wait_max_min', 0),
@@ -307,6 +310,7 @@ function explicitlyNamedReviewer(argv: readonly string[], policy: ReviewMixPolic
 
 /** Run the review where the switch says. Returns null = run it here (local) · a number = the exit code of the placed run. */
 export async function placeSelfReview(i: { localHost: string; reviewArgv: readonly string[]; prArgs: readonly string[]; env: NodeJS.ProcessEnv; policy: ReviewPlacementPolicy;
+  loopBody?: (host: string, command: string, outbox: string, canRetry: boolean) => Promise<SshResult>;
   brain?: ReviewBrainRequest; runLocal?: (brain: PlacedReviewBrain) => Promise<number | LocalReviewOutcome>;
   takeResults?: (results: readonly Record<string, unknown>[]) => void;
   takeStdout?: (stdout: Buffer) => void;
@@ -321,7 +325,7 @@ export async function placeSelfReview(i: { localHost: string; reviewArgv: readon
   const callerPin = i.env.ELANOUS_CODEX_ACCOUNT;
   if (reviewer && callerPin) d.log('caller-pin-ignored', { account: callerPin, why: `caller-pin-ignored: ${callerPin}`, prs });
   let fallback: string | undefined;
-  let expectedHead: string | undefined;
+  let expectedHead = i.loopBody ? i.env.ELANOUS_REVIEW_LOOP_HEAD : undefined;
   const tried = new Set<Reviewer>();
   let decision = i.brain?.decision;
   const pr = prs.length === 1 ? prs[0] : undefined;
@@ -334,7 +338,7 @@ export async function placeSelfReview(i: { localHost: string; reviewArgv: readon
     && (loopMix || explicitlyNamedReviewer(i.reviewArgv, policyMix) === null) ? { ...policyMix, mix: placementMix,
     whenBlocked: [...decision.order, ...decision.fallback].filter(r => weightOf(placementMix, r) === 0) } : undefined;
   const outboxPath = (id: string) => `${i.policy.remoteConfigDir}/review-outbox/${id}`;
-  const outboxBackCommand = (outbox: string) => `cd ${rpath(outbox)} 2>/dev/null && tar -cf - . 2>/dev/null; true`;
+  const outboxBackCommand = (outbox: string) => `cd ${rpath(outbox)} 2>/dev/null && tar -cf - . 2>/dev/null`;
   if (sticky && stickyPolicy?.stickyReassign && pr !== undefined) {
     const state = await sticky.attemptState(pr, callRun, stickyPolicy, new Date(t0), async ({ host, outboxId }, { attemptId, reviewer }) => {
       // These fields come from the ledger. Accept only host names and a single outbox directory name.
@@ -524,6 +528,7 @@ export async function placeSelfReview(i: { localHost: string; reviewArgv: readon
     i.takeResults?.(outcome.results);
     return code;
   };
+  const lostBodies = new Set<string>();
   review: for (let round = 0; ; round++) {
     const facts = d.hosts();
     const blockedWhy = reviewer && blocked(reviewer);
@@ -562,7 +567,7 @@ export async function placeSelfReview(i: { localHost: string; reviewArgv: readon
     // since #43687 · terra since 12-09 (the codex accounts with room were signed in on the HQ only).
     const localSlots = reviewer ? i.policy.localSlots?.[reviewer] ?? 0 : 0; // REVIEW-NO-HARDCODED-REVIEWERS B4: per reviewer only (the claude-acp alias field is gone)
     const acpException = facts.localCap === 0 && localSlots > 0 && d.isHq?.();
-    if (acpException && localBrain && i.runLocal) {
+    if (!i.loopBody && acpException && localBrain && i.runLocal) {
       const release = d.claimLocalAcp?.(localSlots, reviewer);
       if (release) {
         d.log('decision', { kind: 'local', host: i.localHost, reviewer, account: localBrain.account, why: `local ${reviewer} slot`, prs });
@@ -583,7 +588,8 @@ export async function placeSelfReview(i: { localHost: string; reviewArgv: readon
       const relayWhy = relay && 'refused' in relay ? ` · no relay: ${relay.refused}` : '';
       return `no ${reviewer} account${reason ? `: ${reason}` : ''}${relayWhy}`;
     };
-    const placed = decideReviewPlacement({ localHost: i.localHost, localCap: facts.localCap, hosts: facts.hosts,
+    const placed = decideReviewPlacement({ localHost: i.localHost, localCap: i.loopBody ? 0 : facts.localCap,
+      hosts: facts.hosts.filter(h => !lostBodies.has(h.host)),
       env: i.env, hostsTriedMax: i.policy.hostsTriedMax, ineligibleWhy: noBrainWhy });
     if (round === 0 || decision || placed.kind !== 'wait') d.log('decision', { kind: placed.kind, why: placed.why, round, prs, reviewer, fallback });
     if (placed.kind === 'local') {
@@ -601,7 +607,7 @@ export async function placeSelfReview(i: { localHost: string; reviewArgv: readon
         const handoff = brain && reserveReassignment(brain, { host, outboxId });
         if (handoff === false) return EX_TEMPFAIL;
         const files = prs.length ? d.localFiles(prs) : null;
-        if (files) await d.ssh(host, `mkdir -p ${rpath(remoteDir)} && tar -C ${rpath(remoteDir)} -xf - --keep-newer-files 2>/dev/null; true`, { input: files });
+        const sent = files ? await d.ssh(host, `mkdir -p ${rpath(remoteDir)} && tar -C ${rpath(remoteDir)} -xf - --keep-newer-files 2>/dev/null`, { input: files }) : undefined;
         const allow = (d.overCapAllow() ?? []).filter(n => prs.includes(n));
         // REVIEW-REMOTE-OUTBOX: a per-call outbox seeded with the caller's rows for these PRs
         const seed = d.seedOutbox(prs);
@@ -610,7 +616,7 @@ export async function placeSelfReview(i: { localHost: string; reviewArgv: readon
         const markSeed = handoff
           ? ` && (if test -f ${stageRows}; then wc -l < ${stageRows}; else printf '0\n'; fi) > ${rpath(`${outbox}/${OUTBOX_SEED_LINES}`)}`
           : '';
-        await d.ssh(host, `mkdir -p ${rpath(outbox)}${seed ? ` && tar -C ${rpath(outbox)} -xf -` : ''}${markSeed}`, seed ? { input: seed } : {});
+        const seeded = await d.ssh(host, `mkdir -p ${rpath(outbox)}${seed ? ` && tar -C ${rpath(outbox)} -xf -` : ''}${markSeed}`, seed ? { input: seed } : {});
         if (brain) d.log('dispatch', { host, reviewer, account: brain.account, ...(brain.relay ? { relayed: true, relayBackend: brain.relay.backend } : {}), fallback, prs });
         const argv = brain && i.remoteArgv ? i.remoteArgv(brain) : i.reviewArgv;
         const structured = Boolean(i.brain?.decision && i.takeResults);
@@ -620,7 +626,9 @@ export async function placeSelfReview(i: { localHost: string; reviewArgv: readon
         const userJson = argv.includes('--json');
         const wantJson = structured || relayJson;
         const command = remoteReviewCommand(i.policy, wantJson && !userJson ? [...argv, '--json'] : argv, allow, outbox, brain, i.env.ELANOUS_REVIEW_SLOT_TOKEN);
-        const r = await d.ssh(host, command, wantJson || i.takeStdout ? { capture: true, reviewOutput: true } : {});
+        const r = i.loopBody
+          ? (sent && sent.rc !== 0 || seeded.rc !== 0) ? { rc: null } : await i.loopBody(host, command, outbox, !lostBodies.size && placed.hosts.length > 1)
+          : await d.ssh(host, command, wantJson || i.takeStdout ? { capture: true, reviewOutput: true } : {});
         if (hostRefused(r.rc)) {
           const why = `ssh ${r.rc ?? 'unavailable'}`;
           refusals.push(`${host}: ${why}`);
@@ -629,8 +637,12 @@ export async function placeSelfReview(i: { localHost: string; reviewArgv: readon
             fallbackReasons.push(`${brain.reviewer} dispatch refused on ${host}: ${why}`);
           }
           d.log('host-refused', { host, rc: r.rc, reviewer, prs, why });
-          await d.ssh(host, `rm -rf ${rpath(outbox)}`, {});
+          if (i.loopBody) {
+            lostBodies.add(host);
+            d.log('body-infra', { host, outboxId, prs, why });
+          } else await d.ssh(host, `rm -rf ${rpath(outbox)}`, {});
           if (handoff && !handoff('refused')) return EX_TEMPFAIL;
+          if (lostBodies.size >= 2) return EX_TEMPFAIL;
           continue;
         }
         const results = wantJson && r.stdout ? reviewResultsFromStdout(r.stdout) : [];
@@ -641,7 +653,7 @@ export async function placeSelfReview(i: { localHost: string; reviewArgv: readon
           d.log('outbox-retained', { host, outbox, reviewer, prs, why: 'reassignment write failed' });
           return EX_TEMPFAIL;
         }
-        if (prs.length) {
+        if (!i.loopBody && prs.length) {
           const got = await d.ssh(host, back, { capture: true });
           if (got.stdout && got.stdout.length > 0) {
             try { d.takeFiles(got.stdout); } catch (e) {
@@ -650,15 +662,19 @@ export async function placeSelfReview(i: { localHost: string; reviewArgv: readon
             }
           } else d.fail?.(`no review file came back from ${host} (remote rc ${r.rc})`);
         }
-        let rc = r.rc ?? 1;
-        const rows = await d.ssh(host, outboxBackCommand(outbox), { capture: true });
-        if (rows.stdout && rows.stdout.length > 0) {
-          try {
+        const rc = r.rc ?? 1;
+        try {
+          const rows = await d.ssh(host, outboxBackCommand(outbox), { capture: true });
+          if (i.loopBody && (rows.rc !== 0 || !rows.stdout?.length)) throw new Error(`Outbox fetch failed (rc ${rows.rc}, bytes ${rows.stdout?.length ?? 0})`);
+          if (rows.stdout?.length) {
             const run = handoff && brain?.runId && pr !== undefined ? { pr, reviewer: brain.reviewer, runId: brain.runId } : undefined;
             const m = await d.mergeOutbox(rows.stdout, run);
             d.log('outbox-merged', { host, appended: m.appended, jud: m.jud });
-            if (m.jud.some(j => !j.ok)) rc = rc || 1; // a JUD verdict not signed / saved here is a failed save
-          } catch (e) { d.log('outbox-merge-failed', { host, error: String(e).slice(0, 160) }); rc = rc || 1; }
+            if (m.jud.some(j => !j.ok)) throw new Error('Outbox verdict save failed');
+          }
+        } catch (error) {
+          d.log('outbox-retained', { host, outbox, reviewer, prs, why: String(error).slice(0, 160) });
+          return EX_TEMPFAIL;
         }
         await d.ssh(host, `rm -rf ${rpath(outbox)}`, {});
         d.log('done', { host, rc, ms: d.now() - t0 });
@@ -685,6 +701,22 @@ export async function placeSelfReview(i: { localHost: string; reviewArgv: readon
         return rc;
       }
     }
+    if (i.loopBody && localBrain && i.runLocal && ((facts.localCap !== null && facts.localCap > 0) || acpException)) {
+      const release = acpException ? d.claimLocalAcp?.(localSlots, reviewer) : () => {};
+      if (release) {
+        d.log('local-fallback', { host: i.localHost, reviewer, prs });
+        try {
+          const code = await runLocal(localBrain);
+          if (code === null) continue;
+          return code;
+        } finally { release(); }
+      }
+    }
+    if (i.loopBody && facts.localCap === null) {
+      d.log('local-refused', { host: i.localHost, reviewer, prs, why: 'review cap unknown' });
+      return EX_TEMPFAIL;
+    }
+    if (lostBodies.size) return EX_TEMPFAIL;
     let why = placed.kind === 'remote' ? [...refusals, ...placed.excluded].join(' · ') : placed.why;
     if (acpException && localBrain) why += ` · ${i.localHost}: no local ${reviewer} slot`;
     // REVIEW-BUSY-NOT-LIMITED: this reviewer has an account on its HQ lane and every slot is held by its own other reviews — busy.
@@ -821,7 +853,7 @@ function liveRelayFor(policy: ReviewPlacementPolicy): (host: string, reviewer: R
 
 /** Live ports (ssh · tar · POOL-CAPS ⊕ resource facts · this host's world name). */
 /** `o.grokQuota` — a scene replaces only the grok quota store (REVIEW-MIX-GROK-WHEN-BOTH-BLOCKED); the review cap still comes from the policy. */
-export function livePlacementDeps(stateRoot: string, o: { readonly grokQuota?: GrokQuotaIo;
+export function livePlacementDeps(stateRoot: string, o: { readonly loopRoute?: 'review'; readonly grokQuota?: GrokQuotaIo;
   /** the review policy whose rows decide the blocks (scenes inject · absent = the shipped one) */ readonly mixPolicy?: ReviewMixPolicy } = {}): PlacementRunDeps & { localHost: string } {
   /* eslint-disable @typescript-eslint/no-require-imports */
   const { spawnSync } = require('node:child_process') as typeof import('node:child_process');
@@ -912,7 +944,7 @@ export function livePlacementDeps(stateRoot: string, o: { readonly grokQuota?: G
     hosts: () => {
       let localCap: number | null = null; let hosts: PlacementHost[] = [];
       try {
-        const inputs = rhc.liveReviewHostCapsInputs(stateRoot);
+        const inputs = rhc.liveReviewHostCapsInputs(stateRoot, o.loopRoute);
         if (inputs) {
           const caps = reviewCapsOf(JSON.parse(readFileSync(rhc.resolveSeatPath(inputs.policy.poolCapsFile), 'utf8'))) ?? {};
           localCap = typeof caps[localHost] === 'number' ? caps[localHost]! : null;
@@ -921,10 +953,10 @@ export function livePlacementDeps(stateRoot: string, o: { readonly grokQuota?: G
           // REVIEW-ON-SPOT-VIA-RELAY: the relay hosts of the policy's route purposes (role:review spots) join the candidates
           if (policy.relay) hosts = withRelayHosts(hosts, liveRelayReviewHosts(policy.relay, caps, placed), policy.relay.cap);
         }
-      } catch { /* unreadable switch → local (no row) */ }
+      } catch { /* Unknown cap blocks loop fallback. Manual placement retains its no-row behavior. */ }
       return { localCap, hosts };
     },
-    overCapAllow: () => (require('./self-review-cli.js') as typeof import('./self-review-cli.js')).readOpReviewOverCapAllow(),
+    overCapAllow: () => readOpReviewOverCapAllow(),
     seedOutbox: (prs) => seedOutboxTar(stateRoot, prs),
     mergeOutbox: async (tar, run) => {
       const { mkdtempSync, rmSync } = require('node:fs') as typeof import('node:fs');
@@ -933,9 +965,8 @@ export function livePlacementDeps(stateRoot: string, o: { readonly grokQuota?: G
         const x = spawnSync('tar', ['-C', dir, '-xf', '-'], { input: tar });
         if (x.status !== 0) throw new Error(`tar rc ${x.status}`);
         const appended = mergeOutboxRows(dir, stateRoot, run);
-        const cli = require('./self-review-cli.js') as typeof import('./self-review-cli.js');
-        const judRows = readJsonl(join(dir, cli.JUD_SIGN_OUTBOX_FILE)) as unknown as import('./self-review-cli.js').JudSignOutboxRow[];
-        const jud = judRows.length ? await cli.applyJudSignOutbox(judRows, { stateRoot, callerSeat: (process.env.ELANOUS_SEAT ?? process.env.ELANOUS_TRACK ?? '').trim() }) : [];
+        const judRows = readJsonl(join(dir, JUD_SIGN_OUTBOX_FILE)) as unknown as import('./self-review-cli.js').JudSignOutboxRow[];
+        const jud = judRows.length ? await (await import('./self-review-cli.js')).applyJudSignOutbox(judRows, { stateRoot, callerSeat: (process.env.ELANOUS_SEAT ?? process.env.ELANOUS_TRACK ?? '').trim() }) : [];
         return { appended, jud };
       } finally { rmSync(dir, { recursive: true, force: true }); }
     },

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FLEET-REPAIR-CAPSULE-SHAPE-B-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-20 FLEET-REPAIR-CAPSULE-SHAPE",
+      "reason": "A timed room wait releases placement and a clean retry delivers the stranded fix with red test status."
+    }
+  }
+}

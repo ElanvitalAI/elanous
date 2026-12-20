@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: VERB-VERIFY-REWORK-BUDGET
+    module: src/ux-sim/sim-world/ops/verb-verify-rework-budget.ts

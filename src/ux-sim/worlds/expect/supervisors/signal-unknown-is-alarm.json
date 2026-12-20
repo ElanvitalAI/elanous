@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SIGNAL-UNKNOWN-IS-ALARM": {
+      "expect": "green",
+      "greenSince": "2026-12-11 SIGNAL-UNKNOWN-IS-ALARM",
+      "reason": "The FED-AUDITOR cycle cards a missing tick and KPI after the policy grace period and clears the alarm when readings recover."
+    }
+  }
+}

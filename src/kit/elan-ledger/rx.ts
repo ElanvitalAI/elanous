@@ -25,6 +25,7 @@ export interface RxRow {
   /** how many succession steps were taken */
   readonly step: number;
   readonly status: RxStatus; readonly at: string;
+  readonly no_act_door?: string;
   readonly treg?: TregClass;
   readonly why?: string;
   /** RX-VERIFY-MACHINE-PROBE r1: the row is the writer's own act read back (actor = elan allowed) — the mark stays on the row for audit */
@@ -67,6 +68,7 @@ export function normalizeRx(raw: unknown): RxRow | null {
     symptom: s(raw.symptom) || s(raw.cause_key) || s(raw.unit) || s(raw.finding) || '?', actor, door: s(raw.door) || s(raw.action) || '?',
     due: new Date(due).toISOString(), verify: s(raw.verify), succession: Array.isArray(raw.succession) ? raw.succession.map(String) : deputy ? [deputy, 'OP'] : [],
     step: typeof raw.step === 'number' ? raw.step : 0, status: rxStatusOf(st), at: s(raw.at) || new Date(due).toISOString(),
+    ...(raw.no_act_door ? { no_act_door: s(raw.no_act_door) } : {}),
     ...(raw.why ? { why: s(raw.why) } : {}),
     ...(raw.actReceipt === true ? { actReceipt: true as const } : {}),
   };
@@ -232,14 +234,19 @@ export function closeRx(stateRoot: string, family: string, vars: Readonly<Record
  *  joined · resolveCardedRx). #47630 r1b must 3: the read and the transition are ONE critical section under the ledger lock (the sweep
  *  takes the same lock) and compare-and-set on what the caller saw (`seen` actor ⊕ step) — a row the sweep handed to a new owner after
  *  the caller's read is never overwritten by a stale «carded» (null = not carded · the row stays with its new owner). */
-export function cardRx(stateRoot: string, family: string, vars: Readonly<Record<string, string>>, c: { readonly rx: string; readonly by: string; readonly card: string; readonly to: string; readonly why: string; readonly seen?: { readonly actor: string; readonly step: number } }, now: Date, p: ElanLedgerPolicy = loadElanLedgerPolicy()): RxRow | null {
+export function cardRx(stateRoot: string, family: string, vars: Readonly<Record<string, string>>, c: { readonly rx: string; readonly by: string; readonly card: string; readonly to: string; readonly why: string; readonly no_act_door?: string; readonly seen?: { readonly actor: string; readonly step: number; readonly status?: RxStatus } }, now: Date, p: ElanLedgerPolicy = loadElanLedgerPolicy()): RxRow | null {
   const path = rxPath(stateRoot, family, vars, p);
   mkdirSync(dirname(path), { recursive: true });
   return withFileLockSync(`${path}.lock`, () => {
     const latest = latestRx(path).get(c.rx);
-    if (!latest || !OPEN.has(latest.row.status)) return null;
+    if (!latest) return null;
+    // Only the no-door hook can card a spent chain. Keep it out of the sweep's OPEN set.
+    const backfill = c.no_act_door && c.seen?.status === 'escalated' && latest.row.status === 'escalated';
+    if (!OPEN.has(latest.row.status) && !backfill) return null;
+    if (c.no_act_door && c.seen?.status && latest.row.status !== c.seen.status) return null;
     if (c.seen && (latest.row.actor.toUpperCase() !== c.seen.actor.toUpperCase() || latest.row.step !== c.seen.step)) return null;
-    const row = { ...latest.raw, ...latest.row, status: 'carded' as const, at: now.toISOString(), why: `${c.by}: carded to ${c.to} · ${c.why}`.slice(0, 900), card: c.card, card_to: c.to };
+    const row = { ...latest.raw, ...latest.row, status: 'carded' as const, at: now.toISOString(), why: `${c.by}: carded to ${c.to} · ${c.why}`.slice(0, 900), card: c.card, card_to: c.to,
+      ...(c.no_act_door ? { no_act_door: c.no_act_door } : {}) };
     appendLine(path, row);
     return row as RxRow;
   }, { breakDeadHolder: true });

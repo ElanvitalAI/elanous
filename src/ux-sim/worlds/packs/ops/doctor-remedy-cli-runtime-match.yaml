@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: DOCTOR-REMEDY-CLI-RUNTIME-MATCH
+    module: src/ux-sim/sim-world/ops/doctor-remedy-cli-runtime-match.ts

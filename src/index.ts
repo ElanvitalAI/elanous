@@ -5944,6 +5944,8 @@ const selfOrchestrateCmd = selfCmd
               ? launchPolicy.llm.codexCreditReserve : (await import('./oauth/codex-account-store.js')).DEFAULT_CODEX_CREDIT_RESERVE,
             // CODEX-CREDIT-ACCOUNTS — 크레딧을 쓸 수 있는 계정만(resource facts → llm.codexCreditAccounts · 없으면 종전).
             creditAccounts: (await import('./oauth/codex-credit-accounts.js')).readCodexCreditAccounts(() => launchPolicy.llm).names,
+            // LLM-CURVE-BYPASS-PATHS — grok is never the pod provider while the usage curve has it at 0.
+            grokCurve: (await import('./kit/resource-facts/llm-mix.js')).livePayerCurve('grok'),
             ...podFallbackCredentials(namedChildDecision.provider, {
               grokSubscription: fallbackEnabled && grokSubscriptionUsable,
               grokApiKey: fallbackEnabled && credential?.kind === 'api_key',
@@ -8894,15 +8896,29 @@ configCmd
   .command('set <path> <value>')
   .description('Set a dotted config path. Value is parsed as JSON when possible.')
   .option('--no-backup', "Don't write config.json.bak before saving")
-  .action(async (path: string, value: string, opts: { backup?: boolean }) => {
+  .option('--expect <json>', 'CONFIG-CAS-DOOR: write only while the current value equals this (JSON) — atomic under the shared config lock')
+  .action(async (path: string, value: string, opts: { backup?: boolean; expect?: string }) => {
+    const parsed = parseConfigValue(value);
+    const recordPin = () => {
+      if (recordImagePinFromConfigSet(path, parsed) === 'recorded') ui.info(`image ledger: baseline ${String(parsed).slice(0, 12)} · keep=pin`);
+    };
+    if (opts.expect !== undefined) {
+      // CONFIG-CAS-DOOR (GUARDIAN-POD-POOL-GATE-WIRE): compare-and-set inside `<config>.lock`
+      const { casUserConfigPath } = await import('./user-config/cas.js');
+      if (opts.backup !== false) backupUserConfig(userConfigPath());
+      const r = casUserConfigPath({ path: userConfigPath(), key: path, expected: parseConfigValue(opts.expect), next: parsed });
+      if (!r.ok) { console.error(`✗ ${r.line}`); process.exitCode = 1; return; }
+      recordPin();
+      ui.info(`set ${r.line} (compare-and-set)`);
+      return;
+    }
     // LLM-CONFIG-DRIFT (12-10): account policy belongs to the llm-accounts pack — a legacy key written here is drift (the
     // guardian baseline converges it away). Warn with the emergency door (an override that expires); the write still runs.
     try {
       const k = await import('./kit/resource-facts/llm-config-drift.js');
       const pol = k.loadDriftPolicy();
-      if (k.isLegacyKey(path, pol, parseConfigValue(value))) console.error(`⚠️ ${path} 는 정본(llm-accounts 팩) 밖의 계정 정책이다 — 수호자 기준선이 되돌린다(eln policy drift). 응급 손 패치는 만료가 있는 문으로: ${pol.emergencyDoor}`);
+      if (k.isLegacyKey(path, pol, parsed)) console.error(`⚠️ ${path} 는 정본(llm-accounts 팩) 밖의 계정 정책이다 — 수호자 기준선이 되돌린다(eln policy drift). 응급 손 패치는 만료가 있는 문으로: ${pol.emergencyDoor}`);
     } catch { /* the warning never blocks a write */ }
-    const parsed = parseConfigValue(value);
     const cfg = getUserConfig() as unknown as Record<string, unknown>;
     const previousProvider = getConfigPath(cfg, 'llm.provider');
     const nextProvider = path === 'llm.provider' && typeof parsed === 'string' ? parsed : undefined;
@@ -8950,7 +8966,7 @@ configCmd
       ui.warn(`provider credential unavailable: ${parsed}; keeping existing llm.apiKey (subscription or OAuth may be normal)`);
     }
     // IMAGE-LEDGER-TAGS: the baseline pin (the rail sets it through this command) goes into the image ledger.
-    if (recordImagePinFromConfigSet(path, parsed) === 'recorded') ui.info(`image ledger: baseline ${String(parsed).slice(0, 12)} · keep=pin`);
+    recordPin();
     // CFG-STORE2-HISTORY-REVERT — set 줄도 «가림 자»를 지난다: 비밀 경로·비밀 모양 값은 MASK(원문 미노출).
     //   비밀이 아닌 값의 출력은 종전 그대로(JSON.stringify(parsed) == JSON.stringify(maskDeep(parsed))).
     ui.info(`set ${path} = ${JSON.stringify((await import('./cli/config-audit.js')).maskConfigDisplayValue(path, parsed))}`);

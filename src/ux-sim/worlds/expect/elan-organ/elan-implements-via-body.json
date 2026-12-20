@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/ELAN-IMPLEMENTS-VIA-BODY": {
+      "expect": "green",
+      "greenSince": "2026-12-20 ELAN-IMPLEMENTS-VIA-BODY",
+      "reason": "DSP re-leases after interruption and harvests one commit; disabling re-leases gives up."
+    }
+  }
+}

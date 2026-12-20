@@ -80,6 +80,8 @@ interface RawPregateReceipt {
   failure?: unknown;
   patchId?: unknown;
   patchIdVerbatim?: unknown;
+  contractScenes?: unknown;
+  coreProof?: unknown;
 }
 
 const pregateDirPattern = /^(\d+|x)-([0-9a-f]{6,40})-([a-z0-9._-]+?)(?:-(\d{6}))?$/iu;
@@ -94,6 +96,24 @@ export function pregateEvidenceDir(seatState: string): string {
 /** `<seatState>/RES/evidence/<PREGATE-GREEN|PREGATE-RED>` */
 export function pregateLaneDir(lane: PregateLane, seatState: string): string {
   return join(pregateEvidenceDir(seatState), lane);
+}
+
+/** LAND-GATE-REQUIRE-CONTRACT-SCENE: the receipt's contract-scene verdict.
+ *  A worker records `{ status }` · a launcher core-proof RED records the absent line in `failure` ·
+ *  anything else was never checked, so a scene-less PR cannot read as proved. */
+export function contractScenesOf(r: { readonly contractScenes?: unknown; readonly coreProof?: unknown; readonly failure?: unknown; readonly steps?: unknown }): 'green' | 'red' | 'absent' | undefined {
+  const recorded = r.contractScenes;
+  const status = recorded && typeof recorded === 'object' && !Array.isArray(recorded)
+    ? (recorded as { status?: unknown }).status : recorded;
+  if (status === 'red' || status === 'unmeasured') return 'red';
+  if (typeof r.failure === 'string' && r.failure.includes('core-proof-absent:')) return 'red';
+  const steps = Array.isArray(r.steps) ? r.steps as Array<{ name?: unknown; exit?: unknown }> : [];
+  if (steps.some(step => (step?.name === 'core-proof' || step?.name === 'contract-scenes') && step.exit !== 0)) return 'red';
+  if (status === 'green') return 'green';
+  if (r.coreProof === 'pass' && status === 'none-planned') return 'green';
+  // The check ran (a token or a pass was recorded) but named no green scene — not proved.
+  if (r.coreProof !== undefined || recorded !== undefined) return 'absent';
+  return undefined;
 }
 
 /** Validate a pregate A244 focusedBaseline object `{ mine, onMain, newFailures[] }`. */
@@ -152,6 +172,7 @@ export function readPregateReceipt(
       : undefined;
     let mtimeMs: number | undefined;
     try { mtimeMs = statSync(file).mtimeMs; } catch { mtimeMs = undefined; }
+    const contractScenes = contractScenesOf(r);
     return {
       dir,
       ...(deltaDepth !== undefined ? { deltaDepth } : {}),
@@ -172,6 +193,7 @@ export function readPregateReceipt(
       // since then touched its focused / own files (graphs/policies/land-no-spin.yaml pregate_carry).
       ...(typeof r.base === 'string' && sha40Pattern.test(r.base) ? { base: r.base } : {}),
       ...(typeof r.patchIdVerbatim === 'string' && sha40Pattern.test(r.patchIdVerbatim) ? { patchIdVerbatim: r.patchIdVerbatim } : {}),
+      ...(contractScenes ? { contractScenes } : {}),
       ...(opts.red ? {
         red: {
           failed: unmeasured ? [{ name: 'infra-error', exit: 1 }] : steps

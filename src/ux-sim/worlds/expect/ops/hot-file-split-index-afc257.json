@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/HOT-FILE-SPLIT-INDEX-AFC257": {
+      "expect": "green",
+      "greenSince": "2026-12-18",
+      "reason": "The split allocator drops the offline host, reduces two slots to one and rejects a stale snapshot."
+    }
+  }
+}

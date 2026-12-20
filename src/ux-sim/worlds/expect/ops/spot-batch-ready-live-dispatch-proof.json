@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/SPOT-BATCH-READY-LIVE-DISPATCH-PROOF": {
+      "expect": "green",
+      "reason": "Real remote dispatch returns the fake CLI receipt after checkout preparation",
+      "greenSince": "0.4.21"
+    }
+  }
+}

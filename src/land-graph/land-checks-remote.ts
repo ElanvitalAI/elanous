@@ -421,12 +421,20 @@ export function defaultHostsFor(_kind: LandCheckKind, log: (line: string) => voi
   return ranking.ordered;
 }
 
-/** The ratchet worker already accepts a bundle over SSH and reports its own verdict and test diagnostics. */
-function runRatchetPreflight(pr: string, head: string, main: string, repo: string, worker: string, requested?: string[]): number {
+// Placement and preflight must see the same registry-only facts, without synthetic default hosts.
+export function readRatchetRegistry() {
   const world = readWorldActors();
-  if (!world.actors) return refuse(`resource-facts-read-failed (${world.warning})`);
+  if (!world.actors) return { error: `resource-facts-read-failed (${world.warning})` } as const;
   const schema = loadHostTagSchema();
   const facts = resolveFacts({ actors: world.actors, ledger: null, policy: null, tagSchema: schema, hqHost: declaredHqHost(), reservations: liveReservations() });
+  return { facts, schema } as const;
+}
+
+/** The ratchet worker already accepts a bundle over SSH and reports its own verdict and test diagnostics. */
+function runRatchetPreflight(pr: string, head: string, main: string, repo: string, worker: string, requested?: string[]): number {
+  const registry = readRatchetRegistry();
+  if (!registry.facts) return refuse(registry.error);
+  const { facts, schema } = registry;
   const allowed = ratchetGateHosts(facts.hosts, schema);
   if (!allowed.length) return refuse('no-gate-hosts');
   const hosts = ratchetGateHosts(facts.hosts, schema, requested ?? defaultHostsFor('tsc'));

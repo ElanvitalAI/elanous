@@ -64,11 +64,21 @@ test('runFleetBatch: the body params ride the spawn · a refused goal never spaw
     async collect(id) { return { workerId: id, state: 'done', final: true, result: { ok: true, summary: 'done' }, tail: null, cleanup: { salvaged: [], removed: [], left: [] } }; },
     async stop() { return { ok: true, detail: 'stopped' }; },
   };
-  const out = await runFleetBatch({ goals: [{ id: 'doc', goal: 'brief', deliverable: 'document' }, { id: 'code', goal: 'fix' }, { id: 'bad', goal: 'x', completion: 'poem' }],
+  const selectedBrain = { name: 'fixture-route', model: 'fixture-model', billing: 'subscription' };
+  const brainAttempts = [{ brain: selectedBrain.name, model: selectedBrain.model, ok: true, toolCalls: 1, reason: 'ok' }];
+  const brainEnv = { ELANOUS_LLM_MODEL: selectedBrain.model };
+  const code = { id: 'code', goal: 'fix', brainReceipt: 'receipt', brainEnv, selectedBrain, brainAttempts };
+  const out = await runFleetBatch({ goals: [{ id: 'doc', goal: 'brief', deliverable: 'document' }, code, { id: 'bad', goal: 'x', completion: 'poem' }],
     kind: 'child-harness', fleet, host: HOST, policy: POLICY, params: { repo: '/r' }, bodyKinds: KINDS });
   expect(out.envelopes.map((e) => e.state)).toEqual(['done', 'done', 'refused']);
   expect(out.envelopes[2]!.summary).toContain('unknown completion poem');
-  expect(seen).toEqual([{ goal: 'brief', repo: '/r', deliverable: 'document', goalId: 'doc' }, { goal: 'fix', repo: '/r', goalId: 'code' }]);
+  expect(seen).toEqual([
+    { goal: 'brief', repo: '/r', deliverable: 'document', goalId: 'doc', phaseCutAfterMs: null },
+    { goal: 'fix', repo: '/r', goalId: 'code', phaseCutAfterMs: null, brainEnv, brainReceipt: 'receipt' },
+  ]);
+  const completed = JSON.parse(JSON.stringify(out)).envelopes[1];
+  expect(completed).toMatchObject({ brainReceipt: 'receipt', selectedBrain, brainAttempts });
+  expect(completed).not.toHaveProperty('brainEnv');
   const dry = await runFleetBatch({ goals: [{ goal: 'brief', completion: 'content' }, { goal: 'x', deliverable: 'hologram' }], kind: 'child-harness', fleet, host: HOST, policy: POLICY, bodyKinds: KINDS, dryRun: true });
   expect(dry.envelopes.map((e) => e.state)).toEqual(['planned', 'refused']);
   expect(dry.envelopes[0]!.summary).toContain('document body · completion content');

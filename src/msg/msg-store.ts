@@ -1031,6 +1031,29 @@ export class MsgStore {
     return null;
   }
 
+  // A sender that pins the refused head can reuse its receipt immediately. Without a head
+  // the butler compares the full evidence key at intake. Never fold across senders or newer outcomes.
+  private repeatSignOrder(message: MessageEnvelope, now: Date): Message | null {
+    if (message.to !== 'JUDGE-BUTLER' || message.kind !== 'request' || !this.dedupeWindowMs) return null;
+    const refs = message.refs ?? [];
+    const cell = refs.find(ref => ref.startsWith('cell:'));
+    const head = refs.find(ref => /^head:[a-f0-9]{40}$/iu.test(ref));
+    if (!refs.includes('act:judge-sign') || !cell || !head) return null;
+    const last = this.db.query(`SELECT m.id, m.sender, r.state, r.reason, r.evidence
+      FROM msg_messages m LEFT JOIN msg_receipts r ON r.message_id = m.id AND r.recipient = m.recipient
+      WHERE m.recipient = ? AND m.kind = 'request' AND m.created_at >= ?
+        AND EXISTS (SELECT 1 FROM json_each(m.refs_json) WHERE value = 'act:judge-sign')
+        AND EXISTS (SELECT 1 FROM json_each(m.refs_json) WHERE value = ?)
+      ORDER BY m.id DESC, r.id DESC LIMIT 1`).get(message.to, new Date(now.getTime() - this.dedupeWindowMs).toISOString(), cell) as
+      { id: number; sender: string; state: string; reason: string; evidence: string } | null;
+    if (last?.sender !== message.from || last.state !== 'rejected' || last.evidence !== head) return null;
+    const code = refs.find(ref => ref.startsWith('code:')) ?? last.reason?.split(' ')[0];
+    if (!code?.startsWith('code:') || last.reason !== `${code} ${cell.slice(5)}`) return null;
+    const original = this.getMessage(last.id);
+    if (!original) return null;
+    return { ...this.recordRepeat(original, this.dedupeWindowMs), repeatReason: last.reason };
+  }
+
   /** SEAT-MAIL #16 — a suppressed repeat is not silent: bump the first row's counter and last time, return it with why. */
   private recordRepeat(existing: Message, windowMs: number): Message {
     const at = new Date().toISOString();
@@ -1401,7 +1424,11 @@ export class MsgStore {
       ...(input.doneWhen !== undefined ? { doneWhen: redactSecretText(input.doneWhen) } : {}),
       ...(input.goal !== undefined ? { goal: redactSecretText(input.goal) } : {}),
     };
-    const msg = validateMessageEnvelope(redactedInput);
+    let msg = validateMessageEnvelope(redactedInput);
+    if (msg.refs?.some(ref => ref.startsWith('block:') || ref.startsWith('decision-order:'))) {
+      const { stampDecisionOrder } = require('../kit/hand-stuck/orders.js') as typeof import('../kit/hand-stuck/orders.js');
+      msg = stampDecisionOrder(msg, this.clock().getTime());
+    }
     // ③ 이행된 원문에도 답장은 된다 — 운영 miss 일 때 보관 원장에 원문이 있으면 유효한 답장 대상이다.
     if (msg.replyTo !== undefined && this.db.query('SELECT 1 FROM msg_messages WHERE id = ?').get(msg.replyTo) === null
       && this.archivedMessagesWhere('id = ?', [msg.replyTo], 1).length === 0) {
@@ -1565,6 +1592,22 @@ export class MsgStore {
     return ids.map(row => this.getMessage(row.id)).filter((m): m is Message => m !== null);
   }
 
+  /** A replied order becomes eligible for backlog folding. Publish its reply only with its decision. */
+  postOrderReply(input: MessageEnvelope, receipts: readonly ReceiptInput[]) {
+    return this.withPostedEvents(() => {
+      const reply = this.post(input, { dedupe: false });
+      const results = this.recordReceipts(receipts);
+      return { reply, seen: results[0]!.recorded };
+    });
+  }
+
+  /** Commit receipts and compatibility ACKs together, publishing events only after commit. */
+  recordReceipts(inputs: readonly ReceiptInput[]): ReceiptRecordOutcome[] {
+    const results = this.withPostedEvents(() => inputs.map(input => this.recordReceipt(input)));
+    if (!this.db.inTransaction) this.emitLedgerEvent('receipt');
+    return results;
+  }
+
   /**
    * SEAT-INBOX B1-C — one forward-only receipt for (message, recipient). The recipient must be a concrete seat
    * except for `posted`. Compat ack rows are written with it (§4c). Structured callers only — never text.
@@ -1578,10 +1621,15 @@ export class MsgStore {
     // orphan guard(unknown id 미기록)·fail-soft는 sink 안. clock upsert는 멱등이라 이중 기록 무해.
     // [JUD must=1 수리] recordReceiptOn 이 throw(done needs evidence 등)하면 clock 에 doneAt 이 남으면 안 된다 —
     // 검증·기록이 성공한 뒤에만 clock 을 남긴다(순서: receipt 먼저, clock 나중).
-    const receipt = recordReceiptOn(this.db, { ...input, recipient }, this.clock);
+    const deferEvent = this.postedEventDepth > 0 ? (emit: () => void) => { this.pendingPostedEvents.push(emit); } : undefined;
+    const receipt = recordReceiptOn(this.db, { ...input, recipient }, this.clock, { deferEvent });
     // A terminal receipt leaves the seat's actionable set; posted rings with the INSERT, delivered/seen are the
     // listener's own bookkeeping (ringing them would only wake it to re-read what it just took).
-    if ((TERMINAL_RECEIPT_STATES as readonly string[]).includes(input.state)) this.queueBell(recipient, input.messageId);
+    if ((TERMINAL_RECEIPT_STATES as readonly string[]).includes(input.state)) {
+      const ring = () => this.queueBell(recipient, input.messageId);
+      if (deferEvent) deferEvent(ring);
+      else ring();
+    }
     if (input.state === 'seen' || input.state === 'done')
       recordReceiptClock(this.db, { messageId: input.messageId, recipient, event: input.state });
     // ELS-SERVER-EVENT-HUB-NO-DB-POLL — emitted only past a committed write (inside a caller's transaction the
@@ -1631,15 +1679,20 @@ export class MsgStore {
    * SEAT-MAIL-ACK-SLA alert ledger (#38361 Terra ①②): one row per (request, late seat, stage, alert target) that was SENT.
    * Separate from the overdue receipt — a `--mark` run or the other stage never consumes an alert — and written in the
    * same transaction as the alert mail, so a target whose post failed has no row and a rerun retries only that target.
-   * Post one SLA alert unless that (request, seat, stage, target) was already alerted. Returns the alert, or null when it was sent before. */
+   * Post one SLA alert unless that (request, seat, stage, target) was already alerted. Returns null if skipped, consumed or held without a message row. */
   postSlaAlertOnce(key: { messageId: number; recipient: string; stage: string; target: string }, envelope: MessageEnvelope): Message | null {
     return this.withPostedEvents(() => {
       this.db.exec(MSG_SLA_ALERTS_SCHEMA);
       const sent = this.db.query('SELECT 1 FROM msg_sla_alerts WHERE message_id = ? AND recipient = ? AND stage = ? AND target = ?')
         .get(key.messageId, key.recipient, key.stage, key.target);
       if (sent) return null;
+      // A terminal receipt or done ack may have arrived since silence-watch selected the batch.
+      if (key.stage === 'due' && this.db.query(`SELECT 1 FROM msg_receipts
+          WHERE message_id=? AND recipient=? AND state IN ('done','rejected','expired')
+        UNION ALL SELECT 1 FROM msg_message_acks WHERE message_id=? AND recipient=? AND status='done' LIMIT 1`)
+        .get(key.messageId, key.recipient, key.messageId, key.recipient)) return null;
       const alert = this.post(envelope, { outcome: true });
-      if ('consumed' in alert) return null;
+      if ('consumed' in alert || !(alert.id > 0)) return null;
       this.db.query('INSERT INTO msg_sla_alerts (message_id, recipient, stage, target, alert_id, at) VALUES (?, ?, ?, ?, ?, ?)')
         .run(key.messageId, key.recipient, key.stage, key.target, alert.id, this.clock().toISOString());
       return alert;
@@ -1917,6 +1970,8 @@ export class MsgStore {
       if (message.to !== 'ALL') {
         // HAND-RAISE-DOMAIN-ROUTING — the same ✋ ask again inside the window (any recipient: a reroute may differ) is
         // answered by reference to the first row: no new row, no new wake, no new rung.
+        const refusedSign = this.repeatSignOrder(message, now);
+        if (refusedSign) return refusedSign;
         const sameAsk = options.dedupe === true ? this.findRepeatHandAsk(message) : null;
         if (sameAsk) return sameAsk;
         // MAIL-READER-REGISTRY-ONE — machine mail to an address no body reads: the owner's held row ⊕ digest (no mail row · nothing lost).

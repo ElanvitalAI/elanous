@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan/ELAN-SIM-PACK-GATE-DESK": {
+      "expect": "green",
+      "reason": "Gate-desk runs its shipped graph with synthetic capacity ports, validating its three behavior rows and both expectation edges.",
+      "greenSince": "2026-12-14"
+    }
+  }
+}

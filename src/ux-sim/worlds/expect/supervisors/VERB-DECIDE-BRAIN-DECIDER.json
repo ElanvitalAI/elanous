@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/VERB-DECIDE-BRAIN-DECIDER": {
+      "expect": "green",
+      "greenSince": "2026-12-17 VERB-DECIDE-BRAIN-DECIDER",
+      "reason": "Production decide graph invokes the configured brain provider, records provenance, and fails closed on invalid responses."
+    }
+  }
+}

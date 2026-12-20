@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MISSION-BODY-ROTATE-ON-NO-PROGRESS": {
+      "expect": "green",
+      "greenSince": "2026-12-20 MISSION-BODY-ROTATE-ON-NO-PROGRESS",
+      "reason": "Through the real mission worker and a real git work tree, a body whose completed turn left no commit, edit or answer is recorded no-progress and the next policy body retries and commits once; an answered turn and a folder outside git keep one completed try."
+    }
+  }
+}

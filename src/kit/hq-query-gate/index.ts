@@ -37,6 +37,11 @@ export type HqGateLane = 'walk' | 'door';
 export const laneOf = (q: { readonly query: HqQueryName }): HqGateLane => (q.query === 'work-next' ? 'walk' : 'door');
 
 export interface HqGatePolicy {
+  readonly hostReadSeconds: number;
+  readonly hostStaleSeconds: number;
+  readonly cliStartsPerMinute: number;
+  readonly mailGatherMs: number;
+  readonly mailWaitMs: number;
   readonly slowTtlMs: number;
   readonly ledgerMaxAgeMs: number;
   readonly queryTimeoutMs: number;
@@ -48,6 +53,7 @@ export interface HqGatePolicy {
 
 /** The guard numbers when the YAML is unreadable — the same as hq-query-gate.yaml (never «no budget»). */
 export const FALLBACK_HQ_GATE_POLICY: HqGatePolicy = {
+  hostReadSeconds: 30, hostStaleSeconds: 300, cliStartsPerMinute: 8, mailGatherMs: 150, mailWaitMs: 750,
   slowTtlMs: 60_000, ledgerMaxAgeMs: 30_000, queryTimeoutMs: 5_000, workerWedgeMs: 120_000,
   queries: new Set(['work-next', 'msg-list', 'hq-tool']), hqToolRefuse: new Set(['msg_ask']),
 };
@@ -67,7 +73,16 @@ export function parseHqGatePolicy(text: string): HqGatePolicy {
   for (const q of queries) if (!QUERY_NAMES.includes(q as HqQueryName)) throw new Error(`hq-query-gate.yaml: unknown query ${String(q)}`);
   const refuse = raw.hqToolRefuse === undefined ? [] : raw.hqToolRefuse;
   if (!Array.isArray(refuse) || refuse.some((r) => typeof r !== 'string' || !RUNTIME.test(r))) throw new Error('hq-query-gate.yaml: hqToolRefuse must be a list of runtime ids');
+  const bounded = (key: keyof HqGatePolicy, min: number, max: number) => {
+    const n = raw[key] ?? FALLBACK_HQ_GATE_POLICY[key];
+    return Math.max(min, Math.min(max, Math.floor(positive(n, key))));
+  };
   return {
+    hostReadSeconds: bounded('hostReadSeconds', 1, 120),
+    hostStaleSeconds: bounded('hostStaleSeconds', 1, 600),
+    cliStartsPerMinute: bounded('cliStartsPerMinute', 1, 12),
+    mailGatherMs: bounded('mailGatherMs', 1, 500),
+    mailWaitMs: bounded('mailWaitMs', 1, 1500),
     slowTtlMs: positive(raw.slowTtlSeconds, 'slowTtlSeconds') * 1000,
     ledgerMaxAgeMs: positive(raw.ledgerMaxAgeSeconds, 'ledgerMaxAgeSeconds') * 1000,
     queryTimeoutMs: positive(raw.queryTimeoutMs, 'queryTimeoutMs'),
@@ -209,6 +224,7 @@ export interface HqGateStats {
 }
 
 export interface HqGateDeps {
+  readonly watchBell?: (seat: string, ring: () => void) => () => void;
   /** Run one query in the read model (the worker in nexus · a fake in tests). */
   readonly run: (q: HqQuery, timeoutMs: number) => Promise<HqAnswer>;
   readonly policy?: () => HqGatePolicy;
@@ -238,6 +254,44 @@ export function createHqGate(deps: HqGateDeps): { handle(req: Request): Promise<
   const s: HqGateStats = { computed: 0, shared: 0, answered: 0, needsCli: 0, refused: 0, failed: 0, inflight: 0 };
   const policyOf = deps.policy ?? (() => liveHqGatePolicy());
   const log = deps.log ?? (() => { /* quiet */ });
+  // One host poll carries independent door calls. Never share a seat's answer or lose a write id.
+  async function mail(url: URL, policy: HqGatePolicy): Promise<Response> {
+    const rows = url.searchParams.getAll('mail');
+    if (rows.length > 64) return text(400, 'Too many seats');
+    const queries: HqToolQuery[] = [];
+    for (const row of rows) {
+      const parts = row.split(':');
+      if (parts.length !== 4) return text(400, 'Invalid mail envelope');
+      const [seat, args, surface, id] = parts;
+      const q = parseHqQuery(['work', 'hq-tool', 'seat-mail-rest', '--args-b64', args ?? '', '--surface', surface ?? '',
+        ...(id ? ['--request-id', id] : [])], seat ?? '', policy, url.searchParams.get('host') ?? '');
+      if ('refuse' in q || q.query !== 'hq-tool') return text(400, 'Invalid mail query');
+      queries.push(q);
+    }
+    const stops: (() => void)[] = [];
+    const started = Date.now();
+    try {
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, policy.mailWaitMs);
+        stops.push(() => clearTimeout(timer));
+        if (deps.watchBell) for (const q of queries) stops.push(deps.watchBell(q.seat, resolve));
+      });
+    } catch { /* a broken bell still gets a snapshot */ }
+    finally { for (const stop of stops) stop(); }
+    const lines = await Promise.all(queries.map(async q => {
+      s.computed++;
+      try {
+        const a = await deps.run(q, Math.max(1, policy.queryTimeoutMs - (Date.now() - started)));
+        if (a.kind === 'answered') {
+          s.answered++;
+          return a.code + ' ' + Buffer.from(a.stdout).toString('base64');
+        }
+      } catch (error) { log('mail-failed', { seat: q.seat, error: String(error) }); }
+      s.failed++;
+      return 'retry';
+    }));
+    return text(200, lines.join('\n') + '\n', { 'x-eln-mail': String(lines.length) });
+  }
   return {
     stats: () => ({ ...s, inflight: inflight.size }),
     async handle(req) {
@@ -250,6 +304,7 @@ export function createHqGate(deps: HqGateDeps): { handle(req: Request): Promise<
       const state = url.searchParams.get('state');
       if (state !== null && deps.stateRoot && !sameRoot(state, deps.stateRoot())) { s.refused++; return text(400, 'another universe: this gate answers its own state root only\n'); }
       const policy = policyOf();
+      if (url.searchParams.has('mail')) return mail(url, policy);
       const q = parseHqQuery(url.searchParams.getAll('a'), url.searchParams.get('seat') ?? '', policy, url.searchParams.get('host') ?? '');
       if ('refuse' in q) { s.refused++; return text(400, `${q.refuse}\n`); }
       const key = hqQueryKey(q);

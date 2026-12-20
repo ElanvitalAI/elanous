@@ -24,3 +24,6 @@ writeBatchMs: 1000
 outboxMaxItems: 2000
 # Own-seat posts trapped in this host's ledger (before this fix) are replayed to HQ once, at TUI boot, if newer than this.
 trappedReplayMaxAgeHours: 48
+# Shared with the hand wrapper. Retry failed lookups up to reconnectMaxMs.
+holderTtlSeconds: 60
+holderAskMinMs: 5000

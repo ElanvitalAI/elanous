@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/BOTTLENECK-DOCTOR-STALE-OPEN-CAUSES": {
+      "expect": "green",
+      "greenSince": "2026-12-18 BOTTLENECK-DOCTOR-STALE-OPEN-CAUSES",
+      "reason": "A stale refusal closes below its own threshold while another at the threshold stays open even at the phase target."
+    }
+  }
+}

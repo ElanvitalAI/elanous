@@ -22,6 +22,8 @@ export interface GhGovernorPolicy {
   readonly snapshot: {
     readonly ttlSec: number; readonly staleMaxSec: number; readonly waitForRefresherSec: number;
     readonly lockStaleSec: number; readonly listLimit: number; readonly filesBatch: number;
+    /** WORK-NEXT-STALE-PR-SNAPSHOT-CLAIMABLE-ZERO: the work pull's last-file fallback age (0 / absent = off). */
+    readonly workPullUnverifiedMaxSec?: number;
   };
   readonly cooldown: { readonly defaultSec: number; readonly maxSec: number; readonly escalateFactor: number; readonly escalateWindowSec: number };
   readonly budget: {
@@ -136,6 +138,7 @@ export function parseGhGovernorPolicy(text: string): GhGovernorPolicy {
       ttlSec: num('open_pr_snapshot', 'ttl_sec'), staleMaxSec: num('open_pr_snapshot', 'stale_max_sec'),
       waitForRefresherSec: num('open_pr_snapshot', 'wait_for_refresher_sec', 0), lockStaleSec: num('open_pr_snapshot', 'lock_stale_sec'),
       listLimit: num('open_pr_snapshot', 'list_limit'), filesBatch: num('open_pr_snapshot', 'files_batch'),
+      ...(v?.open_pr_snapshot?.work_pull_unverified_max_sec === undefined ? {} : { workPullUnverifiedMaxSec: num('open_pr_snapshot', 'work_pull_unverified_max_sec', 0) }),
     },
     cooldown: {
       defaultSec: num('cooldown', 'default_sec'), maxSec: num('cooldown', 'max_sec'),
@@ -561,8 +564,12 @@ export function observeGhCall(d: GovernorDeps, c: GhCallClass, r: { readonly exi
   // a 2-minute global cooldown would block the other kind and then let every caller walk back into the empty quota.
   if (hit && !hit.secondary && d.rateWindow && d.policy.rateWindow) {
     try {
+      // The GraphQL incident uses primary-looking wording even when the account still has quota.
+      // Refresh before marking it empty: a positive counter means a burst limit needs the global cooldown.
+      try { d.refreshRateWindow?.(); } catch { /* use the last known counter */ }
+      const bucket = d.rateWindow()?.[c.kind === 'rest' ? 'core' : 'graphql'];
+      if (bucket && bucket.remaining > 0 && bucket.reset * 1000 > d.now()) return noteRateLimit(d, hit, c.label, c.kind);
       markExhausted(d.stateRoot, c.kind === 'rest' ? 'core' : 'graphql', d.now());
-      try { d.refreshRateWindow?.(); } catch { /* the marked window stands */ }
       return null;
     } catch { /* fall back to the cooldown */ }
   }

@@ -1,3 +1,4 @@
+import { watchIdleCpu } from '../loops/tick-load.js';
 import { popupShellCommand, sideShellCommand } from './cli-args.js';
 import type { ShellAdapterDeps } from '../platform/default-shell.js';
 import { elanWorkdirRefusalLine, loadElanWorkdirPolicy, validateElanWorkdirContract } from '../worker/workdir-contract.js';
@@ -3438,6 +3439,7 @@ export async function startElsServer(options: ElsServerOptions = {}): Promise<{ 
   let shellWorkerSession: ShellWorkerSessionBridge | undefined;
   let httpV1Server: Server | undefined;
   // Queued `do` lines go out once a pane's turn is no longer running.
+  const stopCpuWatch = watchIdleCpu('side', stateRoot, () => attachState.sockets.size > 0);
   const drainTimer = setInterval(() => { void core.drain(); }, 1_000);
   // ELS-PANE-AGENT-DETECT: once a second, one `ps` snapshot → what each live pane runs in its foreground now.
   const foregroundTimer = setInterval(() => { void probeForegrounds(core, options.ps); }, 1_000);
@@ -3488,6 +3490,7 @@ export async function startElsServer(options: ElsServerOptions = {}): Promise<{ 
     for (const pane of cliPanes) workerRegistry.stop(pane, 'ELS server shutdown');
     cliCompletion.dispose();
     orphanWatch?.dispose();
+    stopCpuWatch();
     clearInterval(batonTimer);
     if (batonLeases.get(batonDir) === batonLease) { batonLeases.delete(batonDir); opReporters.delete(batonDir); autoExcluded.delete(batonDir); }
     ceoWiring?.stop();

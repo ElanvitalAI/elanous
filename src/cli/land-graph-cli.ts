@@ -32,7 +32,7 @@ import { getElanousConfigDir, getElanousConfigDirOverride } from '../elanous-con
 import { userConfigPath } from '../user-config.js';
 import { landingOwner, mayRunLandOps } from '../org/land-authority.js';
 import { contentRed, defaultRetryHosts, nextHost, redVerdict, tscHostsFor } from '../land-graph/red-receipt.js';
-import { filterRoutable, hostsFor, resourceFacts } from '../kit/resource-facts/index.js';
+import { filterRoutable, hasRetirementInfo, hostsFor, resourceFacts } from '../kit/resource-facts/index.js';
 import { capacityOrder, loadCapacityPolicy } from '../land-graph/land-check-hosts.js';
 import { hostUnavailable, strandedReceipts, type Stranded } from '../land-graph/receipt-rehome.js';
 import { receiptSecurityLedgerSink } from '../land-graph/receipt-security-seen.js';
@@ -113,9 +113,10 @@ export {
 interface LandConfig { orgPath?: unknown; repo?: unknown; mode?: unknown; slots?: unknown; cardSeat?: unknown; landCmd?: unknown; authors?: unknown; retryHosts?: unknown }
 /** `land.graph.retryHosts` (tsc-timeout re-runs) · default = the registry's retry hosts (resource facts) · a configured host the
  *  registry rules out for tsc (unhealthy · reserved · off · HQ) is dropped · `first` moves to the front. */
-export function retryHosts(cfg: { retryHosts?: unknown }, first?: string): string[] {
-  const configured = Array.isArray(cfg.retryHosts) && cfg.retryHosts.every(h => typeof h === 'string' && /^[\w.-]+$/.test(h)) && cfg.retryHosts.length ? filterRoutable(cfg.retryHosts as string[], 'tsc') : [];
-  const list = configured.length ? configured : defaultRetryHosts();
+export function retryHosts(cfg: { retryHosts?: unknown }, first?: string, facts = resourceFacts()): string[] {
+  if (!hasRetirementInfo(facts)) return [];
+  const configured = Array.isArray(cfg.retryHosts) && cfg.retryHosts.every(h => typeof h === 'string' && /^[\w.-]+$/.test(h)) && cfg.retryHosts.length ? filterRoutable(cfg.retryHosts as string[], 'tsc', facts) : [];
+  const list = configured.length ? configured : defaultRetryHosts(facts);
   return first ? [first, ...list.filter(h => h !== first)] : [...list];
 }
 
@@ -1061,8 +1062,7 @@ export function defaultLandDeps(over: Partial<LandDeps> = {}): LandDeps {
       return out.ok ? { ok: true } : { ok: false, why: out.stderr.toString('utf8').trim().slice(0, 160) };
     },
     ...(pinned ? { order: pinned } : {}),
-    // TRAIN-MANAGER v4 (LOOP-AGENT-V4-FANOUT): the land command runs as a GATE-DESK land-run job · the tick's budget is the train
-    // manager's policy. An unreadable kinds file → a down desk (reservations held · backoff · incident — never an inline land).
+    // The train owns merges. Keep the desk for outstanding jobs, facts and finishers.
     ...liveLandDeskDeps(
       over.stateRoot ?? effectiveInstanceRoot(),
       join(import.meta.dir, '..', '..'),
@@ -1138,11 +1138,13 @@ function mergeRaceIo(d: LandDeps, target: LandRepo, repoCwd: string, pr: PrInfo)
     merge() {
       // CUSTOMER-NAME-SCRUB: the squash message is the train's own (title · summary · cell · PR) — never the branch commit list
       const { trainSquashMessage } = require('../kit/customer-name-guard/squash-message.js') as typeof import('../kit/customer-name-guard/squash-message.js');
-      const { parseDenylist } = require('../kit/customer-name-guard/index.js') as typeof import('../kit/customer-name-guard/index.js');
+      const { parseDenylist, scanForNames } = require('../kit/customer-name-guard/index.js') as typeof import('../kit/customer-name-guard/index.js');
       let names: string[] = [];
       try { names = parseDenylist(readFileSync(join(landHome(d.stateRoot), 'customer-names.txt'), 'utf8')); } catch { /* no list */ }
+      const { withLandingTrailers } = require('../kit/land-attribution/index.js') as typeof import('../kit/land-attribution/index.js');
       const msg = trainSquashMessage(pr, names);
-      const out = ghRun(['pr', 'merge', String(pr.number), '--squash', '--match-head-commit', pr.head, '--subject', msg.subject, '--body', msg.body], target);
+      const body = withLandingTrailers(msg.body, pr, 'direct', value => scanForNames({ title: value, added: [] }, names).length === 0);
+      const out = ghRun(['pr', 'merge', String(pr.number), '--squash', '--match-head-commit', pr.head, '--subject', msg.subject, '--body', body], target);
       return { ok: out.ok, text: `${out.stdout.toString('utf8')}\n${out.stderr.toString('utf8')}` };
     },
   };
@@ -1206,8 +1208,8 @@ export function liveLandDeskDeps(
   stateRoot: string,
   repoRoot = join(import.meta.dir, '..', '..'),
   opts: { includeFactsDesk?: boolean } = {},
-): Pick<LandDeps, 'desk' | 'tickBudgetSec' | 'decideBudgetSec' | 'decideMainIndependent' | 'decideReviewIndependent' | 'deskOutage' | 'finisherDesk' | 'factsDesk' | 'decidePolicy'> {
-  const out: ReturnType<typeof liveLandDeskDeps> = {};
+): Pick<LandDeps, 'desk' | 'deskSubmitRetire' | 'tickBudgetSec' | 'decideBudgetSec' | 'decideMainIndependent' | 'decideReviewIndependent' | 'deskOutage' | 'finisherDesk' | 'factsDesk' | 'decidePolicy'> {
+  const out: ReturnType<typeof liveLandDeskDeps> = { deskSubmitRetire: true };
   let pol: Record<string, unknown> = {};
   try {
     const { parse } = require('yaml') as typeof import('yaml');

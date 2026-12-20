@@ -25,7 +25,7 @@ body:   # graph body (src/loop-agent/v3/graph-body.ts) — numbers only, no iden
   kpi: {"name":"unanswered_mail_past_sla","at_most":0,"unit":"mail"}   # kept by loop:guardian (its agent.yaml supervises:)
   done_when: ["unanswered_mail_past_sla == 0 한 틱","읽는 몸 없는 주소로 간 요청은 보낸 이가 알림을 받음"]
   rights:
-    actions: ["redeliver","bounce","reroute","settle","close-notice","reopen-notice"]
+    actions: ["succession-cards","redeliver","bounce","reroute","settle","close-notice","reopen-notice"]
     never_auto: ["남의 요청 우편 ack·만료 처리 · 칸 원장이 답을 증명하지 않는 요청의 done (예외 = notice-policy.yaml 이 알림으로 정한 우편 닫기 · 되돌림 가능 · 사람 주소 keepOpenFor 는 그것도 안 함)","받는 자리 대신 답하기·결정하기","같은 우편 두 번 재배달","사람 탭에 키 입력·주입 (사람 탭 주입 0)","감독자 재기동 (watchers-check 몫)"]
     max_per_tick: 8
     cooldown_min: 60
@@ -43,6 +43,7 @@ body:   # graph body (src/loop-agent/v3/graph-body.ts) — numbers only, no iden
     lookback_h: 24
     page_rows: 500
     pages_max: 20
+    succession_cards_max: 20  # per stage per tick, bounded by page_rows
     notice_close_max: 100
     release_phase_silence_min: 30
     main_red_silence_min: 20

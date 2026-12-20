@@ -57,7 +57,8 @@ test('fold: past the 6 h window — info and answered = seen · unanswered quest
     for (const [id, who] of [[info, 'GUARDIAN'], [q1, 'GUARDIAN'], [q2, 'GUARDIAN'], [q3, 'GUARDIAN'], [ans, 'GUARDIAN'], [alias, 'SILENCE-WATCH']] as const) {
       expect(store.explicitAck(who, id)).toBe('acked');
       expect(store.listReceipts({ messageId: id }).filter(x => x.recipient === who).map(x => `${x.state}:${x.source}:${x.reason ?? ''}`))
-        .toEqual(['posted:ledger:', `delivered:loop-agent:backlog-fold:${r.run}`, `seen:loop-agent:backlog-fold:${r.run}`]);
+        .toEqual(['posted:ledger:', `delivered:loop-agent:backlog-fold:${r.run}`, `seen:loop-agent:backlog-fold:${r.run}`,
+          ...(id === ans ? ['accepted:loop-agent:replied'] : [])]);
     }
     expect(store.explicitAck('GUARDIAN', hand)).toBe(null); // an open ✋ stays the ladder's
     expect(store.explicitAck('GUARDIAN', closedHand)).toBe('acked'); // a closed one is history
@@ -68,7 +69,10 @@ test('fold: past the 6 h window — info and answered = seen · unanswered quest
     expect(foldOwnBacklog({ address: 'GUARDIAN', aliases: ['SILENCE-WATCH'], store, now })).toMatchObject({ scanned: 1, seen: 0, handsClosed: 0 });
     // undo: exactly the fold's rows go · the notes stay
     const u = undoBacklogFold(store, r.run);
-    expect(u).toEqual({ receipts: 14, acks: 7, notes: r.notes.slice().sort((a, b) => a - b) });
+    expect(u).toEqual({ receipts: 14, acks: 5, notes: r.notes.slice().sort((a, b) => a - b) });
+    // Undo leaves the two independently answered orders acknowledged.
+    expect(store.explicitAck('GUARDIAN', ans)).toBe('acked');
+    expect(store.explicitAck('GUARDIAN', closedHand)).toBe('acked');
     expect(store.explicitAck('GUARDIAN', info)).toBe(null);
     expect(store.listReceipts({ messageId: q1 }).map(x => x.state)).toEqual(['posted']);
   } finally { store.close(); }

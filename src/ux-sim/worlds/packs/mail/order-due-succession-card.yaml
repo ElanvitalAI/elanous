@@ -1,0 +1,5 @@
+schema: 1
+world: mail
+scenarios:
+  - id: ORDER-DUE-SUCCESSION-CARD
+    module: src/ux-sim/sim-world/mail/order-due-succession-card.ts

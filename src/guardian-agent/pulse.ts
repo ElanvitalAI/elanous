@@ -1301,7 +1301,7 @@ export function runResidentPulse(d: PulseDeps): PulseReport {
   // the board (kit/res-organs/situation-board) over this pulse's world host rows — every resource's lifecycle state · age · reason ·
   // the rule (source:key = value) that blocks it — is the FIRST fact of the brain turn (the judge keeps 12 fact lines). A blocked row
   // past act_after_min runs its class ladder: the door once («[ladder]» act row) → remeasure → still blocked / no door = one OP line.
-  type SituationPass = { board: import('../kit/res-organs/situation-board.js').Board; policy: import('../kit/res-organs/situation-board.js').BoardPolicy; error: null }
+  type SituationPass = { input: import('../kit/res-organs/situation-board.js').BoardInput; board: import('../kit/res-organs/situation-board.js').Board; policy: import('../kit/res-organs/situation-board.js').BoardPolicy; error: null }
     | { board: null; policy: null; error: string };
   const situationPass = (): SituationPass | null => {
     if (!d.situation) return null;
@@ -1318,21 +1318,36 @@ export function runResidentPulse(d: PulseDeps): PulseReport {
     try { d.situationSeen?.(board.seen, at); } catch { /* the memory is a cache */ }
     boardHeld = new Set(board.due.flatMap(x => { const c = r.policy.classes.find(k => k.id === x.cls); return c?.door ? [`${c.door}:${x.target}`] : []; }));
     if (board.blind) boardDefer = sbm.deferredLadderKeys(acts());
-    return { board, policy: r.policy, error: null };
+    return { board, input: r.input, policy: r.policy, error: null };
   };
   const runLadder = (sb: SituationPass): string[] => {
     if (sb.error !== null) return [];
     const sbm = require('../kit/res-organs/situation-board.js') as typeof import('../kit/res-organs/situation-board.js');
     const acts = (() => { try { return d.worldLedger?.().acts?.() ?? []; } catch { return []; } })();
     const out: string[] = []; const up: string[] = [];
+    const repairs = new Set<string>();
     for (const r of sb.board.due) {
       const step = sbm.ladderStep(r, sb.policy, acts, nowMs);
+      if (step.kind === 'dr') { repairs.add(step.item.id); continue; }
       if (step.kind === 'wait') { out.push(`${step.door} ${step.target} 재측정 대기 ${step.leftMin}분`); continue; }
       if (step.kind === 'escalate') { up.push(step.line); continue; }
       const res = d.worldAct?.(step.door, step.target, step.why) ?? { ok: false, line: 'no port' };
       try { d.worldLedger?.().append({ at, action: step.door, target: step.target, ok: res.ok, line: `${sbm.LADDER_MARK} ${r.cls} ${res.line}`.slice(0, 200), via: 'auto' }); } catch { /* observation */ }
       if (res.ok) actedNow[`${step.door}:${step.target}`] = at;
       out.push(`${step.door} ${step.target} ${res.ok ? 'ok' : `no ${res.line.slice(0, 60)}`}`);
+    }
+    // Reconcile pending attempts even when the new receipt cleared the RED row.
+    for (const item of sb.policy.dr) {
+      if (!item.repairGraph) continue;
+      const sample = sb.input.dr.find(x => x.id === item.id);
+      if (!sample?.at || sample.status === 'unreachable') continue;
+      try {
+        const { repairDr } = require('../kit/res-organs/dr-repair.js') as typeof import('../kit/res-organs/dr-repair.js');
+        const repair = repairDr(d.stateRoot, d.now, sb.policy, item, sample, repairs.has(item.id));
+        if (!repair) continue;
+        out.push(repair.line);
+        if (repair.card) d.post(repair.card, GUARDIAN_SUPERVISOR, `[Guardian DR] ${item.label} failed ${sb.policy.drCardAfter} repairs. ${repair.line}. Inspect the trigger and its ledger.`);
+      } catch (e) { out.push(`DR repair ${item.id} unavailable: ${String(e).slice(0, 120)}`); }
     }
     // everything the guardian cannot repair itself = ONE line to its L0 per hour (the mail-flood rule · the hour key dedupes)
     if (up.length) {

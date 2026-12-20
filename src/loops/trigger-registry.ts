@@ -38,7 +38,7 @@ import { worldSweepProofAt } from '../resource-ledger/world-sweep-proof.js';
 import { isNowInQuietWindow, isQuietWindowExempt, type ReleaseWindowQuietPolicy } from './release-window-quiet.js';
 import { applyRegistryPragmas } from './trigger-tick-guard.js';
 import { readIsolation, recordChild, recordInProcessDurations, recordIsolatedRun, type RowIsolatePolicy } from './trigger-row-isolate.js';
-import { admitLaneLaunch, capDeferredSinceLastStart, oldestCapDeferredWindows, ordinaryAged, recentForcedStarts, recordForcedStart, dropForcedStart, classifyReserve, recentLaunchStarts, recentReservedStarts, startRateGate, type StartRateGate, groupBudgetOf, ensureGroupStartTable, recentGroupStarts, recordGroupStart, dropGroupStart, triggerGroupOf, type StartRatePolicy, claimLaunch, ensureLaunchTable, finishLaunch, launchKeyOf, openLaunches, pinnedGraphPath, readLaunch, recordLaunchPid, runTimeoutSec,
+import { admitLaneLaunch, capDeferredSinceLastStart, oldestCapDeferredWindows, ordinaryAged, recentForcedStarts, recordForcedStart, dropForcedStart, classifyReserve, recentLaunchStarts, recentPriorityStarts, recentReservedStarts, startRateGate, type StartRateGate, groupBudgetOf, ensureGroupStartTable, recentGroupStarts, recordGroupStart, dropGroupStart, triggerGroupOf, type StartRatePolicy, claimLaunch, ensureLaunchTable, finishLaunch, launchKeyOf, openLaunches, pinnedGraphPath, readLaunch, recordLaunchPid, runTimeoutSec,
   type LaunchedProcess, type LaunchRow, type RunTimeoutPolicy, type SlotHolder, type TriggerLane } from './trigger-launch.js';
 
 import { sha, triggerDeclSha, type ConditionDecl, type TriggerDecl } from './trigger-declaration.js';
@@ -99,7 +99,7 @@ export interface TriggerLauncher {
   /** Is the recorded runner still that process (pid ⊕ start time)? */
   alive(pid: number, pidStartedAt: string): boolean;
   /** Stop exactly that runner (its process group + any detached active cmd-node group); returns what was done. */
-  stop(pid: number, pidStartedAt: string, context?: { readonly graphId: string; readonly runId: string }): string;
+  stop(pid: number, pidStartedAt: string, context?: { readonly graphId: string; readonly runId: string; readonly timedOut?: boolean }): string;
   /** Reap any surviving detached cmd-node group when the runner process already disappeared without reporting. */
   stopActiveNode?(graphId: string, runId: string): string | null;
   /** Fallback when the runner is gone without reporting: the graph run ledger's final status (null = none). */
@@ -109,6 +109,8 @@ export interface TriggerLauncher {
 }
 
 export interface TriggerTickDeps {
+  /** Host registry ceiling across detached runners and isolated --only passes. */
+  tickLimit?: number;
   now: () => Date;
   /** Run one graph for a window; the engine never spawns on its own so sims inject a virtual runner. */
   runGraph: (decl: TriggerDecl, input: TriggerRunInput, runId: string) => Promise<TickRunResult>;
@@ -153,6 +155,8 @@ export interface TriggerTickDeps {
 }
 
 export interface RowIsolateDeps {
+  /** Simulated child identity. Live --only passes use the PID registered by the CLI. */
+  selfPid?: number;
   policy: RowIsolatePolicy;
   /** Start a detached `eln loop trigger tick --only <graphId>` (its own process group). */
   launch(graphId: string): Promise<{ pid: number; pidStartedAt: string }>;
@@ -854,6 +858,13 @@ async function launch(db: Database, row: TriggerRow, window: string, attempt: nu
   const forcedRef: { v: { streak: number; refused: string; starvedAfter: number } | null } = { v: null };
   const groupRef: { v: string | null } = { v: null };
   const atCapacity = (): boolean => {
+    const reason = tickRoom(db, deps, row.graphId, false);
+    if (reason === previousTick) {
+      setFire(db, row.graphId, window, { status: 'stale-skipped', error: reason, run_id: null }, at, { status: 'running', attempt });
+      events.push({ graphId: row.graphId, window, event: 'skipped-in-flight', detail: reason });
+      return true;
+    }
+    if (reason) { defer(reason, at); return true; }
     // TRIGGER-SUPERVISOR-RESERVED-SLOTS: a supervisor graph (run_concurrency.supervisor_reserve) admits into its own slots.
     // TWO-TIER-CLOCK-REFLEX-THINK: a reflex trigger admits in its own lane; a think trigger counts think holders only.
     // TRIGGER-LAUNCH-CAP: the host already started start_rate.max runs in the window → defer to the next tick (attempt kept).
@@ -861,7 +872,9 @@ async function launch(db: Database, row: TriggerRow, window: string, attempt: nu
     // The open-run slot check still applies the graph's own lane and supervisor classification.
     const supervisor = attempt <= 1 && (launcher.timeouts.reserve?.graphs.includes(row.graphId) ?? false);
     const capacity = attempt <= 1 && (launcher.timeouts.startRate?.capacityReserve?.includes(row.graphId) ?? false);
-    const reservedStart = supervisor || capacity;
+    // TRIGGER-START-RATE-DEFERS-GATE-DESK: a desk or train first attempt takes the supervisor start share ahead of the others.
+    const priority = attempt <= 1 && (launcher.timeouts.startRate?.priorityReserve?.includes(row.graphId) ?? false);
+    const reservedStart = supervisor || capacity || priority;
     // GATE-DESK-DISPATCH-STARVED: a reflex run (bounded by reflex_lane.max ⊕ its run cap) skips the start gate when the pack says so —
     // in the ordinary share it sat behind every reserve start of the pass (gate-desk 0 passes 02:56Z→03:40Z 12-11).
     const startExempt = lane === 'reflex' && !!launcher.timeouts.reflex?.startRateExempt;
@@ -870,7 +883,7 @@ async function launch(db: Database, row: TriggerRow, window: string, attempt: nu
     const groupVerdict = startExempt || reservedStart ? null : deps.launchGroups?.admit(row) ?? null;
     groupRef.v = groupVerdict?.group ?? null;
     const groupRefused = groupVerdict?.refused ?? null;
-    let capped = startExempt ? null : groupRefused ?? deps.launchBudget?.admit(reservedStart, capacity) ?? null;
+    let capped = startExempt ? null : groupRefused ?? deps.launchBudget?.admit(reservedStart, capacity, priority) ?? null;
     // TRIGGER-ORDINARY-SHARE-STARVATION C3: an ordinary trigger refused `starved_after` windows in a row since its last start gets one
     // start over the share — while the shared ledger holds fewer than force_max forced starts in the start_rate window (re-read inside
     // the claim transaction · recorded with the claim). Only the start gate is passed over: the lane / hq_max check below still holds.
@@ -904,6 +917,9 @@ async function launch(db: Database, row: TriggerRow, window: string, attempt: nu
     if (atCapacity()) return null;
     const ok = claimLaunch(db, { runId, graphId: row.graphId, window, attempt, launchKey, graphPath,
       startedAt: at, timeoutSec, inputJson: JSON.stringify(input) }, liveness);
+    // A child can close its launch before start() returns. Reserve independently
+    // of launch status until the same row is replaced by the verified group.
+    if (ok && deps.tickLimit) db.query('INSERT INTO tick_groups VALUES (?, ?, NULL, ?)').run(runId, row.graphId, at);
     if (ok) deps.launchBudget?.take();
     if (ok && forcedRef.v) recordForcedStart(db, runId, row.graphId, at);
     if (ok && groupRef.v) recordGroupStart(db, runId, groupRef.v, at);
@@ -919,13 +935,19 @@ async function launch(db: Database, row: TriggerRow, window: string, attempt: nu
   try { proc = await launcher.start(stored); }
   catch (error) {
     const why = `launch failed: ${error instanceof Error ? error.message : String(error)}`;
-    finishLaunch(db, runId, 'failed', deps.now().toISOString(), why);
+    db.transaction(() => {
+      finishLaunch(db, runId, 'failed', deps.now().toISOString(), why);
+      if (deps.tickLimit) db.query('DELETE FROM tick_groups WHERE id = ? AND pid IS NULL').run(runId);
+    }).immediate();
     if (forcedRef.v) dropForcedStart(db, runId); // TRIGGER-ORDINARY-SHARE-STARVATION: a failed spawn is not a start — the next starved one may take it
     if (groupRef.v) dropGroupStart(db, runId);
     await fail(db, row, window, attempt, why, deps, events);
     return;
   }
-  recordLaunchPid(db, runId, proc.pid, proc.pidStartedAt);
+  db.transaction(() => {
+    recordLaunchPid(db, runId, proc.pid, proc.pidStartedAt);
+    if (deps.tickLimit) db.query('INSERT OR REPLACE INTO tick_groups VALUES (?, ?, ?, ?)').run(runId, row.graphId, proc.pid, proc.pidStartedAt);
+  }).immediate();
   const f = forcedRef.v;
   if (f) {
     events.push({ graphId: row.graphId, window, event: 'starved-force-start', detail: `${f.streak} cap-deferred windows since its last start ≥ starved_after ${f.starvedAfter} — one start over the share (${f.refused}) · run ${runId}` });
@@ -970,7 +992,7 @@ async function collectLaunch(db: Database, row: TriggerRow, window: string, atte
       if (alive) {
         if (ageMs <= l.timeoutSec * 1000) return;
         const stopped = l.pid !== null && l.pidStartedAt !== null
-          ? launcher.stop(l.pid, l.pidStartedAt, { graphId: row.graphId, runId: l.runId })
+          ? launcher.stop(l.pid, l.pidStartedAt, { graphId: row.graphId, runId: l.runId, timedOut: true })
           : 'no pid recorded';
         const why = `run timeout: ${l.runId} ran ${Math.round(ageMs / 1000)}s > ${l.timeoutSec}s — ${stopped}`;
         finishLaunch(db, l.runId, 'killed', at, why);
@@ -1220,7 +1242,7 @@ async function inFlightHold(open: OpenRun[], row: TriggerRow, deps: TriggerTickD
       debug.log('loops.trigger-registry', 'stale-in-flight', { graphId: row.graphId, runId: fire.run_id, ageMin: Math.floor(ageMs / 60_000), capMin: capMs / 60_000, why: live.why }, { level: 'warn' });
       continue;
     }
-    const detail = `skipped: in-flight ${fire.run_id} ${ageText(ageMs)}`;
+    const detail = deps.tickLimit ? previousTick : `skipped: in-flight ${fire.run_id} ${ageText(ageMs)}`;
     events.push({ graphId: row.graphId, ...(window ? { window } : {}), event: 'skipped-in-flight', detail });
     debug.log('loops.trigger-registry', 'skipped-in-flight', { graphId: row.graphId, runId: fire.run_id, ageMin: Math.floor(ageMs / 60_000), why: live.why });
     return true;
@@ -1434,6 +1456,52 @@ function launchAwareDeps(db: Database, deps: TriggerTickDeps): TriggerTickDeps {
   } };
 }
 
+const previousTick = 'skipped: previous tick running';
+
+// The full pass, emitters and --only children share the host registry. Read
+// both ledgers INSIDE the immediate transaction which publishes the reservation.
+// A graph can report done before its process group empties, so retain its PID.
+function tickRoom(db: Database, deps: TriggerTickDeps, graphId: string, isolated: boolean) {
+  if (deps.tickLimit === undefined) return null;
+  const limit = deps.tickLimit;
+  let used = 0;
+  const runners = new Set<string>();
+  if (deps.launcher) {
+    const seen = new Set<string>();
+    for (const l of openLaunches(db)) {
+      seen.add(l.runId);
+      if (l.pid && l.pidStartedAt && !deps.launcher.alive(l.pid, l.pidStartedAt)) continue;
+      if (!isolated && l.graphId === graphId) return previousTick;
+      runners.add(l.graphId);
+      used++;
+    }
+    for (const r of db.query('SELECT * FROM tick_groups').all() as {id: string; graph: string; pid: number | null; started: string}[]) {
+      if (seen.has(r.id)) continue;
+      if (r.pid !== null && !deps.launcher.alive(r.pid, r.started)) {
+        db.query('DELETE FROM tick_groups WHERE id = ?').run(r.id);
+        continue;
+      }
+      if (!isolated && r.graph === graphId) return previousTick;
+      runners.add(r.graph);
+      used++;
+    }
+  }
+  if (deps.isolate) for (const r of readIsolation(db).values()) {
+    if (!r.childStartedAt) continue;
+    if (r.childPid ? !deps.isolate.alive(r.childPid, r.childStartedAt)
+      : deps.now().getTime() - Date.parse(r.childStartedAt) > deps.isolate.policy.childTimeoutMs) continue;
+    // The wrapper and its runner share one reservation. Only the registered
+    // owner can spend it, and other passes count it once during handoff.
+    if (r.graphId === graphId) {
+      if (isolated || r.childPid !== (deps.isolate.selfPid ?? process.pid)) return previousTick;
+      continue;
+    }
+    if (runners.has(r.graphId)) continue;
+    used++;
+  }
+  return used >= limit ? `run_concurrency.tick_spawn: ${used}/${limit} children` : null;
+}
+
 /** TRIGGER-ROW-ISOLATE: for each isolated row — a live child past child_timeout_sec is stopped (exact pid ⊕ start); no live child →
  *  start one. Returns the ids the in-process pass must skip. A spawn failure keeps the row in-process this tick (never lost). */
 async function handOffIsolated(db: Database, rows: readonly TriggerRow[], deps: TriggerTickDeps, events: TickEvent[]): Promise<Set<string>> {
@@ -1441,27 +1509,53 @@ async function handOffIsolated(db: Database, rows: readonly TriggerRow[], deps: 
   const ledger = readIsolation(db);
   const skip = new Set<string>();
   const nowMs = deps.now().getTime();
-  for (const row of rows) {
+  // Oldest handoff first so a burst larger than the ceiling rotates.
+  const stamp = (r: TriggerRow) => ledger.get(r.graphId)?.updatedAt ?? '';
+  for (const row of [...rows].sort((a, b) => stamp(a).localeCompare(stamp(b)))) {
     const cur = ledger.get(row.graphId);
     if (!cur) continue;
     const at = deps.now().toISOString();
     const childLive = cur.childPid !== null && cur.childStartedAt !== null && iso.alive(cur.childPid, cur.childStartedAt);
+    const held = () => {
+      skip.add(row.graphId);
+      events.push({ graphId: row.graphId, event: 'skipped-in-flight', detail: previousTick });
+    };
     // A row released by its own still-running child: never run it here beside that child — wait until the child is gone.
-    if (!cur.isolated) { if (childLive) skip.add(row.graphId); continue; }
+    if (!cur.isolated) { if (childLive) held(); continue; }
     // A launch in flight (marker written before the spawn · the child registers its own pid): never a second child.
-    if (cur.childPid === null && cur.childStartedAt !== null && nowMs - Date.parse(cur.childStartedAt) <= iso.policy.childTimeoutMs) { skip.add(row.graphId); continue; }
+    if (cur.childPid === null && cur.childStartedAt !== null && nowMs - Date.parse(cur.childStartedAt) <= iso.policy.childTimeoutMs) { held(); continue; }
     if (childLive && cur.childPid !== null && cur.childStartedAt !== null) {
       const age = nowMs - Date.parse(cur.childStartedAt);
-      if (age <= iso.policy.childTimeoutMs) { skip.add(row.graphId); continue; }
+      if (age <= iso.policy.childTimeoutMs) { held(); continue; }
       const how = iso.stop(cur.childPid, cur.childStartedAt);
-      recordChild(db, row.graphId, null, null, at, { resetFastRuns: true }); // a timed-out child breaks the fast streak
       events.push({ graphId: row.graphId, event: 'row-isolate-timeout', detail: `own-process pass pid ${cur.childPid} ran ${Math.round(age / 1000)}s > ${iso.policy.childTimeoutMs / 1000}s — ${how}` });
+      if (iso.alive(cur.childPid, cur.childStartedAt)) { held(); continue; }
+      recordChild(db, row.graphId, null, null, at, { resetFastRuns: true });
     }
     let child: { pid: number; pidStartedAt: string };
+    let reserved = false;
     try {
-      recordChild(db, row.graphId, null, at, at); // the launch marker first: a parent that dies right after the spawn leaves it
+      const reason = db.transaction(() => {
+        const why = tickRoom(db, deps, row.graphId, true);
+        if (!why) recordChild(db, row.graphId, null, at, at);
+        return why;
+      }).immediate();
+      if (reason) {
+        if (reason === previousTick) held();
+        else {
+          skip.add(row.graphId);
+          events.push({ graphId: row.graphId, event: 'deferred', detail: reason });
+        }
+        continue;
+      }
+      reserved = true;
       child = await iso.launch(row.graphId);
     } catch (error) {
+      if (!reserved) {
+        skip.add(row.graphId);
+        events.push({ graphId: row.graphId, event: 'row-isolate-error', detail: `reservation failed: ${error}` });
+        continue;
+      }
       // Nothing was started: the row runs in-process this tick (never lost).
       try { recordChild(db, row.graphId, null, null, at); } catch { /* the marker ages out after child_timeout_sec */ }
       events.push({ graphId: row.graphId, event: 'row-isolate-error', detail: `launch failed — runs in-process this tick: ${error instanceof Error ? error.message : String(error)}` });
@@ -1510,6 +1604,7 @@ function coalesceCapDeferred(db: Database, deps: TriggerTickDeps, graphId: strin
 export async function tickTriggers(db: Database, tickDeps: TriggerTickDeps, options: { only?: string } = {}): Promise<TickEvent[]> {
   const events: TickEvent[] = [];
   const deps = launchAwareDeps(db, tickDeps);
+  if (deps.tickLimit) db.exec('CREATE TABLE IF NOT EXISTS tick_groups (id TEXT PRIMARY KEY, graph TEXT, pid INTEGER, started TEXT)');
   // Independent graphs must not wait for another graph's runner or card I/O. Each row still
   // processes its own windows in order; allSettled keeps the DB alive even on an unexpected error.
   const candidates = listTriggers(db).filter(row => row.stage !== 'retired' && (!options.only || options.only === row.graphId));
@@ -1531,9 +1626,11 @@ export async function tickTriggers(db: Database, tickDeps: TriggerTickDeps, opti
   if (startRate) {
     let load: { load1: number | null; ncpu: number } = { load1: null, ncpu: 1 };
     try { load = deps.launcher!.load?.() ?? load; } catch { /* unknown load = no shed */ }
-    const reservedSet = new Set([...(deps.launcher!.timeouts.reserve?.graphs ?? []), ...(startRate.capacityReserve ?? [])]);
+    const reservedSet = new Set([...(deps.launcher!.timeouts.reserve?.graphs ?? []), ...(startRate.priorityReserve ?? [])]);
+    const prioritySet = new Set(startRate.priorityReserve ?? []);
     deps.launchBudget = startRateGate(startRate, load, () => recentLaunchStarts(db, deps.now().getTime(), startRate.windowSec),
-      () => recentReservedStarts(db, deps.now().getTime(), startRate.windowSec, reservedSet));
+      () => recentReservedStarts(db, deps.now().getTime(), startRate.windowSec, reservedSet),
+      () => recentPriorityStarts(db, deps.now().getTime(), startRate.windowSec, prioritySet));
     if (startRate.groups) deps.launchGroups = launchGroups(db, listTriggers(db), startRate, deps, !options.only);
   }
   // TRIGGER-ROW-ISOLATE: a full pass hands isolated rows to their own `--only` child instead of running them here.

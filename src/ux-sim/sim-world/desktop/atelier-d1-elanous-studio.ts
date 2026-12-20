@@ -120,7 +120,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       assert.deepEqual(await connectElanousStudio({ configDir }), { ok: true, changed: false });
       const servers = reloadUserConfig(path).mcp?.servers;
       assert.ok(servers);
+      assert.deepEqual(servers.map(server => server.id), ['elanous-studio']);
       const [server] = servers;
+      assert.deepEqual(server?.authorizedTools, ['gen3d', 'open.in_atelier', 'booth.place', 'panel.generate']);
       assert.ok(server?.transport === 'stdio');
       assert.equal(server.command[1], entry);
       server.command.splice(1, 0, '--preload', import.meta.path);
@@ -167,6 +169,6 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       assert.ok((await disconnectElanousStudio({ configDir })).restored);
       assert.equal(await readFile(path, 'utf8'), original);
       return { ok: true };
-    });
+    }, ctx.universeRoot);
   },
 }];

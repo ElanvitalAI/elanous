@@ -30,6 +30,7 @@ interface Opts {
   prices?: Record<string, number>;
   scores?: Record<string, number>;
   now?: Date;
+  askOp?: SpotDeps['askOp'];
   deskRows?: SpotDeps['deskRows'];
   offerIds?: readonly string[];
   pressure?: boolean;
@@ -43,6 +44,7 @@ interface Opts {
   stageSlots?: SpotDeps['stageSlots'];
   onDemandStartAllowed?: boolean;
   monthSpendUsd?: number;
+  monthlyKrw?: number;
   smokeFails?: boolean;
   sourceFails?: boolean;
   onSource?: (host: string, health: string | undefined) => void;
@@ -73,11 +75,11 @@ export function spotWorld(universe: string, o: Opts = {}) {
       return this.spot(step, host, offer);
     },
     // these scenes judge the demand/pressure path: floor 0 (the standing floor and the pace live in spot-workers.test.ts)
-    now, root, seatState: seat, worldLedgerPath: o.worldLedgerPath, policy: ((p) => ({ ...p, offers: p.offers.filter(o => o0.offerIds ? o0.offerIds.includes(o.id) : o.type === (o0.offerType ?? 'r8g.2xlarge') || o.provider === 'gcp'), fleet: { ...p.fleet, minWorkers: 0 }, budget: { ...p.budget, monthlyKrw: SCENE_MONTHLY_KRW }, phases: { ...p.phases, hq_on_cloud: { ...p.phases.hq_on_cloud, minWorkers: 0 } } }))(loadSpotPolicy()),
+    now, root, seatState: seat, worldLedgerPath: o.worldLedgerPath, policy: ((p) => ({ ...p, offers: p.offers.filter(o => o0.offerIds ? o0.offerIds.includes(o.id) : o.type === (o0.offerType ?? 'r8g.2xlarge') || o.provider === 'gcp'), fleet: { ...p.fleet, minWorkers: 0 }, budget: { ...p.budget, monthlyKrw: o.monthlyKrw ?? SCENE_MONTHLY_KRW }, phases: { ...p.phases, hq_on_cloud: { ...p.phases.hq_on_cloud, minWorkers: 0 } } }))(loadSpotPolicy()),
     runRateUsd: o.runRateUsd ?? (() => 0),
     stageSlots: o.stageSlots,
+    askOp: o.askOp, deskRows: o.deskRows,
     conductorDir: o.conductorDir, launchHosts: o.launchHosts,
-    deskRows: o.deskRows,
     gateMinutes: () => o.gateMinutes ?? null,
     // 출처: AWS on-demand r8g.2xlarge Seoul = r8g.4xlarge 1.13696 / 2 (OP/cloud-rates.tsv row) — a literal here
     ratesTsv: () => 'vm\tr8g.2xlarge\tap-northeast-2\tlinux\t0.56848\n',

@@ -227,12 +227,13 @@ function doctorStages(ctx: SimWorldScenarioContext): SimWorldScenarioOutcome | n
     leverOf('land-stall', 'land', 'train_stall_min', 'train_stall_min<=40', 'train-stall')];
   if (JSON.stringify(keyed) !== JSON.stringify(['DSP:hands-idle-with-work', 'BRD:ready-starved', 'TRAIN-MANAGER:land-ratchet', 'TRAIN-MANAGER:land-merge-conflict', 'TRAIN-MANAGER:land-queue-jam']))
     return fail('CAUSE-KEYED: (stage, cause_key) picks the lever · the stage default only for an unlisted cause', keyed);
-  // the two land rows meet two different answers on TRAIN-MANAGER's tick: merge-conflict → the repair lane · ratchet → up to TC with why
+  // the two land rows meet two different answers on TRAIN-MANAGER's tick: merge-conflict → the repair lane · ratchet → structural card
   const lr = run('land-two', 'land', 'lands_per_hour', 'lands_per_hour>=30', undefined, 'land-ratchet'); lr.tick(now);
   const lc = run('land-two-c', 'land', 'lands_per_hour', 'lands_per_hour>=30', undefined, 'land-merge-conflict'); lc.tick(now);
   const repair = (root: string) => subRxTick({ stateRoot: root, actor: 'TRAIN-MANAGER', now: at(1), levers: { 'land-repair-lane': () => ({ ok: true, why: 'repair lane woken' }) } });
   const hr = repair(lr.root); const hc = repair(lc.root);
-  if (hr.pulled.length || hr.handedUp[0]?.to !== 'TC' || !hr.handedUp[0]!.why.includes('ratchet')) return fail('CAUSE-KEYED: a ratchet row goes up to TC with its reason (no train door)', hr);
+  const ratchet = readRx(prescriptionsPath(lr.root, 'tc')).find(r => r.id.includes(':land-ratchet@'));
+  if (hr.pulled.length || ratchet?.status !== 'carded' || !ratchet.no_act_door?.includes('ratchet')) return fail('CAUSE-KEYED: ratchet structural card', { hr, ratchet });
   if (hc.pulled[0]?.lever !== 'land-repair-lane') return fail('CAUSE-KEYED: a merge-conflict row pulls the repair lane', hc);
   ctx.recorder.event('doctor-stages', { impl: ri.tc_lever, pregate: rp.tc_lever, retried, keyed });
   return null;

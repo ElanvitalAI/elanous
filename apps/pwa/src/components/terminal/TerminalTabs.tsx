@@ -101,6 +101,17 @@ interface DaemonListEntry {
  *  가볍고, 데몬이 list 변화를 push 하지 않으므로 폴링이 유일한 신선도원. */
 const STATUS_POLL_MS = 15_000;
 
+/**
+ * DESKTOP-UPDATE-PUSH-HINT — «a command is running here» for the desktop update notice (it waits while this is true).
+ * A live shell alone is not busy: an idle prompt would hold the notice forever. Busy = the owning run is still running, or the
+ * PTY printed within the last two status polls (a command producing output).
+ */
+export function terminalBusy(info: { isAlive: boolean; ownerRunUsage?: string; lastOutputAt?: number } | undefined, now: number = Date.now()): boolean {
+  if (!info?.isAlive) return false;
+  if (info.ownerRunUsage === 'running') return true;
+  return typeof info.lastOutputAt === 'number' && now - info.lastOutputAt >= 0 && now - info.lastOutputAt < 2 * STATUS_POLL_MS;
+}
+
 /** 신뢰할 수 없는 상태에서 쓰는 빈 지도 — 매 렌더 새 Map 을 만들면 memo 가 깨진다. */
 const EMPTY_DAEMON_INFO: ReadonlyMap<string, DaemonListEntry> = new Map();
 
@@ -924,7 +935,7 @@ export function TerminalTabs({
         {tabs.map((id) => {
           const tabInfo = daemonInfo.get(id);
           const action = terminalControlAction(tabInfo);
-          return <div key={id} className="flex flex-wrap items-center gap-2">
+          return <div key={id} data-elanous-terminal-running={terminalBusy(tabInfo) ? 'true' : 'false'} className="flex flex-wrap items-center gap-2">
             <span className="min-w-0 flex-1 truncate">{terminalChipLabel(id).text}</span>
             <button type="button" onClick={() => onClose(id)} aria-label={`remove ${id} locally`}>× 탭 빼기</button>
             {action && <button type="button" disabled={terminalControls.has(id) && !terminalControls.get(id)?.message} onClick={() => void onControlTerminal(id, action)} aria-label={`${action} ${id}`}>{terminalControlLabel(action)}</button>}
@@ -967,6 +978,7 @@ export function TerminalTabs({
           return (
             <span
               key={id}
+              data-elanous-terminal-running={terminalBusy(info) ? 'true' : 'false'}
               className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-mono ${
                 active
                   ? 'border-primary bg-primary/10 text-primary'

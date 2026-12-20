@@ -10,6 +10,7 @@ import { pregateLane, scanPregateLane } from '../../loop-agent/bodies/run-lifecy
 import { readReceipts } from '../../steward/space/sources.js';
 import {
   appendReceiptRow,
+  contractScenesOf,
   findSameHeadPregateReceipt,
   indexPregateReceiptDirs,
   listPregateReceiptDirs,
@@ -264,4 +265,22 @@ test('A244 unmeasured main is infra even when head passed', () => {
 test('A244 cannot excuse more failures than main measured', () => {
   const baseline = { mine: 1, onMain: 0, newFailures: [] };
   expect(preexistingOnly(baseline)).toBe(false);
+});
+
+test('LAND-GATE-REQUIRE-CONTRACT-SCENE: a receipt names the contract-scene verdict and a scene-less head is not green', () => {
+  expect(contractScenesOf({})).toBeUndefined();
+  expect(contractScenesOf({ contractScenes: { status: 'green' } })).toBe('green');
+  expect(contractScenesOf({ coreProof: 'pass', contractScenes: { status: 'none-planned' } })).toBe('green');
+  expect(contractScenesOf({ failure: 'core-proof-absent: CELL-1·land/MISSING-SCENE', steps: [{ name: 'core-proof', exit: 1 }] })).toBe('red');
+  expect(contractScenesOf({ contractScenes: { status: 'red' } })).toBe('red');
+  expect(contractScenesOf({ contractScenes: { status: 'unmeasured' } })).toBe('red');
+  expect(contractScenesOf({ coreProof: 'pass' })).toBe('absent');
+  expect(contractScenesOf({ contractScenes: '' })).toBe('absent');
+  const dir = makeTempDir('contract-scene-');
+  const head = 'c'.repeat(40);
+  writeFileSync(join(dir, 'receipt.json'), JSON.stringify({
+    head, pr: 32, status: 'RED', failure: 'core-proof-absent: CELL-1·land/MISSING-SCENE',
+    steps: [{ name: 'core-proof', exit: 1 }, { name: 'focused', exit: 0 }],
+  }));
+  expect(readPregateReceipt(dir, { red: true, expectedPr: 32 })?.contractScenes).toBe('red');
 });

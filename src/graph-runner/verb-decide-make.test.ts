@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { defaultProductionInProcessHandlers } from './in-process-registry.js';
 import { runGraph } from './runner.js';
-import { createTaDecideHandler, createTaMakeHandler } from './ta-decide-make-handlers.js';
+import { createBrainDecider, createTaDecideHandler, createTaMakeHandler } from './ta-decide-make-handlers.js';
 
 let root: string;
 beforeEach(() => { root = mkdtempSync(join(tmpdir(), 'verb-decide-make-')); });
@@ -56,4 +56,29 @@ test('make: an injected maker makes it · a failed check → rework · all check
   checks = { 'has-title': true, 'links-ok': true };
   const b = await h(in1);
   expect([b.outcome, b.result]).toEqual(['done', { made: true, ref: 'docs/notes/r7.md' }]);
+});
+
+test('brain simulation GREEN: graph invokes model, parses fenced JSON, records provenance', async () => {
+  let prompt = '';
+  const brain = createBrainDecider(async p => { prompt = p; return { text: '```json\n{"choice":"repair","why":"tests failed"}\n```', provider: 'sim', model: 'fixture' }; });
+  const handlers = { ...defaultProductionInProcessHandlers(), 'ta-decide': createTaDecideHandler({ deciders: { brain } }) };
+  const s = await runGraph(DECIDE, { runId: 'brain-green', quiet: true, input: { ask: 'next?', context: { decider: 'brain', options: ['repair', 'wait'] }, prior: { tests: 'failed' } }, deps: { root, inProcessHandlers: handlers } });
+  expect(s.path).toEqual(['decision', 'done']);
+  expect(out(s).result).toEqual({ decided: true, choice: 'repair', why: 'tests failed' });
+  expect(out(s).evidence?.brain).toEqual({ provider: 'sim', model: 'fixture' });
+  expect(prompt).toContain('tests');
+});
+
+test('brain simulation RED: unavailable or invalid provider fails closed without repair', async () => {
+  for (const [id, invoke] of [
+    ['offline', async () => { throw new Error('provider offline'); }],
+    ['invalid', async () => ({ text: 'not JSON', provider: 'sim', model: 'fixture' })],
+    ['offmenu', async () => ({ text: '{"choice":"force","why":"bad"}', provider: 'sim', model: 'fixture' })],
+  ] as const) {
+    const handlers = { ...defaultProductionInProcessHandlers(), 'ta-decide': createTaDecideHandler({ deciders: { brain: createBrainDecider(invoke) } }) };
+    const s = await runGraph(DECIDE, { runId: `brain-red-${id}`, quiet: true, input: { ask: 'next?', context: { decider: 'brain', options: ['repair', 'wait'] } }, deps: { root, inProcessHandlers: handlers } });
+    expect(s.status).toBe('failed');
+    expect(s.nodes[0]?.error).toBeTruthy();
+    expect(s.path).not.toContain('done');
+  }
 });

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CLASS-CODEX-402-MAXTOKENS": {
+      "expect": "green",
+      "greenSince": "2026-12-20",
+      "reason": "An uncapped Responses turn fails reservation. Both redeemed Codex routes stream within the same seat budget."
+    }
+  }
+}

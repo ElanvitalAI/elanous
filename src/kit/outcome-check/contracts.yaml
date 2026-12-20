@@ -30,7 +30,7 @@ door_checker: auditor
 uncontracted_window_h: 24
 # Acts whose own return IS the result (a ledger write the act itself does · an undo step) — declared, so they are neither
 # contracted nor counted «미계약». Anything not here and not in contracts below is counted.
-self_evident: [report, unassign, unclaim, settle, classify, reap, reap-run, phase-set, org-current]
+self_evident: [report, succession-cards, unassign, unclaim, settle, classify, reap, reap-run, phase-set, org-current]
 
 contracts:
   # ⑤ ⑦ ⑭ — a wake (msg wake door · silence-watch doorbell redeliver) is done when the woken seat SEES the mail, not when it is sent.

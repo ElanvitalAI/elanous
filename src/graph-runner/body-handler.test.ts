@@ -249,11 +249,12 @@ test('fallback order: mix.yaml body_fallback weights × payer pace first, then f
   const base = mixBodyFallback({});
   expect(base).not.toBeNull();
   // the shipped row: codex leads (대표 12-06 13:2x «codex 구독을 먼저») — the whole order, written out (weights, then doc fit)
-  expect(nextBodies(policy, c, 'doc', 'claude', base)).toEqual(['claude', 'codex', 'claude-acp', 'agy', 'elanous', 'child-harness']);
+  expect(nextBodies(policy, c, 'doc', 'claude', base)).toEqual(['claude', 'codex', 'claude-acp', 'agy', 'elanous', 'child-harness', 'grok', 'subagent']);
   // codex window at its cap (factor 0) → codex drops behind the weighted bodies; claude-acp shares claude's payer
   const capped = parseBodyFallback({ body_fallback: { weights: { codex: 50, 'claude-acp': 20, claude: 15, agy: 15 }, payers: { codex: 'openai-codex', 'claude-acp': 'claude', claude: 'claude', agy: 'agy' } } }, { 'openai-codex': 0 });
   const order = nextBodies(policy, c, 'doc', 'claude', capped);
-  expect(order).toEqual(['claude', 'claude-acp', 'agy', 'elanous', 'child-harness', 'codex']);
+  // grok · subagent (HETERO-BODY-DOOR-GROK-SUBAGENT) have no body_fallback weight row → after every listed body
+  expect(order).toEqual(['claude', 'claude-acp', 'agy', 'elanous', 'child-harness', 'codex', 'grok', 'subagent']);
   // no row = the fit order (unchanged behaviour)
   expect(parseBodyFallback({ version: 1 }, {})).toBeNull();
   expect(nextBodies(policy, c, 'doc', 'codex', null)[1]).toBe('claude');

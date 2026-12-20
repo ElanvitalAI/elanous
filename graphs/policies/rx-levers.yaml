@@ -5,12 +5,12 @@
 #   row family  = the row id `<organ>:<family>:…` (only the families listed here are this hook's — other rows stay with their readers)
 #   cause       = stage-jam `<organ>:stage-jam:<stage>:<cause>@…` → <cause> · subcoord `<organ>:subcoord:<kind>:<SUB>@…` → subcoord-<kind>
 #   lever       = an id the sub's body registers (src/kit/elan-organ/rx-levers-live.ts) — not registered = handed up, never ignored
-#   authority   = coordinator-authority.yaml organs.<organ>.decisions.<id> whose owner is this sub (absent / another owner = handed up)
-# Outcome: lever pulled → the row is closed «done» (the TC sweep verifies it on its KPI · a miss climbs owner → COS → OP) · no lever ·
-# no authority · lever failed → the row is handed to its succession (COS → OP) in the same tick with the reason. A torn ledger = one
-# incident line, act 0.
+#   authority   = coordinator-authority.yaml organs.<organ>.decisions.<id> owned by this sub
+# Success → done pending verification. Another owner or a failed pull → succession.
+# Missing rule, explicit none or unowned authority → one structural alert per family and cause.
 schema: rx-levers@1
 organ: tc
+no_act_door_to: OP
 # stage-capacity (PIPELINE-STAGE-CAPACITY-OWNER · the 2 h capacity council rows · kit/stage-capacity): cause = stage-<id> · <kpi> · request-<kind>
 families: [stage-jam, subcoord, stage-capacity]
 levers:
@@ -18,8 +18,8 @@ levers:
   #   subcoord-stalled  → the reviver (subcoords.revive_by = RUN-DOCTOR) relaunches the silent loop (registry re-fire)
   #   subcoord-idle     → the sub's own stage lever (breached with nothing acted = pull the door its stage row would)
   #   subcoord-off-phase → no lever by design: a code defect (the sub judges a copied target) — the defect cell TC-SUBTARGET-PHASE-<SUB>
-  #                        carries the fix · the row goes to COS with that reason (the sub cannot re-target its own code)
-  # `none: <reason>` = no lever by design (handed up at once with the declared reason · never silently ignored).
+  #                        carries the fix · the structural card goes to OP with that reason (the sub cannot re-target its own code)
+  # `none: <reason>` = no lever by design (carded once with the declared reason · never silently ignored).
   # ORG-SUPPLY-UNDER-TC (지시 12-18 13:2x «TC 가 칸 공급부터 착지까지 흐름 전체를 책임»): the supply organs' levers (TC-RX-LEVERS shape —
   # undo first · per_hour_max from coordinator-authority · machine verify on the TC row):
   #   brd-ready-refill (BRD · ready-starved · subcoord-idle) — the predecessor re-judge: yellow cells on the board window blocked ONLY by
@@ -43,7 +43,7 @@ levers:
   TRAIN-MANAGER:
     land-queue-jam: { lever: land-repair-lane, authority: land-repair }
     # #47893 r1u m1 (the doctor's land causes stay apart): a merge-conflict jam → the repair lane · a ratchet RED is a defect on main —
-    # no train door repairs it, the row goes up to TC with the reason (TC files / routes the ratchet owner's repair)
+    # no train door repairs it, OP gets the structural card
     land-merge-conflict: { lever: land-repair-lane, authority: land-repair }
     land-ratchet: { none: 'a ratchet RED is a defect on main — no train door repairs it (the ratchet owner''s repair · TC routes it)' }
     stage-train: { lever: land-repair-lane, authority: land-repair }

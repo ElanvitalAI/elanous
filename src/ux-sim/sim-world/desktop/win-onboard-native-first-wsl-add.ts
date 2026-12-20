@@ -43,6 +43,7 @@ function scene(failure: string) {
       } else if (args.includes('doctor')) {
         order.push(args.slice(1).join(' '));
         if (!daemon.up) throw new Error('doctor before wake');
+        if (args.includes('--upgrade')) { out.write('{"complete":true}'); close(0); return; }
         const items = ['git', 'node', 'python', 'codex'].map(id => {
           order.push(id);
           return { id, result: failure === 'partial' && id === 'python' ? 'failed' : 'fixed' };
@@ -140,7 +141,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         assert.ok(s.installers.length, 'flow wsl 에서 nativeInstaller 호출 0');
         const expected = ['install'];
         if (outcome !== 'native' && outcome !== 'existing-failure') {
-          expected.push('doctor --fix --yes --json', 'git', 'node', 'python', 'codex');
+          expected.push('doctor --fix --yes --json', 'git', 'node', 'python', 'codex', 'doctor --upgrade --json');
           if (outcome !== 'existing' && outcome !== 'no-ask') expected.push('offer');
           if (outcome !== 'existing' && outcome !== 'later' && outcome !== 'no-ask') expected.push('kit');
         }

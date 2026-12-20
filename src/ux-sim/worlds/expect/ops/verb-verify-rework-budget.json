@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/VERB-VERIFY-REWORK-BUDGET": {
+      "expect": "green",
+      "reason": "The same missing fact survives two repairs and returns to the maker. Live verb-verify@1 b4f04aac-5819-4e1a-b688-8458e5157d93 finished done via prepare > gate > rework (missing handoff).",
+      "greenSince": "2026-12-20"
+    }
+  }
+}

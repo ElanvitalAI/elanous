@@ -269,9 +269,19 @@ function pregateDiskAllowed(host: string, purpose: RoutePurpose, probe: (host: s
   return validDiskFreeMb(diskFreeMb) && diskFreeMb >= liveHostSpreadPolicy().minDiskFreeMb;
 }
 
-/** Keep caller-supplied hosts unless registry eligibility or pregate disk safety rules them out. */
+/** Policy and defaults cannot attest that a host is still active during a ledger outage. */
+export function hasRetirementInfo(facts: ResourceFacts): boolean {
+  return facts.registryRead !== false && facts.retiredHosts !== undefined;
+}
+
 export function filterRoutable(hosts: readonly string[], purpose: RoutePurpose, facts: ResourceFacts = resourceFacts(), probe = routingProbe(purpose)): string[] {
-  return hosts.filter(h => { const e = hostAllowed(h, purpose, facts); return (e === null || e.ok) && pregateDiskAllowed(h, purpose, probe, e?.fact.diskFreeMb); });
+  if (!hasRetirementInfo(facts)) return [];
+  const retired = new Set((facts.retiredHosts ?? []).map(f => f.host.slice(f.host.lastIndexOf('@') + 1).toLowerCase()));
+  return hosts.filter(h => {
+    if (retired.has(h.slice(h.lastIndexOf('@') + 1).toLowerCase())) return false;
+    const e = hostAllowed(h, purpose, facts);
+    return (e === null || e.ok) && pregateDiskAllowed(h, purpose, probe, e?.fact.diskFreeMb);
+  });
 }
 
 /** Paid VMs the facts know (approved or not) with the role the purpose needs — for callers that *propose* a cloud start. */

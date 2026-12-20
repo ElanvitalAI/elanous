@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SOLAR-OPTIMIZE": {
+      "expect": "green",
+      "greenSince": "2026-12-17",
+      "reason": "Solar Pro caps tool requests and hands overloads to fallback. Mini retains the original OpenRouter wire."
+    }
+  }
+}

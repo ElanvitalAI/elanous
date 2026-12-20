@@ -25,7 +25,8 @@ import { panesForWalk } from './panes-cache.js';
 import { PANES_CACHE_DEFAULT } from './policy.js';
 import { livePullPolicy, pullBoards, readRoster, hasCoordinatorAuthority, rosterRank } from './index.js';
 import { liveSeatRoles } from '../seat-area/index.js';
-import { readAllOpenPrs } from './open-pr-pages.js';
+import { readWorkPullOpenPrs } from './open-pr-pages.js';
+import type { PrFactsState } from './stale-pr-facts.js';
 import { liveIncidentIo, msgStoreMail } from '../incident/live.js';
 import type { IncidentIo } from '../incident/index.js';
 import { detectSupplyHoles, syncSupplyHoleIncidentsWithResolveGuard, type SupplyHole, type SyncSupplyHolesResult } from './stimulus-incident.js';
@@ -50,6 +51,8 @@ export interface WorkNextContext {
   /** Every open PR; throws when the source is unavailable. */
   readonly openPrs: () => import('../../steward/space/model.js').PrView[];
   readonly waitFacts: () => WaitFacts | null;
+  /** WORK-NEXT-STALE-PR-SNAPSHOT-CLAIMABLE-ZERO — the open PRs' freshness (fresh · stale-served · unverified) · null = unreadable / not read. */
+  readonly prFacts?: () => PrFactsState | null;
   /** WIP-GUARD-AUTOPARK — local-only park facts (receipts · verdicts · the open-PR snapshot FILE · local PR refs · no gh). */
   readonly parkFacts: () => ParkFacts | null;
   readonly cells: (version: string) => readonly BoardCell[];
@@ -74,6 +77,8 @@ export interface WorkNextContext {
 export interface WorkNextContextIo {
   /** Raw open-PR rows (the `gh pr list` / snapshot shape that parsePrs reads). */
   readonly readOpenPrs?: () => unknown;
+  /** WORK-NEXT-STALE-PR-SNAPSHOT-CLAIMABLE-ZERO — rows ⊕ freshness state (a test universe's snapshot reader); readOpenPrs wins. */
+  readonly readWorkPullPrs?: () => { readonly prs: unknown; readonly state: PrFactsState };
   readonly receipts?: () => WaitFacts['receipts'];
   readonly verdicts?: () => WaitFacts['verdicts'];
   readonly lanes?: (version: string, cells: readonly BoardCell[]) => CellLanes | undefined;
@@ -102,21 +107,33 @@ export function liveWorkNextContext(now: number = Date.now(), io: WorkNextContex
   };
   // Waiting facts (open PRs ⊕ same-head receipts ⊕ verdicts), read once on first use. Unreadable → every cell counts as
   // active (the pre-rail-30 behaviour: WIP 1 holds, nothing is skipped) — never a wrong claim.
+  // A governor-served stale snapshot is usable within stale_max_sec; failed reads still null the facts and fail closed.
   let openPrs: import('../../steward/space/model.js').PrView[] | null | undefined;
+  let prState: PrFactsState | null = null;
+  let prError: string | null = null;
   const readOpenPrs = (): import('../../steward/space/model.js').PrView[] => {
-    if (openPrs === null) throw new Error('open PR source unavailable');
+    if (openPrs === null) throw new Error(`open PR source unavailable${prError ? `: ${prError}` : ''}`);
     if (openPrs !== undefined) return openPrs;
     try {
-      openPrs = parsePrs(io.readOpenPrs ? io.readOpenPrs() : readAllOpenPrs(resolveGhTarget(undefined, liveGhTargetDeps()), cli().WORK_NEXT_CHILD_TIMEOUT_MS));
+      if (io.readOpenPrs) { openPrs = parsePrs(io.readOpenPrs()); prState = { mode: 'fresh', ageSec: 0 }; return openPrs; }
+      const got = io.readWorkPullPrs ? io.readWorkPullPrs() : readWorkPullOpenPrs(resolveGhTarget(undefined, liveGhTargetDeps()), cli().WORK_NEXT_CHILD_TIMEOUT_MS);
+      openPrs = parsePrs(got.prs);
+      prState = got.state;
+      if (prState.mode !== 'fresh') debug.log('pool', 'work-pull-pr-facts-degraded', { ...prState });
       return openPrs;
-    } catch (error) { openPrs = null; throw error; }
+    } catch (error) {
+      openPrs = null; prError = error instanceof Error ? error.message : String(error);
+      debug.log('pool', 'work-pull-pr-facts-unreadable', { error: prError });
+      throw error;
+    }
   };
   let facts: WaitFacts | null | undefined;
   const waitFacts = (): WaitFacts | null => {
     if (facts !== undefined) return facts;
     try {
       const sources = liveSources(undefined, now, { childTimeoutMs: cli().WORK_NEXT_CHILD_TIMEOUT_MS });
-      facts = { prs: readOpenPrs(),
+      const prs = readOpenPrs();
+      facts = { prs, ...(prState ? { prFacts: prState } : {}),
         receipts: io.receipts ? io.receipts() : sources.receipts(), verdicts: io.verdicts ? io.verdicts() : sources.verdicts() };
     } catch { facts = null; }
     return facts;
@@ -193,7 +210,7 @@ export function liveWorkNextContext(now: number = Date.now(), io: WorkNextContex
   let disk: WorkNextDiskSnapshot | undefined;
   return {
     hostDisk: () => (disk ??= liveWorkNextDisk(now)),
-    now, ladder, roles, pull, active: activeOf, openPrs: readOpenPrs, waitFacts, parkFacts, cells, claims, crossVersionStatus, crossVersionStatusFailed: () => crossStatusFailed, lanes, blocks, knownSeats,
+    now, ladder, roles, pull, active: activeOf, openPrs: readOpenPrs, waitFacts, prFacts: () => prState, parkFacts, cells, claims, crossVersionStatus, crossVersionStatusFailed: () => crossStatusFailed, lanes, blocks, knownSeats,
     priority: () => (priority ??= cli().readPriorityOrder(effectiveInstanceRoot())),
     roster: () => (roster ??= { v: readRoster(effectiveInstanceRoot()) }).v,
     working: () => (working ??= liveWorkingVersion()),
@@ -222,10 +239,14 @@ export function workNextDoorContexts(make: (nowMs: number) => WorkNextContext = 
       cells: wip.cells,
       ...(wip.claims ? { claims: wip.claims } : {}),
       openPrs: wip.openPrs,
+      ...(wip.prFacts ? { prFacts: wip.prFacts } : {}),
       waitFacts: () => {
         const facts = base.waitFacts();
         if (!facts) return null;
-        try { return { ...facts, prs: wip.openPrs() }; } catch { return null; }
+        try {
+          const prs = wip.openPrs(); const state = wip.prFacts?.() ?? null;
+          return { prs, receipts: facts.receipts, verdicts: facts.verdicts, ...(facts.lanes ? { lanes: facts.lanes } : {}), ...(state ? { prFacts: state } : {}) };
+        } catch { return null; }
       },
     };
   };

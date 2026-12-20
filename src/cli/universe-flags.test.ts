@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { getElanousConfigDirOverride, getElanousConfigDirOverrideSource, resetElanousConfigDir, setElanousConfigDir } from '../elanous-config-dir.js';
@@ -14,14 +14,18 @@ const cases = [
   { name: 'hand-entered config root stays fake', env: { ELANOUS_STATE_DIR_SOURCE: undefined, ELANOUS_STATE_DIR: undefined }, extra: '--real-llm', expected: 'fake' },
   { name: 'derived non-fleet test child stays fake', env: { ELANOUS_HARNESS_ENTRANCE: undefined }, extra: '--real-llm', expected: 'fake' },
   { name: 'sim stays fake with a derived capsule stamp', env: { ELANOUS_SIM_UNIVERSE: '1' }, extra: '--real-llm', expected: 'fake' },
+  { name: 'symlinked parent reaches the same capsule', linked: true, expected: 'real (default)' },
+  { name: 'explicit fake wins through the link', linked: true, extra: '--fake-llm', expected: 'fake' },
   { name: 'mismatched state stamp stays fake', mismatched: true, expected: 'fake' },
   { name: 'explicit --test stays fake', rootFlag: '--test', expected: 'fake' },
   { name: 'explicit --test-state-dir stays fake', rootFlag: '--test-state-dir', expected: 'fake' },
+  { name: 'HQ relay brain is live without the codex flag', env: { ELANOUS_REMOTE_CODEX_ACCESS_ONLY: undefined, ELANOUS_LLM_MODEL: 'hq:agy', ELANOUS_BRAIN_RELAY_URL: 'http://relay.invalid:1' }, expected: 'real (default)' },
+  { name: 'HQ relay ref without a relay URL stays fake', env: { ELANOUS_REMOTE_CODEX_ACCESS_ONLY: undefined, ELANOUS_LLM_MODEL: 'hq:agy' }, expected: 'fake' },
 ] satisfies Array<{
-  name: string; expected: string; env?: NodeJS.ProcessEnv; extra?: string; mismatched?: boolean; rootFlag?: string;
+  name: string; expected: string; env?: NodeJS.ProcessEnv; extra?: string; mismatched?: boolean; linked?: boolean; rootFlag?: string;
 }>;
 
-test.each(cases)('fleet implement CLI boot: $name', ({ expected, env, extra, mismatched, rootFlag }) => {
+test.each(cases)('fleet implement CLI boot: $name', ({ expected, env, extra, mismatched, linked, rootFlag }) => {
   const home = mkdtempSync(join(tmpdir(), 'capsule-universe-flags-'));
   const capsule = join(home, '.elanous-test');
   const savedArgv = process.argv;
@@ -30,13 +34,19 @@ test.each(cases)('fleet implement CLI boot: $name', ({ expected, env, extra, mis
   const savedConfigSource = getElanousConfigDirOverrideSource();
   const savedTestRoot = getTestStateRoot();
   try {
+    const stamp = join(home, 'checkout', '.elanous-test');
+    if (linked || mismatched) {
+      mkdirSync(capsule);
+      if (linked) symlinkSync(home, join(home, 'checkout'), 'dir');
+      else mkdirSync(stamp, { recursive: true });
+    }
     const rootArgs = rootFlag === '--test' ? [`--test=${capsule}`] : [rootFlag ?? '--config-dir', capsule];
     process.argv = [process.execPath, 'elanous', 'dev', '--implement', ...rootArgs, 'Fix fixture'];
     if (extra) process.argv.push(extra);
     process.env = {
       HOME: home, NODE_ENV: 'test',
       ELANOUS_HARNESS_ENTRANCE: 'fleet-child-harness', ELANOUS_REMOTE_CODEX_ACCESS_ONLY: '1',
-      ELANOUS_STATE_DIR_SOURCE: 'derived', ELANOUS_STATE_DIR: mismatched ? join(home, 'other') : capsule,
+      ELANOUS_STATE_DIR_SOURCE: 'derived', ELANOUS_STATE_DIR: linked || mismatched ? stamp : capsule,
       ...env,
     };
     resetElanousConfigDir();

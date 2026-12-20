@@ -27,6 +27,7 @@ import { BOARD_ACTOR, boardTick, type BoardDeps } from './tick.js';
 import { parsePaneSeatStatus } from '../../els/seat-status.js';
 import { loadOrgMap } from '../../org/org-map.js';
 import { readHandStuckPolicy, type HandBlockIn, type HandStuckPolicy } from '../../kit/hand-stuck/index.js';
+import { sweepDecisionOrders } from '../../kit/hand-stuck/orders.js';
 import { sweepStandingDecisions } from '../../kit/hand-stuck/live.js';
 import type { BoardCellIn, HandIn } from './model.js';
 
@@ -123,6 +124,7 @@ export function runBoardNode(ctx: Ctx, candidateCap: number | null = null, cardC
     const store = openMsgStore(defaultMsgStorePath());
     try {
       const now = Date.now();
+      const orders = live ? safe(() => sweepDecisionOrders(store, boardHands, now), null) : null;
       const escalated = escalationStep(store, { ladder, now: () => now, raiseDecision: spawnHandDecision, live,
         log: (event, data) => { try { appendFileSync(join(stateRoot, 'loops', 'fed-mail-watch.jsonl'), `${JSON.stringify({ at: new Date(now).toISOString(), event, ...data })}\n`); } catch { /* fail-open */ } } });
       const unacked = unackedBySeat(store, now);
@@ -142,11 +144,11 @@ export function runBoardNode(ctx: Ctx, candidateCap: number | null = null, cardC
         const r = sweepStandingDecisions(store, hands, { nowMs: now, policy, live, isDecider: (seat) => ladder.depthOf(seat) <= policy.decision.deciderDepthMax });
         return { expired: r.expired, blocking: r.line, review: r.review };
       }, { expired: [] as string[], blocking: 'unmeasured', review: [] as string[] });
-      return { escalated: escalated.filter(e => e.fresh).map(e => `#${e.msgId} ${e.hop} ${e.waitedMin}m`), unacked: unackedLine(unacked),
+      return { orders, escalated: escalated.filter(e => e.fresh).map(e => `#${e.msgId} ${e.hop} ${e.waitedMin}m`), unacked: unackedLine(unacked),
         holds: holds.map(h => `${h.frozen.length} hands frozen by ${h.coordinator} #${h.msgId}${h.scoped ? '' : ' (no cells · no expiry)'}`),
         unregisteredHolds: unregistered.map(c => `#${c.msgId}`), stuck };
     } finally { store.close(); }
-  }, { escalated: [] as string[], unacked: 'unmeasured', holds: [] as string[], unregisteredHolds: [] as string[], stuck: { expired: [] as string[], blocking: 'unmeasured', review: [] as string[] } });
+  }, { orders: null, escalated: [] as string[], unacked: 'unmeasured', holds: [] as string[], unregisteredHolds: [] as string[], stuck: { expired: [] as string[], blocking: 'unmeasured', review: [] as string[] } });
   const ledger = join(stateRoot, 'loops', 'board-steward.jsonl'); mkdirSync(join(stateRoot, 'loops'), { recursive: true });
   appendFileSync(ledger, `${JSON.stringify({ goal: 'met', window, live, digest: r.digest, mail })}\n`);
   return { outcome: r.outcome, owner: r.owner, live, digest: r.digest, cards: r.cards.length, needsSpec: r.needsSpec.length, returned: r.returned.length, leaderFlag: r.leaderFlag, cut: r.cut?.counts ?? null, opened: r.opened?.version ?? null,

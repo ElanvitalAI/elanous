@@ -507,35 +507,45 @@ const scaleOutDispatch: KindRunner = async ({ stateRoot, agentId }) => {
 /** gate-desk.scale — GATE-DESK 2b (LOOP-AGENT-V4-FANOUT · 내부 문서 `GATE-INTAKE` §6): the desk agent's main tick reads its inbox, then turns demand into
  *  scale-up / scale-down request rows only (kit/gate-desk capacity.ts planScale · numbers = job-kinds.yaml capacity:). The guardian
  *  pulse answers them (liveGuardianCapacity) — this node never leases, never runs a job. Report = <home>/last-tick.json (the goal). */
-const gateDeskScale: KindRunner = async ({ stateRoot, agentId, nowMs = Date.now() }) => {
-  const id = agentId ?? 'gate-desk';
-  const { liveScaleTick } = await import('../../kit/gate-desk/live.js');
-  const { lintAgentDir } = await import('./agent-yaml.js');
-  const { cardsRoot } = await import('../card.js');
-  const { agentHome } = await import('../memory.js');
-  const { readDeskMailbox } = await import('../../kit/gate-desk/mailbox-read.js');
-  const compiled = lintAgentDir(join(cardsRoot(), id), { triggersDir: join(cardsRoot(), '..', 'triggers') }).compiled;
-  const base = compiled?.policies ?? {};
-  const address = compiled?.address ?? 'GATE-DESK';
-  const phase = (await import('../../kit/op-phase/live.js')).phaseTickBegin(address, base as Record<string, number>, { stateRoot });
-  const budget = Number(phase.policies.tick_budget_sec ?? 0);
-  try {
-    const inbox = readDeskMailbox(stateRoot, address, nowMs);
-    const r = liveScaleTick(stateRoot, { nowMs, tickBudgetSec: budget });
-    // PREGATE-DESK-KPI-CORE-PROOF: the pregate KPI row (per window · null = not measured) + its first window flat for the KPI tree
-    const { livePregateKpiRow } = await import('../../kit/gate-desk/live.js');
-    const { pregateKpiPrimary } = await import('../../kit/gate-desk/index.js');
-    const pregateKpi = livePregateKpiRow(nowMs);
-    const kpi = { lanesOverTarget: r.lanes.filter(l => l.over).length, pendingRequests: r.pending, tickUsedSec: r.budget.usedSec, ...pregateKpiPrimary(pregateKpi) };
-    const summary = { ...r, inbox, kpi, pregateKpi, level: 'live' };
-    const home = agentHome(stateRoot, id);
-    mkdirSync(home, { recursive: true });
-    const tmp = join(home, `last-tick.json.${process.pid}.tmp`); writeFileSync(tmp, JSON.stringify(summary)); renameSync(tmp, join(home, 'last-tick.json'));
-    return { summary, text: `${id} · ${r.lanes.map(l => `${l.lane} 줄 ${l.queued} · room ${l.room} · 실행 ${l.running} · 임대 ${l.held} · need ${l.needSlots} → ${l.action}`).join(' | ') || '줄 없음'} · 요청 ${r.requested.map(q => `${q.kind} ${q.lane} ${q.slots}`).join(',') || '0'} · 대기 응답 ${r.pending} · 틱 ${r.budget.usedSec}s/${budget}s` };
-  } finally {
-    phase.finish();
-  }
-};
+export interface GateDeskScaleIo {
+  readonly cardsDir?: string;
+  readonly mailbox?: (stateRoot: string, address: string, nowMs: number) => unknown;
+  readonly boundary?: { room(lane: string): readonly import('../../kit/gate-desk/index.js').RoomHost[]; laneCap(lane: string): number | null };
+  readonly pregateKpi?: (nowMs: number, kinds: import('../../kit/gate-desk/index.js').JobKinds) => import('../../kit/gate-desk/index.js').PregateKpiRow;
+}
+
+export function gateDeskScaleWith(io: GateDeskScaleIo = {}): KindRunner {
+  return async ({ stateRoot, agentId, nowMs = Date.now() }) => {
+    const id = agentId ?? 'gate-desk';
+    const { liveScaleTick, livePregateKpiRow, loadJobKinds } = await import('../../kit/gate-desk/live.js');
+    const { lintAgentDir } = await import('./agent-yaml.js');
+    const { cardsRoot } = await import('../card.js');
+    const { agentHome } = await import('../memory.js');
+    const { readDeskMailbox } = await import('../../kit/gate-desk/mailbox-read.js');
+    const cards = io.cardsDir ?? cardsRoot();
+    const compiled = lintAgentDir(join(cards, id), { triggersDir: join(cards, '..', 'triggers') }).compiled;
+    const base = compiled?.policies ?? {};
+    const address = compiled?.address ?? 'GATE-DESK';
+    const phase = (await import('../../kit/op-phase/live.js')).phaseTickBegin(address, base as Record<string, number>, { stateRoot });
+    const budget = Number(phase.policies.tick_budget_sec ?? 0);
+    try {
+      const inbox = io.mailbox ? io.mailbox(stateRoot, address, nowMs) : readDeskMailbox(stateRoot, address, nowMs);
+      const r = liveScaleTick(stateRoot, { nowMs, tickBudgetSec: budget }, io.boundary);
+      // PREGATE-DESK-KPI-CORE-PROOF: the pregate KPI row (per window · null = not measured) + its first window flat for the KPI tree
+      const { pregateKpiPrimary } = await import('../../kit/gate-desk/index.js');
+      const pregateKpi = io.pregateKpi ? io.pregateKpi(nowMs, loadJobKinds()) : livePregateKpiRow(nowMs);
+      const kpi = { lanesOverTarget: r.lanes.filter(l => l.over).length, pendingRequests: r.pending, tickUsedSec: r.budget.usedSec, ...pregateKpiPrimary(pregateKpi) };
+      const summary = { ...r, inbox, kpi, pregateKpi, level: 'live' };
+      const home = agentHome(stateRoot, id);
+      mkdirSync(home, { recursive: true });
+      const tmp = join(home, `last-tick.json.${process.pid}.tmp`); writeFileSync(tmp, JSON.stringify(summary)); renameSync(tmp, join(home, 'last-tick.json'));
+      return { summary, text: `${id} · ${r.lanes.map(l => `${l.lane} 줄 ${l.queued} · room ${l.room} · 실행 ${l.running} · 임대 ${l.held} · need ${l.needSlots} → ${l.action}`).join(' | ') || '줄 없음'} · 요청 ${r.requested.map(q => `${q.kind} ${q.lane} ${q.slots}`).join(',') || '0'} · 대기 응답 ${r.pending} · 틱 ${r.budget.usedSec}s/${budget}s` };
+    } finally {
+      phase.finish();
+    }
+  };
+}
+const gateDeskScale: KindRunner = gateDeskScaleWith();
 
 /** shadow-agreement.observe — generic read-only canonical-ledger observer; only writes its own agent-home evidence/KPI files. */
 const shadowAgreementObserve: KindRunner = async ({ stateRoot, agentId }) => {

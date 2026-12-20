@@ -12,6 +12,7 @@
 //          min_hours/unknown_reset_hours) ⊕ the facts it was given · 수복과 인계 = every member 0 → the caller waits (no silent pick).
 
 /** One account of a member's subscription (a provider window), as the supply reader saw it. */
+import { curveFactorFor } from '../resource-facts/llm-mix.js';
 export interface SupplyAccount {
   /** The account alias (never an e-mail). */
   readonly account: string;
@@ -141,8 +142,11 @@ export function splitByPace<K extends string>(input: { base: Readonly<Record<K, 
     if (!s) return { member, base: w, pace: 0, account: null, accounts: [] as AccountPaceRow[], why: 'no supply fact — fail-closed' };
     if (s.blocked) return { member, base: w, pace: 0, account: null, accounts: [] as AccountPaceRow[], why: s.blocked };
     const pick = pickAccountByPace(s.accounts, now, policy);
-    const pace = pick.rows.reduce((a, r) => a + r.pace, 0);
-    const why = pace > 0 ? `pace ${r3(pace * 100)}%/h on ${pick.rows.filter((r) => r.pace > 0).length}/${pick.rows.length} accounts`
+    // LLM-CURVE-BYPASS-PATHS: the member's payer curve at its best window scales its pace (×0 = no share, not a floor share).
+    const used = s.accounts.map((a) => a.used).filter((u): u is number => u !== null);
+    const curve = curveFactorFor(member, used.length ? Math.min(...used) * 100 : null);
+    const pace = pick.rows.reduce((a, r) => a + r.pace, 0) * curve;
+    const why = curve <= 0 ? `usage curve ×0 (mix.yaml usage_curve)` : pace > 0 ? `pace ${r3(pace * 100)}%/h on ${pick.rows.filter((r) => r.pace > 0).length}/${pick.rows.length} accounts`
       : `no account with room (${pick.rows.map((r) => `${r.account}: ${r.why}`).join(' · ') || 'no account'})`;
     return { member, base: w, pace: pace * w, account: pick.account, accounts: pick.rows, why };
   });

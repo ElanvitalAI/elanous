@@ -80,13 +80,13 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const states = prs.map(p => p.state).join(',');
     const reviews = [...tick.decisions, ...second.decisions].filter(d => d.cls === 'review-required').map(d => d.pr);
     const checks = {
-      C1: Object.keys(comments).join(',') === '46124,46125,46128,46131,46132' && !retargeted.length &&
+      C1: Object.keys(comments).join(',') === '46124,46128,46131,46132' && !retargeted.length &&
         Object.values(comments).every(c => c.includes('not taken') && c.includes('re-file it as a cell')) &&
         comments[46128]!.includes('#46054 landed at cccccccccccccccccccccccccccccccccccccccc'),
       E1: !submitted.length && !pending.length && !tick.earlyIntegrated?.length && !second.earlyIntegrated?.length &&
-        states === 'MERGED,CLOSED,CLOSED,OPEN,OPEN,CLOSED,OPEN,OPEN,CLOSED,CLOSED,OPEN,OPEN,OPEN' && prs[4]!.base === 'main',
-      U1: firstClosed === '46124,46125,46128,46132' && !second.error && tick.landed.join(',') === '46052' && !reviews.length &&
-        [46124, 46125].every(n => comments[n]?.includes('#46052 landed at 1234567890abcdef1234567890abcdef12345678')),
+        states === 'MERGED,CLOSED,OPEN,OPEN,OPEN,CLOSED,OPEN,OPEN,CLOSED,CLOSED,OPEN,OPEN,OPEN' && prs[4]!.base === 'main',
+      U1: firstClosed === '46124,46128,46132' && !second.error && tick.landed.join(',') === '46052' && !reviews.length &&
+        prs[2]!.state === 'OPEN' && comments[46124]?.includes('#46052 landed at 1234567890abcdef1234567890abcdef12345678'),
     };
     const evidence = { checks, states, comments, firstClosed, submitted, pending, retargeted, reviews, landed: tick.landed, error: tick.error };
     ctx.recorder.event('fleet-proposal-closure', evidence);

@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-GOAL-ELAB-REPAIR-FIXED-LAYER-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-GOAL-ELAB-REPAIR-FIXED-LAYER-PROOF.ts }

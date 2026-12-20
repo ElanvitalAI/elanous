@@ -13,7 +13,7 @@
 import type { UpdateAllIncidentDoor } from './update-all-incident.js';
 import { recordRemoteBuildLagIncidents, recordRemoteUpdateIncidents, recordUnidentifiedTabIncidents, updateAllIncidentOwner, updateAllRunIncidentKey,
   UPDATE_ALL_INCIDENT_DETECTOR } from './update-all-incident.js';
-import { isTriggersMonitor, railUpdateSummaryLine, updateAllElsTabs, updateAllReasonText, updateInstallProgress, updateRemoteHost, updateResultsTable, updateSummary,
+import { inferredPaneSeat, livePaneRows, isTriggersMonitor, railUpdateSummaryLine, updateAllElsTabs, updateAllReasonText, updateInstallProgress, updateRemoteHost, updateResultsTable, updateSummary,
   type UpdateAllDeps, type UpdateResultRow } from './update-all.js';
 import { heldByOther, newWave, type UpdateWave, type WaveIo } from './update-all-wave.js';
 import { seatUpdateHoldLine, type SeatUpdateHold } from './seat-update-hold.js';
@@ -227,7 +227,15 @@ export async function runUpdateAllStep(step: UpdateAllStep, p: UpdateAllGraphPor
     if (!listing.hosts.some(host => host.reach === 'local')) return failWave(w, p, 'local-els-owner-unavailable');
     if (w.desired && w.desired.toLowerCase() !== desired.toLowerCase()) { w.waits = {}; w.remote = {}; w.rows = []; }
     w.desired = desired; w.installed = installed;
-    const live = listing.panes.filter(pane => pane.state !== 'exited' && !NON_ELN.includes(pane.kind ?? '') && !isTriggersMonitor(pane));
+    const retired = p.retiredSeats?.();
+    let seats: ReturnType<UpdateAllDeps['seats']> | undefined;
+    const live = listing.panes.filter(pane => {
+      if (pane.state === 'exited' || NON_ELN.includes(pane.kind ?? '') || isTriggersMonitor(pane)) return false;
+      if (!retired?.size) return true;
+      const seat = pane.seat || (pane.reach === 'local' && pane.pid
+        ? inferredPaneSeat(livePaneRows(deps, pane, seats ??= deps.seats())) : '');
+      return !retired.has(seat.trim().toUpperCase());
+    });
     const localNames = new Set(listing.hosts.filter(h => h.reach === 'local').map(h => h.name));
     w.targets = { local: live.filter(pane => localNames.has(pane.host)).length,
       remote: live.filter(pane => !localNames.has(pane.host) && pane.host !== HERDR_HOST_NAME).length };
@@ -324,7 +332,7 @@ export async function runUpdateAllStep(step: UpdateAllStep, p: UpdateAllGraphPor
     const deps = engineDeps(w, p);
     const remote = Object.values(w.remote);
     const result = await updateAllElsTabs({
-      ...deps, prepare: undefined, expectedDesired: w.desired ?? undefined,
+      ...deps, retiredSeats: p.retiredSeats ?? deps.retiredSeats, prepare: undefined, expectedDesired: w.desired ?? undefined,
       remoteRows: { rows: remote.flatMap(h => h.rows), ...(remote.every(h => h.requested !== undefined) ? { requested: remote.reduce((n, h) => n + h.requested!, 0) } : {}) },
       carried: w.waits,
       onWaits: waits => { w.waits = waits; if (Object.keys(waits).length) w.phase = 'waiting'; p.wave.write(touch(w, p)); },

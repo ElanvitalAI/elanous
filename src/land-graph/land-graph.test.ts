@@ -1,3 +1,5 @@
+import { readPregateReceipt } from '../kit/receipt/index.js';
+import { decideCachePath, readDecideCache } from './incremental-decide.js';
 import { loadIncidentPolicy } from './lane-order.js';
 import { loadRepairCellPolicy } from './repair-cell.js';
 import { describe, expect, test } from 'bun:test';
@@ -35,6 +37,15 @@ describe('declared landing order', () => {
 
 describe('decide', () => {
   test('same-head receipt + focused 0 fail → land', () => { expect(decide(facts()).action).toBe('land'); });
+  test('LAND-GATE-REQUIRE-CONTRACT-SCENE: a green focused receipt whose contract scene is missing or unchecked does not land', () => {
+    const missing = decide(facts({ receipt: { ...receipt, contractScenes: 'red' } }));
+    expect([missing.action, missing.cls]).toEqual(['refuse', 'contract-scene-absent']);
+    expect(missing.why).toBe('contract proof scene missing or red on this head');
+    const unchecked = decide(facts({ receipt: { ...receipt, contractScenes: 'absent' } }));
+    expect([unchecked.action, unchecked.cls, unchecked.card?.to]).toEqual(['refuse', 'contract-scene-absent', ['TC']]);
+    expect(unchecked.why).toBe('contract proof scene was not checked on this head');
+    expect(decide(facts({ receipt: { ...receipt, contractScenes: 'green' } })).action).toBe('land');
+  });
   test('receipt of an older head → stale-head card to the author', () => {
     const d = decide(facts({ receipt: null, olderReceiptHead: 'b'.repeat(40) }));
     expect([d.action, d.cls, d.card?.to]).toEqual(['refuse', 'stale-head', ['TC']]);
@@ -225,6 +236,45 @@ describe('tickLand', () => {
     listPrs: async () => [pr], prNow: async () => pr, receipt: () => receipt, olderReceiptHead: () => null,
     focused: () => ({ pass: 9, fail: 0 }), security: () => [], land: async () => ({ rc: 0, text: '' }), post: () => {}, record: () => {}, ...over,
   });
+  for (const name of ['contract-scenes', 'core-proof']) {
+    for (const status of [undefined, 'green']) {
+      test(`contract scene refusal from failed ${name} step with ${status ?? 'no'} record`, () => {
+        const dir = mkdtempSync(join(tmpdir(), 'lg-scene-'));
+        try {
+          writeFileSync(join(dir, 'receipt.json'), JSON.stringify({
+            head: pr.head, contractScenes: status && { status },
+            steps: [{ name, exit: 1 }, { name: 'focused', exit: 0 }],
+          }));
+          const parsed = readPregateReceipt(dir, { red: true });
+          expect(parsed?.contractScenes).toBe('red');
+          expect(decide(facts({ receipt: parsed }))).toMatchObject({ action: 'refuse', cls: 'contract-scene-absent' });
+        } finally { rmSync(dir, { recursive: true, force: true }); }
+      });
+    }
+  }
+
+  test('contract scene refusal replaces a pre-gate cached land with identical fingerprints', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'lg-scene-cache-'));
+    try {
+      const d = deps(root, {
+        slots: 0,
+        incremental: {
+          mainSha: () => 'a'.repeat(40),
+          mainChangedFiles: () => new Set(),
+          receiptFingerprint: () => 'unchanged',
+        },
+      });
+      await tickLand(d);
+      const cache = readDecideCache(root);
+      expect(cache.entries[pr.number]?.action).toBe('land');
+      writeFileSync(decideCachePath(root), JSON.stringify({ ...cache, schema: 'land-decide-cache/2' }));
+      const tick = await tickLand({ ...d, slots: 1, receipt: () => ({ ...receipt, contractScenes: 'red' }) });
+      expect(tick.decisions[0]).toMatchObject({ action: 'refuse', cls: 'contract-scene-absent' });
+      expect(tick.landed).toEqual([]);
+      expect(tick.incremental?.evaluated).toBe(1);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
   test('incident card names the single notified writer or repair owner across retries', async () => {
     const incident = loadIncidentPolicy()!;
     const policy = loadRepairCellPolicy();

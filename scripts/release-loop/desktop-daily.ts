@@ -75,7 +75,7 @@ export function sanitizeDailyError(
     .replace(/\s+/g, ' ')
     .trim();
   if (!masked) masked = `Desktop visit ${nodeId || 'unknown'} failed`;
-  return { causeKind, cause: masked.slice(0, 500) };
+  return { causeKind, cause: nodeId === 'desktop-build' ? masked.slice(-500) : masked.slice(0, 500) };
 }
 
 // The daily executor runs separate processes. Only the public receipt goes to the ledger.

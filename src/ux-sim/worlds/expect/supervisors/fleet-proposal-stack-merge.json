@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FLEET-PROPOSAL-STACK-MERGE-ORGAN-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-20",
+      "reason": "Harvest folds a green draft, hands a landed stack to PR Steward, closes an abandoned draft and resumes review after restart."
+    }
+  }
+}

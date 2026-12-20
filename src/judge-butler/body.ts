@@ -1,3 +1,4 @@
+import { countRefusal, refusalCode, registerUpstream, type signOrders } from '../kit/judge-standards/sign-orders.js';
 import { budget, createPhaseClock, tickRead, withTickBudget, TickBudgetExpired } from '../kit/tick-clock/index.js';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -396,6 +397,7 @@ function loadSignParallelPolicy(): SignParallelPolicy {
 }
 
 export interface ButlerPorts {
+  readonly signOrders?: ReturnType<typeof signOrders>;
   readonly memory: ButlerMemory;
   /** JUDGE-REFUSAL-KEY-SCENE-REGISTRY test seam — the scene registry the refusal key and door fingerprint read (absent = the
    *  running build's sim world packs · kit/requirement-judge simWorldScenes). */
@@ -578,7 +580,7 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
   /** Persist the retry mark BEFORE a run — a tick killed mid-run must not re-run the same cell next tick (the 12-01 livelock). */
   const persist = (): void => { const fresh = mem.readState(); state.voiceTurns = fresh.voiceTurns; if (fresh.voiceSeen) state.voiceSeen = fresh.voiceSeen; mem.writeState(state); };
   if (state.version !== view.version) {
-    Object.assign(state, { version: view.version, signed: {}, reversed: {}, signCarry: [], workCarry: [], reportCarry: [], queueReadCarry: [], wakeCarry: [] });
+    Object.assign(state, { version: view.version, refusalWindows: {}, signed: {}, reversed: {}, signCarry: [], workCarry: [], reportCarry: [], queueReadCarry: [], wakeCarry: [] });
     delete state.simLinkCursor;
     delete state.greenEvidenceCursor;
   }
@@ -675,6 +677,13 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
   const deferSign = (cell: string) => { deferredSigns++; signCarry.push(cell); };
   const r = { ...empty, notSigned: [] as Array<{ cell: string; why: string }>, gone: [] as string[], planned: plan.actions.length, frozenHands: plan.frozen.size, e4: { ...empty.e4, noCommand: plan.e4.noCommand, cooldown: plan.e4.cooldown, cap: plan.e4.cap } };
   if (level === 'shadow') return r;
+  const orders = opts.signOnly ? [] : ports.signOrders?.pending() ?? [];
+  const policy = std?.signRefusal;
+  const recordRefusal = (row: Case, why: string) => {
+    const code = refusalCode(policy, why);
+    mem.appendCase({ ...row, code });
+    countRefusal(state, policy, code, row.subject, now.getTime());
+  };
   const prelude = signs.slice(pv('tick_prelude_budget_sec', Infinity) * 1000); // not-policy: unit conversion
   const fromCursor = <T>(items: readonly T[], matches: (item: T) => boolean): readonly T[] => {
     const start = items.findIndex(matches);
@@ -783,7 +792,9 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
     const fp = new Bun.CryptoHasher('sha256').update(fingerprintWhy).digest('hex').slice(0, 12);
     if (state.sent[key]?.endsWith(`#${fp}`)) return;
     state.sent[key] = `${now.toISOString()}#${fp}`;
-    mem.appendCase(kase(kind, cellId, why, now, undefined, extra));
+    const row = kase(kind, cellId, why, now, undefined, extra);
+    if (kind === 'sign-refused') recordRefusal(row, fingerprintWhy);
+    else mem.appendCase(row);
   };
   const ownerOf = (cellId: string): string | null => { const o = view.cells.find(c => c.id === cellId)?.owner ?? ports.readCell(cellId)?.owner; return o ? o.split('/')[0]! : null; };
   /** One L0 card for a case outside the table (or the table unreadable) — key-idempotent. */
@@ -971,7 +982,7 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
       const reason = doorReasonOf(why);
       state.door = { ...(state.door ?? {}), [cellId]: { reason, fp: doorFp, at: now.toISOString(), why } };
       r.doorBlocked!.push({ cell: cellId, reason });
-      mem.appendCase(kase('door-block', cellId, `${reason} · ${caseWhy}`, now, [`cell:${cellId}`, `door:${reason}`, `fp:${doorFp}`], toExtra(writerOfCell(cellId, fresh, facts))));
+      recordRefusal(kase('door-block', cellId, `${reason} · ${caseWhy}`, now, [`cell:${cellId}`, `door:${reason}`, `fp:${doorFp}`], toExtra(writerOfCell(cellId, fresh, facts))), why);
     };
     const v = fresh && fresh.status === 'yellow' ? judgeCell(fresh, facts) : null;
     if (!fresh || !v || v.kind !== 'sign') {
@@ -1452,6 +1463,25 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
     if (!reportSlice.hasTime()) { pendingReport.push(c.id); partial = true; continue; }
     mem.appendCase(kase('not-signed', c.id, why, now, [`cell:${c.id}`], toExtra(writerOfCell(c.id, c))));
     state.sent[key] = `${now.toISOString()}#${fp}`;
+  }
+  if (ports.signOrders) {
+    const cells = new Map(view.cells.map(c => [c.id, c]));
+    for (const { id, cell } of orders) {
+      const c = cells.get(cell);
+      const completedStatus = c?.status === 'green' || c?.status === 'done' ? c.status : undefined;
+      if (signed.has(cell) || completedStatus) {
+        ports.signOrders.settle(id, cell, null, null, completedStatus);
+        continue;
+      }
+      const verdict = plan.verdicts.get(cell);
+      const why = refusedByCell.get(cell)?.why ?? (verdict && notSignedWhy(cell, verdict, view, state));
+      if (!why && c?.status === 'yellow') continue; // Budget deferrals stay pending.
+      if (!refusedByCell.has(cell)) appendRefusalCase('sign-refused', cell, why || 'No eligible cell');
+      const prs = evidencePrRefs(c?.evidence ?? '');
+      const head = prs.length === 1 ? view.prFacts.get(prs[0]!)?.landedHead : null;
+      ports.signOrders.settle(id, cell, refusalCode(policy, why || 'No eligible cell'), head);
+    }
+    registerUpstream(state, policy, now.getTime(), ports.signOrders.addUpstream);
   }
   // JUD-LOOP-SIGN: the judge queue (lane per cell from the verdict kind) ⊕ the human judge wake with readback
   // (graphs/policies/judge-queue.yaml · src/kit/judge-queue): a judge seat woken and not started within readback → the next one.

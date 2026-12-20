@@ -87,6 +87,11 @@ export const SUPERVISOR_NODE_KINDS: Readonly<Record<string, NodeKindDef>> = {
     kind: 'dsp.orphan-adopt', status: 'ready',
     describe: 'DSP orphan FAIL-PR adoption (kit/orphan-pr): the newest review of an open PR head is a FAIL older than answer_grace_min ⊕ no fresh writer on LAND-REPAIR-<pr> ⊕ no live conductor goal ⊕ no acting author loop (kit/owner-body) → one DSP supply row (adoption ledger) ⊕ the head marked adopted (PR · branch · conductor row untouched — archive / push right = EDGE ORPHAN-ADOPT-ARCHIVE-ATOMIC) · receiver resolved by owner-body (adopt_to → deputy / up → «대행 요청» row) · older than close_after_days → close-candidate row',
   },
+  // ELAN-IMPLEMENTS-VIA-BODY (0.4.20 P0 · CEO 12-19 21:5x «엘란도 하나의 구현체»): the Elan carries repair cells through borrowed bodies
+  'dsp.elan-implement': {
+    kind: 'dsp.elan-implement', status: 'ready',
+    describe: 'DSP Elan implements via a body (kit/elan-implement · graphs/policies/elan-implement.yaml): a LAND-REPAIR cell no hand pulled for unpulled_min → lease a tab main thread (seat assign POOL) → supervise new commits on the PR head → stalled (a turn or stall_min with 0 commits) → re-lease a capsule body (harness child = the conductor repair goal · subagent = a CLI child on the pace-ranked brain) → harvest PR · head · commits into the Elan ledger · a hand taking the cell wins (yield)',
+  },
   'bottleneck-doctor.diagnose': {
     kind: 'bottleneck-doctor.diagnose', status: 'ready', step: 'observe',
     describe: 'Choose the first red stage, prescribe to its owner, and verify due episodes for COS',

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "graph/LAND-GRAPH-SUBMIT-RETIRE": {
+      "expect": "green",
+      "greenSince": "2026-12-17 LAND-GRAPH-SUBMIT-RETIRE",
+      "reason": "The train lands once. The graph records readiness and one notice, requests missing receipts and deduplicates refusal cards."
+    }
+  }
+}

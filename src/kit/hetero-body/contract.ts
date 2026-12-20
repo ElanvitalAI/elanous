@@ -14,8 +14,8 @@ import { parse } from 'yaml';
 import { parseArtifactEnvelope } from '../elan-organ/artifact.js';
 import { HandoffDirectory } from './directory.js';
 
-export type HeteroDoor = 'mission' | 'acp' | 'fleet-child-harness' | 'native';
-const DOORS: readonly HeteroDoor[] = ['mission', 'acp', 'fleet-child-harness', 'native'];
+export type HeteroDoor = 'mission' | 'acp' | 'fleet-child-harness' | 'native' | 'subagent';
+const DOORS: readonly HeteroDoor[] = ['mission', 'acp', 'fleet-child-harness', 'native', 'subagent'];
 
 export interface HeteroBodyContract {
   readonly schema: 'hetero-body@1';

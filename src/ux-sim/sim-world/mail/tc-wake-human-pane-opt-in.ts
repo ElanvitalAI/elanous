@@ -18,7 +18,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     writeFileSync(join(root, 'config.json'), JSON.stringify({ hq: { arbiter: 'local', hostName: 'sim-hq' } }));
     registerSeatPaneAddress({ address: 'TC', paneId: 'els:sim/window/pane', host: 'local', kind: 'els' }, { seatStateRoot: join(root, 'seat-state') });
     const options = { mode: 'spawn' as const, stateRoot: root, configRoot: root, env: { HOME: root, ELANOUS_MSG_WAKE_LIVE: '1' }, allowPaths: [['msg', 'post'], ['msg', 'list']] };
-    const post = await simCli(['--config-dir', root, 'msg', 'post', '--from', 'OP', '--to', 'TC', '--kind', 'request', '--body', 'probe'], options);
+    const post = await simCli(['--config-dir', root, 'msg', 'post', '--from', 'OP', '--to', 'TC', '--kind', 'request', '--ref', 'act:close', '--body', 'probe'], options);
     const list = await simCli(['--config-dir', root, 'msg', 'list', '--to', 'TC'], options);
     let cliSignal = '';
     try { cliSignal = readFileSync(join(root, 'loop-agents', 'tc-super-agent', 'wake.signal'), 'utf8'); } catch { /* absent is a failed observation */ }

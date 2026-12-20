@@ -1,0 +1,50 @@
+{
+  "schema": 1,
+  "entries": {
+    "worker/REMOTE-CHILD-TEST-UNIVERSE-5": {
+      "expect": "green",
+      "reason": "Empty, representative and large maps preserve parent identity and remote failures across test, sim and prod.",
+      "greenSince": "2026-12-07"
+    },
+    "worker/RTU-SAME-SHA": {
+      "expect": "green",
+      "reason": "REMOTE-CHILD-TEST-UNIVERSE: a test parent's remote child runs the parent sha in the test universe (commit-present · run line) and its per-run state root is removed",
+      "greenSince": "2026-12-04 REMOTE-CHILD-TEST-UNIVERSE"
+    },
+    "worker/RTU-SHA-FETCH": {
+      "expect": "green",
+      "reason": "REMOTE-CHILD-TEST-UNIVERSE: the parent sha missing on the worker is fetched from GitHub then run · the next run is a cache hit",
+      "greenSince": "2026-12-04 REMOTE-CHILD-TEST-UNIVERSE"
+    },
+    "worker/RTU-DIRTY-PATCH": {
+      "expect": "green",
+      "reason": "REMOTE-CHILD-TEST-UNIVERSE: unpushed commit ⊕ dirty tracked edit ⊕ untracked file travel as one patch over the pushed merge-base · patch-applied with its sha256 · an altered hash exits 84",
+      "greenSince": "2026-12-04 REMOTE-CHILD-TEST-UNIVERSE"
+    },
+    "worker/RTU-PROD-WRITE-REFUSED": {
+      "expect": "green",
+      "reason": "REMOTE-CHILD-TEST-UNIVERSE: ELANOUS_REMOTE_UNIVERSE=test is a test-process signal · a prod run-ledger write is refused · the real entry exits 86 when its root is the operational root",
+      "greenSince": "2026-12-04 REMOTE-CHILD-TEST-UNIVERSE"
+    },
+    "worker/RTU-WORKER-OFFLINE": {
+      "expect": "green",
+      "reason": "REMOTE-CHILD-TEST-UNIVERSE: ssh 255 on worker-a re-dispatches once to worker-b and the child still runs the parent sha in the test universe",
+      "greenSince": "2026-12-04 REMOTE-CHILD-TEST-UNIVERSE"
+    },
+    "worker/RTU-PROD-PARENT": {
+      "expect": "green",
+      "reason": "REMOTE-CHILD-TEST-UNIVERSE: a prod parent uses its exact checkout and isolated run state",
+      "greenSince": "2026-12-04 REMOTE-CHILD-TEST-UNIVERSE"
+    },
+    "worker/REMOTE-CHILD-TEST-UNIVERSE-3": {
+      "expect": "green",
+      "reason": "Matching startup and mirror records, exact cache recovery, host reassignment, and explicit startup failures",
+      "greenSince": "2026-12-07 REMOTE-CHILD-TEST-UNIVERSE-3"
+    },
+    "worker/RTU-CACHE-LRU": {
+      "expect": "green",
+      "reason": "REMOTE-CHILD-TEST-UNIVERSE: max_entries 2 · three trees → the least recently used tree is evicted with one line",
+      "greenSince": "2026-12-04 REMOTE-CHILD-TEST-UNIVERSE"
+    }
+  }
+}

@@ -21,7 +21,32 @@ const envelopeOf = (c: InProcessHandlerContext): { ask: string; ctx: Obj; prior:
 export interface DecideOption { readonly key: string; readonly requires: readonly string[] }
 export interface DecideRequest { readonly ask: string; readonly options: readonly DecideOption[]; readonly prior: unknown; readonly graphId: string; readonly runId: string; readonly nodeId: string }
 /** A decider answers one option key (or null = it cannot decide → needs-human) with a reason. */
-export type Decider = (req: DecideRequest) => { readonly choice: string | null; readonly why: string; readonly costUsd?: number } | Promise<{ readonly choice: string | null; readonly why: string; readonly costUsd?: number }>;
+export type DecideReply = { readonly choice: string | null; readonly why: string; readonly costUsd?: number; readonly brain?: { readonly provider: string; readonly model: string } };
+export type Decider = (req: DecideRequest) => DecideReply | Promise<DecideReply>;
+
+/** The configured runtime provider makes the actual decision; malformed replies fail closed. */
+export const brainDecider: Decider = createBrainDecider();
+export function createBrainDecider(invoke: (prompt: string) => Promise<{ text: string; provider: string; model: string }> = invokeBrain): Decider {
+  return async req => {
+    const { text, provider, model } = await invoke(`Choose one option for the request, or null if unable. Reply only JSON {"choice":string|null,"why":string}. Input: ${JSON.stringify({ ask: req.ask, options: req.options, prior: req.prior })}`);
+    const value: unknown = JSON.parse(text.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, ''));
+    if (!isObj(value) || !(value.choice === null || typeof value.choice === 'string') || typeof value.why !== 'string' || !value.why.trim() || !provider || !model) throw new Error('invalid brain decision or provider receipt');
+    return { choice: value.choice, why: value.why, brain: { provider, model } };
+  };
+}
+async function invokeBrain(prompt: string): Promise<{ text: string; provider: string; model: string }> {
+  const llm = await import('../llm.js');
+  const { getUserConfig } = await import('../user-config.js');
+  const config = getUserConfig();
+  const provider = await llm.getProviderForConfigAsync(config, config.llm.model);
+  let actualProvider = provider.name;
+  let actualModel = config.llm.model ?? '';
+  const text = await llm.streamLLM([{ role: 'user', content: prompt }], () => {}, {
+    provider, preferExplicitProvider: true, ...(config.llm.model ? { model: config.llm.model } : {}),
+    onResolvedProvider: (p, m) => { actualProvider = p; actualModel = m; },
+  });
+  return { text, provider: actualProvider, model: actualModel };
+}
 
 /** Built-in `policy` decider — the first option whose required prior keys are all truthy. */
 export const policyDecider: Decider = (req) => {
@@ -32,7 +57,7 @@ export const policyDecider: Decider = (req) => {
 
 export function createTaDecideHandler(deps: { readonly deciders?: Readonly<Record<string, Decider>>; readonly now?: () => string } = {}): InProcessHandler {
   const clock = deps.now ?? (() => new Date().toISOString());
-  const deciders: Readonly<Record<string, Decider>> = { policy: policyDecider, ...(deps.deciders ?? {}) };
+  const deciders: Readonly<Record<string, Decider>> = { policy: policyDecider, brain: brainDecider, ...(deps.deciders ?? {}) };
   return async (context): Promise<InProcessHandlerResult> => {
     const at = clock();
     const { ask, ctx, prior } = envelopeOf(context);
@@ -48,12 +73,13 @@ export function createTaDecideHandler(deps: { readonly deciders?: Readonly<Recor
     if (typeof decider !== 'function') return fail(`ta-decide has no decider named ${name}`, 'unregistered-decider');
     try {
       const r = await decider({ ask, options, prior, graphId: context.graphId, runId: context.runId, nodeId: context.nodeId });
+      const brain = r.brain ? { brain: r.brain } : {};
       const cost = typeof r.costUsd === 'number' ? { costUsd: r.costUsd } : {};
-      if (r.choice === null) return { ok: true, outcome: 'needs-human', result: { decided: false, why: r.why }, evidence: { handler: 'ta-decide', decider: name, at, why: r.why }, ...cost };
+      if (r.choice === null) return { ok: true, outcome: 'needs-human', result: { decided: false, why: r.why }, evidence: { handler: 'ta-decide', decider: name, at, why: r.why, ...brain }, ...cost };
       if (!options.some(o => o.key === r.choice)) return { ...fail(`decider ${name} chose ${r.choice}, which is not an option`, 'off-menu-choice'), ...cost };
       if (ctx.requiresApproval === true && !(typeof ctx.approvedBy === 'string' && ctx.approvedBy.trim()))
-        return { ok: true, outcome: 'needs-human', result: { decided: false, proposed: r.choice, why: r.why }, evidence: { handler: 'ta-decide', decider: name, at, approvalRequired: true }, ...cost };
-      return { ok: true, outcome: 'done', result: { decided: true, choice: r.choice, why: r.why }, evidence: { handler: 'ta-decide', decider: name, at, choice: r.choice }, ...cost };
+        return { ok: true, outcome: 'needs-human', result: { decided: false, proposed: r.choice, why: r.why }, evidence: { handler: 'ta-decide', decider: name, at, approvalRequired: true, ...brain }, ...cost };
+      return { ok: true, outcome: 'done', result: { decided: true, choice: r.choice, why: r.why }, evidence: { handler: 'ta-decide', decider: name, at, choice: r.choice, ...brain }, ...cost };
     } catch (e) { return fail(e instanceof Error ? e.message : String(e), 'decider-threw'); }
   };
 }

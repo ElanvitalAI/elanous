@@ -2,7 +2,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeF
 import { join } from 'node:path';
 import { acquireTickLock } from '../tick-lock/index.js';
 import { evalSignal } from '../pipeline-council/index.js';
-import { doctorReadings, MINUTE, missingRequired, probeTrouble, recovered, testRunQueueReason, type Candidate, type DoctorPolicy, type Draft, type Facts, type NonBindingRed, type ObservationRx } from './index.js';
+import { doctorReadings, MINUTE, missingRequired, probeTrouble, recovered, verification, testRunQueueReason, type Candidate, type DoctorPolicy, type Draft, type Facts, type NonBindingRed, type ObservationRx } from './index.js';
 
 export interface Episode extends Draft {
   id: string;
@@ -15,6 +15,12 @@ export interface Episode extends Draft {
   tc_lever_pending?: { actor: string; cause: string; why: string };
   /** Set once the exhausted ladder has raised its one request — a later exhausted tick adds no mail. */
   exhausted_requested?: boolean;
+  /** BOTTLENECK-DOCTOR-STALE-CAUSE-FU ①: consecutive ticks the cause's evidence read 0 (reset by any non-zero reading) */
+  symptom_absent?: number;
+  /** the facts.at the absent count last read — a second verify on the same tick does not count again */
+  symptom_at?: number;
+  /** why a verified case closed — `symptom-gone` = its evidence read 0 for `symptom_gone_ticks` ticks (the KPI may still be red) */
+  closed_by?: 'symptom-gone';
   state: 'open' | 'ongoing' | 'verified' | 'failed';
   hosts: string[];
 }
@@ -266,18 +272,35 @@ function ownerActed(root: string, ledger: string, cause: string): boolean {
   });
 }
 
-export function verify(root: string, facts: Facts, policy: DoctorPolicy, ports: Ports) {
+/** `symptom(cause_key)` = the cause's evidence count this tick (null = unread · absent port = no symptom close). */
+export function verify(root: string, facts: Facts, policy: DoctorPolicy, ports: Ports, symptom?: (cause: string) => number | null) {
   const home = doctorHome(root);
   const lock = acquireTickLock(home, new Date());
   if (lock.held) throw new Error('Bottleneck Doctor cycle is already running');
   try {
     const state = readState(home);
+    const goneAfter = policy.symptom_gone_ticks;
     for (const row of state.episodes) {
-      if (row.state === 'verified' || facts.at < Date.parse(row.due_at) + policy.remeasure_min * MINUTE) continue;
+      if (row.state === 'verified') continue;
+      // BOTTLENECK-DOCTOR-STALE-CAUSE-FU ①: the cause itself vanished (0 evidence rows, N ticks running) → the case closes even while the
+      // KPI it was opened on stays red — that red now belongs to whatever cause the ranking names next, not to this one.
+      const count = symptom && goneAfter ? symptom(row.cause_key) : null;
+      if (count !== null && facts.at > (row.symptom_at ?? -Infinity)) {
+        row.symptom_absent = count === 0 ? (row.symptom_absent ?? 0) + 1 : 0;
+        row.symptom_at = facts.at;
+      }
+      if (goneAfter && (row.symptom_absent ?? 0) >= goneAfter) {
+        row.closed_by = 'symptom-gone';
+        ports.settle({ ...row, state: 'verified' });
+        row.state = 'verified';
+        continue;
+      }
+      if (facts.at < Date.parse(row.due_at) + policy.remeasure_min * MINUTE) continue;
+      Object.assign(row, verification(row, policy, facts));
       const signal = policy.checks[row.metric]?.signal;
       const verdict = signal ? evalSignal(signal, doctorReadings(facts), facts.at).red : undefined;
       if (verdict === null || (!signal && facts.metrics[row.metric] == null)) continue;
-      const acted = row.exhausted_requested === true && policy.escalation ? ownerActed(root, policy.escalation.action_ledger, row.cause_key) : false;
+      const acted = policy.refusal_at_least?.[row.cause_key] === undefined && row.exhausted_requested === true && policy.escalation ? ownerActed(root, policy.escalation.action_ledger, row.cause_key) : false;
       if (signal ? verdict === false : recovered(row, facts) || acted) {
         ports.settle({ ...row, state: 'verified' });
         row.state = 'verified';

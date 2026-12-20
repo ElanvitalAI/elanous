@@ -1,6 +1,6 @@
 import type { FleetVerdict } from '../../kit/fleet-audit/index.js';
 import type { MsgStore } from '../../msg/msg-store.js';
-import { ackInboundReplies, loadOwnInboxPolicy, pendingOwnMail } from '../own-inbox.js';
+import { ackInboundReplies, loadOwnInboxPolicy, pendingOwnMail, viaAlias } from '../own-inbox.js';
 
 /** Answer from the current audit's observations. A receipt must never trigger another audit or a judge turn. */
 export interface AuditOwnerInbox {
@@ -31,7 +31,7 @@ export function answerAuditOwnerInbox({ store, address, now, verdicts }: AuditOw
   const pending = pendingOwnMail(store, address, nowMs, loadOwnInboxPolicy().pendingFetchMax, { retryUnackedAnswers: true });
   let answered = 0;
   for (const mail of pending) {
-    const receipt = { messageId: mail.id, recipient: address, source: 'loop-agent' } as const;
+    const receipt = { messageId: mail.id, recipient: mail.to, source: 'loop-agent' } as const;
     store.recordReceipt({ ...receipt, state: 'delivered' });
     const decision = mail.kind === 'decision' || mail.intent === 'decision';
     const request = mail.intent === 'request' || mail.kind === 'request' || mail.kind === 'question';
@@ -40,7 +40,7 @@ export function answerAuditOwnerInbox({ store, address, now, verdicts }: AuditOw
         ? 'Blocked: AUD reports fleet observations. Submit sign-off requests through the judgment queue.'
         : auditReply(mail.refs ?? [], verdicts);
       store.appendWithProvenance({
-        from: address, to: mail.from, kind: 'reply', replyTo: mail.id, refs: [`msg:${mail.id}`], body,
+        from: address, to: mail.from, kind: 'reply', replyTo: mail.id, refs: [`msg:${mail.id}`], body: viaAlias(address, mail) + body,
       }, `audit-owner-reply:${mail.id}`);
       answered += 1;
     }

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-46648-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-15 LAND-REPAIR-46648",
+      "reason": "Overlapping run-doctor ticks restart one seat once. The landing tick waits for a green receipt on the repaired head."
+    }
+  }
+}

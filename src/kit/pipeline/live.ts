@@ -5,7 +5,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parse } from 'yaml';
 import { elanousStateRoot } from '../../autopilot/state-paths.js';
-import { decideStageCapacity, foldPipelineBoard, lintPipelineContract, parsePipelineContract, type BoardSources, type PipelineBoard, type PipelineContract, type PipelineFinding, type StageCapacityDecision } from './index.js';
+import { decideStageCapacity, foldPipelineBoard, lintPipelineContract, parsePipelineContract, type BoardSources, type LaneDemand, type PipelineBoard, type PipelineContract, type PipelineFinding, type StageCapacityDecision } from './index.js';
 
 const MS_PER_MINUTE = 60_000; // not-policy: one minute in ms (unit conversion)
 export const REPO_ROOT = resolve(import.meta.dir, '../../..');
@@ -25,6 +25,19 @@ export function loadPipelineContract(path = PIPELINE_CONTRACT_PATH): PipelineCon
 
 const readJson = (p: string): unknown => { try { return JSON.parse(readFileSync(p, 'utf8')) as unknown; } catch { return null; } };
 
+/** COS-CAP-CARD-LANE-MIX: GATE-DESK's own lane for a pipeline stage from its scale tick (<stateRoot>/gate-desk/last-scale.json ·
+ *  lanes[] rows · the per-jobKind sub-rows repeat their lane and are skipped). Pure over the parsed file · null = no such lane / unreadable. */
+export function deskLaneDemand(lastScale: unknown, stage: string): LaneDemand | null {
+  const o = (lastScale ?? {}) as { at?: unknown; lanes?: unknown };
+  if (typeof o.at !== 'string' || !Array.isArray(o.lanes)) return null;
+  const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+  const rows = o.lanes.filter((l): l is Record<string, unknown> => !!l && typeof l === 'object' && (l as { lane?: unknown }).lane === stage && (l as { jobKind?: unknown }).jobKind === undefined);
+  if (!rows.length) return null;
+  const sum = (k: string): number | null => { const v = rows.map(r => num(r[k])); return v.every(x => x === null) ? null : v.reduce<number>((a, x) => a + (x ?? 0), 0); };
+  const queued = sum('queued');
+  return queued === null ? null : { queued, running: sum('running'), needSlots: sum('needSlots'), at: o.at };
+}
+
 /** The board sources from the live files (the same ones the guardian · COS · situation read). */
 export function liveBoardSources(stateRoot: string, now: number): BoardSources | null {
   try {
@@ -34,8 +47,15 @@ export function liveBoardSources(stateRoot: string, now: number): BoardSources |
     const { policy, active, rows } = op.liveActive(stateRoot, now, { write: false });
     const defs = op.liveAgentDefs(policy);
     const desiredRow = rows.find(r => r.type === 'desired' && r.id === active.desiredId) ?? null;
+    let deskScale: unknown;
+    let deskRead = false;
     return {
       now, phase: active.phase, rows: rows as unknown as BoardSources['rows'], slots: readJson(sl.stageSlotsSnapshotPath(stateRoot)),
+      lane: (actor, stage) => {
+        if (actor !== 'GATE-DESK') return null;
+        if (!deskRead) { deskScale = readJson(join(stateRoot, 'gate-desk', 'last-scale.json')); deskRead = true; }
+        return deskLaneDemand(deskScale, stage);
+      },
       knob: (actor, name) => {
         const base = defs.bases[actor]?.[name];
         if (typeof base !== 'number') return null;
@@ -171,6 +191,6 @@ function applyStageDecision(stateRoot: string, d: StageCapacityDecision, now: Da
   }
   const key = `pipeline-capacity:${d.stage}:${d.actor}.${d.knob}:${d.to}`;
   return op.opCard(stateRoot, { kind: 'decision', of: `stage-capacity:${d.stage}`, key, sig: key, refs: [`pipeline:${d.stage}`],
-    body: `🔴 [OP 일급 결정 · COS 파이프라인 용량] ${d.stage} 상한 ${d.actor}.${d.knob} ${d.from}→${d.to} — 서명 상한 ${d.cap ?? '없음'} 밖\n왜: ${d.why}\n결정: 국면 올리기(eln phase set ACCEL …) 또는 수호자 자원 계획 상향 · 그대로 두기 = 아무것도 안 함(대기 유지 · 유실 0)\n근거: graphs/contracts/pipeline.yaml balance · eln phase capacity` },
+    body: `🔴 [OP 일급 결정 · COS 파이프라인 용량] ${d.stage} 상한 ${d.actor}.${d.knob} ${d.from}→${d.to}${d.needSlots !== undefined ? ` (레인 필요 슬롯 +${d.needSlots})` : ''} — 서명 상한 ${d.cap ?? '없음'} 밖\n왜: ${d.why}\n결정: 국면 올리기(eln phase set ACCEL …) 또는 수호자 자원 계획 상향 · 그대로 두기 = 아무것도 안 함(대기 유지 · 유실 0)\n근거: graphs/contracts/pipeline.yaml balance · eln phase capacity` },
     now, deps.mail ? { mail: deps.mail } : {});
 }

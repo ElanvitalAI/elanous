@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: SPOT-BATCH-READY-LIVE-DISPATCH-PROOF
+    module: src/ux-sim/sim-world/ops/spot-batch-ready-live-dispatch-proof.ts

@@ -3,9 +3,7 @@
 // wave ledger in the instance state root, the rail ledger door (open/close one request row per run), the live engine ports
 // from the CLI module, the incident ledger. Prints one {"outcome": …} JSON line for the runner's edge map.
 import { resourceFacts } from '../kit/resource-facts/facts.js';
-import { join } from 'node:path';
-import { retiredSeats } from '../nexus/world/guide/adapters/federation.js';
-import { crownSeat, OP_ORGAN } from '../seat/director-seat.js';
+import { updateAllRetiredSeats } from './update-all.js';
 import { readFileSync } from 'node:fs';
 import { elanousStateRoot } from '../autopilot/state-paths.js';
 import { closeRequest, openRequest, terminalOf } from '../kit/stage-ledger/rail.js';
@@ -67,14 +65,7 @@ async function main(): Promise<void> {
     // never an empty map that would ghost every remote host
     worldHosts: () => worldHostClasses(resourceFacts()),
     registry: () => resourceFacts(),
-    retiredSeats: () => {
-      let text: string | null = null;
-      try { text = readFileSync(join(stateRoot, 'federation.yaml'), 'utf8'); } catch { /* no explicit retirements */ }
-      const seats = retiredSeats(text);
-      // After the registry cutover the former console address names only the organ.
-      if (crownSeat() !== OP_ORGAN) seats.add(OP_ORGAN);
-      return seats;
-    },
+    retiredSeats: () => updateAllRetiredSeats(stateRoot),
     log: line => process.stderr.write(`els update-all: ${line}\n`),
     baton: {
       status: async () => {

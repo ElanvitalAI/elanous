@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { runGraph } from '../../graph-runner/runner.js';
-import { MINUTE as MIN, evalSignal, foldTable, frontRed, prescribe, reviewRx, type CouncilState, type Readings } from './index.js';
+import { MINUTE as MIN, chairDecision, evalSignal, foldTable, frontRed, minutesLine, parseCouncilPolicy, prescribe, redLineOf, reviewRx, type CouncilState, type PriorMeeting, type Readings } from './index.js';
 import { councilHome, loadCouncil, runCouncilNode, type Io } from './node.js';
 
 const loaded = loadCouncil();
@@ -210,5 +210,53 @@ describe('pipeline council — December throughput replays', () => {
     expect(select()).toBe('lands_per_hour');
     (r.doctor!.value as { metrics: Record<string, number> }).metrics.lands_per_hour = 55;
     expect(select()).toBe('ready_to_claim_per_hour');
+  });
+});
+
+describe('COUNCIL-MUST-DECIDE — the same front red twice is one chair line', () => {
+  const now = Date.parse('2026-12-19T06:08:00Z');
+  const starved = () => { const r = base(now); scenes[0]!.edit(r, now); return r; };
+  const line = () => redLineOf(foldTable(policy, verdictsOf(starved(), now), owners));
+  const prior = (red: string): PriorMeeting => ({ red });
+
+  test('one meeting of a red decides nothing; the second same red names owner, action, and due', () => {
+    const table = foldTable(policy, verdictsOf(starved(), now), owners);
+    expect(chairDecision(policy, table, [], now)).toBeNull();
+    const decided = chairDecision(policy, table, [prior(line())], now);
+    expect(decided).toEqual({
+      kind: 'decided', stage: 'claim', signal: 'assign_starvation', owner: 'DSP',
+      action: 'Read why eln work next hands out nothing (claim filter · lease · WIP) and assign ready cells to the asking hands',
+      due: '2026-12-19T07:08:00.000Z', streak: 2,
+      line: 'TC: DSP | Read why eln work next hands out nothing (claim filter · lease · WIP) and assign ready cells to the asking hands | due 2026-12-19T07:08:00.000Z',
+    });
+    expect(minutesLine(table, decided)).toContain('TC: DSP | ');
+    expect(minutesLine(table, decided)).toContain('due 2026-12-19T07:08:00.000Z');
+  });
+
+  test('a different red in between resets the streak — the repeated line is not two in a row', () => {
+    const table = foldTable(policy, verdictsOf(starved(), now), owners);
+    expect(chairDecision(policy, table, [prior('land:empty_train'), prior(line())], now)?.streak).toBe(2);
+    expect(chairDecision(policy, table, [prior(line()), prior('land:empty_train')], now)).toBeNull();
+  });
+
+  test('a green table never forces a decision, and a front red with no owner is one cannot-decide line to OP', () => {
+    expect(chairDecision(policy, foldTable(policy, verdictsOf(base(now), now), owners), [prior(line()), prior(line())], now)).toBeNull();
+    const table = foldTable(policy, verdictsOf(starved(), now), {});
+    const blocked = chairDecision(policy, table, [prior(redLineOf(table))], now);
+    expect(blocked).toMatchObject({ kind: 'blocked', stage: 'claim', owner: '', action: '', due: '', cardTo: 'OP', streak: 2 });
+    expect(blocked!.line).toBe('cannot decide: no owner for stage claim (claim:assign_starvation x2) — card OP');
+  });
+
+  test('the rule is the policy number: three repeats are still one line, and a malformed threshold is refused', () => {
+    const table = foldTable(policy, verdictsOf(starved(), now), owners);
+    expect(chairDecision(policy, table, [prior(line()), prior(line()), prior(line())], now)?.streak).toBe(2);
+    const strict = { ...policy, meeting: { ...policy.meeting, same_red_decide: 3 } };
+    expect(chairDecision(strict, table, [prior(line())], now)).toBeNull();
+    expect(chairDecision(strict, table, [prior(line()), prior(line())], now)?.streak).toBe(3);
+    const { policy: refused, errors } = parseCouncilPolicy(
+      { schema: 'pipeline-council@1', meeting: { ...policy.meeting, same_red_decide: 1 } },
+    );
+    expect(refused).toBeNull();
+    expect(errors).toContain('meeting.same_red_decide must be an integer ≥ 2');
   });
 });

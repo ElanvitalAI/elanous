@@ -1,6 +1,9 @@
 import { describe, expect, test } from 'bun:test';
 import { join, resolve } from 'node:path';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { MIN_MS, type ElanSimEvent } from './binder.js';
+import { bindGateDeskScale, GATE_DESK_SCALE } from './gate-desk-scale.js';
 import { exitCodeOf, runElanSimScene } from './run.js';
 import { parseElanSimScene } from './scene.js';
 
@@ -26,7 +29,7 @@ describe('ELAN-SIM-M0 · negative and honest cases', () => {
     const x = await runElanSimScene(scene('schema: elan-sim-scene@1\nid: DSP-PLAIN\nagent: dsp\nstart: "2026-12-12T00:00:00Z"\nticks: [{}]\nexpect: [{ kind: acted }]\n'));
     expect(x.verdict).toBe('unsupported');
     expect(x.kind).toBe('dsp.observe');
-    expect(x.reason).toBe('unsupported-kind dsp.observe — M0 바인더: coord-homeostasis.observe, elan-organ.observe, judge-butler.tick, rights-turn.observe, run-doctor.observe');
+    expect(x.reason).toBe('unsupported-kind dsp.observe — M0 바인더: coord-homeostasis.observe, elan-organ.observe, gate-desk.scale, judge-butler.tick, rights-turn.observe, run-doctor.observe');
     expect(exitCodeOf([{ file: 'x', receipt: x, errors: [] }])).toBe(2);
   });
 
@@ -83,5 +86,45 @@ describe('ELAN-SIM-M0 · negative and honest cases', () => {
     expect(parseElanSimScene('schema: elan-sim-scene@1\nid: X-1\nagent: brd\nstart: "2026-12-12T00:00:00Z"\nexpect: []\n').errors).toEqual(['scene: expect needs at least one row (a scene without expectations proves nothing)']);
     expect(parseElanSimScene('schema: elan-sim-scene@1\nid: X-1\nagent: brd\nstart: "2026-12-12T00:00:00Z"\noverlay: { replace: [null] }\nexpect: [{ kind: acted }]\n').errors).toEqual(['scene: overlay.replace must be a list of {from, to} strings']);
     expect(parseElanSimScene('schema: elan-sim-scene@1\nid: X-1\nagent: brd\nassumptions: { llm: live, clock: "2026-12-12T00:00:00Z" }\nexpect: [{ kind: acted }]\n').errors).toEqual(['scene: assumptions.llm must be replay | stub (live 0)']);
+  });
+
+  test('gate-desk.scale budget refusal routes card through raiseCard from GUARDIAN to OP and rejects wrong from', async () => {
+    const budgetText = readFileSync(join(REPO, 'graphs/loop-agents/gate-desk/GATE-DESK-BUDGET.yaml'), 'utf8');
+    const passReceipt = await runElanSimScene(scene(budgetText));
+    expect(passReceipt.verdict).toBe('pass');
+    const cardEvent = passReceipt.ticks.flatMap(t => t.events).find(e => e.kind === 'card');
+    expect(cardEvent?.from).toBe('GUARDIAN');
+    expect(cardEvent?.to).toBe('OP');
+    expect(passReceipt.ticks.every(t => t.actions.length === 0)).toBe(true);
+
+    const wrongFrom = await runElanSimScene(scene(budgetText.replace('from: GUARDIAN', 'from: OP')));
+    expect(wrongFrom.verdict).toBe('fail');
+    expect(wrongFrom.expect.filter(r => !r.pass).map(r => r.why)[0]).toContain('from=OP');
+  });
+
+  test('bindGateDeskScale evaluates plan.requests on the same tick and routes budget card from GUARDIAN to OP', async () => {
+    const events: ElanSimEvent[] = [];
+    let tick = 0;
+    const { runners } = bindGateDeskScale(REPO, 'GATE-DESK', {
+      job_kind: 'pregate-light',
+      queued: 3,
+      room: 0,
+      guardian: { host: 'synthetic-preflight-host', rate_usd: 1, plan_cap_slots: 4, spend_krw: 10000, cap_krw: 10000, usd_krw: 1400 },
+    }, ev => events.push({ ...ev, tick }));
+    const stateRoot = mkdtempSync(join(tmpdir(), 'gate-desk-scale-test-'));
+    try {
+      const t0 = Date.parse('2026-12-12T03:00:00.000Z');
+      tick = 1;
+      await runners[GATE_DESK_SCALE]!({ stateRoot, nowMs: t0 } as Parameters<(typeof runners)[string]>[0]);
+      tick = 2;
+      await runners[GATE_DESK_SCALE]!({ stateRoot, nowMs: t0 + 3 * MIN_MS } as Parameters<(typeof runners)[string]>[0]);
+    } finally {
+      rmSync(stateRoot, { recursive: true, force: true });
+    }
+    expect(events.filter(e => e.kind === 'acted')).toEqual([]);
+    expect(events.filter(e => e.tick === 2 && e.kind === 'refused' && e.row === 'scale-up')).toHaveLength(1);
+    const card = events.find(e => e.tick === 2 && e.kind === 'card' && e.row === 'scale-up');
+    expect(card?.from).toBe('GUARDIAN');
+    expect(card?.to).toBe('OP');
   });
 });

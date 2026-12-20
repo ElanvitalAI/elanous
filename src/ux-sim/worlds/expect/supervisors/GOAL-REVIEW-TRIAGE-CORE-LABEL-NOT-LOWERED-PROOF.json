@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-REVIEW-TRIAGE-CORE-LABEL-NOT-LOWERED-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-17 REVIEW-TRIAGE-CORE-LABEL-NOT-LOWERED",
+      "reason": "The waiver tick triages the #47446 must labelled [core …] as repair (rule reviewer-core-label) although its claim holds the edge marker word «주석»; no waiver row is written and the gate stays review-fail; the same claim without the label still meets edge#14.0; an edge-only FAIL is still delegated and admitted."
+    }
+  }
+}

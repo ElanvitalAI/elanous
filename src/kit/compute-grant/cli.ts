@@ -1,5 +1,6 @@
 // kit/compute-grant — `eln grant …`. Sharer: create · share · list · usage · revoke · serve. Seat holder: redeem · me · run.
 // 🔗 내부 문서 `COMPUTE-GRANT` §5
+import { desktopFeed, formatVersions, type FeedFetch } from './desktop-hint.js';
 import type { Command } from 'commander';
 import { closeSync, fchmodSync, mkdirSync, openSync, unlinkSync, writeFileSync } from 'node:fs';
 import { ownerOnly } from './owner-only.js';
@@ -558,10 +559,23 @@ function reportIssue(result: ReturnType<typeof issuePrivate>, o: IssueOptions, s
   for (const path of sheets ?? []) out(`sheet ${path}`);
 }
 
+export function registerGrantVersions(g: Command, open = openStore, write: (line: string) => void = out, get?: FeedFetch) {
+  g.command('versions [grant]').description('Desktop versions and stable feed status by seat').option('--json')
+    .action(async (grant: string | undefined, options) => {
+      const store = open();
+      try {
+        if (grant && !store.grant(grant)) fail(`no grant ${grant}`);
+        const latest = await desktopFeed(get).refresh(loadGrantPolicy().desktopHint.pointerCacheMs);
+        write(formatVersions(store.desktopSeen(grant), latest, !!options.json));
+      } finally { store.close(); }
+    });
+}
+
 export function registerGrantCommands(program: Command): void {
   const g = program.command('grant').description('Share your compute credit (e.g. a RunPod key) without handing anyone the key — COMPUTE-GRANT');
 
   registerRunpodGpuCommands(g);
+  registerGrantVersions(g);
 
   g.command('deploy')
     .description('Install a public HTTPS grant relay on an SSH service host')
@@ -712,8 +726,9 @@ export function registerGrantCommands(program: Command): void {
       out(`${r.made} key(s) → ${wrote.join(' · ')} (0600 · the files hold the keys: hand them out, then delete them · withdraw all: eln grant revoke ${grantId})${r.stopped ? ` · stopped: ${r.stopped}` : ''}`);
     });
 
-  issueOptions(g.command('class')).description('A class in one line (OpenRouter keys): grant ⊕ redeem code for N seats ⊕ optional printed key sheet')
-    .option('--provider <id>', 'key provider from compute-grant.yaml llm_keys', 'openrouter')
+  issueOptions(g.command('class')).description('Issue relay seats for a class and optionally print a key sheet')
+    .option('--provider <id>', 'override compute-grant.yaml class_default_provider (relay by default)')
+    .option('--allow-direct-key', 'allow direct-key seats without image/3D relay or output clamp, including --with bundles')
     .requiredOption('--seats <n>', 'people who redeem the code in the Elanous desktop')
     .requiredOption('--per-seat-limit <amount>', 'hard limit of each key, e.g. 2 or 2800krw')
     .requiredOption('--valid-until <time>', 'keys end — YYYY-MM-DD = 23:59:59 that day (KST) · or 2027-01-04T18:00 (KST)')
@@ -730,7 +745,9 @@ export function registerGrantCommands(program: Command): void {
     .option('--base <url>', 'relay address people reach').option('--qr-png <path>', 'QR of the redeem link (lecture screen)')
     .action(async (o) => {
       const policy = loadGrantPolicy();
-      const spec = policy.llmKeys[o.provider] ?? fail(`no key provider «${o.provider}» in compute-grant.yaml llm_keys`);
+      const provider = o.provider ?? policy.classDefaultProvider ?? fail('missing class_default_provider in compute-grant.yaml');
+      if (!Object.hasOwn(policy.llmKeys, provider)) fail(`no key provider «${provider}» in compute-grant.yaml llm_keys`);
+      const spec = policy.llmKeys[provider]!;
       const seats = Number(o.seats);
       const sheetCount = Number(o.sheetCount);
       if (!Number.isInteger(seats) || seats < 0 || seats > 1000) fail('--seats must be 0..1000');
@@ -740,13 +757,18 @@ export function registerGrantCommands(program: Command): void {
         try { return classCreditSpecs(o.with, policy); } catch (error) { return fail((error as Error).message); }
       })();
       if (credits.length && seats === 0) fail('--with requires at least one redeemable seat');
+      const ws = classWorkspace(spec, o.workspace);
+      // Every redeemable seat can use Codex tools, even without a credit bundle.
+      if (seats > 0 && spec.delivery === 'key') {
+        process.stderr.write('Warning: direct-key seats — image/3D tools not relayed, no output clamp. Requires --allow-direct-key.\n');
+        if (ws.ok && !o.allowDirectKey) process.exit(1);
+      }
+      if (!ws.ok) return fail(ws.message);
       for (const credit of credits) {
         if (!(await secretPresent(credit.secretRef))) fail(`secret ${credit.secretRef} is not stored — run: eln secret set ${credit.secretRef}`);
       }
-      const ws = classWorkspace(spec, o.workspace);
-      if (!ws.ok) return fail(ws.message);
       const secret = o.secret ?? spec.managementSecret;
-      if (!(await secretPresent(secret))) fail(missingManagementKeyMessage(secret, o.provider));
+      if (!(await secretPresent(secret))) fail(missingManagementKeyMessage(secret, provider));
       const per = Math.min(parseMoney(o.perSeatLimit, policy.display.krwPerUsd), spec.maxPerSeatMicros);
       const budget = o.budget ? parseMoney(o.budget, policy.display.krwPerUsd) : per * (seats + sheetCount);
       const until = localTime(o.validUntil, policy.display.expiryUtcOffsetMinutes);
@@ -755,7 +777,7 @@ export function registerGrantCommands(program: Command): void {
       if (!/^[a-z0-9][a-z0-9-]{0,23}$/.test(o.keyPrefix)) fail('--key-prefix: lowercase letters, digits, dashes');
       const store = openStore();
       const result = issuePrivate(store, o, policy, () => {
-        const made = createClassCode(store, policy, spec, { label: o.label ?? `${hostname().split('.')[0]}'s class credit`, provider: o.provider, secretRef: secret, budgetMicros: budget, perSeatMicros: per, expiresAt: until, validFrom: from, keyPrefix: o.keyPrefix, workspace: ws.workspace, model: o.model }, seats, credits);
+        const made = createClassCode(store, policy, spec, { label: o.label ?? `${hostname().split('.')[0]}'s class credit`, provider, secretRef: secret, budgetMicros: budget, perSeatMicros: per, expiresAt: until, validFrom: from, keyPrefix: o.keyPrefix, workspace: ws.workspace, model: o.model }, seats, credits);
         if (!made.ok) throw new ClassInputError(made.message);
         return made;
       });
@@ -764,7 +786,7 @@ export function registerGrantCommands(program: Command): void {
       const k = policy.display.krwPerUsd;
       if (sheetOnly) {
         const model = grant.model;
-        out(`grant ${grant.id} · ${grant.label} · ${o.provider} keys ${o.keyPrefix}-001… · model ${model} · per seat ${usdKrw(per, k)} · budget ${usdKrw(budget, k)}${from ? ` · opens ${from}` : ''} · ends ${until}`);
+        out(`grant ${grant.id} · ${grant.label} · ${provider} keys ${o.keyPrefix}-001… · model ${model} · per seat ${usdKrw(per, k)} · budget ${usdKrw(budget, k)}${from ? ` · opens ${from}` : ''} · ends ${until}`);
       }
       let sheets: string[] | undefined;
       // The grant and code file are committed above. A sheet failure must still say what exists and how to end it (never the code itself).

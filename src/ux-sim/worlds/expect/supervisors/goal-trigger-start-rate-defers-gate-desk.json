@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-TRIGGER-START-RATE-DEFERS-GATE-DESK-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-19",
+      "reason": "priority_reserve: desk and train first attempts start every tick inside a full supervisor start share; without the key the desk stays deferred."
+    }
+  }
+}

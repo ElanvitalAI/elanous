@@ -182,15 +182,23 @@ function effectOf(w: World, actor: string, lever: string): string {
   }
   if (a === 'RUN-DOCTOR') { const n = w.stalled; w.stalled = 0; w.working += n; return n ? `relaunched ${n} stalled hands` : 'nothing stalled'; }
   if (a === 'REVIEW-LOOP') {
-    const dead = w.reviewers.find(r => r.enabled && !r.alive);
-    if (!dead) return 'no dead reviewer to swap';
-    dead.enabled = false; const moved = dead.queue; dead.queue = 0;
-    const alt = w.alternates.shift();
-    const to = alt ? { id: alt.id, rate: alt.rate, alive: true, enabled: true, queue: 0, acc: 0, lastResultAt: null, assigned: 0 } : null;
-    if (to) w.reviewers.push(to);
+    // the real lever (rx-levers-bodies reviewerSwapPull · TC-RX-MULTI-SUBJECT-AND-SUBJECT-FIELD ④): every dead reviewer of the cause in
+    // ONE pull — never the last enabled reviewer
+    const dead = w.reviewers.filter(r => r.enabled && !r.alive);
+    if (!dead.length) return 'no dead reviewer to swap';
+    const out: typeof dead = [];
+    for (const r of dead) { if (w.reviewers.some(x => x.enabled && x !== r && !out.includes(x))) out.push(r); }
+    if (!out.length) return 'no dead reviewer to swap (last enabled reviewer)';
+    let moved = 0; for (const r of out) { r.enabled = false; moved += r.queue; r.queue = 0; }
+    const enabled: string[] = [];
+    for (let i = 0; i < out.length; i++) {
+      const alt = w.alternates.shift();
+      if (!alt) break;
+      w.reviewers.push({ id: alt.id, rate: alt.rate, alive: true, enabled: true, queue: 0, acc: 0, lastResultAt: null, assigned: 0 }); enabled.push(alt.id);
+    }
     const live = w.reviewers.filter(r => r.enabled && r.alive);
     for (let i = 0; i < moved; i++) live[i % live.length]!.queue += 1;
-    return `excluded ${dead.id} (${moved} PRs re-routed)${to ? ` · enabled ${to.id}` : ' · no alternate left'}`;
+    return `excluded ${out.map(r => r.id).join(', ')} (${moved} PRs re-routed)${enabled.length ? ` · enabled ${enabled.join(', ')}` : ' · no alternate left'}`;
   }
   if (a === 'GATE-DESK' || a === 'GUARDIAN') {
     if (w.rooms >= 10 || w.pending.some(p => p.what === 'rooms')) return 'room at plan (no request)';
@@ -350,7 +358,9 @@ const SCENES: Scene[] = [
       const g: string[] = [...stageCapGap(r)];
       const swap = firstAct(r, a => a.actor === 'REVIEW-LOOP' && a.effect.startsWith('excluded'));
       if (swap === null || swap > 45) g.push(`reviewer swap not within 45 min of the death (dead-reviewer KPI 30 min) — first at ${swap === null ? 'never' : `T+${swap}`}`);
-      const swaps = r.acts.filter(a => a.actor === 'REVIEW-LOOP' && a.effect.startsWith('excluded')).length;
+      // the reviewers swapped out across the run (one pull may take several · TC-RX-MULTI-SUBJECT ④)
+      const swaps = new Set(r.acts.filter(a => a.actor === 'REVIEW-LOOP' && a.effect.startsWith('excluded'))
+        .flatMap(a => /^excluded ([^(]+) \(/u.exec(a.effect)?.[1]?.split(',').map(x => x.trim()).filter(Boolean) ?? [])).size;
       if (swaps < 2) g.push(`only ${swaps} of 2 dead reviewers swapped (one Rx head per stage → one swap until the head clears)`);
       g.push(...landsFloor(r, 120, 25), ...misdirected(r), ...noOpPages(r));
       return g;

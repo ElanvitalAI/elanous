@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "hands/AGY-HAND-SPAWN-PROMPT-SIG": {
+      "expect": "green",
+      "reason": "AGY 1.6 first screen and duplicate cache spawn safely; paid screens are refused",
+      "greenSince": "AGY-HAND-SPAWN-PROMPT-SIG"
+    }
+  }
+}

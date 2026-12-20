@@ -7,8 +7,10 @@ import { readWindowsFeedSecrets, validateWindowsFeed, windowsPolicy } from './de
 import { parse } from 'yaml';
 import { finishNode, runCommand, type CommandRunner } from './node-verdict.js';
 import { userConfigPath } from '../../src/user-config/path.js';
+import { checkoutNotes, parseNotesIndex, planUserNotes, type LiveNotes } from './desktop-user-notes.js';
 
 export interface FeedPolicy {
+  notes: { publish_index_path: string; publish_version_path: string; publish_staged_dir: string; publish_index_limit: number };
   windows_authenticode: {
     osslsigncode: string; powershell: string; verify_script: string;
     trust_bundle: { system: string | string[]; root_pem: string; sha256: string };
@@ -53,11 +55,12 @@ interface Pointer {
   signature?: string;
 }
 
-interface Upload {
+export interface Upload {
   file: string;
   object: string;
   cacheControl: string;
   immutable?: boolean;
+  notes?: true;
   generation?: string;
 }
 
@@ -78,6 +81,7 @@ type LivePointer = { pointer: Pointer; generation?: string };
 
 export interface PublishPlan extends ExpectedFeed {
   uploads: Upload[];
+  notesErrors?: string[];
   rollback: boolean;
   stable: boolean;
   approvalId?: string;
@@ -124,7 +128,8 @@ function requireFile(path: string, reason: string): void {
 }
 
 export function planFeedPublish(stagedDir: string, policy: FeedPolicy, live?: LivePointer,
-  env: Record<string, string | undefined> = {}, app: 'elanous' | 'atelier' = 'elanous'): PublishPlan {
+  env: Record<string, string | undefined> = {}, app: 'elanous' | 'atelier' = 'elanous',
+  liveNotes: LiveNotes = { versions: [], generation: '0' }, repoNotes = checkoutNotes): PublishPlan {
   policy = windowsPolicy(policy, app);
   let approvalId: string | undefined;
   if (policy.rollout_percent !== 100) throw new FeedFailure('unsupported-rollout', 'P0 requires 100 percent');
@@ -216,7 +221,9 @@ export function planFeedPublish(stagedDir: string, policy: FeedPolicy, live?: Li
   if (rollback || !next || prerelease(next) || lt(next, policy.windows_first_stable) || (prior && !gt(next, prior)) ||
       manifests.length !== 1 || existsSync(notices) || Object.entries(pointer.channels).some(([name, value]) =>
         name !== 'stable' && !isDeepStrictEqual(value, live?.pointer.channels[name]))) approvalId = undefined;
-  return { pointer, manifests, rollback, stable, ...(approvalId ? { approvalId } : {}), uploads: [...artifacts, ...metadata, {
+  const notes = planUserNotes(stagedDir, policy, new Set(manifests.map(m => m.version)), liveNotes, repoNotes);
+  metadata.push(...notes.uploads);
+  return { pointer, manifests, rollback, stable, ...(notes.errors.length ? { notesErrors: notes.errors } : {}), ...(approvalId ? { approvalId } : {}), uploads: [...artifacts, ...metadata, {
     file: pointerPath, object: policy.feed_prefix + 'pointer.json', cacheControl: policy.cache_control.metadata,
     generation: live ? live.generation : '0',
   }] };
@@ -266,10 +273,17 @@ export async function verifyLiveFeed(policy: FeedPolicy, expected: ExpectedFeed,
 }
 
 export async function executeFeedPublish(plan: PublishPlan, upload: (object: Upload) => Promise<void>): Promise<void> {
+  let notesFailed = false;
   for (const object of plan.uploads) {
+    if (notesFailed && object.notes) continue;
     try {
       await upload(object);
     } catch (error) {
+      if (object.notes) {
+        notesFailed = true;
+        (plan.notesErrors ??= []).push('Notes upload failed: ' + object.object);
+        continue;
+      }
       if (error instanceof FeedFailure) throw error;
       throw new FeedFailure('upload-failed', `${object.object}: ${String(error)}`);
     }
@@ -389,6 +403,16 @@ export async function readLivePointer(policy: FeedPolicy, fetchFeed: FetchFeed):
   return { pointer: parsePointer(await response.text()), generation };
 }
 
+export async function readLiveNotesIndex(stagedDir: string, policy: FeedPolicy, fetchFeed: FetchFeed, repoNotes = checkoutNotes): Promise<LiveNotes> {
+  if (!existsSync(join(stagedDir, policy.notes.publish_staged_dir)) && !existsSync(repoNotes)) return { versions: [], generation: '0' };
+  try {
+    const response = await get(policy, fetchFeed, policy.notes.publish_index_path, { 'Cache-Control': 'no-cache' });
+    if (response.status === 404) return { versions: [], generation: '0' };
+    if (response.status === 200) return parseNotesIndex(await response.json(), response.headers.get('x-goog-generation'));
+  } catch { /* Keep existing history intact when the CDN is unavailable. */ }
+  return { error: 'Cannot read live notes index' };
+}
+
 async function planFingerprint(plan: PublishPlan, policy: FeedPolicy, live?: LivePointer, identity?: UploadIdentity): Promise<string> {
   const principal = identity ? gcloudIdentityArgs(identity) : [];
   const fingerprint = createHash('sha256').update(JSON.stringify({ plan, policy, live, principal }));
@@ -470,13 +494,25 @@ export async function runDesktopFeedGraphNode({
     const live = await readLivePointer(policy, fetchFeed);
     const secrets = existsSync(resolve(stagedDir, policy.windows_stable_path, policy.windows_manifest))
       ? readWindowsFeedSecrets(policy, runSecret, app) : undefined;
-    const plan = planFeedPublish(stagedDir, policy, live, secrets, app);
+    const plan = planFeedPublish(stagedDir, policy, live, secrets, app, await readLiveNotesIndex(stagedDir, policy, fetchFeed));
     if (plan.manifests.some(m => m.path.includes('/win-') && !m.fullInstaller))
       throw new FeedFailure('unsigned-installer', 'Missing trusted Windows signing receipt');
-    const fingerprint = await planFingerprint(plan, policy, live, identity);
+    // A transient index error between approval and upload must only disable notes.
+    const { notesErrors, uploads, ...base } = plan;
+    const fingerprint = await planFingerprint({ ...base, uploads: uploads.filter(u => !u.notes) }, policy, live, identity);
+    const notes = uploads.filter(u => u.notes);
+    let notesFingerprint: string | undefined;
+    if (notes.length) {
+      try {
+        notesFingerprint = await planFingerprint({ ...base, uploads: notes }, policy);
+      } catch {
+        (plan.notesErrors ??= []).push('Cannot fingerprint staged notes');
+      }
+    }
     if (node === 'plan') {
       return finish(node, '', { outcome: 'ok', verdict: 'pass', eligible: true,
         rollback: plan.rollback, stable: plan.stable, standing: Boolean(plan.approvalId), approvalId: plan.approvalId, fingerprint, channels: plan.pointer.channels,
+        ...(notesFingerprint ? { notesFingerprint } : {}), ...(plan.notesErrors ? { notesErrors: plan.notesErrors } : {}),
         ...identityReceipt(identity),
         summary: 'Desktop feed upload plan validated' + (identity.warnings.length ? ` · warning: ${identity.warnings.join(' · ')}` : '') });
     }
@@ -489,10 +525,15 @@ export async function runDesktopFeedGraphNode({
       (choice === 'rollback-approval' && context.outputs['desktop-feed-approval']?.outcome !== 'approved')) {
       throw new FeedFailure('approval-required', 'The upload requires the matching route and approval');
     }
+    if (notes.length && (!notesFingerprint || notesFingerprint !== context.outputs.plan?.notesFingerprint)) {
+      plan.uploads = uploads.filter(u => !u.notes);
+      (plan.notesErrors ??= []).push('Notes changed since approval');
+    }
     const principal = identity;
     await executeFeedPublish(plan, upload => gcloudUpload(policy, upload, run, principal));
     const expected = { pointer: plan.pointer, manifests: plan.manifests };
-    return finish(node, '', { outcome: 'ok', verdict: 'pass', expected, approvalId: plan.approvalId, summary: 'Desktop feed pointer uploaded' });
+    return finish(node, '', { outcome: 'ok', verdict: 'pass', expected, approvalId: plan.approvalId,
+      ...(plan.notesErrors ? { notesErrors: plan.notesErrors } : {}), summary: 'Desktop feed pointer uploaded' });
   } catch (error) {
     const failureClass = error instanceof FeedFailure ? error.reason : 'feed-operation-error';
     return finish(node, '', { outcome: 'fail', verdict: 'fail', failureClass, ...(identity ? identityReceipt(identity) : {}),

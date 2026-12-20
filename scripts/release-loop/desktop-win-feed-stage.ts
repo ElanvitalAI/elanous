@@ -6,6 +6,7 @@ import { valid } from 'semver';
 import { parse, stringify } from 'yaml';
 import { generateElectronUpdaterFeed } from '../../apps/desktop/src/win-sign-update.js';
 import { desktopReleaseManifest, desktopReleasePolicy } from './desktop-build-node.js';
+import { repairPolicy } from '../../apps/desktop/src/doctor-remedy.js';
 import { installerNameRefusal } from '../../src/kit/win-ps/installer-name.js';
 import { parseSecretEnvExports, runWinSignCommand, windowsSignPolicy, type WinSignCommandRunner, type DesktopWinSignResult } from './desktop-win-sign-node.js';
 import { finishNode, readGraphContext, type GraphContext } from './node-verdict.js';
@@ -64,8 +65,92 @@ function credentialNames(policy: FeedPolicy, app: App) {
   return { source, kidName: release.feed_signing_kid_env, keyName: release.feed_signing_key_env, approvalId: grant.id };
 }
 
-export function readWindowsFeedSecrets(policy: FeedPolicy, run: WinSignCommandRunner = runWinSignCommand, app: App = 'elanous') {
+/** The pointer key is not issued yet: the stage defers the feed and asks once for issuance. Never fatal to the release. */
+export class FeedKeyMissing extends Error { constructor() { super('Desktop feed signing key is not issued'); } }
+/** The vault key is not one the shipped client trusts: an update signed with it would be refused on every device. */
+export class FeedKeyMismatch extends Error { constructor() { super('Desktop feed signing key kid is not trusted by the client'); } }
+
+/** Only readWindowsFeedKey mints a FeedKey: a signer that passed the vault receipt check and the client-trust gate. */
+const vaultChecked: unique symbol = Symbol('vault-checked feed key');
+export interface FeedKey {
+  readonly [vaultChecked]: true;
+  readonly kid: string;
+  readonly publicKey: string;
+  /** Signs inside the vault via `eln secret desktop-update-key --sign`; the private key is never read here. */
+  sign(bytes: Buffer): string;
+}
+
+type TrustedKeys = ReadonlyArray<{ kid: string; spki: string }>;
+
+/** The vault receipt (public half) of the issued pointer key: `eln secret desktop-update-key --lookup` (never issues).
+ *  With a trusted set, that set's slots are tried first (a rotated vault holds several keys). No trust decision here. */
+function lookupFeedKey(run: WinSignCommandRunner, trusted: TrustedKeys | null) {
+  const limits = windowsSignPolicy();
+  const lookup = (id?: string) => run('eln', ['secret', 'desktop-update-key', '--lookup', ...(id ? ['--existing', id] : [])],
+    undefined, limits.command_timeout_ms, undefined, limits.child_max_output_bytes);
+  // A vault may hold several issued keys (rotation): pick the slot the client trusts, not the first one by name.
+  let found: ReturnType<WinSignCommandRunner> | undefined;
+  for (const k of trusted ?? []) {
+    const r = lookup('desktop-update-signing-' + k.kid);
+    if (r.status === 0) { found = r; break; }
+    if (r.status !== 3) throw new Error('Windows feed key lookup failed');
+  }
+  found ??= lookup();
+  if (found.status === 3) throw new FeedKeyMissing();
+  if (found.status !== 0) throw new Error('Windows feed key lookup failed');
+  const receipt = JSON.parse(found.stdout) as { secretId?: string; publicKey?: string; manifest?: { kid?: string }; verified?: boolean };
+  const { secretId, publicKey } = receipt;
+  const kid = receipt.manifest?.kid;
+  if (receipt.verified !== true || !secretId || !publicKey || !kid || secretId !== 'desktop-update-signing-' + kid)
+    throw new Error('Windows feed key receipt invalid');
+  const spki = createPublicKey(publicKey).export({ type: 'spki', format: 'der' });
+  if (createHash('sha256').update(spki).digest('hex') !== kid) throw new Error('Windows feed key receipt invalid');
+  return { kid, publicKey, secretId, spki: spki.toString('base64') };
+}
+
+/** Publish-side re-verification only: kid and public key, no signer (a FeedKey is minted only behind the trust gate). */
+export function readWindowsFeedPublicKey(run: WinSignCommandRunner = runWinSignCommand): { kid: string; publicKey: string } {
+  const { kid, publicKey } = lookupFeedKey(run, null);
+  return { kid, publicKey };
+}
+
+/** Windows stage pointer key: only `eln secret desktop-update-key`, and only a key the shipped client trusts (always
+ *  checked — an empty or missing trusted set refuses). */
+export function readWindowsFeedKey(run: WinSignCommandRunner = runWinSignCommand,
+  trusted: TrustedKeys = repairPolicy().trustedKeys): FeedKey {
+  if (!Array.isArray(trusted) || !trusted.length) throw new FeedKeyMismatch();
+  const { kid, publicKey, secretId, spki } = lookupFeedKey(run, trusted);
+  const limits = windowsSignPolicy();
+  // Client trust: the shipped client pins kid and SPKI. A vault key outside that set must not sign a feed.
+  if (!trusted.some(k => k.kid === kid && k.spki === spki)) throw new FeedKeyMismatch();
+  return {
+    [vaultChecked]: true, kid, publicKey,
+    sign(bytes) {
+      const out = run('eln', ['secret', 'desktop-update-key', '--existing', secretId, '--sign'], undefined,
+        limits.command_timeout_ms, bytes.toString('utf8'), limits.child_max_output_bytes);
+      if (out.status !== 0) throw new Error('Windows feed signing failed');
+      const signed = JSON.parse(out.stdout) as { kid?: string; signature?: string };
+      if (signed.kid !== kid || !signed.signature || !verify(null, bytes, publicKey, Buffer.from(signed.signature, 'base64')))
+        throw new Error('Windows feed signature verification failed');
+      return signed.signature;
+    },
+  };
+}
+
+/** `key` undefined → the pointer key comes from the vault receipt (public half only). `'env'` keeps the legacy private-key export for non-stage callers. */
+export function readWindowsFeedSecrets(policy: FeedPolicy, run: WinSignCommandRunner = runWinSignCommand, app: App = 'elanous',
+  key?: { kid: string; publicKey: string } | 'env') {
   const { source, kidName, keyName } = credentialNames(policy, app);
+  if (key !== 'env') {
+    // Publish only re-verifies the staged signature with the vault's public half; the client-trust gate is the stage's.
+    const feedKey = key ?? readWindowsFeedPublicKey(run);
+    const limits = windowsSignPolicy();
+    const result = run('eln', ['secret', 'env', '--names', source], undefined,
+      limits.command_timeout_ms, undefined, limits.child_max_output_bytes);
+    if (result.status !== 0) throw new Error('Windows feed credential lookup failed');
+    const values = parseSecretEnvExports(result.stdout, [source]);
+    return { ...values, [kidName]: feedKey.kid, [keyName]: feedKey.publicKey };
+  }
   const names = [source, kidName, keyName];
   const limits = windowsSignPolicy();
   const result = run('eln', ['secret', 'env', '--names', names.join(',')], undefined,
@@ -85,9 +170,10 @@ function credentials(policy: FeedPolicy, app: App, env: Record<string, string | 
   const kid = env[kidName]?.trim();
   const pem = env[keyName];
   if (!publisher || !kid || !pem) throw new Error('Missing publisher or feed signing credentials');
-  const key = createPrivateKey(pem);
-  if (key.asymmetricKeyType !== 'ed25519') throw new Error('Expected Ed25519 feed key');
-  return { publisher, key, kid, approvalId };
+  const key = pem.includes('PRIVATE KEY') ? createPrivateKey(pem) : undefined;
+  const publicKey = createPublicKey(pem);
+  if (publicKey.asymmetricKeyType !== 'ed25519') throw new Error('Expected Ed25519 feed key');
+  return { publisher, key, publicKey, kid, approvalId };
 }
 
 function readableFile(path: string) {
@@ -161,15 +247,18 @@ export function verifyInstaller(file: string, publisher: string, sha256: string,
 
 type InstallerLocation = Pick<WinReceipt, 'version' | 'commit' | 'assetsDir' | 'assets'>;
 
+/** Public stage entry: signs only through a vault-checked, client-trusted FeedKey (readWindowsFeedKey) — never a PEM. */
 export function stageWindowsFeed(receipt: WinReceipt, policy: FeedPolicy, app: App, env: Record<string, string | undefined>,
-  live?: PublishPlan['pointer'], now = new Date(), verifier: Verifier = {}) {
-  return stageInstaller(receipt, policy, app, env, live, now, verifier, receipt);
+  signer: FeedKey, live?: PublishPlan['pointer'], now = new Date(), verifier: Verifier = {}) {
+  return stageInstaller(receipt, policy, app, env, live, now, verifier, receipt, signer);
 }
 
 function stageInstaller(receipt: InstallerLocation, policy: FeedPolicy, app: App, env: Record<string, string | undefined>,
-  live: PublishPlan['pointer'] | undefined, now: Date, verifier: Verifier, rail?: WinReceipt) {
+  live: PublishPlan['pointer'] | undefined, now: Date, verifier: Verifier, rail: WinReceipt | undefined, signer: FeedKey) {
   policy = windowsPolicy(policy, app);
-  const { publisher, kid, key } = credentials(policy, app, env);
+  const { publisher, kid } = credentials(policy, app, env);
+  if (signer?.[vaultChecked] !== true) throw new Error('Feed signing needs the vault key');
+  if (signer.kid !== kid) throw new FeedKeyMismatch();
   const evidence = rail?.verification;
   const { version, assetsDir } = receipt;
   const installers = receipt.assets.filter(a => a.name.endsWith('.exe'));
@@ -208,7 +297,8 @@ function stageInstaller(receipt: InstallerLocation, policy: FeedPolicy, app: App
     if (entry && !entry.version) stable[platform] = { ...entry, version: stable.version };
   }
   const unsigned = { v: 1, channels: { ...live?.channels, stable }, published_at, kid };
-  const signature = sign(null, Buffer.from(canonical(unsigned)), key).toString('base64');
+  const bytes = Buffer.from(canonical(unsigned));
+  const signature = signer.sign(bytes);
   writeFileSync(join(stagedDir, 'pointer.json'), JSON.stringify({ ...unsigned, signature }));
   return stagedDir;
 }
@@ -216,11 +306,11 @@ function stageInstaller(receipt: InstallerLocation, policy: FeedPolicy, app: App
 export function validateWindowsFeed(pointer: PublishPlan['pointer'], policy: FeedPolicy, app: App,
   env: Record<string, string | undefined>, file: string, yml: string) {
   policy = windowsPolicy(policy, app);
-  const { key, kid, publisher, approvalId } = credentials(policy, app, env);
+  const { publicKey, kid, publisher, approvalId } = credentials(policy, app, env);
   const { signature, ...unsigned } = pointer;
   const stable = pointer.channels.stable!;
   const evidence = stable.win32;
-  if (!signature || kid !== pointer.kid || !verify(null, Buffer.from(canonical(unsigned)), createPublicKey(key), Buffer.from(signature, 'base64')) ||
+  if (!signature || kid !== pointer.kid || !verify(null, Buffer.from(canonical(unsigned)), publicKey, Buffer.from(signature, 'base64')) ||
       evidence?.app !== app || evidence.signature !== 'valid' || evidence.timestamped !== true ||
       evidence.publisherName !== publisher || evidence.sha256 !== createHash('sha256').update(readFileSync(file)).digest('hex'))
     throw new Error('Invalid signed Windows feed evidence');
@@ -257,6 +347,8 @@ export async function runWindowsFeedNode(context: GraphContext, deps: {
   verifier?: Verifier;
   log?: (line: string) => void;
   run?: WinSignCommandRunner;
+  /** The client's pinned signer set (default: the shipped repair policy). Scenes pass their synthetic one. */
+  trustedKeys?: ReadonlyArray<{ kid: string; spki: string }>;
   fetchFeed?: (url: URL, init?: RequestInit) => Promise<Response>;
   finish?: typeof finishNode;
   /** Deps for the child publish graph (graphs/release/desktop-feed-publish.yaml · always the real runGraph and its route node).
@@ -306,15 +398,42 @@ export async function runWindowsFeedNode(context: GraphContext, deps: {
     }
     const feeds = [];
     const refused: App[] = [];
-    const decisions = [];
-    for (const app of apps) {
+    const deferred: Array<{ app: App; reason: 'feed-key-missing' }> = [];
+    const decisions: Array<{ app?: App; action: string; raised: boolean }> = [];
+    let feedKey: FeedKey | undefined;
+    try {
+      feedKey = readWindowsFeedKey(deps.run, deps.trustedKeys);
+    } catch (error) {
+      if (error instanceof FeedKeyMissing) {
+        // Only the feed waits. One deduplicated issuance request per commit; nothing is issued here.
+        deferred.push(...apps.map(app => ({ app, reason: 'feed-key-missing' as const })));
+        let raised = false;
+        try {
+          const limits = windowsSignPolicy();
+          const result = (deps.run ?? runWinSignCommand)('eln', ['decisions', 'raise',
+            '--title', 'Desktop 피드 서명 키 발급 필요', '--category', 'publish',
+            '--s', `발행 커밋 ${manifest.sourceCommit}`, '--c', 'Windows 피드 포인터를 서명할 키가 금고에 없습니다.',
+            '--pending-question', '근거: eln secret desktop-update-key 에 발급된 키 없음\n무엇이 바뀌나: 키 발급 후 다음 발행부터 Windows 피드를 서명합니다.\n기본값 시 결과: Windows 피드 게시만 보류합니다.',
+            '--option', 'a=발급:사람이 키를 발급합니다.', '--option', 'b=보류:Windows 피드를 계속 보류합니다.', '--recommend', 'a',
+            '--why', '키 없이는 피드를 서명할 수 없습니다. 에이전트는 키를 발급하지 않습니다.', '--no-xcheck', '키 부재 자동 인계',
+            '--agent', 'desktop-win-feed-stage', '--once-ref', 'windows-feed-key-issuance', '--json'],
+            undefined, limits.command_timeout_ms, undefined, limits.child_max_output_bytes);
+          raised = result.status === 0 && Boolean(JSON.parse(result.stdout).id);
+        } catch { /* Keep the deferral and surface the failed handoff. */ }
+        decisions.push({ action: 'issue-key', raised });
+      } else {
+        // Wrong or unreadable key: refuse every Windows feed. No signing, no decision can waive it.
+        refused.push(...apps);
+      }
+    }
+    for (const app of feedKey ? apps : []) {
       try {
-        const secrets = readWindowsFeedSecrets(policy, deps.run, app);
+        const secrets = readWindowsFeedSecrets(policy, deps.run, app, feedKey!);
         const receipt = signingReceipt(context, policy, app, out);
         if (receipt.version !== manifest.version || receipt.commit !== manifest.sourceCommit) throw new Error('Wrong signed release');
         const live = await readLivePointer(windowsPolicy(policy, app), deps.fetchFeed ?? fetch);
         const stagedDir = stageInstaller(receipt, policy, app, secrets, live?.pointer, new Date(), deps.verifier ?? {},
-          'outcome' in receipt ? receipt : undefined);
+          'outcome' in receipt ? receipt : undefined, feedKey!);
         feeds.push({ app, stagedDir });
       } catch {
         refused.push(app);
@@ -337,10 +456,10 @@ export async function runWindowsFeedNode(context: GraphContext, deps: {
       }
     }
     return finish(node, manifest.version, {
-      outcome: feeds.length ? 'ok' : 'partial', verdict: refused.length ? 'flaky' : 'pass',
-      version: manifest.version, commit: manifest.sourceCommit, ...feeds[0], feeds, refused, warning: Boolean(refused.length),
+      outcome: feeds.length ? 'ok' : 'partial', verdict: refused.length || deferred.length ? 'flaky' : 'pass',
+      version: manifest.version, commit: manifest.sourceCommit, ...feeds[0], feeds, refused, deferred, warning: Boolean(refused.length || deferred.length),
       decisions, notes,
-      summary: [refused.length ? 'Check refused Windows signing receipts and feed credentials' : 'Windows feed staged',
+      summary: [refused.length ? 'Check refused Windows signing receipts and feed credentials' : deferred.length ? 'Windows feed deferred: desktop feed signing key not issued' : 'Windows feed staged',
         ...notes].join(' · '),
     });
   } catch {

@@ -214,6 +214,7 @@ export function mailRows(mails: readonly MailInput[], rules: SubjectRules): QaRo
 // ── judge refusals (one question per cell: the first refusal in the window · answered by a later sign) ─────────────
 
 export interface JudgeCaseInput {
+  readonly code?: string;
   readonly at: string; readonly kind: string; readonly subject: string; readonly why?: string; readonly decidedBy?: string;
   /** AUTHOR-RESOLVE: the recipient the butler resolved (kit/writer-seat) — `to` · `toBasis` · `toPath` */
   readonly extra?: { readonly to?: unknown; readonly toBasis?: unknown; readonly toPath?: unknown } | null;
@@ -238,7 +239,7 @@ export function judgeRows(cases: readonly JudgeCaseInput[], input: { sinceMs: nu
     out.push(row({
       id: `judge:${cell}@${c.at}`, source: 'judge', at: c.at, from: by, to: str(c.extra?.to)?.toUpperCase() ?? UNRESOLVED_TO,
       ...(str(c.extra?.to) ? { toPath: `${str(c.extra?.toBasis) ?? '?'}: ${str(c.extra?.toPath) ?? '-'}` } : { toPath: 'legacy row (no recipient recorded)' }),
-      cause: `judge:${c.kind}`, cell,
+      cause: `judge:${c.code || c.kind}`, cell,
       answer: s ? { at: s.at, by: (s.decidedBy ?? by).toUpperCase(), subject: answerSubject(s.decidedBy ?? by, rules, true), how: `judge:${s.kind}` } : null,
       text: oneLine(c.why),
     }));

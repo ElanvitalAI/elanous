@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: CONDUCTOR-REVIVE-CARDED-GOAL-CLI
+    module: src/ux-sim/sim-world/fleet/conductor-revive-carded-goal-cli.ts

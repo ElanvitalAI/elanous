@@ -135,7 +135,7 @@ async function run(ctx: SimWorldScenarioContext, selected: readonly WorkerCase[]
   } finally { store.close(); }
 }
 
-async function runRegistryRestart(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcome> {
+export async function runRegistryRestart(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcome> {
   const dbPath = join(ctx.universeRoot, 'workers.sqlite');
   const first = await run(ctx, cases, dbPath);
   if (!first.ok) return first;

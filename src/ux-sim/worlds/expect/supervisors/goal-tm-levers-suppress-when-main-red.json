@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-TM-LEVERS-SUPPRESS-WHEN-MAIN-RED-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-20 TM-LEVERS-SUPPRESS-WHEN-MAIN-RED",
+      "reason": "main is the front red (held upstream:land): TRAIN-MANAGER skips land-order-pin and land-stack-rebind and pulls only land-repair-lane. Without the held key the order pin pulls (the defect). An earlier front (upstream:hands) still holds every lever."
+    }
+  }
+}

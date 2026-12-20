@@ -17,7 +17,7 @@ ledger:
     auto_resumes: [auto-answer]
   judge:
     cases: loop-agents/judge-butler/cases.jsonl
-    refused_kinds: [sign-refused, not-signed]
+    refused_kinds: [sign-refused, door-block, not-signed]
     sign_kinds: [sign]
   land:
     ledger: land-graph/ledger.jsonl

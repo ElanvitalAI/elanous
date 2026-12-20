@@ -1,10 +1,12 @@
 // GUARDIAN-SPOT-WORKERS — unit faces of src/res-graphs/spot-workers.ts and the spot actuator's refusals. Literal expectations
 // (OPS-RULES 11) · no cloud CLI · no ssh · no LLM. The graph walks live in src/ux-sim/sim-world/fleet/guardian-spot-workers.ts.
 import { afterEach, expect, test } from 'bun:test';
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { loadFleetConductorPolicy } from '../kit/fleet-conductor/graph-nodes.js';
+import { liveBatchRemote } from '../worker/fleet-batch-remote.js';
 import { resourceFacts } from '../kit/resource-facts/facts';
 import { deskAsk, withDeskAsk, emptyFleet, scaleUpInspection, liveDeps, loadFleet, loadSpotPolicy, massHold, noticeToFact, parseSpotPolicy, demandExtra, gateMinutes, guardSpot, hoursLeftInMonth, meshPeersFromWorld, paceUsd, phasePolicy, runSpotNode, stepDecision, onDemandWorkers, pruneGoingAway, rankOffers, saveFleet, writeGoingAway, poolBodies, jobsByHost, POOL_BODIES_FILE, spotPolicyPath, catchupArg, catchupStep, nodeWatch, nodeOnboard, nodeRetire, editFactsPolicy, retagFactsRow, spotRowTags, syncSpotRowTags, spotStepTimeoutMs, taskArg, taskTimeoutMs, type SpotDeps, paceHours, readBurstUntil } from './spot-workers';
 import { resourceLedgerPath } from '../resource-ledger/resource-ledger';
@@ -483,6 +485,59 @@ test('SPOT-GATE-MIRROR-SEED: an empty mirror is seeded once from the worker chec
     expect(spawnSync('bash', [act, 'version', 'spot-aws-x', arg], { encoding: 'utf8', env: { ...process.env, HOME: home } }).status).toBe(0);
     expect(spawnSync('git', ['--git-dir', mirror, 'rev-parse', 'refs/heads/main'], { encoding: 'utf8' }).stdout.trim()).toBe(head);
   } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+test('spot catch-up prepares an empty home before native install and passes the first batch probe', async () => {
+  const home = tmp();
+  const origin = join(home, 'origin');
+  const url = loadFleetConductorPolicy().placement.repoUrl;
+  const env = {
+    HOME: home, PATH: home + ':' + process.env.PATH, ELANOUS_CLOUD_CLI_DIR: home,
+    GIT_CONFIG_NOSYSTEM: '1', GIT_ALLOW_PROTOCOL: 'file',
+    GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: `url.${origin}.insteadOf`, GIT_CONFIG_VALUE_0: url,
+  };
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: home, env, encoding: 'utf8' }).trim();
+  git('init', '-q', '-b', 'main', origin);
+  writeFileSync(join(origin, 'package.json'), '{"name":"fixture","private":true}');
+  git('-C', origin, 'add', 'package.json');
+  git('-C', origin, '-c', 'user.name=test', '-c', 'user.email=test@example.org', 'commit', '-qm', 'seed');
+  mkdirSync(join(home, 'addon'));
+  writeFileSync(join(home, 'addon/package.json'), '{"name":"fixture-addon","version":"1.0.0"}');
+  writeFileSync(join(home, 'eln'), '#!/bin/sh\necho aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n', { mode: 0o700 });
+  // Run the remote scripts locally. Supply an offline package at the SSH boundary and
+  // acknowledge the image's OS checks without running privileged commands on the test host.
+  writeFileSync(join(home, 'ssh'), `#!/bin/bash
+cd "$HOME" || exit 1
+cmd="\${@: -1}"
+case "$cmd" in
+  "dpkg -s "*|"unshare -rn "*) exit 0 ;;
+esac
+bun() { "$REAL_BUN" "$1" "$2" "$3" "$HOME/addon"; }
+export -f bun
+exec bash -c "$cmd"
+`, { mode: 0o700 });
+  const host = 'spot-sim';
+  const repo = join(home, 'fleet-repo');
+  expect(existsSync(repo)).toBe(false);
+  const result = await catchupStep({
+    policy: loadSpotPolicy(),
+    spot(step: string, target: string, offer: unknown) {
+      return spawnSync('bash', ['scripts/res/spot-actuator.sh', step, target, JSON.stringify(offer)],
+        { encoding: 'utf8', env: { ...env, REAL_BUN: process.execPath } });
+    },
+  } as unknown as SpotDeps, host);
+  expect([result.status, result.stderr]).toEqual([0, '']);
+  expect(existsSync(join(repo, 'node_modules/fixture-addon/package.json'))).toBe(true);
+  expect(git('-C', repo, 'rev-parse', 'HEAD')).toBe(git('-C', origin, 'rev-parse', 'main'));
+  let calls = 0;
+  const remote = liveBatchRemote(url, 10000, {
+    exec(argv) {
+      calls++;
+      return spawn('sh', ['-c', argv.at(-1)!.replace(/^bash -lc /, 'bash -c ')], { cwd: home, env });
+    },
+  });
+  expect(await remote.ready(host)).toBe(true);
+  expect(calls).toBe(1);
 });
 
 test('SPOT-GATE-MIRROR: an unreadable gate-remote config fails the catch-up step — never a silent skip (review #43972 must-fix 1)', async () => {
@@ -1130,7 +1185,8 @@ test('watch: a fleet lock held past the wait by another process still records th
   const root = tmp(); const policy = loadSpotPolicy();
   saveFleet({ root, now: NOW }, { ...emptyFleet(), workers: [{ ...worker('spot-a', 'ready', NOW.toISOString()), offerId: policy.offers[0]!.id }] });
   const lock = join(root, 'spot-workers', 'fleet.lock');
-  const holder = Bun.spawn(['bash', '-c', `touch ${lock}; for i in $(seq 1 60); do touch ${lock}; sleep 0.5; done`]);
+  // Keep heartbeating until explicitly killed, even when the CI host is heavily delayed.
+  const holder = Bun.spawn([process.execPath, '-e', `const fs = require('node:fs'); const p = ${JSON.stringify(lock)}; fs.writeFileSync(p, ''); setInterval(() => { const now = new Date(); fs.utimesSync(p, now, now); }, 500);`]);
   try {
     while (!existsSync(lock)) await Bun.sleep(20);
     const spotAsync = async (step: string) => step === 'notice'

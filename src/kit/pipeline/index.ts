@@ -225,7 +225,13 @@ export interface BoardSources {
   readonly slots: unknown;
   /** The knob value in force (desired › phase table › policies) and the desired row that set it, if any (null = unread). */
   readonly knob: (actor: string, name: string) => { readonly value: number; readonly desiredId: string | null; readonly desiredAt: string | null } | null;
+  /** COS-CAP-CARD-LANE-MIX: the demand actor's own lane for this stage (GATE-DESK last-scale.json lane «pregate») — absent / null =
+   *  the capacity row alone. The A's capacity row sums every lane it runs (GATE-DESK: pregate ⊕ pr-facts ⊕ sim-scene), so a stage
+   *  with a lane reads its queue · running · needSlots from that lane, never the whole desk. */
+  readonly lane?: (actor: string, stage: string) => LaneDemand | null;
 }
+/** One demand lane of the stage's A (GATE-DESK scale tick lane row: queued · running · needSlots = slots short of the lane target). */
+export interface LaneDemand { readonly queued: number; readonly running: number | null; readonly needSlots: number | null; readonly at: string }
 export interface BoardStage {
   readonly id: string; readonly a: string;
   readonly demand: { readonly queue: number | null; readonly running: number | null; readonly queueAgeMin: number | null; readonly ratePerH: number | null; readonly executed: number | null; readonly failed: number | null; readonly at: string } | null;
@@ -234,6 +240,8 @@ export interface BoardStage {
   readonly derived: { readonly waitPerSlot: number | null; readonly saturation: number | null; readonly failRate: number | null; readonly state: StageState; readonly why: string };
   /** desired knob above the observed cap: minutes since the desired row (0 = met · null = not measurable). */
   readonly lagMin: number | null;
+  /** The stage's own lane in force (fresh) · absent = the capacity row's whole-actor numbers. */
+  readonly lane?: LaneDemand;
 }
 export interface PipelineBoard { readonly v: 1; readonly at: string; readonly phase: string; readonly stages: readonly BoardStage[]; readonly balanceBreaches: readonly string[]; readonly supplyLagMaxMin: number | null; readonly worst: string | null }
 
@@ -267,11 +275,22 @@ export function stageStateOf(b: Balance, d: DemandRow | null, cap: number | null
   return { waitPerSlot, saturation, failRate, state: 'ok', why: waitPerSlot === null ? '대기·슬롯 모름' : `대기 ÷ 슬롯 ${waitPerSlot}` };
 }
 
+/** The stage's lane when fresh (not older than silent_after_min) · null = none / stale (the capacity row stands). */
+function freshLane(c: PipelineContract, src: BoardSources, actor: string, stage: string): LaneDemand | null {
+  const l = src.lane?.(actor, stage) ?? null;
+  return l && src.now - Date.parse(l.at) <= c.balance.silentAfterMin * MS_PER_MINUTE ? l : null;
+}
+/** The capacity row with the lane's queue · running in place of the whole-actor sums (the rest — executed · failed · ceiling — stays). */
+function withLane(d: DemandRow | null, lane: LaneDemand | null): DemandRow | null {
+  return d && lane ? { ...d, fields: { ...d.fields, queue: lane.queued, running: lane.running ?? n(d.fields.running) } } : d;
+}
+
 export function foldPipelineBoard(c: PipelineContract, src: BoardSources): PipelineBoard {
   const stages: BoardStage[] = [];
   for (const id of c.order) {
     const s = c.stages.get(id)!;
-    const d = demandAt(src.rows, s.demand, src.now);
+    const lane = freshLane(c, src, s.demand, id);
+    const d = withLane(demandAt(src.rows, s.demand, src.now), lane);
     const sup = s.supply.slotsStage ? slotsCap(src.slots, s.supply.slotsStage) : d ? { cap: n(d.fields.ceiling), at: d.at } : null;
     const cap = sup?.cap ?? null;
     const k = s.knob ? src.knob(s.knob.actor, s.knob.name) : null;
@@ -279,7 +298,7 @@ export function foldPipelineBoard(c: PipelineContract, src: BoardSources): Pipel
     const lagMin = k && cap !== null ? (k.value > cap && k.desiredAt ? Math.round((src.now - Date.parse(k.desiredAt)) / MS_PER_MINUTE) : 0) : null;
     stages.push({ id, a: s.A,
       demand: d ? { queue: n(d.fields.queue), running: n(d.fields.running), queueAgeMin: n(d.fields.queue_age_min), ratePerH: n(d.fields.rate_per_h), executed: n(d.fields.executed), failed: n(d.fields.failed), at: d.at } : null,
-      supply: sup, desired: k && s.knob ? { actor: s.knob.actor, name: s.knob.name, value: k.value, desiredId: k.desiredId } : null, derived, lagMin });
+      supply: sup, desired: k && s.knob ? { actor: s.knob.actor, name: s.knob.name, value: k.value, desiredId: k.desiredId } : null, derived, lagMin, ...(lane ? { lane } : {}) });
   }
   const breaches = stages.filter(s => sustainedBalanceBreach(c, src, s.id)).map(s => s.id);
   const lags = stages.map(s => s.lagMin).filter((x): x is number => x !== null);
@@ -296,8 +315,12 @@ export function sustained(c: PipelineContract, src: BoardSources, stage: string,
   if (!start) return false;
   const cap = s.supply.slotsStage ? slotsCap(src.slots, s.supply.slotsStage)?.cap ?? null : n(start.fields.ceiling);
   const inside = src.rows.filter(r => r.type === 'capacity' && r.actor === s.demand && r.fields && Date.parse(r.at) > from && Date.parse(r.at) <= src.now) as DemandRow[];
+  // COS-CAP-CARD-LANE-MIX: the newest row reads the stage's lane (the same numbers the board shows); older rows have no lane history
+  const lane = freshLane(c, src, s.demand, stage);
+  const rows = [start, ...inside];
+  if (lane) rows[rows.length - 1] = withLane(rows[rows.length - 1]!, lane)!;
   // each row judged at its own time (silent never applies inside the window — the rows are the evidence)
-  return [start, ...inside].every(d => pred(stageStateOf(c.balance, d, cap, Date.parse(d.at))));
+  return rows.every(d => pred(stageStateOf(c.balance, d, cap, Date.parse(d.at))));
 }
 /** COS KPI stage_balance_breaches: wait ÷ slot over the max for the whole sustain window. */
 export function sustainedBalanceBreach(c: PipelineContract, src: BoardSources, stage: string): boolean {
@@ -315,8 +338,8 @@ export interface StageCapacityContext {
   readonly lastDecidedAt: (stage: string) => number | null;
 }
 export type StageCapacityDecision =
-  | { readonly stage: string; readonly route: 'auto'; readonly action: 'raise' | 'relax'; readonly actor: string; readonly knob: string; readonly from: number; readonly to: number; readonly why: string }
-  | { readonly stage: string; readonly route: 'op'; readonly action: 'raise'; readonly actor: string; readonly knob: string; readonly from: number; readonly to: number; readonly cap: number | null; readonly why: string }
+  | { readonly stage: string; readonly route: 'auto'; readonly action: 'raise' | 'relax'; readonly actor: string; readonly knob: string; readonly from: number; readonly to: number; readonly needSlots?: number; readonly why: string }
+  | { readonly stage: string; readonly route: 'op'; readonly action: 'raise'; readonly actor: string; readonly knob: string; readonly from: number; readonly to: number; readonly cap: number | null; readonly needSlots?: number; readonly why: string }
   | { readonly stage: string; readonly route: 'owner'; readonly state: StageState; readonly owner: string; readonly why: string };
 
 /** Pure: what COS does for each stage this tick. saturated (sustained) → one step up inside the signed cap (auto) · above it → OP ·
@@ -335,15 +358,23 @@ export function decideStageCapacity(c: PipelineContract, board: PipelineBoard, s
     if (last !== null && src.now - last < c.balance.sustainMin * MS_PER_MINUTE) continue;
     const cur = b.desired.value;
     if (st === 'saturated' && sustained(c, src, b.id, c.balance.sustainMin, d => d.state === 'saturated')) {
-      const need = b.demand?.queue !== null && b.demand?.queue !== undefined ? Math.ceil(b.demand.queue / c.balance.waitPerSlotMax) : cur + s.knob.step;
-      const want = Math.min(s.knob.max ?? Infinity, Math.max(cur + s.knob.step, need));
+      // COS-CAP-CARD-LANE-MIX (12-18 22:33Z: card «필요 91» while the desk's pregate lane needed 2.49 · queued 21): a stage with its
+      // own lane takes the slots it is short from that lane (the desk's needSlots) — one step on top of the knob in force, never
+      // the whole desk queue ÷ wait. needSlots ≤ 0 = the lane is inside its target → no raise.
+      const laneNeed = b.lane?.needSlots ?? null;
+      if (laneNeed !== null && laneNeed <= 0) continue;
+      const need = laneNeed !== null ? cur + Math.ceil(laneNeed)
+        : b.demand?.queue !== null && b.demand?.queue !== undefined ? Math.ceil(b.demand.queue / c.balance.waitPerSlotMax) : cur + s.knob.step;
+      const want = Math.min(s.knob.max ?? Infinity, laneNeed !== null ? need : Math.max(cur + s.knob.step, need));
       const cap = ctx.signedCapOf(s.knob.actor, s.knob.name);
       if (want <= cur) continue;
+      const needNote = laneNeed !== null ? `필요 슬롯 +${laneNeed}(레인 ${b.id} 대기 ${b.lane!.queued})` : `필요 ${want}`;
+      const needField = laneNeed !== null ? { needSlots: laneNeed } : {};
       if (cap !== null && cap > cur) {
         const to = Math.min(want, cap);
-        out.push({ stage: b.id, route: 'auto', action: 'raise', actor: s.knob.actor, knob: s.knob.name, from: cur, to, why: `${b.derived.why} · ${c.balance.sustainMin}분 포화 → ${s.knob.actor}.${s.knob.name} ${cur}→${to}(서명 상한 ${cap})` });
-        if (want > cap) out.push({ stage: b.id, route: 'op', action: 'raise', actor: s.knob.actor, knob: s.knob.name, from: to, to: want, cap, why: `${b.id} 포화 — 필요 ${want} > 서명 상한 ${cap}` });
-      } else out.push({ stage: b.id, route: 'op', action: 'raise', actor: s.knob.actor, knob: s.knob.name, from: cur, to: want, cap, why: `${b.id} 포화 ${c.balance.sustainMin}분 — 필요 ${want} · 서명 상한 ${cap ?? '없음'}` });
+        out.push({ stage: b.id, route: 'auto', action: 'raise', actor: s.knob.actor, knob: s.knob.name, from: cur, to, ...needField, why: `${b.derived.why} · ${c.balance.sustainMin}분 포화 · ${needNote} → ${s.knob.actor}.${s.knob.name} ${cur}→${to}(서명 상한 ${cap})` });
+        if (want > cap) out.push({ stage: b.id, route: 'op', action: 'raise', actor: s.knob.actor, knob: s.knob.name, from: to, to: want, cap, ...needField, why: `${b.id} 포화 — ${needNote} → ${want} > 서명 상한 ${cap}` });
+      } else out.push({ stage: b.id, route: 'op', action: 'raise', actor: s.knob.actor, knob: s.knob.name, from: cur, to: want, cap, ...needField, why: `${b.id} 포화 ${c.balance.sustainMin}분 — ${needNote} → ${want} · 서명 상한 ${cap ?? '없음'}` });
       continue;
     }
     const base = ctx.baseOf(s.knob.actor, s.knob.name);

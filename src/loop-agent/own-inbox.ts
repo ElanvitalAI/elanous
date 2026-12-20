@@ -21,7 +21,12 @@ import { tickHasTime, tickRead, tickTimeoutMs, withTickSlice, TickBudgetExpired,
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
+import { orderRef } from '../msg/order-doors.js';
+import type { MessageEnvelope } from '../msg/msg-envelope.js';
+import type { ReceiptInput } from '../msg/msg-receipts.js';
 import type { Message, MsgStore } from '../msg/msg-store.js';
+import { currentAddressOf, FORWARDED_FROM_REF, oldAddressesOf, readMailAddressBook } from '../kit/mail-door/addresses.js';
+import { REROUTED_FROM_REF } from '../msg/op-machine-digest.js';
 import { readPrescriptionMailPolicy } from '../kit/mail-door/prescription-mail.js';
 import { ELAN_TALK_HELD, ELAN_TALK_RX, ELAN_TALK_SURFACE, isElanTalk } from '../policy/rules.js';
 import type { VoiceMessage } from './runtime.js';
@@ -71,6 +76,7 @@ export interface OwnInboxVoice { readonly reply: string; readonly refs: readonly
 /** ELAN-CONTEXT-RECEPTOR: did a named model actually think over what this turn carried? Unknown = no (no false «수용» claim). */
 export const voiceThought = (v: OwnInboxVoice): boolean => !v.folded && !v.withheld && typeof v.model === 'string' && v.model.trim().length > 0;
 export interface OwnInboxDeps {
+  readonly aliases?: readonly string[];
   readonly address: string;
   readonly store: MsgStore;
   /** The L0 seat — its bus space receives the agent's decisions and commitments. */
@@ -94,7 +100,7 @@ export interface OwnInboxDeps {
 }
 /** A door's answer — a multi-line sheet (kept as lines, longer cap) with its refs. `retry` = the door could not finish (e.g. a fan-out
  *  row failed): no reply, no seen — the mail stays pending and the next tick runs the door again (its writes are idempotent). */
-export interface DoorReply { readonly reply: string; readonly refs: readonly string[]; readonly retry?: boolean }
+export interface DoorReply { readonly citeInRefsOnly?: boolean; readonly reply: string; readonly refs: readonly string[]; readonly retry?: boolean }
 /** A door sheet (status) is longer than a one-line voice answer. */
 export const OWN_INBOX_DOOR_REPLY_MAX = 3_000; // not-policy: a display bound
 /** `contextRode` (ELAN-CONTEXT-RECEPTOR) = voice turns that carried the bus digest (`d.context`) and thought (not folded) — the
@@ -110,27 +116,60 @@ const isDoorRow = (m: Pick<Message, 'refs'>): boolean => (m.refs ?? []).some(r =
 /** A question by its structured fields only (never the text): request · decision intent, or a request · question · decision kind. */
 const QUESTION_SQL = `(m.intent IN ('request','decision') OR m.kind IN ('request','question','decision'))`;
 
+// Read historical rows in place. Automation readers own mail at retired addresses,
+// but kinds explicitly kept in that mailbox (e.g. ledger evidence) stay there.
+function replyAddresses(address: string, aliases: readonly string[] = []): string[] {
+  const book = readMailAddressBook();
+  const names = new Set([upSeat(address), ...aliases.map(upSeat), ...oldAddressesOf(address, book)]);
+  for (const row of book.rows.values()) {
+    if (row.automation && currentAddressOf(row.automation, book) === upSeat(address)) names.add(row.address);
+  }
+  return [...names].filter(Boolean);
+}
+
+function retainedKinds(addresses: readonly string[]): string {
+  const book = readMailAddressBook();
+  return JSON.stringify(addresses.slice(1).flatMap(a => (book.rows.get(a)?.passKinds ?? []).map(k => a + ':' + k)));
+}
+
+// The stored recipient owns receipts. Forwarded rows already have the canonical
+// recipient, so only trust routing refs naming one of this reader's aliases.
+export function viaAlias(address: string, m: Message, aliases?: readonly string[]): string {
+  if (m.to !== address) return `via alias ${m.to} · `;
+  for (const ref of m.refs ?? []) {
+    for (const prefix of [FORWARDED_FROM_REF, REROUTED_FROM_REF]) {
+      if (!ref.startsWith(prefix)) continue;
+      const name = ref.slice(prefix.length);
+      if (name !== address && replyAddresses(address, aliases).includes(name)) return `via alias ${name} · `;
+    }
+  }
+  return '';
+}
+
 /** The mails the door owes an answer: to `address`, not from it, newest window, no reply from it yet, not a ✋,
  *  and not a tab's `reply` to an outbound message sent by `address` (prevents reply ping-pong; those are marked seen by `ackInboundReplies`). Pure read.
  *  LOOP-TAB-PARITY step 2 (SLA): questions first, newest first — a backlog never starves a fresh question (11-30: JUDGE-BUTLER read
  *  oldest-first and answered 0 of 131 questions inside 15 min); what falls out of the window is folded by `foldOwnBacklog`. */
 export function pendingOwnMail(store: MsgStore, address: string, nowMs: number, max = loadOwnInboxPolicy().maxBundledRepliesPerTick,
-  opts: { retryUnackedAnswers?: boolean; page?: InboxIdPage; afterId?: number } = {}): Message[] {
+  opts: { addresses?: readonly string[]; retryUnackedAnswers?: boolean; page?: InboxIdPage; afterId?: number } = {}): Message[] {
   const senders = readPrescriptionMailPolicy()?.requestDuty.senders ?? [];
-  const page = opts.page ?? tickInboxPage(store, address, opts.afterId, opts.afterId !== undefined);
+  const addresses = opts.addresses ?? replyAddresses(address);
+  const names = JSON.stringify(addresses);
+  const page = opts.page ?? tickInboxPage(store, addresses, opts.afterId, opts.afterId !== undefined);
   if (!tickHasTime()) return [];
-  const rows = store.db.query(`SELECT m.id FROM ${page ? inboxPageFrom : 'msg_messages m'} WHERE recipient = ? AND sender != ? AND created_at >= ?
+  const rows = store.db.query(`SELECT m.id FROM ${page ? inboxPageFrom : 'msg_messages m'} WHERE m.recipient IN (SELECT value FROM json_each(?))
+    AND m.sender NOT IN (SELECT value FROM json_each(?)) AND m.created_at >= ?
+    AND (m.recipient || ':' || lower(trim(coalesce(m.kind, '')))) NOT IN (SELECT value FROM json_each(?))
     AND (m.refs_json IS NULL OR (m.refs_json NOT LIKE '%"door-tier:%' AND m.refs_json NOT LIKE '%"block:%'))
     AND (m.refs_json IS NULL OR m.refs_json NOT LIKE ?)
     AND NOT EXISTS (SELECT 1 FROM msg_message_acks k WHERE k.message_id = m.id AND k.recipient = m.recipient)
-    AND NOT (m.kind = 'reply' AND m.reply_to IS NOT NULL AND EXISTS (SELECT 1 FROM msg_messages orig WHERE orig.id = m.reply_to AND orig.sender = ?))
-    ${opts.retryUnackedAnswers ? '' : 'AND NOT EXISTS (SELECT 1 FROM msg_messages r WHERE r.sender = ? AND r.reply_to = m.id)'}
-    AND NOT EXISTS (SELECT 1 FROM msg_message_acks k WHERE k.message_id = m.id AND k.recipient = ?) -- DSP-INBOX-BACKLOG-38: seen (= acked — answered inside a same-hand bundle) is not pending
+    AND NOT (m.kind = 'reply' AND m.reply_to IS NOT NULL AND EXISTS (SELECT 1 FROM msg_messages orig WHERE orig.id = m.reply_to AND orig.sender IN (SELECT value FROM json_each(?))))
+    ${opts.retryUnackedAnswers ? '' : 'AND NOT EXISTS (SELECT 1 FROM msg_messages r WHERE r.sender IN (SELECT value FROM json_each(?)) AND r.reply_to = m.id)'}
     ORDER BY CASE WHEN m.from_kind = 'human' AND m.refs_json LIKE ? THEN 0 ELSE 1 END,
       CASE WHEN UPPER(TRIM(m.sender)) IN (SELECT value FROM json_each(?)) AND m.deadline_at IS NOT NULL AND (m.intent = 'request' OR m.kind = 'request') THEN 0 ELSE 1 END,
       CASE WHEN UPPER(TRIM(m.sender)) IN (SELECT value FROM json_each(?)) AND m.deadline_at IS NOT NULL AND (m.intent = 'request' OR m.kind = 'request') THEN m.deadline_at END ASC,
       CASE WHEN ${QUESTION_SQL} THEN 0 ELSE 1 END, m.id DESC LIMIT ?`)
-    .all(...(page ? [JSON.stringify(page.ids)] : []), address, address, new Date(nowMs - OWN_INBOX_LOOKBACK_MS).toISOString(), `%"${ELAN_TALK_HELD}"%`, address, ...(opts.retryUnackedAnswers ? [] : [address]), address, `%"${ELAN_TALK_SURFACE}"%`, JSON.stringify(senders), JSON.stringify(senders), max) as Array<{ id: number }>;
+    .all(...(page ? [JSON.stringify(page.ids)] : []), names, names, new Date(nowMs - OWN_INBOX_LOOKBACK_MS).toISOString(), retainedKinds(addresses), `%"${ELAN_TALK_HELD}"%`, names, ...(opts.retryUnackedAnswers ? [] : [names]), `%"${ELAN_TALK_SURFACE}"%`, JSON.stringify(senders), JSON.stringify(senders), max) as Array<{ id: number }>;
   const pending: Message[] = [];
   for (const row of rows) {
     if (!tickHasTime()) break;
@@ -141,21 +180,24 @@ export function pendingOwnMail(store: MsgStore, address: string, nowMs: number, 
 }
 
 /** LOOP-TAB-PARITY: mark replies from tabs to `address`'s own outbound messages delivered → seen (acked) without sending a reply-to-reply. */
-export function ackInboundReplies(store: MsgStore, address: string, nowMs: number, max = 40, page?: InboxIdPage): number {
+export function ackInboundReplies(store: MsgStore, address: string, nowMs: number, max = 40, page?: InboxIdPage, addresses = replyAddresses(address)): number {
+  const names = JSON.stringify(addresses);
   let count = 0;
   try {
-    page ??= tickInboxPage(store, address);
+    page ??= tickInboxPage(store, addresses);
     if (!tickHasTime()) return count;
-    const rows = store.db.query(`SELECT m.id FROM ${page ? inboxPageFrom : 'msg_messages m'} WHERE m.recipient = ? AND m.sender != ? AND m.created_at >= ?
+    const rows = store.db.query(`SELECT m.id, m.recipient FROM ${page ? inboxPageFrom : 'msg_messages m'} WHERE m.recipient IN (SELECT value FROM json_each(?))
+    AND m.sender NOT IN (SELECT value FROM json_each(?)) AND m.created_at >= ?
+    AND (m.recipient || ':' || lower(trim(coalesce(m.kind, '')))) NOT IN (SELECT value FROM json_each(?))
       AND m.kind = 'reply' AND m.reply_to IS NOT NULL
-      AND EXISTS (SELECT 1 FROM msg_messages orig WHERE orig.id = m.reply_to AND orig.sender = ?)
+      AND EXISTS (SELECT 1 FROM msg_messages orig WHERE orig.id = m.reply_to AND orig.sender IN (SELECT value FROM json_each(?)))
       AND NOT EXISTS (SELECT 1 FROM msg_message_acks k WHERE k.message_id = m.id AND k.recipient = m.recipient)
       ORDER BY m.id ASC LIMIT ?`)
-      .all(...(page ? [JSON.stringify(page.ids)] : []), address, address, new Date(nowMs - OWN_INBOX_LOOKBACK_MS).toISOString(), address, max) as Array<{ id: number }>;
+      .all(...(page ? [JSON.stringify(page.ids)] : []), names, names, new Date(nowMs - OWN_INBOX_LOOKBACK_MS).toISOString(), retainedKinds(addresses), names, max) as Array<{ id: number; recipient: string }>;
     for (const r of rows) {
       if (!tickHasTime()) break;
-      receipt(store, r.id, address, 'delivered');
-      if (receipt(store, r.id, address, 'seen')) count += 1;
+      receipt(store, r.id, r.recipient, 'delivered');
+      if (receipt(store, r.id, r.recipient, 'seen')) count += 1;
     }
   } catch { /* fail-soft */ }
   return count;
@@ -192,15 +234,51 @@ export function oneLineReply(reply: string, msgId: number): string {
   return line.includes(`msg:${msgId}`) ? cut(line, OWN_INBOX_REPLY_MAX) : `${cut(line, OWN_INBOX_REPLY_MAX - cite.length - 3)} · ${cite}`;
 }
 
-/** What an answered mail leaves on the bus — structured fields only. Pure. */
-export function busItemFor(m: Pick<Message, 'intent' | 'kind' | 'doneWhen'>): 'decision' | 'commitment' | null {
+/** What an answered mail leaves on the bus — structured fields only. Pure.
+ *  TM-ORDER-COMMITMENT-CLOSE: an order is a request with a done condition OR a deadline. The post gate gives every prescription
+ *  sender's ask a reply duty and a deadline (graphs/policies/prescription-mail.yaml request_duty) but no done condition — those
+ *  48 orders (12-17 21Z~) were acked with «확인한다» and left no commitment row, so nothing ever closed and OP had to re-ask. */
+export function busItemFor(m: Pick<Message, 'intent' | 'kind' | 'doneWhen' | 'deadlineAt'>): 'decision' | 'commitment' | null {
   if (m.intent === 'decision' || m.kind === 'decision') return 'decision';
-  if ((m.intent === 'request' || m.kind === 'request') && m.doneWhen?.trim()) return 'commitment';
+  if ((m.intent === 'request' || m.kind === 'request') && (m.doneWhen?.trim() || m.deadlineAt?.trim())) return 'commitment';
   return null;
 }
 
+const requestDoor = (m: Message) => m.intent === 'request' && m.needsAck ? orderRef(m.to, m.refs ?? []) : null;
+
+/** One receipt path for fresh mail, hands and backlog. A receiver's own reply is evidence only for an unnamed request. */
+export function recordInboxSeen(store: MsgStore, messageId: number, recipient: string, fold?: { reason: string }): boolean {
+  return store.recordReceipts(inboxReceipts(store, messageId, recipient, fold))[0]!.recorded;
+}
+
+function inboxReceipts(store: MsgStore, messageId: number, recipient: string, fold?: { reason: string }): ReceiptInput[] {
+  const base = { messageId, recipient, source: 'loop-agent' as const };
+  const inputs: ReceiptInput[] = [{ ...base, state: 'seen', reason: fold?.reason }];
+  const m = store.getMessage(messageId);
+  if (m?.intent === 'request' && m.needsAck) {
+    const ref = requestDoor(m);
+    if (ref) {
+      // A folded order missed its door, even if the receiver sent an inability reply.
+      const reason = !ref.owned ? 'no-act-door' : fold ? 'stale-order' : 'act';
+      inputs.push({ ...base, state: reason === 'act' ? 'accepted' : 'rejected', reason: `${reason}:${ref.id}` });
+    } else if (fold && m.refs?.some(r => /^(act|lever):/.test(r))) {
+      // An unavailable registry cannot turn a named order into an unnamed request.
+      return inputs;
+    } else if (store.db.query('SELECT 1 FROM msg_messages WHERE reply_to = ? AND sender = ? LIMIT 1').get(messageId, recipient)) {
+      inputs.push({ ...base, state: 'accepted', reason: 'replied' });
+    }
+  }
+  return inputs;
+}
+
+/** The commitment's done condition: the order's own, else the reply contract — a result (done · evidence) or blocked (reason) on the
+ *  order's thread by its deadline. A read-only «확인한다» is not either, so the open row stays open past the deadline and is seen. */
+export function orderDoneWhen(m: Pick<Message, 'id' | 'doneWhen' | 'deadlineAt'>): string {
+  return m.doneWhen?.trim() || `#${m.id} 결과(done · 근거) 또는 blocked(사유)를 --reply-to ${m.id} 로 ${m.deadlineAt} 까지 회신`;
+}
+
 const receipt = (store: MsgStore, id: number, recipient: string, state: 'delivered' | 'seen'): boolean => {
-  try { return store.recordReceipt({ messageId: id, recipient, state, source: 'loop-agent' }).recorded; } catch { return false; }
+  try { return state === 'seen' ? recordInboxSeen(store, id, recipient) : store.recordReceipt({ messageId: id, recipient, state, source: 'loop-agent' }).recorded; } catch { return false; }
 };
 
 /** Answer the agent's own inbox once (≤ max bundled replies per tick — one per sender). Never throws.
@@ -213,22 +291,25 @@ export async function answerOwnInbox(d: OwnInboxDeps): Promise<OwnInboxReport> {
   let mails: Message[] = [];
   const policy = loadOwnInboxPolicy();
   try {
+    const addresses = replyAddresses(d.address, d.aliases);
     const cursor = readInboxCursor(d.answerCursorFile);
-    page = d.answerAfterId || d.answerHeadFirst === false ? tickInboxPage(d.store, d.address, cursor, d.answerAfterId)
-      : answerInboxPage(d.store, d.address, cursor, d.now.getTime());
-    out.seen += ackInboundReplies(d.store, d.address, d.now.getTime(), d.answerAfterId ? page?.ids.length : undefined, page);
+    page = d.answerAfterId || d.answerHeadFirst === false ? tickInboxPage(d.store, addresses, cursor, d.answerAfterId)
+      : answerInboxPage(d.store, addresses, cursor, d.now.getTime());
+    out.seen += ackInboundReplies(d.store, d.address, d.now.getTime(), d.answerAfterId ? page?.ids.length : undefined, page, addresses);
     out.seen += ackSelfInformational(d.store, d.address, policy.selfInfoAckPerTick);
     if (!tickHasTime()) return { ...out, deferred: true };
-    mails = pendingOwnMail(d.store, d.address, d.now.getTime(), policy.pendingFetchMax + 1, { page });
+    mails = pendingOwnMail(d.store, d.address, d.now.getTime(), policy.pendingFetchMax + 1, { page, addresses });
   } catch { return out; }
   if (mails.length > policy.pendingFetchMax) { mails.pop(); out.deferred = true; }
   const cap = Math.max(1, d.max ?? policy.maxBundledRepliesPerTick);
+  // Keep each bundle on one route so its alias note applies to every message.
   const bySender = new Map<string, Message[]>();
   const prescription = readPrescriptionMailPolicy();
   for (const m of mails) {
     // DSP-INBOX-DEAD-SINCE-1213 r1: a reply-duty sender's request is answered on its own (reply_to each) — with or without a deadline
-    const separate = isElanTalk(m) || prescription?.requestDuty.senders.includes(m.from.trim().toUpperCase()) && (m.intent === 'request' || m.kind === 'request');
-    const key = separate ? `request:${m.id}` : `sender:${m.from}`;
+    const separate = requestDoor(m) || isElanTalk(m) || prescription?.requestDuty.senders.includes(m.from.trim().toUpperCase()) && (m.intent === 'request' || m.kind === 'request');
+    const route = viaAlias(d.address, m, d.aliases);
+    const key = separate ? `request:${m.id}` : `sender:${m.from}:${route}`;
     const g = bySender.get(key);
     if (g) g.push(m); else bySender.set(key, [m]);
   }
@@ -260,21 +341,43 @@ function inboxVoice(d: OwnInboxDeps, msg: VoiceMessage): Promise<OwnInboxVoice> 
   return d.phases ? d.phases.time('inbox.voice', turn) : turn();
 }
 
+function doorText(dr: DoorReply, id: number): string {
+  const text = cut(dr.reply.trim(), OWN_INBOX_DOOR_REPLY_MAX);
+  return dr.citeInRefsOnly ? text : `${text}\n근거 msg:${id}`;
+}
+
 /** The one-mail path (one pending mail from one sender): a door mail executes here; anything else takes one voice turn. */
 async function answerOne(d: OwnInboxDeps, m: Message, out: OwnInboxReport): Promise<void> {
   out.read += 1;
   let dr: DoorReply | null = null;
-  try { dr = d.door ? await d.door(m) : null; } catch { dr = null; }
+  const ref = requestDoor(m);
+  try { dr = d.door && ref?.owned !== false ? await d.door(m) : null; }
+  catch { if (ref) { out.failed.push(m.id); return; } }
   if (!tickHasTime()) { out.deferred = true; return; }
   if (dr?.retry) { out.failed.push(m.id); return; }
+  // Only an unowned order ends at the rejection receipt.
+  if (ref?.owned === false) {
+    receipt(d.store, m.id, m.to, 'delivered');
+    if (receipt(d.store, m.id, m.to, 'seen')) out.seen += 1;
+    return;
+  }
+  const postReply = (reply: MessageEnvelope) => {
+    if (ref?.owned) {
+      const result = d.store.postOrderReply(reply, inboxReceipts(d.store, m.id, m.to));
+      if (result.seen) out.seen += 1;
+      return result.reply;
+    }
+    const posted = d.store.post(reply, { dedupe: false });
+    if (receipt(d.store, m.id, m.to, 'seen')) out.seen += 1;
+    return posted;
+  };
   if (dr) {
-    receipt(d.store, m.id, d.address, 'delivered');
+    receipt(d.store, m.id, m.to, 'delivered');
     try {
-      const text = `${cut(dr.reply.trim(), OWN_INBOX_DOOR_REPLY_MAX)}\n${'근거'} msg:${m.id}`;
-      d.store.post({ from: d.address, to: m.from, body: text, kind: 'reply', replyTo: m.id, refs: [...new Set([`msg:${m.id}`, ...dr.refs])].slice(0, 12) }, { dedupe: false });
+      const text = doorText(dr, m.id);
+      postReply({ from: d.address, to: m.from, body: viaAlias(d.address, m, d.aliases) + text, kind: 'reply', replyTo: m.id, refs: [...new Set([`msg:${m.id}`, ...dr.refs])].slice(0, 12) });
     } catch { out.failed.push(m.id); return; }
     out.answered += 1;
-    if (receipt(d.store, m.id, d.address, 'seen')) out.seen += 1;
     return;
   }
   if (isElanTalk(m) && m.refs?.includes(ELAN_TALK_RX)) {
@@ -290,26 +393,25 @@ async function answerOne(d: OwnInboxDeps, m: Message, out: OwnInboxReport): Prom
   try { v = await inboxVoice(d, { id: m.id, from: m.from, body, at: m.createdAt, channel: 'mail', thread: `mail:${m.from}`, kind: m.intent ?? m.kind ?? null, priority: m.priority ?? null, refs: m.refs ?? [], rawBody: m.body }); }
   catch (e) {
     if (e instanceof TickBudgetExpired || !tickHasTime()) out.deferred = true;
-    else { receipt(d.store, m.id, d.address, 'delivered'); out.failed.push(m.id); }
+    else { receipt(d.store, m.id, m.to, 'delivered'); out.failed.push(m.id); }
     return;
   }
   if (context && voiceThought(v)) out.contextRode = (out.contextRode ?? 0) + 1;
   if (!tickHasTime()) { out.deferred = true; return; }
   // Some mail is auto-acked on delivery. Commit delivery only after a voice result.
-  receipt(d.store, m.id, d.address, 'delivered');
+  receipt(d.store, m.id, m.to, 'delivered');
   if (v.withheld) {
     // a refusal is never the answer — acked (not asked again next tick) · the incident is the follow-up
-    try { d.store.ackMessage(d.address, m.id); } catch { /* the incident still carries it */ }
+    try { d.store.ackMessage(m.to, m.id); } catch { /* the incident still carries it */ }
     (out.withheld ??= []).push(m.id);
     return;
   }
   let replyId: number | null;
   try {
-    replyId = postedReplyId(d.store.post({ from: d.address, to: m.from, body: oneLineReply(v.reply, m.id), kind: 'reply', replyTo: m.id,
-      refs: [`msg:${m.id}`, ...v.refs.filter(r => r !== `mail:${m.id}`)].slice(0, 12) }, { dedupe: false }));
+    replyId = postedReplyId(postReply({ from: d.address, to: m.from, body: viaAlias(d.address, m, d.aliases) + oneLineReply(v.reply, m.id), kind: 'reply', replyTo: m.id,
+      refs: [`msg:${m.id}`, ...v.refs.filter(r => r !== `mail:${m.id}`)].slice(0, 12) }));
   } catch { out.failed.push(m.id); return; }
   out.answered += 1;
-  if (receipt(d.store, m.id, d.address, 'seen')) out.seen += 1;
   busPost(d, m, replyId, v, out);
 }
 
@@ -326,13 +428,13 @@ async function answerBundled(d: OwnInboxDeps, g: readonly Message[], out: OwnInb
     if (!tickHasTime()) { out.deferred = true; return; }
     if (dr?.retry) { out.failed.push(m.id); continue; }
     if (!dr) { voiceMails.push(m); continue; }
-    receipt(d.store, m.id, d.address, 'delivered');
+    receipt(d.store, m.id, m.to, 'delivered');
     try {
-      const text = `${cut(dr.reply.trim(), OWN_INBOX_DOOR_REPLY_MAX)}\n${'근거'} msg:${m.id}`;
-      d.store.post({ from: d.address, to: m.from, body: text, kind: 'reply', replyTo: m.id, refs: [...new Set([`msg:${m.id}`, ...dr.refs])].slice(0, 12) }, { dedupe: false });
+      const text = doorText(dr, m.id);
+      d.store.post({ from: d.address, to: m.from, body: viaAlias(d.address, m, d.aliases) + text, kind: 'reply', replyTo: m.id, refs: [...new Set([`msg:${m.id}`, ...dr.refs])].slice(0, 12) }, { dedupe: false });
     } catch { out.failed.push(m.id); continue; }
     out.answered += 1;
-    if (receipt(d.store, m.id, d.address, 'seen')) out.seen += 1;
+    if (receipt(d.store, m.id, m.to, 'seen')) out.seen += 1;
   }
   if (!voiceMails.length) return;
   const oldest = [...voiceMails].sort((a, b) => a.id - b.id)[0]!;
@@ -345,18 +447,18 @@ async function answerBundled(d: OwnInboxDeps, g: readonly Message[], out: OwnInb
   catch (e) {
     if (e instanceof TickBudgetExpired || !tickHasTime()) out.deferred = true;
     else {
-      for (const m of voiceMails) receipt(d.store, m.id, d.address, 'delivered');
+      for (const m of voiceMails) receipt(d.store, m.id, m.to, 'delivered');
       out.failed.push(...voiceMails.map(m => m.id));
     }
     return;
   }
   if (context && voiceThought(v)) out.contextRode = (out.contextRode ?? 0) + 1;
   if (!tickHasTime()) { out.deferred = true; return; }
-  for (const m of voiceMails) receipt(d.store, m.id, d.address, 'delivered');
+  for (const m of voiceMails) receipt(d.store, m.id, m.to, 'delivered');
   if (v.withheld) {
     // one refusal covers the sender's bundle — each mail is acked, none is mailed
     for (const m of voiceMails) {
-      try { d.store.ackMessage(d.address, m.id); } catch { /* the incident still carries it */ }
+      try { d.store.ackMessage(m.to, m.id); } catch { /* the incident still carries it */ }
       (out.withheld ??= []).push(m.id);
     }
     return;
@@ -364,11 +466,11 @@ async function answerBundled(d: OwnInboxDeps, g: readonly Message[], out: OwnInb
   const itemRefs = [...new Set([`msg:${oldest.id}`, ...voiceMails.map(m => `msg:${m.id}`), ...v.refs.filter(r => r !== `mail:${oldest.id}`)])];
   let replyId: number | null;
   try {
-    replyId = postedReplyId(d.store.post({ from: d.address, to: oldest.from, body: oneLineReply(v.reply, oldest.id), kind: 'reply', replyTo: oldest.id,
+    replyId = postedReplyId(d.store.post({ from: d.address, to: oldest.from, body: viaAlias(d.address, oldest, d.aliases) + oneLineReply(v.reply, oldest.id), kind: 'reply', replyTo: oldest.id,
       refs: itemRefs.slice(0, 12) }, { dedupe: false }));
   } catch { out.failed.push(...voiceMails.map(m => m.id)); return; }
   out.answered += voiceMails.length;
-  for (const m of voiceMails) if (receipt(d.store, m.id, d.address, 'seen')) out.seen += 1;
+  for (const m of voiceMails) if (receipt(d.store, m.id, m.to, 'seen')) out.seen += 1;
   for (const m of voiceMails) busPost(d, m, replyId, v, out);
 }
 
@@ -387,7 +489,7 @@ function busPost(d: OwnInboxDeps, m: Message, replyId: number | null, v: OwnInbo
   const head = type === 'decision' ? `${m.from} ${'결정 요청'} #${m.id} → ${d.address} ${ans}` : `${m.from} ${'요청'} #${m.id} → ${d.address} ${'맡음'} · ${ans}`;
   try {
     const id = d.bus({ type, from: d.address, body: `${head}: ${cut(flat(v.reply), 300)}`, refs: replyId === null ? [`msg:${m.id}`] : [`msg:${m.id}`, `msg:${replyId}`], key: `own-inbox:${d.address}:${m.id}`,
-      ...(type === 'commitment' ? { owner: d.address, doneWhen: m.doneWhen! } : {}) }, d.l0);
+      ...(type === 'commitment' ? { owner: d.address, doneWhen: orderDoneWhen(m) } : {}) }, d.l0);
     if (id) out.bus.push(`${type}:${id}`);
   } catch { /* fail-soft */ }
 }
@@ -642,15 +744,15 @@ export function inboxIdPage(store: MsgStore, addresses: readonly string[], limit
   return { ids: ids.slice(0, limit), more: more || ids.length > limit };
 }
 
-function tickInboxPage(store: MsgStore, address: string, cursor?: number, after = false): InboxIdPage | undefined {
+function tickInboxPage(store: MsgStore, addresses: readonly string[], cursor?: number, after = false): InboxIdPage | undefined {
   if (!after && !Number.isFinite(tickTimeoutMs(Infinity))) return undefined;
   const limit = readInboxDispositionPolicy().tickScanRows;
   if (after && cursor === undefined) {
     // Start with the newest window. Keep its high-water mark last so a completed pass resumes forward.
-    const latest = inboxIdPage(store, [address], limit, 'older');
+    const latest = inboxIdPage(store, addresses, limit, 'older');
     return { ids: [...latest.ids].reverse(), more: false };
   }
-  return inboxIdPage(store, [address], limit, after ? 'newer' : 'older', cursor);
+  return inboxIdPage(store, addresses, limit, after ? 'newer' : 'older', cursor);
 }
 
 /** DSP-INBOX-DEAD-SINCE-1213 (12-19 live: DSP answer cursor 290,379 · OP requests #442039…#442494 never read · last fold 12-13): the
@@ -659,8 +761,9 @@ function tickInboxPage(store: MsgStore, address: string, cursor?: number, after 
  *  above it, unseen. Now every tick reads the head page first; the cursor walk continues below the head only while it is still inside
  *  the answer window (a cursor whose mail is past the window, unknown, or above the head is a finished walk — the head alone). The
  *  returned page ends with the walk's last id, so the caller's cursor write keeps the walk going. Pure read · undefined = unbounded. */
-export function answerInboxPage(store: MsgStore, address: string, cursor: number | undefined, nowMs: number): InboxIdPage | undefined {
-  const head = tickInboxPage(store, address);
+export function answerInboxPage(store: MsgStore, address: string | readonly string[], cursor: number | undefined, nowMs: number): InboxIdPage | undefined {
+  const addresses = typeof address === 'string' ? replyAddresses(address) : address;
+  const head = tickInboxPage(store, addresses);
   if (!head) return undefined;
   const floor = head.ids.at(-1);
   if (!head.more || cursor === undefined || floor === undefined) return head;
@@ -671,7 +774,7 @@ export function answerInboxPage(store: MsgStore, address: string, cursor: number
     inWindow = Number.isFinite(at) && at >= nowMs - OWN_INBOX_LOOKBACK_MS;
   } catch { inWindow = false; }
   if (!inWindow || !tickHasTime()) return { ids: head.ids, more: false };
-  const walk = tickInboxPage(store, address, from);
+  const walk = tickInboxPage(store, addresses, from);
   if (!walk) return head;
   const seen = new Set(head.ids);
   return { ids: [...head.ids, ...walk.ids.filter(id => !seen.has(id))], more: walk.more };
@@ -917,7 +1020,7 @@ export function disposeInboxBacklog(d: DisposeInboxDeps): DisposeInboxReport {
       // the reply first — a failed write leaves the mail unread (no seen) so the next tick retries; a reply already there = answered
       try {
         d.store.post({ from: primary, to: item.mail.from, kind: 'reply', replyTo: item.mail.id, refs: [`msg:${item.mail.id}`, `${reasonPrefix}:reply-duty-unable`],
-          body: replyDutyUnableLine(primary, item.mail, nowMs) }, { dedupe: false });
+          body: viaAlias(primary, item.mail, d.aliases) + replyDutyUnableLine(primary, item.mail, nowMs) }, { dedupe: false });
         unableReplies += 1;
       } catch { retryId = Math.max(retryId, item.mail.id); continue; }
     }
@@ -925,7 +1028,7 @@ export function disposeInboxBacklog(d: DisposeInboxDeps): DisposeInboxReport {
       const reason = `${reasonPrefix}:${item.category}`;
       try {
         d.store.recordReceipt({ messageId: item.mail.id, recipient: upSeat(item.mail.to), state: 'delivered', source: 'loop-agent', reason });
-        applied = d.store.recordReceipt({ messageId: item.mail.id, recipient: upSeat(item.mail.to), state: 'seen', source: 'loop-agent', reason }).recorded;
+        applied = recordInboxSeen(d.store, item.mail.id, upSeat(item.mail.to), { reason });
       } catch { applied = false; }
     }
     if (!applied) { retryId = Math.max(retryId, item.mail.id); continue; }

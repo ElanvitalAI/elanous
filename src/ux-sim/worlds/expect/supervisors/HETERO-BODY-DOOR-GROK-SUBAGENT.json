@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HETERO-BODY-DOOR-GROK-SUBAGENT": {
+      "expect": "green",
+      "greenSince": "2026-12-20 HETERO-BODY-DOOR-GROK-SUBAGENT",
+      "reason": "Through the shipped hetero-body contract, copilot body rows and the real body handler, a grok node runs through the mission door and a subagent node through its own door with the same receipt fields and a ready handoff; an exhausted grok window is not opened and the next body runs the node."
+    }
+  }
+}

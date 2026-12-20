@@ -40,7 +40,9 @@ describe('REVIEW-SUPPLY-ADAPTIVE · the split follows the supply', () => {
     const s = split(tight, [claude('default', 0.75, 100)]);
     expect(sum(s.mix)).toBe(100);
     expect(s.mix['gemini-acp']).toBe(Math.max(...Object.values(s.mix).map(Number)));
-    expect(s.mix.grok ?? 0).toBeLessThanOrEqual(s.mix.terra); // grok: under its 70 % review cap only 5 % left (terra 10 %) over the same 100 h
+    // LLM-CURVE-BYPASS-PATHS: the usage curve scales each member's pace (mix.yaml usage_curve) — openai-codex at 90 % → ×0.1,
+    // grok at 65 % → ×0.6 — so grok (5 % left, ×0.6) now outweighs terra (10 % left, ×0.1) over the same 100 h.
+    expect(s.mix.grok ?? 0).toBeGreaterThan(s.mix.terra ?? 0); // 출처: #48309 usage_curve (codex 90 % ×0.1 · grok 65 % ×0.6)
   });
   test('three states give three different splits', () => {
     const a = split(rich, [claude('default', 0.2, 150)]).line;

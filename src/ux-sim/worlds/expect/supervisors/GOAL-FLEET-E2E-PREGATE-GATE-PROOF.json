@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FLEET-E2E-PREGATE-GATE-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-19 FLEET-E2E-PREGATE-GATE",
+      "reason": "Fleet changes select the capsule chain. Unrelated changes select nothing. Only explicitly pending scenes may be absent."
+    }
+  }
+}

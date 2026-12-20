@@ -1,3 +1,4 @@
+import type { RefusalState } from '../kit/judge-standards/sign-orders.js';
 // 판정 집사 — memory (LOOP-AGENT §1 ③ 기억) ⊕ the body's cursor state ⊕ level (demote / kill switch).
 //   cases.jsonl   — every decision and voice turn: {at · kind · subject · why · evidence refs · decidedBy · supervisedBy}
 //   lessons.jsonl — a JUD correction of one of its decisions becomes a lesson (and the cell is never auto-signed again this version)
@@ -21,6 +22,7 @@ export const BUTLER_DEMOTERS = new Set(['JUD', 'OP', 'DIRECTOR', 'CLAUDE-OP', 'C
 export const butlerHome = (stateRoot: string, agent: string = BUTLER_ID): string => join(stateRoot, 'loop-agents', agent);
 
 export interface Case {
+  readonly code?: string;
   readonly at: string;
   readonly kind: 'spawn' | 'world' | 'reap' | 'route' | 'hand-propose' | 'hand-scale-down' | 'paid-escalate' | 'probe' | 'sign' | 'escalation-withdrawn' | 'e4-run' | 'sim-run' | 'sim-infra-retry' | 'infra-card' | 'pregate-light' | 'main-red' | 'fu-line-fallback' | 'off-target' | 'sign-refused' | 'sign-deferred' | 'sign-degraded' | 'door-block' | 'not-signed' | 'jud-wake' | 'jud-wake-escalate' | 'verify-failed' | 'escalate-cell' | 'hold-expire' | 'hold-propose' | 'hold-escalate' | 'hand-freed' | 'hand-answer' | 'hand-escalate' | 'voice' | 'lesson' | 'digest' | 'level' | 'elan-pick' | 'elan-organ'
     // JUD-LOOP-STANDARDS (graphs/policies/judge-standards.yaml): veto HOLD + L0 card · author review · policy HOLD lifted · must-only return · L0 card
@@ -38,8 +40,7 @@ export interface Case {
 }
 export interface Lesson { readonly at: string; readonly cell: string; readonly text: string; readonly from: string }
 
-export interface ButlerState {
-  version: string | null;
+export interface ButlerState extends RefusalState {
   /** cell → signed at (this version). */
   signed: Record<string, string>;
   /** cells JUD reversed — never auto-signed again this version. */

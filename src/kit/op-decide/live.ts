@@ -5,6 +5,9 @@
 import { spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { readStatusTick } from '../../loop-agent/status-kpi-line.js';
+import { loopAgentIdOf } from '../../loops/msg-wake.js';
+import type { CoverRow } from '../elan-organ/super-cover.js';
 import { resolveCardedRx } from '../elan-ledger/index.js';
 import { selfBreachLogPath } from '../elan-organ/lever-pulls.js';
 import {
@@ -44,14 +47,19 @@ export function coverCaseKey(cardKey: string, from: string): string {
   return cardKey.slice(head.length).replace(/:\d{4}-\d\d-\d\dT[\d:.]+Z$/u, '');
 }
 
-/** the card's carded Rx rows (the super's cover-card row for this case) get OP's outcome — resolved when every step of the chain ran
- *  rc 0 · a critical step leaves them pending (the Director decides on its card). Returns the rows joined. */
-export function resolveCoverCard(root: string, from: string, caseKey: string, why: string, now: Date): number {
-  const rows = readJsonl<{ result?: string; case?: string; carded?: Array<{ id: string; family: string; vars: Record<string, string> }> }>(selfBreachLogPath(root, from));
-  const card = rows.filter(r => r.result === 'cover-card' && r.case === caseKey).at(-1);
-  let n = 0;
-  for (const c of card?.carded ?? []) if (resolveCardedRx(root, c.family, c.vars, { rx: c.id, by: 'OP', outcome: 'resolved', why }, now)) n++;
-  return n;
+/** A completed sub-loop tick after the action proves restart. An unmeasured flow cannot borrow a green control KPI. */
+export function resolveCoverCard(root: string, from: string, caseKey: string, after: string, now: Date): boolean {
+  const card = readJsonl<CoverRow>(selfBreachLogPath(root, from)).filter(r => r.result === 'cover-card' && r.case === caseKey).at(-1);
+  if (!card || !(Date.parse(card.at) <= Date.parse(after))) return false;
+  if (!card.carded?.length) return true;
+  const id = loopAgentIdOf(card.sub);
+  if (!id) return false;
+  const tick = readStatusTick(join(root, 'loop-agents', id));
+  const at = typeof tick?.at === 'string' ? Date.parse(tick.at) : NaN;
+  if (!(at > Date.parse(after) && at <= now.getTime()) || tick?.kpiOk !== true || ('flowKpiOk' in tick && tick.flowKpiOk !== true)) return false;
+  const why = `${card.sub} tick ${tick.at} after OP action ${after} verified KPI recovery`;
+  for (const c of card.carded) resolveCardedRx(root, c.family, c.vars, { rx: c.id, by: 'OP', outcome: 'resolved', why }, now);
+  return true;
 }
 
 export interface DecideResult { readonly rows: readonly DecisionRow[]; readonly digest: { readonly sent: boolean; readonly n: number } | null; readonly deferred: number }
@@ -89,7 +97,10 @@ export function runOpDecide(o: { root: string; nowMs: number; heal: HealLike | n
   for (const chain of [...tickDecisions.map(d => [d]), ...inboxDecisions]) {
     const start = rows.length;
     let stopped = false;
+    const head = chain[0];
+    let actionAt = at;
     for (const d0 of chain) {
+      if (head?.verifyAfter) break; // verification never replays the doors
       const d = d0.kind === 'relaunch' ? withTrigger(d0, o.ports) : d0;
       const c = classify(d, p, p.critical.crown_read.includes(d.kind) ? o.ports.crownConflict(d) : false);
       const undo = p.acts[d.kind]?.undo ?? '—';
@@ -103,25 +114,28 @@ export function runOpDecide(o: { root: string; nowMs: number; heal: HealLike | n
       }
       if (c.tier === 'proposal') { rows.push({ ...d, at, tier: c.tier, reason: c.reason, argv: [], undo }); continue; }
       if (d.kind === 'worktree-sweep') { rows.push(...sweep(d, p, o, at, c.reason, undo)); continue; }
+      if (head?.ref?.startsWith('super-cover:') && rows.length === start) actionAt = new Date(o.ports.clock?.() ?? o.nowMs).toISOString();
       rows.push(run({ ...d, at, tier: c.tier, reason: c.reason, argv: argvFor(d, p)!, undo }, o.door));
     }
-    // a super-cover card: OP closed it itself only when every step really ran a door with rc 0 (#47649 r1 must 2 — a no-op · plan-only ·
-    // proposal row is not a close) → the carded rows get OP's outcome. Anything less that did not already card (a failed act · a
-    // proposal · a no-op) → ONE Director card for the case (#47649 r1 must 3 — a consumed inbox row never leaves the carded rows orphaned)
-    const head = chain[0];
+    // The inbox snapshot is fixed at tick start. Queue verification only after every door actually ran.
     const mine = rows.slice(start);
     if (o.door && head?.ref?.startsWith('super-cover:') && !stopped) {
       const from = head.ref.split(':')[1] ?? '';
-      const closed = mine.length > 0 && mine.every(r => r.tier === 'act' && r.argv.length > 0 && r.rc === 0);
-      let joined = false;
-      if (closed) { try { joined = resolveCoverCard(o.root, from, head.key, `OP decided ${mine.map(r => `${r.kind} ${r.subject}`).join(' · ')}`, new Date(o.nowMs)) >= 0; } catch { joined = false; } }
-      if (!closed || !joined) {
-        const why = closed ? 'OP acted but could not join the outcome' : `OP could not close it: ${mine.map(r => `${r.kind} ${r.subject} ${r.tier} rc=${r.rc ?? '-'}`).join(' · ') || 'no step'}`;
+      if (mine.length > 0 && mine.every(r => r.tier === 'act' && r.argv.length > 0 && r.rc === 0)) {
+        postToDecideInbox(o.root, { at, from, key: head.key, body: 'Verify restart and KPI recovery', ref: head.ref, verifyAfter: actionAt, attempt: head.attempt }, p);
+        continue;
+      }
+      let verified = false;
+      if (head.verifyAfter) {
+        try { verified = resolveCoverCard(o.root, from, head.key, head.verifyAfter, new Date(o.nowMs)); } catch { /* unreadable evidence stays pending */ }
+      }
+      if (!verified) {
+        const why = head.verifyAfter ? `Restart and KPI recovery unverified since ${head.verifyAfter}` : `OP could not close it: ${mine.map(r => `${r.kind} ${r.subject} ${r.tier} rc=${r.rc ?? '-'}`).join(' · ') || 'no step'}`;
         // OP's ladder (OP 12-18 r1 principle ③): a failed / no-op / proposal step climbs — the case goes back on the inbox for the next
         // tick (attempt + 1) while attempts stay under cover_retry_max; past it, ONE Director card. The carded rows stay pending all along.
         const attempt = (head.attempt ?? 0) + 1;
         if (attempt < p.cover_retry_max) {
-          postToDecideInbox(o.root, { from, key: head.key, body: `retry ${attempt}/${p.cover_retry_max} · ${why}`.slice(0, 900), ref: head.ref, attempt }, p);
+          postToDecideInbox(o.root, { from, key: head.key, body: `retry ${attempt}/${p.cover_retry_max} · ${why}`.slice(0, 900), ref: head.ref, attempt, verifyAfter: head.verifyAfter }, p);
           rows.push({ ...head, at, tier: 'act', reason: `cover case not closed — retry ${attempt}/${p.cover_retry_max} next tick · ${why}`.slice(0, 600), argv: [], undo: 'nothing executed', rc: null });
           continue;
         }
@@ -159,6 +173,8 @@ function validInboxRow(r: unknown): r is InboxRow {
   const x = r as Record<string, unknown>;
   if (typeof x.key !== 'string' || !x.key || typeof x.from !== 'string' || typeof x.body !== 'string') return false;
   if (x.ref !== undefined && typeof x.ref !== 'string') return false;
+  if (x.verifyAfter !== undefined && (typeof x.verifyAfter !== 'string' || !Number.isFinite(Date.parse(x.verifyAfter))
+    || typeof x.ref !== 'string' || !x.ref.startsWith('super-cover:') || x.ask !== undefined)) return false;
   if (x.attempt !== undefined && !(typeof x.attempt === 'number' && Number.isInteger(x.attempt) && x.attempt >= 0)) return false;
   if (x.ask === undefined) return true;
   const a = x.ask as Record<string, unknown> | null;

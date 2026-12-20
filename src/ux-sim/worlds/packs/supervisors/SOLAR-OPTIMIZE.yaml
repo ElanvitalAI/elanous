@@ -1,0 +1,10 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: SOLAR-OPTIMIZE
+    module: src/ux-sim/sim-world/supervisors/SOLAR-OPTIMIZE.ts
+fixture:
+  pro: openrouter/upstage/solar-pro4
+  control: openrouter/upstage/solar-mini4
+  overload: 503
+  remainingFallbacks: 1

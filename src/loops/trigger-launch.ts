@@ -17,6 +17,7 @@
  *          / 수복과 인계 = timeout → exact process-group stop → exception card to the trigger owner; lost runner → the window fails
  *          through the registry's retry ladder; missing graph file → deferred to the next tick.
  */
+import { spawnTick } from './tick-process.js';
 import type { Database } from 'bun:sqlite';
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
@@ -237,6 +238,9 @@ export interface StartRatePolicy {
   aging?: OrdinaryAging;
   /** First attempts that can use the reserve or spare start capacity without taking supervisor open-run slots. */
   capacityReserve?: readonly string[];
+  /** TRIGGER-START-RATE-DEFERS-GATE-DESK: first attempts that take the supervisor start share ahead of the other
+   *  supervisors (desk · train). They do not grow the share — the rest of the supervisors stop earlier so these still fit. */
+  priorityReserve?: readonly string[];
   groups?: GroupBudget;
 }
 
@@ -329,12 +333,14 @@ export interface OrdinaryAging {
   forceMax: number;
 }
 
-/** One tick's view of the start rate. `recent()` = launch rows started inside the window now (the shared count). */
+/** One tick's view of the start rate. `recent()` = launch rows started inside the window now (the shared count).
+ *  `recentPriority()` = first attempts of priority_reserve graphs only — they do not consume the non-priority share. */
 export interface StartRateGate {
   readonly max: number;
   readonly shedding: boolean;
-  /** null = room for one more start. Capacity first attempts can use any free start under the active cap. */
-  admit(supervisor?: boolean, capacity?: boolean): string | null;
+  /** null = room for one more start. Capacity first attempts can use any free start under the active cap.
+   *  `priority` = a desk/train first attempt: it takes the supervisor share ahead of the other supervisors. */
+  admit(supervisor?: boolean, capacity?: boolean, priority?: boolean): string | null;
   /** One start claimed by this tick (summary only — the shared count is the ledger). */
   take(): void;
   summary(): { max: number; shedding: boolean; started: number; deferred: number; recent: number; load1: number | null; ncpu: number };
@@ -342,14 +348,14 @@ export interface StartRateGate {
 
 /** Pure: the start gate of one tick from the policy, the host load and the shared recent-start count (load1 null = no shed). */
 export function startRateGate(policy: StartRatePolicy, load: { load1: number | null; ncpu: number }, recent: () => number,
-  recentReserved: () => number = () => 0): StartRateGate {
+  recentReserved: () => number = () => 0, recentPriority: () => number = () => 0): StartRateGate {
   const ncpu = Math.max(1, Math.floor(load.ncpu));
   const shedding = !!policy.shed && load.load1 !== null && Number.isFinite(load.load1) && load.load1 / ncpu > policy.shed.load1PerCore;
   const max = shedding ? policy.shed!.max : policy.max;
   let started = 0; let deferred = 0;
   return {
     max, shedding,
-    admit: (supervisor = false, capacity = false) => {
+    admit: (supervisor = false, capacity = false, priority = false) => {
       const n = recent();
       if (capacity) {
         if (n < max) return null;
@@ -357,16 +363,25 @@ export function startRateGate(policy: StartRatePolicy, load: { load1: number | n
         return `run_concurrency.start_rate.${shedding ? 'shed.' : ''}max=${max} reached (${n} started in the window)`;
       }
       const carve = Math.min(policy.supervisorMax ?? 0, max - 1);
+      // Desk and train first attempts keep this many of the supervisor starts. The share does not grow.
+      // A priority start already in the window is counted in `p`, not in the non-priority share, so the seats
+      // left after those starts stay open for the other supervisors (carve 5, priority 3 → 2 remain).
+      const keep = !policy.priorityReserve?.length ? 0 : Math.min(policy.priorityReserve.length, Math.max(0, carve - 1));
       if (policy.partition && carve) {
         // Reflex-exempt starts sit in n too and must not close the supervisor share.
         // Reserved starts beyond the carve use the ordinary share, including capacity starts that borrow from it.
+        // Capacity and priority starts are not the non-priority supervisor share.
         const r = recentReserved();
-        const own = supervisor ? r : n - Math.min(r, carve);
-        const cap = supervisor ? carve : max - carve;
+        const p = Math.min(recentPriority(), keep);
+        const nonPriority = Math.max(0, r - p);
+        const own = supervisor ? (priority ? p : nonPriority) : n - Math.min(r, carve);
+        const cap = supervisor ? (priority ? keep : carve - keep) : max - carve;
         // Legacy partitions allow the reserve after an aging override. Grouped starts must also fit the total.
         if (own < cap && (!policy.groups || n < max)) return null;
         deferred++;
-        const what = supervisor ? `supervisor_max=${carve} (reserve share)` : `max=${max} − supervisor_max ${carve}`;
+        const what = supervisor
+          ? (keep ? `supervisor_max=${carve} − priority_reserve ${keep}` : `supervisor_max=${carve} (reserve share)`)
+          : `max=${max} − supervisor_max ${carve}`;
         return `run_concurrency.start_rate.${what} reached (${own} started in the window · ${n} in all${shedding ? ` · shed: load1 ${load.load1!.toFixed(1)} on ${ncpu} cores > ${policy.shed!.load1PerCore}/core` : ''})`;
       }
       const limit = supervisor ? max : max - carve;
@@ -446,12 +461,21 @@ export function recentLaunchStarts(db: Database, nowMs: number, windowSec: numbe
 
 /** SUPERVISOR-RESERVE-RESHAPE: the reserve's share of those starts — first attempts of reserve graphs (a retry is ordinary). */
 export function recentReservedStarts(db: Database, nowMs: number, windowSec: number, reserved: ReadonlySet<string>): number {
-  if (!reserved.size) return 0;
+  return recentFirstAttempts(db, nowMs, windowSec, reserved);
+}
+
+/** First attempts of priority_reserve graphs. They fill the priority share, not the seats left for the other supervisors. */
+export function recentPriorityStarts(db: Database, nowMs: number, windowSec: number, priority: ReadonlySet<string>): number {
+  return recentFirstAttempts(db, nowMs, windowSec, priority);
+}
+
+function recentFirstAttempts(db: Database, nowMs: number, windowSec: number, ids: ReadonlySet<string>): number {
+  if (!ids.size) return 0;
   ensureLaunchTable(db);
   const since = new Date(nowMs - windowSec * 1000).toISOString();
   let n = 0;
   for (const r of db.query('SELECT graph_id, COUNT(*) AS n FROM graph_trigger_launches WHERE started_at > ? AND attempt <= 1 GROUP BY graph_id').all(since) as { graph_id: string; n: number }[]) {
-    if (reserved.has(r.graph_id)) n += r.n;
+    if (ids.has(r.graph_id)) n += r.n;
   }
   return n;
 }
@@ -474,15 +498,20 @@ function parseStartRate(raw: unknown): StartRatePolicy | undefined {
     fail('capacity_reserve', 'a list of graph ids');
   }
   const capacityReserve = Array.isArray(graphs) ? { capacityReserve: graphs as string[] } : {};
+  const priority = r.priority_reserve;
+  if (priority !== undefined && (!Array.isArray(priority) || !priority.every(id => typeof id === 'string' && id.trim()))) {
+    fail('priority_reserve', 'a list of graph ids');
+  }
+  const priorityReserve = Array.isArray(priority) ? { priorityReserve: priority as string[] } : {};
   const g = parseGroupBudget(r.group_budget, max - (supervisorMax ?? 0));
   const groups = g ? { groups: g } : {};
-  if (r.shed === undefined) return { windowSec, max, ...carve, ...withAging, ...capacityReserve, ...groups };
+  if (r.shed === undefined) return { windowSec, max, ...carve, ...withAging, ...capacityReserve, ...priorityReserve, ...groups };
   if (!r.shed || typeof r.shed !== 'object' || Array.isArray(r.shed)) fail('shed', 'a map');
   const sh = r.shed as Record<string, unknown>;
   const perCore = typeof sh.load1_per_core === 'number' && Number.isFinite(sh.load1_per_core) && sh.load1_per_core > 0 ? sh.load1_per_core : fail('shed.load1_per_core', 'a positive number');
   const shedPerMin = int(sh.max, 'shed.max');
   if (shedPerMin > max) fail('shed.max', `≤ start_rate.max (${max})`);
-  return { windowSec, max, ...carve, shed: { load1PerCore: perCore, max: shedPerMin }, ...withAging, ...capacityReserve, ...groups };
+  return { windowSec, max, ...carve, shed: { load1PerCore: perCore, max: shedPerMin }, ...withAging, ...capacityReserve, ...priorityReserve, ...groups };
 }
 
 function parseGroupBudget(raw: unknown, ordinaryShare: number): GroupBudget | undefined {
@@ -926,16 +955,7 @@ export function launchAlive(pid: number | null, pidStartedAt: string | null, sta
  * The child is its own process group leader, so a timeout stops the run and its cmd children as one group.
  */
 export async function spawnRunLaunch(pinned: string, stateRoot: string, runId: string): Promise<LaunchedProcess> {
-  const { spawnElanous } = await import('../instance/spawn-elanous.js');
-  const { psProcessStartMs } = await import('../harness/harness-stop.js');
-  const child = spawnElanous(['loop', 'trigger', 'run-launch', runId, '--state-root', stateRoot],
-    { bin: join(pinned, 'bin', 'elanous.mjs'), cwd: pinned, detached: true, stdio: 'ignore' });
-  child.unref();
-  const pid = child.pid;
-  if (!pid) throw new Error('run-launch child has no pid');
-  let started: number | null = null;
-  for (let i = 0; i < 25 && started === null; i++) { started = psProcessStartMs(pid); if (started === null) await Bun.sleep(20); }
-  return { pid, pidStartedAt: new Date(started ?? Date.now()).toISOString() };
+  return spawnTick(pinned, stateRoot, ['run-launch', runId]);
 }
 
 export interface StopLaunchContext {

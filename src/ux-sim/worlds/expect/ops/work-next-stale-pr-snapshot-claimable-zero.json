@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/WORK-NEXT-STALE-PR-SNAPSHOT-CLAIMABLE-ZERO": {
+      "expect": "green",
+      "greenSince": "2026-12-19",
+      "reason": "A stale snapshot remains claimable within the governor limit; old and unreadable snapshots fail closed."
+    }
+  }
+}

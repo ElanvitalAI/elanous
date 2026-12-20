@@ -24,14 +24,15 @@ import { situationDir } from '../liaison/live.js';
 import { readLatestSnapshot } from '../../fed-observe/fed-observe-cli.js';
 import { observeIdleKpi } from '../../fed-state/idle-kpi-live.js';
 import { readRefusals, readTpRows } from '../kpi-drop/live.js';
-import { extractSource, type SourceResult } from '../risk-phase/index.js';
+import { extractSource, getPath, type SourceResult } from '../risk-phase/index.js';
 import { readSituationReviewQueueLive } from '../stage-ledger/review-live.js';
 import { reviewWaitSplitOf } from '../review-loop/index.js';
 import { previousStage } from '../stage-slots/index.js';
 import { trainBundleKpi } from '../../land-graph/train/plan.js';
 import { isRepairParkedNote, landTrainQueuePath, parseQueue } from '../../land-graph/train/queue.js';
 import { stageSlotsSnapshotPath } from '../stage-slots/live.js';
-import { MINUTE, organStallMetric, readyBinding, recovered, stageThroughputMetric, type DoctorPolicy, type Facts, type Probe } from './index.js';
+import { MINUTE, organStallMetric, readyBinding, recovered, stageThroughputMetric, verification, type DoctorPolicy, type Facts, type Probe } from './index.js';
+import { organTargetInForce } from '../op-phase/live.js';
 import { acquireTickLock } from '../tick-lock/index.js';
 import { doctorHome, type Episode, type Ports } from './cycle.js';
 import { stageCapacityTick } from '../stage-capacity/live.js';
@@ -215,8 +216,27 @@ function reviewBlocks(root: string, now: number, policy: DoctorPolicy, audit: Au
       waiting.delete(row.pr); parked.delete(row.pr);
     }
   }
+  // a train ledger silent past park_fresh_min (stopped for days) cannot tell live parks from zombies: parks are unmeasured (null) —
+  // never counted, never closing a land-park-* case, never ranking a new cause
+  const newest = trainNewest(rows, now);
+  const silent = policy.park_fresh_min !== undefined && now - newest > policy.park_fresh_min * MINUTE;
   return { held: held?.size ?? null, trainWaiting: waiting.size,
-    parks: parkClasses(parked, rows.filter(r => { const t = Date.parse(String(r.at ?? '')); return !Number.isFinite(t) || t <= now; }), audit) };
+    parks: silent ? null : parkClasses(freshParks(parked, now, policy.park_fresh_min), rows.filter(r => { const t = Date.parse(String(r.at ?? '')); return !Number.isFinite(t) || t <= now; }), audit) };
+}
+
+/** BOTTLENECK-DOCTOR-STALE-CAUSE-FU ②: the parks the train still renews — a park whose newest park/park-renew row is older than
+ *  `freshMin` now is a car the train no longer serves (its PR closed or merged outside the train), not a live refusal. A ledger
+ *  silent past `freshMin` makes the whole dist unmeasured instead (reviewBlocks) — a stopped train is not «no parks». */
+export function freshParks<T extends { at: number }>(parked: ReadonlyMap<number, T>, anchor: number, freshMin: number | undefined): ReadonlyMap<number, T> {
+  if (freshMin === undefined) return parked;
+  return new Map([...parked].filter(([, park]) => anchor - park.at <= freshMin * MINUTE));
+}
+
+/** the train ledger's newest row time at or before `now` (no row = `now`) */
+function trainNewest(rows: readonly Record<string, unknown>[], now: number): number {
+  let newest = -Infinity;
+  for (const row of rows) { const at = Date.parse(String(row.at ?? '')); if (Number.isFinite(at) && at <= now && at > newest) newest = at; }
+  return Number.isFinite(newest) ? newest : now;
 }
 
 /** BOTTLENECK-DOCTOR-PARK-INPUT: standing parks → audit class → count (the audit's own classifier and candidate filter — the doctor and
@@ -301,7 +321,8 @@ function prescriptionFollowUps(root: string, facts: Facts, policy: DoctorPolicy)
     const selected = previous.outcome === 'prescribed' || previous.outcome === 'ongoing' ? previous.cause : null;
     const next: Record<string, FollowUp> = {};
     const ineffective: Record<string, number> = {};
-    for (const episode of state.episodes) {
+    for (const stored of state.episodes) {
+      const episode = { ...stored, ...verification(stored, policy, facts) };
       const metric = episode.metric;
       if (episode.state === 'verified' || recovered(episode, facts)) continue;
       const past = state.followUps?.[metric];
@@ -335,16 +356,17 @@ function prescriptionFollowUps(root: string, facts: Facts, policy: DoctorPolicy)
   } finally { lock.release(); }
 }
 
-type SlowProbe = 'idle' | 'job_kind_zero_success';
+type SlowProbe = 'idle' | 'job_kind_zero_success' | 'green_outside_queue';
 type ProbeValue = {
+  green_outside_queue: number;
   idle: Awaited<ReturnType<typeof observeIdleKpi>>;
   job_kind_zero_success: ReturnType<typeof deskZeroSuccessInput>;
 };
 
 /** Give synchronous ledger reads a process boundary so a timeout can interrupt them too. */
-async function readSlowProbe<K extends SlowProbe>(name: K, root: string, now: number, signal: AbortSignal): Promise<ProbeValue[K]> {
+async function readSlowProbe<K extends SlowProbe>(name: K, root: string, now: number, signal: AbortSignal, env?: NodeJS.ProcessEnv): Promise<ProbeValue[K]> {
   const child = Bun.spawn([process.execPath, import.meta.path, name, root, String(now)], {
-    env: { ...process.env, ELANOUS_STATE_DIR: root, ELANOUS_STATE_DIR_SOURCE: stateDirSourceForChild(root) }, stdout: 'pipe', stderr: 'ignore', signal,
+    env: { ...process.env, ...env, ELANOUS_STATE_DIR: root, ELANOUS_STATE_DIR_SOURCE: stateDirSourceForChild(root) }, stdout: 'pipe', stderr: 'ignore', signal,
   });
   const [output, code] = await Promise.all([new Response(child.stdout).text(), child.exited]);
   if (code !== 0) throw new Error(`${name} probe process exited ${code}`);
@@ -355,6 +377,11 @@ if (import.meta.main) {
   const [, , name, root, at] = process.argv;
   if (!root || !Number.isFinite(Number(at))) throw new Error('Doctor probe requires state root and observation time');
   switch (name) {
+    case 'green_outside_queue': {
+      const { readGreenOutsideQueue } = await import('../../land-graph/train/green-status.js');
+      console.log(JSON.stringify(await readGreenOutsideQueue({ stateRoot: root, now: () => Number(at) })));
+      break;
+    }
     case 'idle':
       console.log(JSON.stringify(await observeIdleKpi(new Date(Number(at)))));
       break;
@@ -367,16 +394,17 @@ if (import.meta.main) {
 }
 
 interface ObserveIo {
+  greenOutsideQueue?: (signal: AbortSignal) => Promise<number>;
   idle?: typeof observeIdleKpi;
   jobKindZeroSuccess?: (root: string) => Promise<ProbeValue['job_kind_zero_success']>;
   env?: NodeJS.ProcessEnv;
   clock?: () => number;
 }
 
-/** `io.idle` is the federation idle reader (a network call) — a sim passes a stub; `io.env` names the train queue override
- *  (LAND_TRAIN_QUEUE · default process.env); every other source is a file under `root`. */
 export async function observe(root: string, now: number, config: Config, io: ObserveIo = {}): Promise<Facts> {
   const { policy, risk, targets } = config;
+  const landTarget = organTargetInForce('TRAIN-MANAGER', 'lands_per_hour_min',
+    { lands_per_hour_min: targets.landsPerHour }, root, now) ?? targets.landsPerHour;
   const fresh = (at: string | undefined) => at !== undefined && now >= Date.parse(at) && now - Date.parse(at) <= policy.max_fact_age_min * MINUTE;
   // BOTTLENECK-DOCTOR-INCOMPLETE-NOT-CLEAR ②: every source read is one probe row (ms · ok · error) — a source that throws becomes its
   // fallback (null) and a named failure instead of killing the observe node, and a slow source is visible by name in observations.jsonl
@@ -445,6 +473,10 @@ export async function observe(root: string, now: number, config: Config, io: Obs
       clearTimeout(timer);
     }
   };
+  // A replay with a stubbed network reader must supply its own receipts or count to avoid reading the live HQ.
+  const replay = io.idle && !io.env?.ELANOUS_PREGATE_GREEN_DIR && !io.env?.ELANOUS_HQ_ROOT;
+  const greenRead = io.greenOutsideQueue || !replay ? boundedProbe('green_outside_queue', io.greenOutsideQueue ??
+    (signal => readSlowProbe('green_outside_queue', root, now, signal, io.env))) : null;
   const idleRead = boundedProbe('idle', signal => io.idle ? io.idle(new Date(now)) : readSlowProbe('idle', root, now, signal));
   const zeroRead = boundedProbe('job_kind_zero_success', signal => io.jobKindZeroSuccess
     ? io.jobKindZeroSuccess(root) : readSlowProbe('job_kind_zero_success', root, now, signal));
@@ -454,7 +486,7 @@ export async function observe(root: string, now: number, config: Config, io: Obs
   const tp = fresh(latest?.at) ? latest : undefined;
   const baseline = tp && history ? throughput.find(row => row.lands != null
     && Date.parse(row.at) < Date.parse(tp.at) && isFreshFact(row.at, now, history.window_min))?.lands ?? null : null;
-  const [idle, zeroSuccess] = await Promise.all([idleRead, zeroRead]);
+  const [idle, zeroSuccess, greenOutsideQueue] = await Promise.all([idleRead, zeroRead, greenRead]);
   const snapshot = probe('stage_slots', null, () => readJson<{ at?: string }>(stageSlotsSnapshotPath(root)));
   const slots = fresh(snapshot?.at) ? snapshot : null;
   const landQueue = (slots as { stages?: { land?: { queueDepth?: unknown } } } | null)?.stages?.land?.queueDepth;
@@ -480,12 +512,27 @@ export async function observe(root: string, now: number, config: Config, io: Obs
   };
   const sources: Record<string, SourceResult> = Object.fromEntries(risk.sources.filter(spec => spec.id in rawSources)
     .map(spec => [spec.id, extractSource(spec, { ok: true, out: JSON.stringify(rawSources[spec.id]) })]));
+  // BOTTLENECK-DOCTOR-STALE-CAUSE-FU: extractSource fills a dist with {} even when none of its lists was in the document — an unread
+  // dist (ledger missing · judge tick stale) must stay absent, or a live cause reads «0 evidence» and closes as symptom-gone
+  for (const spec of risk.sources) {
+    const extracted = sources[spec.id];
+    if (!extracted) continue;
+    const dists: Record<string, SourceResult['dists'][string]> = { ...extracted.dists };
+    for (const [name, dist] of Object.entries(spec.dists))
+      if (!dist.lists.some(path => Array.isArray(getPath(rawSources[spec.id], path)))) delete dists[name];
+    sources[spec.id] = { ...extracted, dists };
+  }
   const source = (fields: SourceResult['fields']): SourceResult => ({ ok: true, error: null, fields, dists: {}, raw: null });
   sources.kpi = source({ idle_with_work: idle?.idleWithWork.length ?? null });
   sources.federation = source({ hands_working: handsWorking });
+  const counts: Record<string, number> = {};
+  for (const row of refusals ?? []) counts[row.cls] = (counts[row.cls] ?? 0) + 1;
+  const refusalMetrics: Facts['metrics'] = {};
+  for (const cause of risk.bottlenecks) {
+    if (policy.refusal_at_least?.[cause.id] !== undefined && cause.key)
+      refusalMetrics[cause.id] = refusals ? counts[cause.key] ?? 0 : null;
+  }
   if (refusals) {
-    const counts: Record<string, number> = {};
-    for (const row of refusals) counts[row.cls] = (counts[row.cls] ?? 0) + 1;
     sources.land = { ...source({}), dists: { refusals: counts } };
   }
   if (zeroSuccess?.length) {
@@ -500,7 +547,8 @@ export async function observe(root: string, now: number, config: Config, io: Obs
     () => landStageFacts(root, now, policy, landQueueDepth, tp?.lands ?? null));
   const review = probe<{ held: number | null; trainWaiting: number | null; parks: Record<string, number> | null }>('review_hold',
     { held: null, trainWaiting: null, parks: null }, () => reviewBlocks(root, now, policy));
-  if (review.parks && Object.keys(review.parks).length) {
+  // an empty distribution is a reading (0 parks of every class) — it lets a land-park-* case see its symptom gone
+  if (review.parks) {
     sources.land = { ...(sources.land ?? source({})), dists: { ...(sources.land?.dists ?? {}), parks: review.parks } };
   }
   const waiting = probe('review_waiting', queue?.waiting ?? null, () => reviewWaitingOf(root, now, queue?.waiting ?? null, policy.max_fact_age_min));
@@ -539,9 +587,10 @@ export async function observe(root: string, now: number, config: Config, io: Obs
       // the throughput row first · stale → the train ledger's own landed count (BOTTLENECK-DOCTOR-INCOMPLETE-NOT-CLEAR: 12-11 02:00~ the
       // throughput controller stopped writing at 14:54Z, lands read null and the doctor said «clear» at 10/h)
       greens_per_hour: tp?.greens ?? judgeKpi.greens, judge_queue_median_wait: judgeKpi.queueWaitMin, lands_per_hour: tp?.lands ?? landStage.landed_per_hour,
-      'target:greens_per_hour': targets.greensPerHour, 'target:lands_per_hour': targets.landsPerHour,
+      'target:greens_per_hour': targets.greensPerHour, 'target:lands_per_hour': landTarget,
+      ...refusalMetrics,
       host_load_per_cpu: hosts.length ? Math.max(...hosts.map(host => host.ratio)) : null,
-      ...landStage,
+      ...landStage, green_outside_queue: greenOutsideQueue,
     },
   };
   // PIPELINE-STAGE-CAPACITY-OWNER (대표 12-18 13:0x): the stage throughput table (kit/stage-capacity · TC flow owner) — targets back-solved
@@ -568,6 +617,10 @@ function appendRow(path: string, row: unknown) {
 /** The COS tracker rewrites its snapshot under this same lock. Preserve its history and deputy state.
  *  ELAN-V2 RX-LEDGER: the opened row is one kit/elan-ledger Rx (actor · door · due · verify · succession · status) on top of the
  *  doctor's own fields (its readers keep `owner · due_at · state · history`); every state change moves `status` with `state`. */
+/** what closed a verified case: its KPI check, or (BOTTLENECK-DOCTOR-STALE-CAUSE-FU) its own evidence reading 0 for N ticks */
+const closeEvidence = (row: Episode): string => row.closed_by === 'symptom-gone'
+  ? `symptom-gone: ${row.cause_key} evidence 0 for ${row.symptom_absent ?? 0} ticks (KPI ${row.verify} not required)` : row.verify;
+
 function persistCos(path: string, episode: Episode, now: number, standIn?: string) {
   const release = acquireLockSync(`${path}.lock`, { breakDeadHolder: true });
   try {
@@ -582,7 +635,7 @@ function persistCos(path: string, episode: Episode, now: number, standIn?: strin
       if (state === 'ongoing' && current.state !== 'open') return;
       if (state === 'failed' && (current.state === 'handed' || current.state === 'escalated')) return;
       current.state = state; current.status = rxStatusOf(state);
-      if (state !== 'failed') current.history.push({ at: now, event: state, ...(state === 'verified' ? { evidence: verify } : {}) });
+      if (state !== 'failed') current.history.push({ at: now, event: state, ...(state === 'verified' ? { evidence: closeEvidence(episode) } : {}) });
     } else {
       const rx = rxRow({ id, elan: ADDRESS, kpi: episode.metric, symptom: cause_key, actor: owner, door: action, due: due_at, verify: `kpi:${verify}`,
         succession: standIn ? [standIn] : [] }, new Date(now), loadElanLedgerPolicy());
@@ -618,7 +671,7 @@ export function livePorts(root: string, now: number): Ports {
     const at = new Date(now).toISOString();
     const commitment = commitments.list('COS', { sessionId: id })[0];
     if (commitment) {
-      if (state === 'verified' && commitment.status === 'open') commitments.markDone('COS', commitment.id, verify);
+      if (state === 'verified' && commitment.status === 'open') commitments.markDone('COS', commitment.id, closeEvidence(row));
     } else if (existsSync(cos)) {
       persistCos(cos, row, now, policyOf().stand_in);
     } else if (state === 'open') {

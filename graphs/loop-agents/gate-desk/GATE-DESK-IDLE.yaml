@@ -1,0 +1,11 @@
+schema: elan-sim-scene@1
+id: GATE-DESK-IDLE
+title: 빈 줄 · 직전 대기 p50 1분 · 증원 없음
+agent: gate-desk
+assumptions: { clock: "2026-12-12T12:00:00+09:00", llm: stub }
+world: { job_kind: pregate-light, queued: 0, room: 1, completed_wait_min: 1 }
+ticks:
+  - {}
+expect:
+  - { tick: 1, kind: behavior, row: idle-scale-in }
+  - { kind: acted, none: true }

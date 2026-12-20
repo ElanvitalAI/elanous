@@ -1,6 +1,6 @@
 import { expect, mock, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { casePath } from '../case-ledger/index.js';
@@ -334,4 +334,28 @@ test('live entrypoint delegates policy and brain responsibilities to separate mo
   expect(loadDoctor).toBe(loadPolicy);
   expect(brain).toBe(routeBrain);
   expect(reviewHealth(null, null, 599, config.policy)).toBe(0);
+});
+
+test('stale land refusal episodes follow their own counts, including missing evidence', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'doctor-refusal-'));
+  try {
+    const events: string[] = [];
+    const ports = { prescribe() {}, settle(row: { cause_key: string }) { events.push(row.cause_key); }, notice() {} };
+    const initial = await observe(root, at, config, { idle: async () => null, jobKindZeroSuccess: async () => [], env: {} });
+    const rx = diagnose({ lands_per_hour: 1 })!;
+    const cause_key = 'land-ratchet';
+    cycle(root, initial, rx, { ...rx, cause_key }, config.policy, ports);
+    const now = at + 2047 * MINUTE; // board replay
+    const measure = async (lands: number) => {
+      const facts = await observe(root, now, config, { idle: async () => null, jobKindZeroSuccess: async () => [], env: {} });
+      facts.metrics.lands_per_hour = lands;
+      verify(root, facts, config.policy, ports);
+    };
+    await measure(config.targets.landsPerHour);
+    expect(events).toEqual([]);
+    mkdirSync(join(root, 'land-graph'), { recursive: true });
+    writeFileSync(join(root, 'land-graph', 'ledger.jsonl'), JSON.stringify({ event: 'refused', cls: 'merge-conflict', at: new Date(now).toISOString() }));
+    await measure(1);
+    expect(events).toEqual([cause_key]);
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });

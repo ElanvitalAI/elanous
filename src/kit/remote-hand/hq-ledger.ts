@@ -15,6 +15,7 @@ import { HQ_MAIL_REST } from './hq-mail-rest-contract.js';
 //          판단 근거 = ELANOUS_HQ_ELN (the remote tab command sets it) ⊕ the operating universe · 수복과 인계 = HQ cut → refusal
 //          with the reason; the hand stops on it and the pool's first-turn readback closes a hand that never reaches HQ.
 import { spawn, spawnSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import type { ToolRunResult, ToolRuntime, ToolRuntimeContext } from '../../tool-runtime/types.js';
 
@@ -30,13 +31,13 @@ export const HQ_ACCOUNT_PACE = 'account-pace';
 /** Read-only guardian snapshot from the HQ resource ledger. */
 export const HQ_LLM_STATE = 'llm-state';
 
-type HqSyncRun = (argv: readonly string[], timeoutMs: number) => { status: number | null; stdout: string; stderr: string };
+type HqSyncRun = (argv: readonly string[], timeoutMs: number) => { hostCached?: boolean; status: number | null; stdout: string; stderr: string };
 
-/** ACCOUNT-PACE-REMOTE-MEMO (12-07) — every llm pick / decide / hand spawn on a remote hand called this with no memo: one ssh
- *  plus one cold `eln work hq-tool account-pace` CLI on HQ per call (HQ CPU pinned by account-pace processes), and a slow HQ
- *  blocked the caller up to 20 s each time. The local path already memoizes the same pacing for 30 s (llm-mix LIVE_MEMO_MS);
- *  the remote answer — and a failure — now keep for the same window per (run, wrapper). */
-export const HQ_ACCOUNT_PACE_MEMO_MS = 30_000; // not-policy: same window as the local livePacing memo
+/** Only a failed read or a transport without host caching needs the process memo. */
+export function hqAccountPaceMemoMs(): number {
+  const { liveHqGatePolicy } = require('../hq-query-gate/index.js') as typeof import('../hq-query-gate/index.js');
+  return liveHqGatePolicy().hostReadSeconds * 1000;
+}
 const syncReadMemo = new WeakMap<HqSyncRun, Map<string, { at: number; ok: boolean; value: unknown }>>();
 
 /** `clock` is read after the HQ call, so the window starts when the answer (or the failure) came back — a 20 s timeout still keeps
@@ -55,18 +56,21 @@ function hqReadSync(hqEln: string, runtime: string, unavailable: string, run: Hq
   const key = JSON.stringify([hqEln, runtime]);
   const now = clock();
   const hit = byRequest.get(key);
-  if (hit && now >= hit.at && now - hit.at < HQ_ACCOUNT_PACE_MEMO_MS) {
+  if (hit && now >= hit.at && now - hit.at < hqAccountPaceMemoMs()) {
     if (!hit.ok) throw new Error(unavailable);
     return hit.value;
   }
   let answer: ReturnType<typeof parseHqDoorAnswer> = null;
+  let hostCached = false;
   try {
     const r = run(hqToolArgv(hqEln, runtime, {}), 20_000);
+    hostCached = !!r.hostCached;
     answer = r.status === 0 ? parseHqDoorAnswer(r.stdout) : null;
   } catch { answer = null; }
   const doneAt = clock();
   if (!answer || !answer.ok) { byRequest.set(key, { at: doneAt, ok: false, value: undefined }); throw new Error(unavailable); }
-  byRequest.set(key, { at: doneAt, ok: true, value: answer.result });
+  // A host snapshot may already be near expiry. Never extend its TTL by a second process-local window.
+  if (!hostCached) byRequest.set(key, { at: doneAt, ok: true, value: answer.result });
   return answer.result;
 }
 
@@ -283,7 +287,10 @@ export function hqWorkCellsSync(hqEln: string, run: (argv: readonly string[], ti
   return answer.result;
 }
 
-const liveSyncRun = (argv: readonly string[], timeoutMs: number): { status: number | null; stdout: string; stderr: string } => {
+const liveSyncRun: HqSyncRun = (argv, timeoutMs) => {
   const r = spawnSync(argv[0]!, argv.slice(1), { encoding: 'utf8', timeout: timeoutMs, env: { ...process.env, ELANOUS_HQ_FORWARDED: '1' } });
-  return { status: r.status, stdout: String(r.stdout ?? ''), stderr: String(r.stderr ?? '') };
+  // During rolling upgrades old seat wrappers still need the local memo.
+  let hostCached = false;
+  try { hostCached = readFileSync(argv[0]!, 'utf8').includes('# HQ-HOST-SNAPSHOTS'); } catch { /* legacy transport */ }
+  return { hostCached, status: r.status, stdout: String(r.stdout ?? ''), stderr: String(r.stderr ?? '') };
 };

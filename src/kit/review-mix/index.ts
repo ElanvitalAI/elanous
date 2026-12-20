@@ -14,6 +14,7 @@ import { join, resolve } from 'node:path';
 import { llmPackView, readPolicyDoc } from '../resource-facts/llm-pack.js';
 import { WEEKDAYS, type ClaudeHandsPolicy, type FuelSample, type Weekday } from '../claude-hands/index.js';
 import { accountPace, adaptiveReviewMix, parseAdaptive, reviewSupplyFrom, type AdaptiveConfig, type AdaptiveMix, type PaceFact, type ReviewerSupplyRow } from './supply.js';
+import { curveFactorFor } from '../resource-facts/llm-mix.js';
 
 // REVIEW-MIX-GROK-WHEN-BOTH-BLOCKED (0.4.13 P0 · 대표 11-30 «Terra 50 : Claude ACP 50 · 한쪽 한도면 다른 쪽 · 둘 다 막히면 grok»): when
 // Claude ACP and agy are both out for hours, grok is terra's regular pair — a weighted reviewer (PR-number slot · sticky), not only the
@@ -420,7 +421,7 @@ export function pickClaudeAccount(input: { accounts: readonly ClaudeAccountState
     // REVIEW-SUPPLY-ADAPTIVE: one rule for every multi-account subscription — the account with the most headroom per hour to its reset
     // goes first (kit/review-mix/supply accountPace · a window resetting sooner with room left = higher pace); no sample = pace 0.
     const pace = seven && seven.resetsAt > now
-      ? accountPace({ account: a.account, used: seven.used, cap: input.fuel.stopAt, resetsAt: seven.resetsAt, blocked: null }, now, { minHours: 1, unknownResetHours: 168 }).pace // 출처: #47055 · 출처: review.yaml adaptive min_hours · unknown_reset_hours defaults
+      ? accountPace({ account: a.account, used: seven.used, cap: input.fuel.stopAt, resetsAt: seven.resetsAt, blocked: null }, now, { minHours: 1, unknownResetHours: 168 }).pace * curveFactorFor('claude', seven.used * 100) /* LLM-CURVE-BYPASS-PATHS */ // 출처: #47055 · 출처: review.yaml adaptive min_hours · unknown_reset_hours defaults
       : 0;
     return { a, i, fresh, resetAt, pace, resetFrom: (sampleReset ? 'sample' : a.resetHint ? 'hint' : 'none') as 'sample' | 'hint' | 'none' };
   }).sort((x, y) => y.pace - x.pace || (x.resetAt ?? Infinity) - (y.resetAt ?? Infinity) || x.i - y.i);

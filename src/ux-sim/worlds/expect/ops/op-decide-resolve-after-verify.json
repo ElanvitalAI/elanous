@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/OP-DECIDE-RESOLVE-AFTER-VERIFY": {
+      "expect": "green",
+      "reason": "Only a post-action sub-loop tick with a healthy KPI resolves the card.",
+      "greenSince": "2026-12-19"
+    }
+  }
+}

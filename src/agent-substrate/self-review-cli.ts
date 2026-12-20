@@ -1931,16 +1931,8 @@ function finishReviewCapAttempt(attempt: ReviewCapAttempt): void {
   finish?.();
 }
 
-/** OP's review over-cap allowlist (traffic.json reviewOverCapAllow) · null = missing, unreadable or malformed (never a grant). */
-export function readOpReviewOverCapAllow(env: NodeJS.ProcessEnv = process.env): number[] | null {
-  const path = env.ELANOUS_TRAFFIC_SIGNAL ?? join(homedir(), 'elanous-hq', 'seat-state', 'OP', 'traffic.json');
-  try {
-    const value: unknown = JSON.parse(readFileSync(path, 'utf8'));
-    if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
-    const allow = (value as Record<string, unknown>).reviewOverCapAllow;
-    return Array.isArray(allow) && allow.every((number) => Number.isSafeInteger(number) && number > 0) ? allow as number[] : null;
-  } catch { return null; }
-}
+import { readOpReviewOverCapAllow, JUD_SIGN_OUTBOX_FILE } from './review-transfer.js';
+export { readOpReviewOverCapAllow, JUD_SIGN_OUTBOX_FILE };
 
 /** REVIEW-REMOTE-HQ-VERDICTS: the HQ's grant for a placed review — the caller host read its own traffic.json and passed the PRs
  *  it allows (csv · empty = none). A placed body never reads the review host's seat-state (one canonical list: the HQ's). */
@@ -1961,7 +1953,6 @@ export function opAllowsReviewOverCap(pr: string, env: NodeJS.ProcessEnv = proce
  *  (review-placement.ts mergeOutbox · exact-row dedupe = retry-safe). A JUD-signed save is not signed there either: the row
  *  goes to review-outbox/jud-sign.jsonl and the caller signs with its own key and seat (applyJudSignOutbox). */
 export const REVIEW_OUTBOX_ENV = 'ELANOUS_REVIEW_OUTBOX';
-export const JUD_SIGN_OUTBOX_FILE = 'review-outbox/jud-sign.jsonl';
 export function placedReviewOutbox(env: NodeJS.ProcessEnv = process.env): string | null {
   const o = env[REVIEW_OUTBOX_ENV]?.trim();
   return env.ELANOUS_REVIEW_PLACED === '1' && o ? o : null;
@@ -3471,6 +3462,7 @@ export async function persistReviewedResult(input: {
     : normalized.result.securityFindings;
   const baseResult: Record<string, unknown> = {
     ...normalized.result,
+    ...(process.env.ELANOUS_REVIEW_HOST ? { reviewHost: process.env.ELANOUS_REVIEW_HOST } : {}),
     ...(securityFindings !== undefined ? { securityFindings } : {}),
     ...(resolvedLedgerId ? { ledgerId: resolvedLedgerId, reviewId: resolvedLedgerId } : {}),
     ...(stageGap ? { stageLedgerGap: stageGap, ...(gapRowId ? { stageLedgerGapRow: gapRowId } : {}) } : {}),
@@ -3491,6 +3483,9 @@ export async function persistReviewedResult(input: {
   // Preserve the completion time shared with stdout and included in signed verdicts.
   output.at ??= new Date().toISOString();
   const savedPath = writeReviewArtifact(canonicalResultPath, selfReviewJsonLine([output]), !!scope);
+  // The detached caller may collect only this job's publication, never a previous head's file.
+  const job = process.env.ELANOUS_REVIEW_JOB;
+  if (job) writeReviewArtifact(join(job, 'publication.json'), JSON.stringify({ name: basename(savedPath), output }));
   try {
     // r17 — JUD-C #128647: must-fix 개수만 세지 않고 실제 항목(문자열만)을 요약자 입력에 전달한다.
     if (lessonSignal && Array.isArray(output.mustFix) && output.mustFix.length > 0) {

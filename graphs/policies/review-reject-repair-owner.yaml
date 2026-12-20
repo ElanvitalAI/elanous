@@ -79,13 +79,13 @@ relaunch:
 stranded:
   # A launch whose fix commit never reached the PR branch writes one `stranded` row (host · branch · commit · failing gate) and is
   # retried this many times (no round used) on the host whose checkout holds the commit (goal `preferHost` · no room there = the
-  # retry waits like a refused launch) · past it the head is handed on (one `handed` row ⊕ the notice below).
+  # retry releases the pin after refused_after_min) · past it the head is handed on (one `handed` row ⊕ the notice below).
   retries: 1
   # Appended to the retry's goal ({host} · {branch} · {commit} · {gate} · {pr} filled).
   retry_note: |-
     A previous repair capsule on {host} committed this repair as {commit} on its local branch `{branch}`, but its own gate ({gate})
-    failed, so it never reached the PR branch. This retry runs on {host} (the batch prefers that host): if `git cat-file -e {commit}`
-    succeeds in this checkout, start from it (`git cherry-pick {commit}`) and fix what made the gate fail · otherwise redo the repair.
+    failed, so it never reached the PR branch. The driver recovers the commit from {host} for a partial push.
+    Do not repeat `git cherry-pick {commit}` after recovery.
     Run the focused tests before you finish.
 # A head the system stops relaunching: one `handed` row naming this seat ⊕ one notice ({pr} · {head12} · {host} · {branch} · {commit} ·
 # {gate} · {batch} · {count} · {detail} filled).

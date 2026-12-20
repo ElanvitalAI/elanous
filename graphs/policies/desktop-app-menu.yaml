@@ -32,6 +32,7 @@ menus:
       - { action: credits.redeem, label: "Settings › Connections & codes…" }
       # DESKTOP-WIN-UPDATE-404-FIRSTRUN-MODAL — «Update check failed · Try again» after a failed update check, else nothing (features/updates).
       - { slot: update-status }
+      - { slot: whats-new }
       - { separator: true }
       - { slot: show-advanced }
       # An explicit label: the role's default reads the package name («Quit @elanous/desktop»).

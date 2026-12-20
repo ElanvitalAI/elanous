@@ -42,6 +42,8 @@ import { bindDsp } from './bind-dsp.js';
 import { bindRightsTurn } from './bind-rights-turn.js';
 import { bindOrganObserve } from './bind-organ-observe.js';
 import { bindHomeostasis } from './bind-homeostasis.js';
+import { runAgentBody } from '../../loop-agent/v3/kind-runners.js';
+import { bindGateDeskScale, GATE_DESK_SCALE } from './gate-desk-scale.js';
 import { MIN_MS, UnsupportedError, type Binder, type ElanSimEvent, type Recorder, type World } from './binder.js';
 
 export type { ElanSimEvent } from './binder.js';
@@ -96,7 +98,7 @@ const BINDERS: Readonly<Record<string, typeof bindRightsTurn>> = {
   'run-doctor.observe': (card, _address, stateRoot, _cards, repoRoot, world, rec) =>
     bindRunDoctor(card, stateRoot, repoRoot, world, event => rec.events.push({ tick: rec.tick, ...event })),
 };
-export const supportedKinds = (): string[] => [...Object.keys(BINDERS), JUDGE_BUTLER_KIND].sort();
+export const supportedKinds = (): string[] => [...Object.keys(BINDERS), JUDGE_BUTLER_KIND, GATE_DESK_SCALE].sort();
 
 // ── the agent package on a temp tree (+ overlay) ────────────────────────────────────────────────────────────────
 function deepMerge(base: unknown, patch: unknown): unknown {
@@ -153,12 +155,12 @@ function doneRows(home: string, rows: ReadonlySet<string>, seen: number): { rows
 
 function matchExpect(e: BehaviorExpect, events: readonly ElanSimEvent[]): ElanSimExpectRow {
   const hits = events.filter(x => x.kind === e.kind && (e.tick === null || x.tick === e.tick) && (e.row === undefined || x.row === e.row)
-    && (e.to === undefined || x.to === e.to) && (e.alarm === undefined || x.alarm === e.alarm));
-  const what = `${e.kind}${e.row ? ` row=${e.row}` : ''}${e.to ? ` to=${e.to}` : ''}${e.alarm ? ` alarm=${e.alarm}` : ''}${e.tick !== null ? ` @${e.tick}` : ''}`;
+    && (e.from === undefined || x.from === e.from) && (e.to === undefined || x.to === e.to) && (e.alarm === undefined || x.alarm === e.alarm));
+  const what = `${e.kind}${e.row ? ` row=${e.row}` : ''}${e.from ? ` from=${e.from}` : ''}${e.to ? ` to=${e.to}` : ''}${e.alarm ? ` alarm=${e.alarm}` : ''}${e.tick !== null ? ` @${e.tick}` : ''}`;
   if (e.count !== undefined) return { expect: e, pass: hits.length === e.count, why: `${what} ×${hits.length} (기대 ×${e.count})${hits[0] ? ` — ${hits[0].detail.slice(0, 120)}` : ''}` };
   if (e.none) return { expect: e, pass: hits.length === 0, why: hits.length ? `없어야 할 ${what} 가 ${hits.length}건 — ${hits[0]!.detail.slice(0, 160)}` : `${what} 없음(기대대로)` };
   if (hits.length) return { expect: e, pass: true, why: `${what} — ${hits[0]!.detail.slice(0, 160)}` };
-  const near = events.filter(x => x.kind === e.kind).map(x => `@${x.tick}${x.row ? ` ${x.row}` : ''}${x.to ? ` →${x.to}` : ''}${x.alarm ? ` ${x.alarm}` : ''}`);
+  const near = events.filter(x => x.kind === e.kind).map(x => `@${x.tick}${x.row ? ` ${x.row}` : ''}${x.from ? ` ${x.from}` : ''}${x.to ? ` →${x.to}` : ''}${x.alarm ? ` ${x.alarm}` : ''}`);
   return { expect: e, pass: false, why: `${what} 없음${near.length ? ` (같은 종류: ${near.slice(0, 6).join(', ')})` : ''}` };
 }
 
@@ -292,12 +294,20 @@ export async function* elanSimSteps(scene: ElanSimScene, opts: ElanSimRunOptions
     }
     // a graph-only v3 agent (no `card:` block → no v2 shell): the trigger registry runs its body graph, whose entry node kind is the
     // body the binder builds — the sim calls that entry body per tick (the same function kind-runners calls), nothing else
-    if (!existsSync(goalYaml) && lint.ok && lint.compiled && kind && BINDERS[kind]) {
+    const config = behaviorConfig(join(cards, scene.agent));
+    const behavior = config && lintBehavior(readFileSync(config.behavior, 'utf8'), scene.agent);
+    // ELAN-SIM-PACK-GATE-DESK: a graph-only agent whose entry kind is a shipped KindRunner (gate-desk.scale) runs its real body graph
+    // through runAgentBody with the binder's runners — the planner and the guardian budget decision are the live ones.
+    if (!existsSync(goalYaml) && lint.ok && lint.compiled && kind && (BINDERS[kind] || kind === GATE_DESK_SCALE)) {
       if (rowId) throw new UnsupportedError('behavior rows require a supervisor tick');
+      const compiled = lint.compiled;
       const rec: Recorder = { tick: 0, events: [], trace: [] };
       const world: World = { measures: {}, boards: null, tabs: {}, context: {}, situation: '', brain: [], brainCalls: 0, inbox: [] };
       const address = lint.compiled.address || scene.agent.toUpperCase();
-      const binder = BINDERS[kind]!({ id: scene.agent, address } as AgentCard, address, join(tmp, 'state'), cards, repoRoot, world, rec, w => warnings.push(w));
+      const stateRoot = join(tmp, 'state');
+      const graphBinder = kind === GATE_DESK_SCALE
+        ? bindGateDeskScale(repoRoot, address, scene.world, event => { rec.events.push({ ...event, tick: rec.tick }); }) : null;
+      const binder = graphBinder ? null : BINDERS[kind]!({ id: scene.agent, address } as AgentCard, address, stateRoot, cards, repoRoot, world, rec, w => warnings.push(w));
       const tickRows: ElanSimTickRow[] = [];
       let threw: string | null = null;
       for (let i = 0; i < all.length; i += 1) {
@@ -308,22 +318,35 @@ export async function* elanSimSteps(scene: ElanSimScene, opts: ElanSimRunOptions
         const now = new Date(t0 + i * tickMin * MIN_MS); const evBefore = rec.events.length;
         let summary = '트리거 안 깸 — 틱 없음'; let value: number | null = null;
         if (t.wake) {
-          try { elanSimBodyRuns.n += 1; const o = await binder.body.observe({ now } as Parameters<AgentBody['observe']>[0]); summary = o.summary ?? ''; value = o.kpi; }
-          catch (e) { threw = `tick ${rec.tick} threw: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`; rec.events.push({ tick: rec.tick, kind: 'tick-stop', detail: threw }); }
+          try {
+            elanSimBodyRuns.n += 1;
+            if (graphBinder) {
+              const result = await runAgentBody({ agentId: scene.agent, stateRoot, nowMs: now.getTime(), body: compiled.body, runners: graphBinder.runners });
+              if (result.failed) throw result.failed;
+              const scale = result.runs.find(node => node.kind === kind);
+              if (!scale) throw new Error(`body did not run ${kind}`);
+              summary = scale.text ?? '';
+              value = graphBinder.worldKpi();
+            } else {
+              const o = await binder!.body.observe({ now } as Parameters<AgentBody['observe']>[0]); summary = o.summary ?? ''; value = o.kpi;
+            }
+          } catch (e) { threw = `tick ${rec.tick} threw: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`; rec.events.push({ tick: rec.tick, kind: 'tick-stop', detail: threw }); }
         }
         const tickEvents = rec.events.slice(evBefore);
-        tickRows.push({ tick: rec.tick, at: now.toISOString(), woke: t.wake, kpi: { name: lint.compiled.kpis[0]?.name ?? '?', value, ok: value === null ? null : value === 0 },
+        const kpi = compiled.kpis[0];
+        tickRows.push({ tick: rec.tick, at: now.toISOString(), woke: t.wake, kpi: { name: kpi?.name ?? '?', value,
+          ok: value === null ? null : graphBinder && kpi ? (kpi.dir === 'at_most' ? value <= kpi.target : value >= kpi.target) : value === 0 },
           judgement: summary.slice(0, 300), actions: tickEvents.filter(e => e.kind === 'acted' && e.row).map(e => ({ row: e.row!, line: e.detail.slice(0, 240) })),
-          refused: [], events: tickEvents, resources: { brainCalls: 0, costUsd: 0 } });
+          refused: tickEvents.filter(e => e.kind === 'refused').map(e => e.detail), events: tickEvents, resources: { brainCalls: 0, costUsd: 0 } });
       }
       const alarms = detectAll([...rec.trace, ...trace], [], policy.detectors);
       const events = [...rec.events, ...alarms.map(a => ({ tick: a.t, kind: 'alarm' as const, alarm: a.alarm, detail: a.detail }))];
-      const expect = scene.expect.map(e => matchExpect(e, events));
+      const expect = scene.expect.map(e => e.kind === 'behavior'
+        ? matchBehavior(e, behavior ?? undefined, tickRows[e.tick! - 1], all[e.tick! - 1])
+        : matchExpect(e, events));
       return finish({ ...head, kind, verdict: threw ? 'error' : expect.every(r => r.pass) ? 'pass' : 'fail', reason: threw, lint: { ok: lint.ok, errors: [] }, ticks: tickRows, expect, alarms, warnings }, [tmp], scene);
     }
     const factBehavior = rowId ? loadBehavior(cards, scene).get(rowId) : undefined;
-    const config = behaviorConfig(join(cards, scene.agent));
-    const behavior = config && lintBehavior(readFileSync(config.behavior, 'utf8'), scene.agent);
     const card = loadCard(scene.agent, cards);
     const address = card.address || scene.agent.toUpperCase();
     const def = supervisorDef(card, cards);

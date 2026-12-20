@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: CHANGED-TSC-PWA-DOCTOR-REMEDY-IMPORT
+    module: src/ux-sim/sim-world/ops/changed-tsc-pwa-doctor-remedy-import.ts

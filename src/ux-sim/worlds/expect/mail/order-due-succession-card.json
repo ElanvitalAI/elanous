@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "mail/ORDER-DUE-SUCCESSION-CARD": {
+      "expect": "green",
+      "greenSince": "2026-12-20",
+      "reason": "Two guardian ticks add one due card and one rejection card, with no mail for completed requests."
+    }
+  }
+}

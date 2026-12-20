@@ -1,0 +1,1 @@
+{ "schema": 1, "entries": { "ops/DSP-SCAN-HEAD-OF-LINE-COOLDOWN": { "expect": "green", "reason": "Cooldown waits do not starve an eligible assignment.", "greenSince": "2026-12-19" } } }

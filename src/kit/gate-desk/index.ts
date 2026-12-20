@@ -112,6 +112,7 @@ export interface Job {
   readonly updatedAt: string;
   readonly host?: string;
   readonly slot?: 'express' | 'standard';
+  readonly remoteRun?: { id: string; launchingUntilMs?: number; delta: import('../../cli/receipt-delta.js').PregateDeltaLink | null };
   readonly runner?: { readonly host: string; readonly pid: number | null; readonly state?: 'cancel-pending' };
   readonly startedAt?: string;
   readonly endedAt?: string;
@@ -543,7 +544,7 @@ export function requeueBusy(store: DeskStore, key: string, attempt: number, why:
   store.withLock(key, () => {
     const cur = store.read(key);
     if (!cur || cur.attempt !== attempt || cur.status !== 'running') return;
-    const { host: _h, runner: _r, startedAt: _s, slot: _slot, ...rest } = cur;
+    const { host: _h, runner: _r, remoteRun: _remote, startedAt: _s, slot: _slot, ...rest } = cur;
     store.write({ ...rest, status: 'queued', updatedAt: iso(nowMs) }); store.event({ ev: 'busy', key, host: cur.host, why });
   });
 }
@@ -571,6 +572,8 @@ export interface DeskDeps {
   hostEligible?(host: string, job: Job, kind: JobKind): boolean;
   /** Start the runner for one job (detached · never awaited) → its pid. */
   launch(job: Job): number | null;
+  /** Short collector, only on desk ticks (never inline dispatchClaim). */
+  poll?(job: Job): number | null;
   /** OP-PHASE RECOVERY: why this queued job waits (a kind / cell / PR of the cause in force) · null = it may launch. Absent = none held. */
   held?(job: Job): string | null;
   /** STAGE-SLOTS-BY-PRESSURE: optional total concurrent slot cap per lane (null/undefined = host room alone bounds it). */
@@ -745,6 +748,20 @@ export function dispatchOnce(store: DeskStore, kinds: JobKinds, deps: DeskDeps):
   // ① reap
   for (const j of store.list()) {
     if (j.status !== 'running') continue;
+    if (j.remoteRun) {
+      // Only the remote supervisor owns the wall clock. A dead HQ collector is replaceable.
+      if (deps.poll) store.withLock(j.key, () => {
+        const cur = store.read(j.key);
+        if (cur?.status !== 'running' || cur.remoteRun?.id !== j.remoteRun!.id) return;
+        if (cur.runner?.host === deps.runnerHost && cur.runner.pid && deps.alive(cur.runner.pid)) return;
+        try {
+          const pid = deps.poll!(cur);
+          if (pid) store.write({ ...cur, runner: { host: deps.runnerHost, pid } });
+          else store.event({ ev: 'poll-retry', key: j.key, why: 'no collector pid' });
+        } catch (e) { store.event({ ev: 'poll-retry', key: j.key, why: String(e) }); }
+      });
+      continue;
+    }
     const kind = kinds.kinds.get(j.kind);
     const started = Date.parse(j.startedAt ?? j.updatedAt);
     // HEAVY-OFFLOAD 12-07 (version skew): a kind this desk does not know belongs to a newer requester sharing the ledger (or a
@@ -760,7 +777,7 @@ export function dispatchOnce(store: DeskStore, kinds: JobKinds, deps: DeskDeps):
     const why = gone ? `runner pid ${j.runner?.pid} gone` : `past timeout ${ceilingMin}m${kind ? ` × ${kinds.desk.overrunMultiplier}` : j.timeoutMin !== undefined ? ' (kind unknown here · its own) + grace' : ' (kind unknown here · desk keep window) + grace'}`;
     store.withLock(j.key, () => {
       const cur = store.read(j.key);
-      if (!cur || cur.status !== 'running' || cur.attempt !== j.attempt) return;
+      if (!cur || cur.status !== 'running' || cur.attempt !== j.attempt || cur.remoteRun) return;
       if (over && cur.runner?.pid && cur.runner.host === deps.runnerHost && deps.alive(cur.runner.pid)) { try { deps.kill(cur.runner.pid); } catch { /* gone */ } }
       const lost: Job = { ...cur, status: 'lost', result: { rc: null, why }, updatedAt: iso(now), endedAt: iso(now) };
       store.write(lost); recordAttemptOutcome(store, lost);
@@ -786,7 +803,7 @@ export function dispatchOnce(store: DeskStore, kinds: JobKinds, deps: DeskDeps):
         const avoid = [...new Set([...(cur.params.avoid_hosts ?? '').split(',').map((h) => h.trim()).filter(Boolean), ...(cur.host ? [cur.host] : [])])].join(',');
         const seen = infraHostObservation(cur);
         if (seen) { try { deps.observeHost?.(seen); } catch { /* reporting never blocks the requeue */ } }
-        const { host: _h, runner: _r, startedAt: _s, endedAt: _e, result: _res, slot: _slot, ...rest } = cur;
+        const { host: _h, runner: _r, remoteRun: _remote, startedAt: _s, endedAt: _e, result: _res, slot: _slot, ...rest } = cur;
         const attempt = cur.attempt + 1;
         const infraAttempts = (cur.infraAttempts ?? 0) + 1;
         store.write({ ...rest, params: { ...cur.params, ...(avoid ? { avoid_hosts: avoid } : {}), ...avoidLog(cur.params.avoid_log, cur.host) }, status: 'queued', attempt, infraAttempts, queuedAt: iso(now), updatedAt: iso(now) });
@@ -1024,7 +1041,7 @@ export function dispatchOnce(store: DeskStore, kinds: JobKinds, deps: DeskDeps):
         store.write(failed); recordAttemptOutcome(store, failed);
         return;
       }
-      if (cur.runner?.pid === null) store.write({ ...cur, runner: { host: deps.runnerHost, pid } });
+      if (!cur.remoteRun && cur.runner?.pid === null) store.write({ ...cur, runner: { host: deps.runnerHost, pid } });
     });
     store.event({ ev: 'launched', ...(priorities.has(j.key) ? { roster: priorities.get(j.key) } : {}), key: j.key, kind: j.kind, host, pid, attempt: j.attempt });
     launched.push({ key: j.key, kind: j.kind, host });

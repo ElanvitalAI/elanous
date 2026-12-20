@@ -111,7 +111,7 @@ function feedKey(): { kid: string; pem: string } {
   // the same reader the Windows feed stage uses (names from desktop-release-assets.yaml) — values stay in memory
   const { readWindowsFeedSecrets } = require('./desktop-win-feed-stage.ts') as typeof import('./desktop-win-feed-stage.js');
   const { loadFeedPolicy } = require('./desktop-feed-publish.ts') as typeof import('./desktop-feed-publish.js');
-  const v = readWindowsFeedSecrets(loadFeedPolicy() as never);
+  const v = readWindowsFeedSecrets(loadFeedPolicy() as never, undefined, undefined, 'env');
   const kid = v.ELANOUS_DESKTOP_FEED_SIGNING_KID?.trim();
   const pem = v.ELANOUS_DESKTOP_FEED_SIGNING_KEY;
   if (!kid || !pem) throw new Error('feed signing key missing');

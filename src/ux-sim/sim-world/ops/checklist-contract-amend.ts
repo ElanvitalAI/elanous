@@ -16,7 +16,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { getElanousConfigDirOverride, getElanousConfigDirOverrideSource, resetElanousConfigDir, setElanousConfigDir } from '../../../elanous-config-dir.js';
-import { addItem, claimItem, CONTRACT_REV_FIELD, listChecklist, setItem, setItemIfSnapshot, type ChecklistItem } from '../../../release-loop/checklist.js';
+import { addItem, claimItem, listChecklist, setItem, setItemIfSnapshot, setWriterIf, type ChecklistItem } from '../../../release-loop/checklist.js';
 import type { GoalContract } from '../../../kit/goal-contract/index.js';
 import { registerReleaseChecklistSetCommand } from '../../../cli/release-checklist-set-cli.js';
 import type { HqDeps } from '../../../hq/hq.js';
@@ -49,6 +49,10 @@ const refused = (goal: string): GoalContract => ({ ...registered(goal), core: [{
 
 const read = (id: string): ChecklistItem => listChecklist(V).items.find((row) => row.id === id)!;
 const historyOf = (id: string) => listChecklist(V).history.filter((row) => row.id === id);
+
+const snapshotOf = (id: string) => JSON.stringify({ item: read(id), history: historyOf(id) });
+const revisions = (id: string) => historyOf(id).filter((row) => row.field === 'contract-rev')
+  .map(({ from, to, by, reason }) => ({ from, to, by, reason }));
 
 function sign(id: string): void {
   const item = read(id);
@@ -95,21 +99,23 @@ export async function contractAmendScene(configRoot: string) {
     addItem(V, { id: CELL, title: 'Registered cell', priority: 'P1', dispatchKind: 'code', contract: registered(CELL) });
     claimItem(V, CELL, 'TC', { actor: 'OP' });
     setItem(V, CELL, { evidence: 'PR #1 landed' }, 'TC');
+    setWriterIf(V, CELL, { expectedOwner: 'TC', expectedWriter: null, to: 'UX', actor: 'TC', reason: 'Verify the reverse direction' });
+    const prior = read(CELL);
+    const beforeNoReason = snapshotOf(CELL);
     const createdAt = historyOf(CELL)[0]?.at ?? null;
     const priorRows = historyOf(CELL).length;
     const priorHistory = JSON.stringify(historyOf(CELL));
     // E3 — no reason: refused before any write.
     const noReasonLeaf = await attempt(() => leaf(bothWays(CELL)));
-    const unchangedByNoReason = JSON.stringify(historyOf(CELL)) === priorHistory;
+    const unchangedByNoReason = snapshotOf(CELL) === beforeNoReason;
     await leaf(bothWays(CELL), WHY);
     const amended = read(CELL);
     const rows = historyOf(CELL);
-    const rev = rows.filter((row) => row.field === CONTRACT_REV_FIELD).at(-1);
 
     // E1 — a refused contract changes nothing.
-    const snapshot = JSON.stringify({ item: read(CELL), history: historyOf(CELL) });
+    const snapshot = snapshotOf(CELL);
     const refusal = await attempt(() => leaf(refused(CELL), 'a broken contract'));
-    const untouched = JSON.stringify({ item: read(CELL), history: historyOf(CELL) }) === snapshot;
+    const untouched = snapshotOf(CELL) === snapshot;
 
     // E2 — a signed cell: no reason = still the judge's door; with a reason = amended and reopened to yellow.
     addItem(V, { id: SIGNED, title: 'Signed cell', priority: 'P1', dispatchKind: 'code', contract: registered(SIGNED) });
@@ -117,7 +123,7 @@ export async function contractAmendScene(configRoot: string) {
     const signedBefore = read(SIGNED).status;
     // r1 must1 · r1b must2 (목자25): ONE condition — on a signed cell a contract change without a non-empty reason is refused
     // whatever else rides in the same write. Every combination below must be refused and leave the cell and history untouched.
-    const signedSnapshot = JSON.stringify({ item: read(SIGNED), history: historyOf(SIGNED) });
+    const signedSnapshot = snapshotOf(SIGNED);
     const combos: [string, Parameters<typeof setItem>[2]][] = [
       ['contract', { contract: bothWays(SIGNED) }],
       ['contract+doneProof', { contract: bothWays(SIGNED), doneProof: { universe: 'test', command: 'bun test src/other.test.ts' } }],
@@ -132,14 +138,13 @@ export async function contractAmendScene(configRoot: string) {
     const comboResults: Record<string, boolean> = {};
     for (const [name, patch] of combos) comboResults[name] = (await attempt(() => setItem(V, SIGNED, patch, 'OP')))?.includes('judge-butler signature') ?? false;
     const noReason = comboResults['contract'] ? 'judge-butler signature' : null;
-    const signedUntouched = JSON.stringify({ item: read(SIGNED), history: historyOf(SIGNED) }) === signedSnapshot;
+    const signedUntouched = snapshotOf(SIGNED) === signedSnapshot;
     const statusAfterNoReason = read(SIGNED).status;
     await leaf(bothWays(SIGNED), WHY, SIGNED);
     const statusAfterAmend = read(SIGNED).status;
-    const signedRev = historyOf(SIGNED).filter((row) => row.field === CONTRACT_REV_FIELD).at(-1);
     // a second amendment is rev 3
     await leaf(registered(SIGNED), 'back to one direction', SIGNED);
-    const third = historyOf(SIGNED).filter((row) => row.field === CONTRACT_REV_FIELD).at(-1);
+    const signedRevisions = revisions(SIGNED);
 
     const observed = {
       amend: {
@@ -149,7 +154,9 @@ export async function contractAmendScene(configRoot: string) {
         priorRowsKept: priorRows > 0 && JSON.stringify(rows.slice(0, priorRows)) === priorHistory,
         leaseRowKept: rows.some((row) => row.field === 'claim' && row.to === 'TC'),
         doneCriterionFollows: amended.doneCriterion?.includes('B to A') ?? false,
-        rev: rev ? { from: rev.from, to: rev.to, by: rev.by, reason: rev.reason ?? null } : null,
+        writerKept: prior.writer?.seat === 'UX' && JSON.stringify(amended.writer) === JSON.stringify(prior.writer),
+        edgeCase: amended.contract?.edges[0]?.case,
+        revisions: revisions(CELL),
       },
       refused: { refused: refusal !== null && refusal.includes('NO-SUCH-SCENE'), untouched },
       noReason: { refused: noReasonLeaf?.includes('계약 개정은 사유가 필요하다') ?? false, untouched: unchangedByNoReason },
@@ -157,14 +164,15 @@ export async function contractAmendScene(configRoot: string) {
       signed: {
         before: signedBefore, noReasonRefused: noReason?.includes('judge-butler signature') ?? false,
         combos: comboResults, untouched: signedUntouched, statusAfterNoReason, after: statusAfterAmend,
-        rev: signedRev?.reason ?? null, third: third ? { from: third.from, to: third.to } : null,
+        revisions: signedRevisions, transitions: revisions(SIGNED).map(({ from, to }) => [from, to]),
       },
     };
     const expected = {
       amend: {
-        id: CELL, owner: 'TC', evidence: 'PR #1 landed', status: 'yellow', cores: ['C1', 'C2'],
+        id: 'SIM-CONTRACT-AMEND', owner: 'TC', evidence: 'PR #1 landed', status: 'yellow', cores: ['C1', 'C2'],
         createdKept: true, priorRowsKept: true, leaseRowKept: true, doneCriterionFollows: true,
-        rev: { from: 1, to: 2, by: 'OP', reason: `계약 개정 rev 2 · core +C2 · edges ~E1 · by OP · 사유: ${WHY}` },
+        writerKept: true, edgeCase: 'A or B missing',
+        revisions: [{ from: 1, to: 2, by: 'OP', reason: '계약 개정 rev 2 · core +C2 · edges ~E1 · by OP · 사유: review: the contract proves one direction only' }],
       },
       refused: { refused: true, untouched: true },
       noReason: { refused: true, untouched: true },
@@ -172,8 +180,11 @@ export async function contractAmendScene(configRoot: string) {
       signed: {
         before: 'green', noReasonRefused: true,
         combos: Object.fromEntries(combos.map(([name]) => [name, true])), untouched: true, statusAfterNoReason: 'green', after: 'yellow',
-        rev: `계약 개정 rev 2 · core +C2 · edges ~E1 · 서명 무효 → yellow · by OP · 사유: ${WHY}`,
-        third: { from: 2, to: 3 },
+        revisions: [
+          { from: 1, to: 2, by: 'OP', reason: '계약 개정 rev 2 · core +C2 · edges ~E1 · 서명 무효 → yellow · by OP · 사유: review: the contract proves one direction only' },
+          { from: 2, to: 3, by: 'OP', reason: '계약 개정 rev 3 · core −C2 · edges ~E1 · by OP · 사유: back to one direction' },
+        ],
+        transitions: [[1, 2], [2, 3]],
       },
     };
     return { observed, expected };

@@ -96,12 +96,21 @@ export function drFromTsv(text: string, d: DrItem): DrIn | null {
     const row = lines[i]!.split('\t');
     if (d.where && col(row, d.where.col) !== d.where.eq) continue;
     const ok = d.ok ? (col(row, d.ok.col) ?? '').startsWith(d.ok.prefix) : null;
-    // the newest GOOD row is the readiness (a failed newer try is shown as the ok flag only when no good row follows it)
-    if (ok === false) continue;
+    // A failed bake must be visible even when yesterday's image is still fresh.
+    if (ok === false && !d.repairGraph) continue;
     const at = kstIso(col(row, d.time) ?? '');
     if (!at) continue;
     const version = col(row, d.version);
     return { id: d.id, at, ok, ...(version ? { version } : {}) };
+  }
+  return null;
+}
+
+// scripts/hq-backup-chain.ts writes SAME after it refreshes LATEST for an unchanged tail.
+export function tailReceipt(text: string): string | null {
+  for (const line of text.split('\n').reverse()) {
+    const [at, kind, , , , , rc] = line.split('\t');
+    if (kind === 'tail' && (rc === 'OK' || rc === 'SAME')) return kstIso(at!);
   }
   return null;
 }
@@ -152,7 +161,16 @@ export function liveBoardInput(o: { readers?: DrReaders; stateRoot: string; resR
     if (!d.tsv || !d.time || !seat) return [];
     try { const v = drFromTsv(readFileSync(join(seat, d.tsv), 'utf8'), d); return v ? [v] : []; } catch { return []; }
   });
-  dr.push(...remoteDr(o.policy, o.nowMs, o.readers));
+  for (const sample of remoteDr(o.policy, o.nowMs, o.readers)) {
+    if (seat && sample.id === 'backup-rpo') {
+      try {
+        const text = readFileSync(join(seat, o.policy.backupReceipt), 'utf8');
+        dr.push({ ...sample, receiptAt: tailReceipt(text) });
+        continue;
+      } catch { /* no proof of a completed backup */ }
+    }
+    dr.push(sample);
+  }
   const installed = o.installed !== undefined ? o.installed : (() => { try { return (require('../../version/code-revision.js') as typeof import('../../version/code-revision.js')).packageVersion(); } catch { return null; } })();
   return { nowMs: o.nowMs, hosts, lanes: lf?.lanes ?? null, freezes: lf?.freezes ?? null, openHosts: lf?.openHosts ?? null, spots, llm, mail, dr, installed, ruleValues: readRuleValues(o.policy),
     seen: (() => { const j = readJson(boardSeenPath(o.stateRoot)); return isObj(j) && isObj(j.seen) ? j.seen as Record<string, string> : {}; })(), unreadable };

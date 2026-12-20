@@ -131,6 +131,17 @@ export function liveCoordinatorTickPorts(): CoordinatorTickPorts {
           return 'error' as const;
         }
       },
+      // ELAN-IMPLEMENTS-VIA-BODY: the DSP Elan leases bodies for unpulled repair cells and supervises them (kit/elan-implement · fail-open)
+      'dsp.elan-implement': async () => {
+        try {
+          const { liveElanImplement } = await import('../kit/elan-implement/live.js');
+          console.error(await liveElanImplement(stateRoot, 'DSP'));
+          return 'ok' as const;
+        } catch (e) {
+          console.error('elan implement:', e);
+          return 'error' as const;
+        }
+      },
       'loop-scale-out.dispatch': async (agentId: string) => { const { liveScaleDispatch } = await import('./v3/scale-dispatch.js'); await liveScaleDispatch(agentId, stateRoot); return 'ok' as const; },
       // RISK-REPORT-RESPONDERS (0.4.4 P1 · OP #282775): a 10-minute auto-answer to COS's risk-phase report request —
       // fail-open (never blocks the tick) via kit/risk-phase live.ts liveRiskReportRespond.

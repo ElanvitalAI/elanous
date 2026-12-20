@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HOT-FILE-SPLIT-INDEX-2C1345": {
+      "expect": "green",
+      "greenSince": "2026-12-19 HOT-FILE-SPLIT-INDEX-2C1345",
+      "reason": "The review-loop facade routes outstanding ledger waits to the planner, excludes landed PRs and holds when capacity is unknown."
+    }
+  }
+}

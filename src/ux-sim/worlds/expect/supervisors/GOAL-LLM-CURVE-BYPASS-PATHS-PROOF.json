@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LLM-CURVE-BYPASS-PATHS-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-20",
+      "reason": "A payer the usage curve has turned off is never chosen, even under every fixed cap. The route skips it, the fallback does not revive it, the supply split gives it 0 %, and the static check finds no bypass."
+    }
+  }
+}

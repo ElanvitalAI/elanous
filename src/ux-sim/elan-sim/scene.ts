@@ -31,6 +31,7 @@ export interface SceneExpect {
   readonly tick: number | null;
   readonly kind: ExpectKind;
   readonly row?: string;
+  readonly from?: string;
   readonly to?: string;
   readonly alarm?: AlarmKind;
   /** true = this event must NOT happen (at that tick, or anywhere when tick is absent) */
@@ -206,7 +207,7 @@ export function parseElanSimScene(text: string, where = 'scene'): { scene: ElanS
   else d.expect.forEach((e, i) => {
     const at = `${where}: expect[${i}]`;
     if (!isObj(e)) { errors.push(`${at} must be a mapping`); return; }
-    for (const k of Object.keys(e)) if (!['tick', 'kind', 'row', 'to', 'alarm', 'none', 'count', 'defect'].includes(k)) errors.push(`${at}: unknown key ${k}`);
+    for (const k of Object.keys(e)) if (!['tick', 'kind', 'row', 'from', 'to', 'alarm', 'none', 'count', 'defect'].includes(k)) errors.push(`${at}: unknown key ${k}`);
     if (e.count !== undefined && (typeof e.count !== 'number' || !Number.isInteger(e.count) || e.count < 1 || e.none === true)) errors.push(`${at}.count must be an integer ≥ 1 (not with none)`);
     const kind = e.kind as ExpectKind;
     if (!EXPECT_KINDS.includes(kind)) { errors.push(`${at}.kind must be one of ${EXPECT_KINDS.join(' | ')}`); return; }
@@ -218,10 +219,11 @@ export function parseElanSimScene(text: string, where = 'scene'): { scene: ElanS
     if (kind === 'alarm' && !ALARMS.includes(e.alarm as AlarmKind)) errors.push(`${at}.alarm must be one of ${ALARMS.join(' | ')}`);
     if (kind !== 'alarm' && e.alarm !== undefined) errors.push(`${at}.alarm only with kind alarm`);
     if (e.row !== undefined && typeof e.row !== 'string') errors.push(`${at}.row must be a rights row id`);
+    if (e.from !== undefined && (typeof e.from !== 'string' || !ADDR_RE.test(e.from))) errors.push(`${at}.from must be an address`);
     if (e.to !== undefined && (typeof e.to !== 'string' || !ADDR_RE.test(e.to))) errors.push(`${at}.to must be an address`);
     if (e.none !== undefined && typeof e.none !== 'boolean') errors.push(`${at}.none must be true | false`);
     if (e.defect !== undefined && typeof e.defect !== 'boolean') errors.push(`${at}.defect must be true | false`);
-    expect.push({ tick, kind, ...(typeof e.row === 'string' ? { row: e.row } : {}), ...(typeof e.to === 'string' ? { to: e.to } : {}),
+    expect.push({ tick, kind, ...(typeof e.row === 'string' ? { row: e.row } : {}), ...(typeof e.from === 'string' ? { from: e.from } : {}), ...(typeof e.to === 'string' ? { to: e.to } : {}),
       ...(kind === 'alarm' ? { alarm: e.alarm as AlarmKind } : {}), ...(e.none === true ? { none: true } : {}), ...(typeof e.count === 'number' ? { count: e.count } : {}), ...(e.defect === true ? { defect: true } : {}) });
   });
 

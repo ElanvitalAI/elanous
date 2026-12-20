@@ -18,6 +18,7 @@
 import { classifyFailure } from '../../llm-route/router.js';
 import { parseResetAt } from '../../llm/quota-reset.js';
 import { cellKey, type BrainBook, type BrainCell } from './ledger.js';
+import { curveFactorFor, loadMix, type MixPolicy } from '../resource-facts/llm-mix.js';
 import type { BrainDoorPolicy, HoldClass, PaceOrderState } from './policy.js';
 
 export type Billing = 'subscription' | 'credit';
@@ -35,6 +36,8 @@ export interface BrainCandidate {
 }
 export interface UsageRowIn { readonly provider: string; readonly account: string; readonly usedPercent: number | null; readonly resetsAt?: number; readonly leftUsd?: number; readonly status: string }
 export interface DoorFacts {
+  /** LLM-CURVE-BYPASS-PATHS: the usage-curve policy (absent = live mix.yaml · null = no curve). */
+  readonly curvePolicy?: Pick<MixPolicy, 'usageCurve' | 'payers'> | null;
   readonly book: BrainBook;
   readonly usage: readonly UsageRowIn[];
   /** `<usage provider>:<account>` → cap % (accounts.yaml subscription_cap_percent · null = prepaid) — absent = defaultCapPct. */
@@ -147,6 +150,10 @@ function windowOf(c: BrainCandidate, facts: DoorFacts): { atCap: string | null; 
     const cap = key in facts.caps ? facts.caps[key] : facts.defaultCapPct;
     if (cap !== null && cap !== undefined && r.usedPercent !== null && r.usedPercent >= cap) {
       return { atCap: `${key} ${r.usedPercent}% used ≥ cap ${cap}%${typeof r.resetsAt === 'number' ? ` (resets ${iso(r.resetsAt)})` : ''}`, account: r.account, paceRank: 0, endMs: Infinity, order: [] };
+    }
+    // LLM-CURVE-BYPASS-PATHS: the usage curve can turn a payer off below its fixed cap (claude · grok at 80 %).
+    if (curveFactorFor(c.provider, r.usedPercent, facts.curvePolicy === undefined ? loadMix().policy : facts.curvePolicy) <= 0) {
+      return { atCap: `${key} ${r.usedPercent}% used — usage curve ×0 (mix.yaml usage_curve)`, account: r.account, paceRank: 0, endMs: Infinity, order: [] };
     }
   }
   const account = c.accounts.length === 1 ? c.accounts[0]! : null;

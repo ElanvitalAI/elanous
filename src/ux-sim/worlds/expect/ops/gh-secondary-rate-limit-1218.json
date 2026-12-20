@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/GH-SECONDARY-RATE-LIMIT-1218": {
+      "expect": "green",
+      "greenSince": "2026-12-19",
+      "reason": "The incident with quota remaining triggers a cross-seat and cross-kind cooldown, then expires."
+    }
+  }
+}

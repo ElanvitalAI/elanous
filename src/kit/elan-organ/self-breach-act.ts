@@ -97,7 +97,7 @@ const improved = (f: FlowRead, before: number): boolean => f.value !== null && (
 /** A lever the actor's body wires. `snapshot` = what the undo needs (read BEFORE the act · written to the undo file first). */
 export interface SelfLever {
   snapshot?(): unknown;
-  pull(ctx: { readonly now: Date; readonly flow: FlowRead; readonly actor: string }): { readonly ok: boolean; readonly why: string };
+  pull(ctx: { readonly refusalCode?: string; readonly trainHistory?: readonly Record<string, unknown>[]; readonly prIds?: readonly number[]; readonly now: Date; readonly flow: FlowRead; readonly actor: string }): { readonly ok: boolean; readonly why: string };
   /** TRAIN-MANAGER-STACK-REBIND-LEVER (#47532 r1 m4): the lever's own machine check of a settled pull (its pulled row) — ANDed with the
    *  KPI verify · absent = the KPI alone. */
   verify?(pulled: { readonly at: string; readonly why: string }, now: Date): { readonly ok: boolean; readonly why: string };
@@ -158,7 +158,11 @@ export function selfBreachTick(o: {
     return out;
   }
   const flow = o.flow && o.flow.kpi === rule.kpi ? o.flow : null;
-  if (!flow || flow.value === null) { // unmeasured (or another KPI) → never act blind · but say so (QW-3 held row)
+  // TM-LEVERS-SUPPRESS-WHEN-MAIN-RED: main itself is the front red. Its throughput is unmeasured because main refuses
+  // it, so the order pin and the stack rebind stay out, and the repair lane — the lever that turns main green — still
+  // pulls. Any other unmeasured reading (an earlier front, no reading) still holds every lever.
+  const mainRed = flow?.held === 'upstream:land';
+  if (!flow || (flow.value === null && !mainRed)) { // unmeasured (or another KPI) → never act blind · but say so (QW-3 held row)
     const every = pol.heldEveryMin ?? null;
     const lastHeld = rows.filter(r => r.result === 'held' && r.kpi === rule.kpi).at(-1);
     if (every !== null && (!lastHeld || nowMs - Date.parse(lastHeld.at) >= every * MIN_MS)) {
@@ -182,12 +186,14 @@ export function selfBreachTick(o: {
     const row: SelfRow = { at, actor, kpi: flow.kpi, result: ok ? 'verified' : 'unverified', lever: r.lever, value: flow.value, target: flow.target, why, ref: r.at + r.lever };
     append(p, row); rows.push(row); judged.add(row.ref!); out.verified.push({ lever: r.lever, ok, why });
   }
-  if (breached(flow) !== true) return out;
+  if (!mainRed && breached(flow) !== true) return out;
   // ② the levers in order
   const auth = o.authority ?? loadSelfAuthority;
   const hour = rows.filter(r => nowMs - Date.parse(r.at) < HOUR_MS && Date.parse(r.at) <= nowMs);
   const skip = (lever: string, why: string) => { out.skipped.push({ lever, why }); };
+  if (mainRed) for (const name of ['land-order-pin', 'land-stack-rebind']) skip(name, 'main is the front red — suppressed (the repair lane is the only lever that moves main)');
   for (const l of rule.levers) {
+    if (mainRed && (l.lever === 'land-order-pin' || l.lever === 'land-stack-rebind')) continue;
     const a = auth(AUTHORITY_ORGAN, l.authority);
     if (!a || a.owner !== actor) { skip(l.lever, `no authority (coordinator-authority ${AUTHORITY_ORGAN}.${l.authority} owner ${a?.owner ?? 'undeclared'})`); continue; }
     const fn = o.levers[l.lever];

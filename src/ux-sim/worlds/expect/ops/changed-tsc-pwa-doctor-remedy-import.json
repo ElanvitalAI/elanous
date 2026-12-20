@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/CHANGED-TSC-PWA-DOCTOR-REMEDY-IMPORT": {
+      "expect": "green",
+      "reason": "The kit-only overlay resolves both remedy imports and reports missing and invalid sources.",
+      "greenSince": "2026-12-20"
+    }
+  }
+}

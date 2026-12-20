@@ -40,7 +40,7 @@ function world() {
   mkdirSync(seatState, { recursive: true });
   const db = openTriggerRegistry(stateRoot);
   let clock = T0;
-  registerTrigger(db, readTriggerDecl(join('graphs', 'triggers', 'land-graph.yaml'), REPO), { now: new Date(clock) });
+  registerTrigger(db, { ...readTriggerDecl(join('graphs', 'triggers', 'land-graph.yaml'), REPO), goalDeadlineMin: 45 }, { now: new Date(clock) });
   const probes: ConditionProbes = {
     now: () => new Date(clock), watch: async () => null, readJson: () => undefined, readLines: () => [], mtimeMs: () => null,
     cells: async () => [], idleSeats: async () => [], landedCount: async () => 0, handsUpCount: async () => 0,
@@ -59,7 +59,7 @@ function world() {
       const dir = join(stateRoot, 'graph-runs', 'land-graph');
       mkdirSync(dir, { recursive: true });
       writeFileSync(join(dir, `${runId}.json`), JSON.stringify({ graphId: 'land-graph', runId, status: 'running', pid: hang.owner.pid,
-        pidStartedAt: hang.owner.startedAt, startedAt: new Date(clock).toISOString(), nodes: [], path: ['tick'] }));
+        pidStartedAt: hang.owner.startedAt, startedAt: new Date(clock).toISOString(), executed: 0, nodes: [], path: ['tick'] }));
       await new Promise<void>(done => releases.push(done));
       return { status: 'done', runId };
     },

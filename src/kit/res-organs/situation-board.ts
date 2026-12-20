@@ -22,12 +22,14 @@ export interface BoardClass {
 }
 /** One DR readiness item: a local ledger (tsv · newest matching row) or a remote probe. */
 export interface DrItem {
+  readonly repairGraph?: string | null;
   readonly id: string; readonly label: string;
   readonly tsv: string | null; readonly time: string | null; readonly where: { readonly col: string; readonly eq: string } | null;
   readonly ok: { readonly col: string; readonly prefix: string } | null; readonly version: string | null;
   readonly maxAgeMin: number | null; readonly ladder: string | null; readonly remote: string | null;
 }
 export interface BoardPolicy {
+  readonly drDailyCap: number; readonly drCardAfter: number; readonly backupReceipt: string;
   readonly remoteTimeoutMs: number; readonly backupRpoKey: string; readonly brokenDays: number;
   readonly historyRows: number; readonly maxNameClaims: number;
   readonly actAfterMin: number; readonly remeasureMin: number; readonly mailUnansweredAfterMin: number; readonly mailWindowH: number; readonly spotRecentH: number; readonly linesMax: number;
@@ -58,13 +60,15 @@ export function parseBoardPolicy(text: string): { policy: BoardPolicy | null; er
   if (!classes.length) errors.push('classes: list required');
   const sOrNull = (v: unknown): string | null => (typeof v === 'string' ? v : null);
   const dr: DrItem[] = (Array.isArray(j.dr) ? j.dr : []).flatMap(d => (isObj(d) && typeof d.id === 'string' && typeof d.label === 'string'
-    ? [{ id: d.id, label: d.label, tsv: sOrNull(d.tsv), time: sOrNull(d.time),
+    ? [{ repairGraph: sOrNull(d.repair_graph), id: d.id, label: d.label, tsv: sOrNull(d.tsv), time: sOrNull(d.time),
       where: isObj(d.where) && typeof d.where.col === 'string' && typeof d.where.eq === 'string' ? { col: d.where.col, eq: d.where.eq } : null,
       ok: isObj(d.ok) && typeof d.ok.col === 'string' && typeof d.ok.prefix === 'string' ? { col: d.ok.col, prefix: d.ok.prefix } : null,
       version: sOrNull(d.version), maxAgeMin: typeof d.max_age_min === 'number' ? bounded(d.max_age_min, 525600) : null, ladder: sOrNull(d.ladder), remote: sOrNull(d.remote) }] : []));
   if (typeof j.backup_rpo_key !== 'string') errors.push('backup_rpo_key required');
   const historyRows = bounded(num('liveness_history_rows'), 512);
+  if (!sOrNull(j.backup_receipt)) errors.push('backup_receipt required');
   const policy: BoardPolicy = {
+    drDailyCap: bounded(num('dr_daily_cap'), 24), drCardAfter: bounded(num('dr_card_after'), 24), backupReceipt: String(j.backup_receipt),
     remoteTimeoutMs: bounded(num('remote_timeout_ms'), 10000), backupRpoKey: String(j.backup_rpo_key),
     historyRows, brokenDays: bounded(num('broken_days'), historyRows), maxNameClaims: bounded(num('max_name_claims'), 100),
     actAfterMin: num('act_after_min'), remeasureMin: num('remeasure_min'), mailUnansweredAfterMin: num('mail_unanswered_after_min'), mailWindowH: num('mail_window_h'),
@@ -99,6 +103,7 @@ export interface SpotIn { readonly host: string; readonly state: string; readonl
 export interface LlmIn { readonly host: string; readonly provider: string; readonly account: string; readonly canThink: boolean; readonly why: string | null; readonly since: string | null }
 export interface MailIn { readonly id: number; readonly from: string; readonly at: string; readonly body: string }
 export interface DrIn {
+  readonly receiptAt?: string | null;
   readonly status?: 'measured' | 'unreachable'; readonly since?: string | null;
   readonly id: string; readonly at: string | null; readonly ok: boolean | null; readonly version?: string | null; readonly why?: string }
 export interface BoardInput {
@@ -292,7 +297,8 @@ export function renderBoard(rows: readonly BoardRow[], input: BoardInput, p: Boa
   const room = Math.max(1, p.linesMax - 4);
   for (const r of blocked.slice(0, room)) {
     const c = r.cls ? p.classes.find(x => x.id === r.cls) ?? null : null;
-    const ladder = r.hint ? `수호자 문 없음 → OP (${r.hint})` : c ? (c.door ? `사다리 ${c.door} → 재측정(${c.remeasure}) → ${c.back}` : `수호자 문 없음 → OP${c.escalate ? ` (${c.escalate.replace('{target}', r.target)})` : ''}`) : '분류 없음 → OP';
+    const graph = drDoor(r, p)?.repairGraph;
+    const ladder = graph ? `Guardian → ${graph} → verify ledger` : r.hint ? `수호자 문 없음 → OP (${r.hint})` : c ? (c.door ? `사다리 ${c.door} → 재측정(${c.remeasure}) → ${c.back}` : `수호자 문 없음 → OP${c.escalate ? ` (${c.escalate.replace('{target}', r.target)})` : ''}`) : '분류 없음 → OP';
     out.push(`- ${AXIS_KO[r.axis]} ${r.target} ${r.state} ${r.ageMin === null ? '?' : `${r.ageMin}분`} — ${short(r.reason!, 110)}${r.detail ? ` [${r.detail}]` : ''} · 규칙 ${r.rule ? `${r.rule.source}:${r.rule.key}=${r.rule.value}${r.rule.ledger ? '' : '(원장 키 없음)'}` : '없음'} · ${ladder}`);
   }
   if (blocked.length > room) out.push(`- 외 막힘 ${blocked.length - room}`);
@@ -316,14 +322,21 @@ export function renderBoard(rows: readonly BoardRow[], input: BoardInput, p: Boa
 // ── the ladder: door once → remeasure → still blocked / no door = OP ───────────────────────────────────────────────────────
 export interface LadderAct { readonly at: string; readonly action: string; readonly target: string; readonly ok: boolean; readonly line: string }
 export type LadderStep =
+  | { readonly kind: 'dr'; readonly item: DrItem }
   | { readonly kind: 'door'; readonly door: string; readonly target: string; readonly why: string }
   | { readonly kind: 'wait'; readonly door: string; readonly target: string; readonly leftMin: number }
   | { readonly kind: 'escalate'; readonly target: string; readonly line: string; readonly key: string };
 export const LADDER_MARK = '[ladder]';
 
+export function drDoor(r: BoardRow, p: BoardPolicy): DrItem | undefined {
+  return r.axis === 'dr' ? p.dr.find(d => d.repairGraph && (r.id === d.id || r.id === d.id + ':version')) : undefined;
+}
+
 /** Pure: the next ladder step for one due row, given the guardian's act rows (world-actions.jsonl). */
 export function ladderStep(r: BoardRow, p: BoardPolicy, acts: readonly LadderAct[], nowMs: number): LadderStep {
   const c = r.cls ? p.classes.find(x => x.id === r.cls) ?? null : null;
+  const item = drDoor(r, p);
+  if (item) return { kind: 'dr', item };
   const hourKey = new Date(nowMs).toISOString().slice(0, 13);
   const key = `guardian-board:${r.cls ?? 'unclassified'}:${r.target}:${hourKey}`;
   const rule = r.rule ? ` · 규칙 ${r.rule.source}:${r.rule.key}=${r.rule.value}` : '';

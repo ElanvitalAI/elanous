@@ -18,11 +18,12 @@
 // 세 얼굴: 관측 = the end reason «repair pushed …» ⊕ the CHILD_RESULT line ⊕ the PR branch head · 판단 근거 = the PR's head before
 //          and after (ls-remote), never the capsule's own worktree · 수복과 인계 = a refused push / unmoved branch is named in the
 //          reason (the conductor's autopsy reads it) and the worktree stays for autopsy.
-import { existsSync, readFileSync } from 'node:fs';
-import { parse as parseYaml } from 'yaml';
+import { readCapsulePolicyBlock } from './capsule-policy-block.js';
 import type { ChildHarnessContinueResult } from './child-harness-continue.js';
 
 export interface RepairTargetPolicy {
+  readonly focusedTestMs: number;
+  readonly recovery: 'partial-red';
   /** The child-harness runtime a repair capsule runs (graphs/policies/worker-fleet.yaml runtimes) — it has a `{target_branch}` slot. */
   readonly runtime: string;
   readonly remote: string;
@@ -48,20 +49,21 @@ export function parseRepairTargetPolicy(raw: unknown): { policy: RepairTargetPol
   const raw2 = b.push_on_terminal;
   const pushOnTerminal = raw2 === undefined ? [] : Array.isArray(raw2) && raw2.every((x) => typeof x === 'string' && /^[a-z][a-z0-9-]*$/.test(x)) ? raw2 as string[]
     : (errors.push('drivers.child-harness.repair_target.push_on_terminal: a list of terminal stage names is required'), []);
-  const policy = { runtime: str('runtime'), remote: str('remote'), note: str('note'), commitMessage: str('commit_message'), pushOnTerminal };
+  const minutes = b.focused_test_minutes;
+  if (!Number.isSafeInteger(minutes) || b.recovery !== 'partial-red') errors.push('invalid repair focus or recovery policy');
+  const policy: RepairTargetPolicy = { focusedTestMs: Math.max(1, Math.min(60, Number(minutes))) * 60_000, recovery: 'partial-red', runtime: str('runtime'), remote: str('remote'), note: str('note'), commitMessage: str('commit_message'), pushOnTerminal };
   return errors.length > 0 ? { policy: null, errors } : { policy, errors };
 }
 
 export function loadRepairTargetPolicy(path: string): RepairTargetPolicy {
-  if (!existsSync(path)) throw new Error(`worker-fleet policy missing: ${path}`);
-  const doc = parseYaml(readFileSync(path, 'utf8')) as { drivers?: Record<string, { repair_target?: unknown } | undefined> } | null;
-  const parsed = parseRepairTargetPolicy(doc?.drivers?.['child-harness']?.repair_target);
+  const parsed = parseRepairTargetPolicy(readCapsulePolicyBlock(path, 'repair_target'));
   if (!parsed.policy) throw new Error(parsed.errors.join('; '));
   return parsed.policy;
 }
 
 /** What GitHub says about the PR — production: the gh door (`gh pr view --json headRefName,headRefOid,state,isCrossRepository`). */
 export interface RepairPrHead {
+  readonly base?: string;
   readonly branch: string;
   readonly head: string;
   readonly state: string;
@@ -87,8 +89,17 @@ export function repairTargetOf(pr: number, view: RepairPrHead | null): { target:
   return { target: { pr, branch: view.branch, head: view.head.toLowerCase() } };
 }
 
+// Carry the boundary with the rendered policy. The child may have a different policy checkout.
+const NOTE_END = '\n<!-- /repair_target.note -->';
+
 export function repairNote(policy: RepairTargetPolicy, t: RepairTarget): string {
-  return policy.note.split('{pr}').join(String(t.pr)).split('{branch}').join(t.branch).split('{head}').join(t.head.slice(0, 12));
+  const note = policy.note.split('{pr}').join(String(t.pr)).split('{branch}').join(t.branch).split('{head}').join(t.head.slice(0, 12));
+  return note + NOTE_END;
+}
+
+export function repairNoteFromGoal(goal: string): string {
+  const end = goal.indexOf(NOTE_END);
+  return end < 0 ? '' : goal.slice(0, end);
 }
 
 /** The commit message of a checkout's uncommitted repair (C1). */
@@ -141,7 +152,7 @@ export interface RepairPushResult {
   readonly line: string;
 }
 
-/** After the run: push the first checkout whose HEAD descends from the PR head (and moved) back to the PR branch — never forced
+/** After the run: push the first checkout whose HEAD descends from the PR head (and moved) back to the PR branch — only if the remote still has that exact head (an explicit lease); the ancestry check ensures the update is never non-fast-forward
  *  (a branch someone else moved meanwhile refuses the push; the refusal is named) — then read the PR branch head from the remote.
  *  `push` = false reads only (a failed run is never pushed).
  *  FLEET-BATCH-PR-REPAIR-NO-COMMIT: C1 — a checkout on the PR head holding UNCOMMITTED work (a worktree-only completion keeps the
@@ -152,6 +163,8 @@ export function repairPushBack(input: { readonly target: RepairTarget; readonly 
   /** The checkout the remote head is read from (the source repo — it outlives the run's own checkouts). */
   readonly repo: string;
   readonly push: boolean; readonly ops: RepairPushOps;
+  /** Reuse the original host and branch only while the candidate is still the recovered commit. */
+  readonly recoverySource?: { host: string; branch: string; head: string };
   /** C1: commit a checkout's uncommitted repair with this message · absent = commits only (the old rule). */
   readonly commitMessage?: string;
   /** #47545: the auto-repair push mark — one empty commit on top of the repair whose message carries `<trailer>: <value>` ⊕
@@ -172,10 +185,10 @@ export function repairPushBack(input: { readonly target: RepairTarget; readonly 
     } catch { return null; }
   };
   const firstLine = (e: unknown) => (e instanceof Error ? e.message : String(e)).split('\n')[0]!.slice(0, 160);
-  const branchOf = (c: string): string => {
+  const branchOf = (c: string, detached = c.split('/').at(-1)!): string => {
     let b = '';
     try { b = ops.git(c, ['rev-parse', '--abbrev-ref', 'HEAD']).trim(); } catch { b = ''; }
-    return b && b !== 'HEAD' ? b : c.split('/').at(-1)!;
+    return b && b !== 'HEAD' ? b : detached;
   };
   for (const c of input.checkouts) {
     let head: string;
@@ -215,7 +228,7 @@ export function repairPushBack(input: { readonly target: RepairTarget; readonly 
       } catch (error) { notes.push(`repair mark commit failed: ${firstLine(error)} — not pushed`); break; }
     }
     try {
-      ops.git(c, ['push', '-q', remote, `${head}:refs/heads/${target.branch}`]);
+      ops.git(c, ['push', '-q', remote, `${head}:refs/heads/${target.branch}`, `--force-with-lease=refs/heads/${target.branch}:${target.head}`]);
       pushed = head;
     } catch (error) {
       // E1: a non-fast-forward because the owner (or another repair) moved the PR head — named, never forced
@@ -237,13 +250,33 @@ export function repairPushBack(input: { readonly target: RepairTarget; readonly 
   };
   const mine = pushed ?? candidate?.head ?? null;
   const reached = !uncommitted && mine !== null && contains(mine);
-  const stranded = candidate && !reached ? { branch: branchOf(candidate.checkout), head: candidate.head } : null;
+  // An advanced tip lives on this capsule's host, even if its parent came from another worker.
+  const source = input.recoverySource?.head === candidate?.head ? input.recoverySource : undefined;
+  let detached = false;
+  const retain = (checkout: string, head: string) => {
+    const branch = branchOf(checkout, head);
+    if (branch !== head) return branch;
+    // Advertise detached work through the host repo even after the worktree is removed.
+    detached = true;
+    const name = 'repair-stranded/' + head;
+    try {
+      ops.git(checkout, ['branch', name, head]);
+    } catch (error) {
+      try {
+        if (ops.git(checkout, ['rev-parse', '--verify', 'refs/heads/' + name]).trim() === head) return name;
+      } catch { /* absent */ }
+      notes.push('could not retain detached repair: ' + firstLine(error));
+      return head;
+    }
+    return name;
+  };
+  const stranded = candidate && !reached ? source ?? { branch: retain(candidate.checkout, candidate.head), head: candidate.head } : null;
   const kept = uncommitted ? { branch: branchOf(uncommitted.checkout), error: uncommitted.error } : null;
   const tail = notes.length ? ` · ${notes.join(' · ')}` : '';
   const line = kept
     ? `repair: uncommitted repair kept in ${kept.branch} — commit failed: ${kept.error} · nothing pushed to ${target.branch}`
     : stranded
-      ? `repair: stranded ${stranded.branch} ${stranded.head.slice(0, 12)} — not on ${target.branch}${tail}`
+      ? `repair: stranded ${stranded.branch} ${input.recoverySource || detached ? stranded.head : stranded.head.slice(0, 12)} — not on ${target.branch}${source ? ' · source=' + source.host : ''}${tail}`
       : reached
         ? `repair pushed to ${target.branch}: ${target.head.slice(0, 12)} → ${remoteHead!.slice(0, 12)}${pushed ? '' : ' (pushed inside the run)'}`
         : moved

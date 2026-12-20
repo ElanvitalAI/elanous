@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LAND-ATTRIBUTION-TRAILER": {
+      "expect": "green",
+      "greenSince": "2026-12-13 LAND-ATTRIBUTION-TRAILER",
+      "reason": "The real merge worker sends direct and train trailers to the simulated GitHub boundary. First-parent git facts feed contribution rows with PR age, keeping the historical Runtime-only landing and ignoring commits outside the PR population."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FLEET-BATCH-READY-NO-WORKREPO-PROOF": {
+      "expect": "green",
+      "reason": "A refused clone is named before the next spot host takes a worktree from its HQ bare repo and runs the goal.",
+      "greenSince": "2026-12-19"
+    }
+  }
+}

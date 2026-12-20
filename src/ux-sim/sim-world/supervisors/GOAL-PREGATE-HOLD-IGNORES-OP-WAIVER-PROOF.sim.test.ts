@@ -9,11 +9,12 @@ afterEach(() => {
   for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-test('SimKit supervisors/GOAL-PREGATE-HOLD-IGNORES-OP-WAIVER-PROOF is green on 3 seeds', async () => {
+for (const scene of ['GOAL-PREGATE-HOLD-IGNORES-OP-WAIVER-PROOF', 'GOAL-PREGATE-HOLD-IGNORES-OP-WAIVER-2-PROOF'] as const)
+test(`SimKit supervisors/${scene} is green on 3 seeds`, async () => {
   const parent = mkdtempSync(join(tmpdir(), 'sim-pregate-waiver-'));
   tempDirs.push(parent);
   const result = await runSimKit({
-    ref: 'supervisors/GOAL-PREGATE-HOLD-IGNORES-OP-WAIVER-PROOF',
+    ref: `supervisors/${scene}`,
     seeds: [1, 2, 3],
     isolate: 'inline',
     isolationDeps: { lockParent: parent, portFree: async () => true },
@@ -23,6 +24,6 @@ test('SimKit supervisors/GOAL-PREGATE-HOLD-IGNORES-OP-WAIVER-PROOF is green on 3
   });
   expect(result.receipt.why).toEqual([]);
   expect(result.receipt.verdict).toBe('green');
-  expect(result.receipt.scenes).toEqual(['GOAL-PREGATE-HOLD-IGNORES-OP-WAIVER-PROOF']);
+  expect(result.receipt.scenes).toEqual([scene]);
   expect(result.receipt.totals).toMatchObject({ runs: 3, pass: 3, failures: 0 });
 }, 120_000);

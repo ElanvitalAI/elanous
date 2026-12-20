@@ -34,7 +34,7 @@ describe('shardCommand', () => {
     expect(env).toEqual({ LAND_TSC_HOSTS: 'hostC hostA hostB' });
   });
   test('ratchet invokes the product runner with placed and ranked candidates', () => {
-    const [cmd, args, env] = shardCommand(paths, 'ratchet', '7', C, M, 'hostA', ranked);
+    const [cmd, args, env] = shardCommand(paths, 'ratchet', '7', C, M, 'hostA', ranked, undefined, ranked());
     expect(cmd).toBe(process.execPath);
     expect(args[0]!.endsWith('src/land-graph/land-checks-remote.ts')).toBe(true);
     expect(args.slice(1)).toEqual(['ratchet', '7', C, M, '--repo', '/repo', '--worker', '/seat/OP/tools/enqueue-ratchet-remote.sh', '--hosts', 'hostA hostB hostC']);
@@ -42,13 +42,13 @@ describe('shardCommand', () => {
   });
   test('repeatedly unmeasured hosts are excluded from every shard fallback', () => {
     const excluded = new Set(['hostA']);
-    expect(shardCommand(paths, 'ratchet', '7', C, M, 'hostB', ranked, excluded)[1].at(-1)).toBe('hostB hostC');
+    expect(shardCommand(paths, 'ratchet', '7', C, M, 'hostB', ranked, excluded, ranked())[1].at(-1)).toBe('hostB hostC');
     expect(shardCommand(paths, 'tsc', '7', C, M, 'hostB', ranked, excluded)[2]).toEqual({ LAND_TSC_HOSTS: 'hostB hostC' });
     expect(shardCommand(paths, 'isolation', '7', C, M, 'hostB', ranked, excluded)[1].at(-1)).toBe('hostB hostC');
   });
-  test('no placement lets the runner resolve its gate hosts, while exclusions stay closed', () => {
-    expect(shardCommand(paths, 'ratchet', '7', C, M, '', () => [])[1]).not.toContain('--hosts');
-    expect(shardCommand(paths, 'ratchet', '7', C, M, 'hostA', () => [], new Set(['hostA']))[1].at(-1)).toBe('');
+  test('empty gates stay pinned and exclusions cannot remove the last gate', () => {
+    expect(shardCommand(paths, 'ratchet', '7', C, M, '', () => [], undefined, [])[1].at(-1)).toBe('');
+    expect(shardCommand(paths, 'ratchet', '7', C, M, 'hostA', () => [], new Set(['hostA']), ['hostA'])[1].at(-1)).toBe('hostA');
     expect(shardCommand(paths, 'isolation', '7', C, M, '', () => [])[1]).not.toContain('--hosts');
   });
 });
@@ -58,9 +58,9 @@ describe('GATE-HOST-ALLOWLIST-FROM-FACTS — ranked fallback on the shard path',
   test('a placed non-gate host still carries the eligible ranked gate hosts, minus the excluded', () => {
     const ranked = shardRanked(undefined, () => ['gateA', 'nongate', 'gateB', 'ruledOut'], (h) => h !== 'ruledOut');
     expect(ranked).toEqual(['gateA', 'nongate', 'gateB']);
-    const args = shardCommand(paths, 'ratchet', '7', 'c', 'm', 'nongate', () => ranked, new Set(['gateB']))[1];
+    const args = shardCommand(paths, 'ratchet', '7', 'c', 'm', 'nongate', () => ranked, new Set(['gateB']), ['gateA', 'gateB'])[1];
     expect(args.at(-2)).toBe('--hosts');
-    expect(args.at(-1)).toBe('nongate gateA');
+    expect(args.at(-1)).toBe('gateA');
   });
   test('the pre-tsc order wins when present; a failing ranking is empty, not a throw', () => {
     expect(shardRanked(['p1', 'p2'], () => ['x'], () => true)).toEqual(['p1', 'p2']);

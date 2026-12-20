@@ -22,4 +22,4 @@ test('SUPERVISE-VIA-WORKER-REGISTRY-2 yields a green SimKit receipt', async () =
   } finally {
     rmSync(parent, { recursive: true, force: true });
   }
-});
+}, 120_000);

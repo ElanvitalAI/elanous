@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/REPAIR-PUSH-LEASE-HEAD": {
+      "expect": "green",
+      "reason": "A rewound branch rejects the repair push",
+      "greenSince": "2026-12-20"
+    }
+  }
+}

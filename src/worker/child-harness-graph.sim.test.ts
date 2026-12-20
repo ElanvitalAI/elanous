@@ -240,8 +240,8 @@ test('G5 done needs its artifact: no PR / PR not found → blocked + worktree ke
   const fake = fakeHost({
     'graph says pr-opened but no pr': { end: { stage: 'pr-opened', ok: true, runId: 'r5', engine: 'graph' } },
     'agent says done, names no pr': { end: null, agentReply: 'scene GREEN · test 1/0\nCHILD_HARNESS_END done scene GREEN' },
-    'agent names a pr that does not exist': { end: null, agentReply: 'CHILD_HARNESS_END done opened #41999' },
-    'agent names a pr that exists': { end: null, agentReply: 'CHILD_HARNESS_END done https://github.com/o/r/pull/42100' },
+    'agent names a pr that does not exist': { end: null, agentReply: 'sha 0123456789abcdef receipt /sim/receipt.json\nCHILD_HARNESS_END done opened #41999' },
+    'agent names a pr that exists': { end: null, agentReply: 'sha 0123456789abcdef receipt /sim/receipt.json\nCHILD_HARNESS_END done https://github.com/o/r/pull/42100' },
   }, (ref) => ref === '42100');
   const d = createChildHarnessFleetDriver(fake.host);
   const policy = loadWorkerFleetPolicy().drivers['child-harness']!;

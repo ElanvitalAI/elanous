@@ -23,7 +23,7 @@ import { liveOutcomeProbes } from './outcome-alarms.js';
 import { enterMailDoor } from '../kit/mail-door/index.js';
 import { listDueRetryWait, listFires, listOutcomes, listTriggers, openTriggerRegistry, promoteTrigger, readTriggerDecl, registerTrigger, retireTrigger, reviveTrigger, retryWindow, rollbackTrigger, detectorOwnerRefusal,
   memoCaps, shippedTriggerFiles, tickTriggers, triggerDeclSha, triggerRegistryPolicyPath, triggerSourceIdentity, type TriggerLauncher, type TriggerRow, type TriggerTickDeps } from './trigger-registry.js';
-import { classifyReserve, launchAlive, loadRunTimeoutPolicy, pinnedGraphPath, triggerGroupSummary, pinRoot, runLaunchChild, spawnRunLaunch, stopActiveGraphNode, stopLaunch } from './trigger-launch.js';
+import { classifyReserve, loadRunTimeoutPolicy, pinnedGraphPath, triggerGroupSummary, pinRoot, runLaunchChild, spawnRunLaunch, stopActiveGraphNode, stopLaunch } from './trigger-launch.js';
 import { lastTriggerTickBeat, loadTriggerPulsePolicy, tickIsStale } from './trigger-pulse.js';
 import { triggerTickSchedule } from './schedule-due.js';
 import { memoSkipCounts } from './trigger-ledger-read.js';
@@ -35,6 +35,8 @@ import { spawnSync } from 'node:child_process';
 import type { Database } from 'bun:sqlite';
 import { psProcessStartMs, START_TOLERANCE_MS } from '../process/ps-start.js';
 import { acquireTickLock, pruneTriggerLedger, registryJournalMode, tickGuardPolicy, type TickLockProcess, type TickLockResult } from './trigger-tick-guard.js';
+import { tickLoadPolicy } from './tick-load.js';
+import { spawnTick, tickProbe, stopTick } from './tick-process.js';
 import { readIsolation, recordChild, rowIsolatePolicy } from './trigger-row-isolate.js';
 import type { RowIsolateDeps } from './trigger-registry.js';
 import type { CronPortBundle } from './cron-port.js';
@@ -161,18 +163,9 @@ export function liveRowIsolate(root: string, stateRoot: string): RowIsolateDeps 
   const pinned = pinRoot(currentTriggerRoot(root)) ?? root;
   return {
     policy: rowIsolatePolicy(),
-    launch: async (graphId) => {
-      const { spawnElanous } = await import('../instance/spawn-elanous.js');
-      const child = spawnElanous(['loop', 'trigger', 'tick', '--only', graphId, '--state-root', stateRoot, '--json'],
-        { bin: join(pinned, 'bin', 'elanous.mjs'), cwd: pinned, detached: true, stdio: 'ignore' });
-      child.unref();
-      if (!child.pid) throw new Error('isolated tick child has no pid');
-      let started: number | null = null;
-      for (let i = 0; i < 25 && started === null; i++) { started = psProcessStartMs(child.pid); if (started === null) await Bun.sleep(20); }
-      return { pid: child.pid, pidStartedAt: new Date(started ?? Date.now()).toISOString() };
-    },
-    alive: (pid, startedAt) => launchAlive(pid, startedAt, psProcessStartMs, START_TOLERANCE_MS),
-    stop: (pid, startedAt) => stopLaunch(pid, startedAt, psProcessStartMs, START_TOLERANCE_MS),
+    launch: graphId => spawnTick(pinned, stateRoot, ['tick', '--only', graphId, '--json']),
+    alive: tickProbe(),
+    stop: stopTick,
   };
 }
 
@@ -219,13 +212,12 @@ export function liveLauncher(root: string, stateRoot: string): TriggerLauncher {
     start: launch => spawnRunLaunch(pinned ?? root, stateRoot, launch.runId),
     // TRIGGER-LAUNCH-CAP: this host's load1 ⊕ cores for the per-tick shed (run_concurrency.per_tick.shed)
     load: () => ({ load1: loadavg()[0] ?? null, ncpu: availableParallelism?.() ?? cpus().length }),
-    alive: (pid, startedAt) => {
-      const { psProcessStartMs, START_TOLERANCE_MS } = processProbe();
-      return launchAlive(pid, startedAt, psProcessStartMs, START_TOLERANCE_MS);
-    },
+    alive: tickProbe(),
     stop: (pid, startedAt, ctx) => {
       const { psProcessStartMs, START_TOLERANCE_MS } = processProbe();
-      return stopLaunch(pid, startedAt, psProcessStartMs, START_TOLERANCE_MS, undefined, ctx ? { stateRoot, ...ctx } : undefined);
+      if (process.platform === 'win32') return stopTick(pid, startedAt);
+      const result = stopLaunch(pid, startedAt, psProcessStartMs, START_TOLERANCE_MS, undefined, ctx ? { stateRoot, ...ctx } : undefined);
+      return ctx?.timedOut ? result + ' · ' + stopTick(pid, startedAt) : result;
     },
     stopActiveNode: (graphId, runId) => {
       const { psProcessStartMs, START_TOLERANCE_MS } = processProbe();
@@ -288,6 +280,7 @@ export function triggerRegistrationAnomalies(root: string, rows: readonly Pick<T
 
 export function tickDeps(deps: TriggerCliDeps, root: string, stateRoot: string): TriggerTickDeps {
   return {
+    tickLimit: tickLoadPolicy().max,
     ...(deps.isolate === null ? {} : { isolate: deps.isolate ?? liveRowIsolate(root, stateRoot) }),
     now: deps.now ?? (() => new Date()),
     vars: { seatState: seatStateRoot(), stateRoot },

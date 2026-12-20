@@ -42,6 +42,8 @@ export interface WaitFacts {
   readonly prs: readonly WaitPr[]; readonly receipts: readonly WaitReceipt[]; readonly verdicts: readonly WaitVerdict[];
   /** green-triage lanes by cell id (absent = unknown → no lane rule: the pre-lane behaviour). */
   readonly lanes?: CellLanes;
+  /** WORK-NEXT-STALE-PR-SNAPSHOT-CLAIMABLE-ZERO — freshness of `prs` (absent = fresh / unknown source: the pre-fix reading). */
+  readonly prFacts?: import('../../kit/work-pull/stale-pr-facts.js').PrFactsState;
 }
 
 const escape = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');

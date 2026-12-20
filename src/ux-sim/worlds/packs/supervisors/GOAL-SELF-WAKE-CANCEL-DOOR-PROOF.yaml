@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-SELF-WAKE-CANCEL-DOOR-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-SELF-WAKE-CANCEL-DOOR-PROOF.ts }

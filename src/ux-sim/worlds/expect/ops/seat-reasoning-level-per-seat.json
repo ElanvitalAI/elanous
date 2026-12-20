@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/SEAT-REASONING-LEVEL-PER-SEAT": {
+      "expect": "green",
+      "greenSince": "2026-12-20",
+      "reason": "Concurrent requests retain each seat's effort, an empty coordinator level falls back to high, and shared settings stay unchanged."
+    }
+  }
+}

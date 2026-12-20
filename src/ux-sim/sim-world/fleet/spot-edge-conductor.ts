@@ -22,7 +22,7 @@ import { runSpotCheckpointScene } from './spot-work-checkpoint.js';
 
 const REPO_ROOT = join(import.meta.dir, '..', '..', '..', '..');
 const ENV = { GIT_AUTHOR_NAME: 'sim', GIT_AUTHOR_EMAIL: 'sim@sim', GIT_COMMITTER_NAME: 'sim', GIT_COMMITTER_EMAIL: 'sim@sim' };
-const git = (cwd: string, args: string[]): string =>
+export const git = (cwd: string, args: string[]): string =>
   execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, ...ENV } });
 const at = (base: Date, min: number): Date => new Date(base.getTime() + min * 60_000);
 
@@ -36,7 +36,7 @@ interface Rig {
   readonly d: (now: Date) => ConductorDeps;
 }
 
-function rig(dir: string, goalId: string, isSpot: (h: string) => boolean, extra: Partial<ConductorPorts> = {}, checkpoint?: SpotCheckpointPolicy): Rig {
+export function rig(dir: string, goalId: string, isSpot: (h: string) => boolean, extra: Partial<ConductorPorts> = {}, checkpoint?: SpotCheckpointPolicy): Rig {
   mkdirSync(dir, { recursive: true });
   const policy = loadFleetConductorPolicy();
   const text = writeGoal({ id: goalId, version: '0.4.12', priority: 'P0', title: `${goalId} title`, done: `${goalId} works`, kind: 'implement', world: 'fleet' }, `${goalId} brief`, policy);

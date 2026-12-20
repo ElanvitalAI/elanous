@@ -1,0 +1,5 @@
+schema: 1
+world: graph
+scenarios:
+  - id: LAND-GRAPH-ALERTS-AS-EVENTS
+    module: src/ux-sim/sim-world/graph/land-graph-alerts-as-events.ts

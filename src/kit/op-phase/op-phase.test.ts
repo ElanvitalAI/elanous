@@ -392,12 +392,12 @@ describe('PHASE-TARGET-CARRY — an automatic re-open carries the decider target
     expect(liveTargetsInForce(standingTargets(), root, T0 + 125 * MIN)).toEqual({ landsPerHour: 30, greensPerHour: 10 });
   });
 
-  test('an explicit number wins · the decider without a number takes the standing · a phase with its own targets is never carried', () => {
+  test('automatic explicit numbers are refused · the decider takes standing · phase-owned targets are never carried', () => {
     const policy = livePhasePolicy();
     set('ACCEL', { land: 30, green: 10 });
     const carry = deciderTargets(rows(), policy);
     const g = decideSet({ phase: 'ACCEL', land: 45, budgets: {}, by: 'GUARDIAN', why: 'explicit' }, policy, standingTargets(), liveCaps(policy), new Date(T0 + MIN), carry);
-    expect(g.ok && g.row.targets.landsPerHour).toBe(45);
+    expect(g.ok).toBe(false);
     const op = decideSet({ phase: 'ACCEL', budgets: {}, by: 'OP', why: 'OP without a number' }, policy, standingTargets(), liveCaps(policy), new Date(T0 + MIN), carry);
     expect(op.ok && op.row.targets.landsPerHour).toBe(50);
     const surge = decideSet({ phase: 'SURGE', budgets: {}, by: 'GUARDIAN', why: 'surge' }, policy, standingTargets(), liveCaps(policy), new Date(T0 + MIN), carry);

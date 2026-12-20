@@ -1,0 +1,40 @@
+{
+  "schema": 1,
+  "entries": {
+    "worker/SUBAGENT-FANOUT-30": {
+      "expect": "green",
+      "reason": "SUBAGENT-SCALE-OUT: 30 fan-out items over 11 local slots place 11 local · worker-b 10 · worker-a 9, deliver 30 notifications with 30 distinct task ids, peak 30, 0 leases left (seed-shuffled completion order)",
+      "greenSince": "2026-12-04 SUBAGENT-SCALE-OUT"
+    },
+    "worker/SUBAGENT-HOST-OFFLINE": {
+      "expect": "green",
+      "reason": "SUBAGENT-SCALE-OUT: worker-b offline re-dispatches its 10 children (pod-a 5 · local queue 5), every task delivered once, end byHost local 16 · worker-a 9 · pod-a 5",
+      "greenSince": "2026-12-04 SUBAGENT-SCALE-OUT"
+    },
+    "worker/SUBAGENT-CHILD-CRASH": {
+      "expect": "green",
+      "reason": "SUBAGENT-SCALE-OUT: a remote child crash is exactly one failure notification naming the host and its lease is released; the other 14 deliver",
+      "greenSince": "2026-12-04 SUBAGENT-SCALE-OUT"
+    },
+    "worker/SUBAGENT-TURN-ENDED": {
+      "expect": "green",
+      "reason": "SUBAGENT-SCALE-OUT: 20 results arrive at the session sink after the parent turn ended",
+      "greenSince": "2026-12-04 SUBAGENT-SCALE-OUT"
+    },
+    "worker/SUBAGENT-NESTED": {
+      "expect": "green",
+      "reason": "SUBAGENT-SCALE-OUT: a launch at depth 1 is refused with one line, nothing runs, no notification",
+      "greenSince": "2026-12-04 SUBAGENT-SCALE-OUT"
+    },
+    "worker/SUBAGENT-NO-COUNT-CAP": {
+      "expect": "green",
+      "reason": "UNIFIED-FLEET-POOL: no session count — 60 launches fill 11 local + every free host slot (10 · 9 · 5), 25 queue, all 60 delivered, peak 35",
+      "greenSince": "2026-12-04 UNIFIED-FLEET-POOL"
+    },
+    "worker/SUBAGENT-DUPLICATE": {
+      "expect": "green",
+      "reason": "SUBAGENT-SCALE-OUT: the first result per task id wins; the in-flight attempt and a late copy are dropped and counted (2)",
+      "greenSince": "2026-12-04 SUBAGENT-SCALE-OUT"
+    }
+  }
+}

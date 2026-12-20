@@ -155,6 +155,11 @@ export interface Receipt {
   reusedVia?: 'patch-id' | 'own-diff';
   /** LAND-STEWARD RED-RECEIPT: the receipt came from PREGATE-RED — its failed steps (src/land-graph/red-receipt.ts). */
   red?: { failed: Array<{ name: string; exit: number }>; failure?: string };
+  /** LAND-GATE-REQUIRE-CONTRACT-SCENE: the pregate contract-scene check on this head.
+   *  green = every bound cell's required proof scene was present (or none was owed) and ran green ·
+   *  red = a required scene was missing or red · absent = this head was admitted without the check.
+   *  Omitted = a receipt from before the check existed (not a scene-less PR). */
+  contractScenes?: 'green' | 'red' | 'absent';
 }
 /** A baseline failure-name diff receipt (land-name-diff-check.py format) for this head: every head failure also fails on main. */
 export interface BaselineDiff { receipt: string; command: string; headPass: number; headFail: number }
@@ -174,7 +179,7 @@ export type RefusalClass =
   | 'isolation-gate' | 'test-interference' | 'ratchet-preflight' | 'tsc' | 'merge-conflict' | 'base-not-main' | 'waits-on-base' | 'review-disposition'
   | 'receipt-security-repair' | 'review-must-fix' | 'security-finding' | 'review-required' | 'held' | 'stale-base-revert' | 'head-moved' | 'main-moved-overlap' | 'gh-error' | 'land-error'
   | 'needs-finisher' | 'tsc-timeout' | 'pregate-red' | 'ratchet-unmeasured'
-  | 'tsc-preflight' | 'content-vanished';
+  | 'tsc-preflight' | 'content-vanished' | 'contract-scene-absent';
 
 /** LAND-STACK-BASE-WAIT (0.4.3 P0): live state of the PR owning a stacked PR's non-main base branch. */
 export type BasePrInfo =
@@ -327,6 +332,7 @@ export function fixFor(cls: RefusalClass, pr: PrInfo, extra = ''): { to: 'author
     case 'tsc-timeout': return { to: 'GUARDIAN', fix: `tsc did not finish (timeout / unmeasured${extra ? ` · ${extra}` : ''}) — the land graph re-ran it on another host and it still did not finish; free a host or raise LAND_TSC_TIMEOUT` };
     case 'ratchet-unmeasured': return { to: 'GUARDIAN', fix: `the ratchet preflight could not run on the lane host (unmeasured${extra ? ` · ${extra}` : ''}) — not a ratchet failure; the land graph retries on the lane, then waits ${ratchetUnmeasuredPolicy().backoffMin} min between tries. Free a gate host or fix the lane host (bundle copy / host allow list / ssh)` };
     case 'pregate-red': return { to: 'author', fix: `pregate RED at ${extra} — fix it, push, the graph re-pregates the new head` };
+    case 'contract-scene-absent': return { to: 'author', fix: `the landing gate found no contract proof scene for this head${extra ? ` (${extra})` : ''} — register the cell contract's proof scene on the PR head (eln sim new <world>/<SCENE>) and re-run pregate` };
     case 'needs-finisher': return { to: 'author', fix: `the land graph could not finish this PR itself (${extra}) — revise the PR change and push the fix so the graph can re-pregate the new head` };
     case 'tsc-preflight': return { to: 'author', fix: `standalone typecheck failed${extra ? ` (${extra})` : ''} — fix the type errors, push, re-run pregate (repair lane case · LAND-REPAIR cell)` };
     case 'content-vanished': return { to: 'author', fix: `the PR's own diff is empty after merging main${extra ? ` (${extra})` : ''} — close the PR (the repair lane does not close it)` };
@@ -444,6 +450,14 @@ export function decide(f: Facts): Decision {
   // AUTOPSY-LAND-PREGATE-RED + TA-LAND-LAND-PREGATE-RED: merge-main is a merge conflict (SMART-MERGE refresh, not author pregate-red),
   // and pre-dispatch/transient launcher crashes (launcher-exit-before-dispatch / SOURCE_MUTATED_DURING_GATE) retry pregate.
   const red = redVerdict(f.receipt);
+  // LAND-GATE-REQUIRE-CONTRACT-SCENE: the contract scene is missing or ran red. A core-proof RED and a contract-scenes
+  // RED are that refusal, not a generic pregate-red — the card tells the author to write the scene. Any other red step stays below.
+  const failed = f.receipt.red?.failed ?? [];
+  const contractSceneRed = f.receipt.contractScenes === 'red'
+    && failed.length > 0 && failed.every(step => step.name === 'core-proof' || step.name === 'contract-scenes');
+  if (contractSceneRed) {
+    return { action: 'refuse', cls: 'contract-scene-absent', why: 'contract proof scene missing or red on this head', card: c('contract-scene-absent', 'red') };
+  }
   if (f.receipt.red && f.receipt.reusedFrom) {
     const failure = f.receipt.red.failed.map(s => `${s.name}=${s.exit}`).join(', ');
     const why = `pregate RED on unchanged diff: ${failure}`;
@@ -454,6 +468,13 @@ export function decide(f: Facts): Decision {
   if (red?.kind === 'launcher-infra') return { action: 'wait', cls: 'no-receipt', why: `pregate did not reach the checks (${f.receipt.red?.failure ?? f.receipt.red?.failed.map(s => s.name).join(', ') ?? 'infra'}) — re-running pregate`, card: c('no-receipt') };
   if (red?.kind === 'infra-only') return { action: 'wait', cls: 'no-receipt', why: 'pregate RED contains only infra-error — unmeasured, re-running pregate', card: c('no-receipt') };
   if (red?.kind === 'other') return { action: 'refuse', cls: 'pregate-red', why: `pregate RED: ${red.other.join(', ')}`.slice(0, 200), card: c('pregate-red', red.other.join(', ')) };
+  // LAND-GATE-REQUIRE-CONTRACT-SCENE: a same-head focused green is not a landing when this head's receipt says the bound
+  // cell's contract proof scene is missing, red, or was never checked (12-18: 32 PRs landed with no proof scene).
+  // A receipt that omits the field predates the check and is not that defect.
+  if (f.receipt.contractScenes === 'red' || f.receipt.contractScenes === 'absent') {
+    const why = f.receipt.contractScenes === 'red' ? 'contract proof scene missing or red on this head' : 'contract proof scene was not checked on this head';
+    return { action: 'refuse', cls: 'contract-scene-absent', why, card: c('contract-scene-absent', f.receipt.contractScenes) };
+  }
   let lane: Decision['lane'] = 'normal';
   let focusedTxt = '';
   const swept = f.focused && typeof f.focused === 'object' && 'swept' in f.focused ? f.focused : null;
@@ -592,8 +613,8 @@ export const REVIEW_FAIL_AFTER_DECISION = 'review FAIL after decision';
 export async function landOne(d: Pick<LandDeps, 'stateRoot' | 'mode' | 'receipt' | 'prNow' | 'reviewHold' | 'baselineDiff' | 'land'>, n: number, head: string,
   o: { why: string; lane?: string; tscAttempt?: string; ratchetAttempt?: string }): Promise<{ rc: number; text: string }> {
   const rows = readLedgerIndex(d.stateRoot).rows(false).filter(r => r.pr === n && r.head === head);
-  const last = rows.map(r => r.event).lastIndexOf('landing');
-  if (d.mode !== 'live' || last < 0 || rows.slice(last + 1).some(r => r.event === 'landed' || r.event === 'refused' || r.event === 'guard.unmeasured')) return { rc: 97, text: `REFUSE land-one: no open land reservation for #${n}@${head.slice(0, 12)} (mode ${d.mode})` };
+  // A delayed desk worker must respect the same reservation release as train intake.
+  if (d.mode !== 'live' || !graphLandingClaims(rows).has(n)) return { rc: 97, text: `REFUSE land-one: no open land reservation for #${n}@${head.slice(0, 12)} (mode ${d.mode})` };
   const r = d.receipt(n, head);
   if (!r) return { rc: 97, text: `REFUSE land-one: no same-head receipt for #${n}@${head.slice(0, 12)}` };
   const pr = (await d.prNow(n).catch(() => null)) ?? { number: n, head, base: 'main', draft: false, state: 'OPEN' as const, title: '', author: '', files: [] };
@@ -1532,7 +1553,7 @@ export async function tickLand(d0: LandDeps): Promise<TickResult> {
         if (p?.state === 'MERGED' && (!reviewIntent || p.head === r.head)) {
           const doneAt = p.mergedAt && Number.isFinite(Date.parse(p.mergedAt)) ? p.mergedAt : d.now().toISOString();
           const event = reviewIntent && landed ? 'post-land-review-recovered' : 'landed';
-          // A retired submit leaves a landing reservation and the train merges it. The resume row must keep the
+          // A legacy reservation may predate the switch to train intake. The resume row must keep the
           // land decision's why (security receipt line included), not the later «submit retired» wait, or the
           // post-land security queue never opens.
           const reserved = [...rowsOf(r.pr)].reverse().find((x) => x.pr === r.pr && x.head === r.head && x.event === 'decision' && x.action === 'land');
@@ -1882,11 +1903,11 @@ export async function tickLand(d0: LandDeps): Promise<TickResult> {
     for (const p of prs) {
       if (p.state === 'OPEN' && p.headRef && !p.crossRepo) openByHeadRef.set(p.headRef, p);
     }
-    // Fleet repairs are offers to the parent owner, including drafts. Keep them out
+    // TC fleet harvest owns draft proposals, including their retarget to main. Keep them out
     // of both stack release paths until the post-land pass can verify the merge.
     const proposals = new Map<number, { parent: number; base: string }>();
     for (const p of prs) {
-      if (p.state !== 'OPEN' || p.crossRepo || !/^fleet proposal for #[1-9]\d*$/i.test(p.title.trim())) continue;
+      if (p.state !== 'OPEN' || p.draft || p.crossRepo || !/^fleet proposal for #[1-9]\d*$/i.test(p.title.trim())) continue;
       // A first sighting on main needs GitHub's automatic base change event.
       // A failed read holds the proposal for retry without authorizing a close.
       let base: string | null = p.base;
@@ -2024,7 +2045,7 @@ export async function tickLand(d0: LandDeps): Promise<TickResult> {
     // LAND-GRAPH-SUBMIT-RETIRE: the train lands PRs itself — the graph never submits a desk land job (new · retry · outage
     // resubmit all retired). It still collects/settles whatever the desk already has, notices merged trains, finishes
     // last miles, sends refusal cards, runs the post-land security review, and ages.
-    const submitRetired = useDesk && d.deskSubmitRetire === true;
+    const submitRetired = d.mode === 'live' && !d.dry && d.deskSubmitRetire === true;
     const budgetMs = typeof d.tickBudgetSec === 'number' && d.tickBudgetSec > 0 ? d.tickBudgetSec * 1000 : null;
     const budgetClock = d.clock ?? Date.now; const budgetStart = budgetClock();
     const overBudget = (): boolean => budgetMs !== null && budgetClock() - budgetStart >= budgetMs;
@@ -2048,7 +2069,14 @@ export async function tickLand(d0: LandDeps): Promise<TickResult> {
       let i = rs.length - 1;
       for (; i >= 0; i--) if (rs[i]!.pr === pr && rs[i]!.head === head && rs[i]!.event === 'landing') break;
       if (i < 0) return true;
-      for (let k = i + 1; k < rs.length; k++) if (rs[k]!.pr === pr && rs[k]!.head === head && (rs[k]!.event === 'landed' || rs[k]!.event === 'refused' || rs[k]!.event === 'guard.unmeasured')) return true;
+      let reservation = 0;
+      for (let j = 0; j <= i; j++) if (rs[j]!.pr === pr && rs[j]!.head === head && rs[j]!.event === 'landing') reservation++;
+      for (let k = i + 1; k < rs.length; k++) {
+        const r = rs[k]!;
+        if (r.pr !== pr || r.head !== head) continue;
+        if (r.event === 'landed' || r.event === 'refused' || r.event === 'guard.unmeasured') return true;
+        if (r.event === 'landing-claim-released' && r.reservation === reservation) return true;
+      }
       return false;
     };
     const deskOpenPrs = new Set<number>();
@@ -2093,7 +2121,8 @@ export async function tickLand(d0: LandDeps): Promise<TickResult> {
       }
       // the desk's open land jobs hold their slots and files across ticks (the lock no longer spans the land)
       let open: ReadonlyArray<Pick<LandDeskJob, 'key' | 'pr' | 'head'>> = [];
-      try { open = d.desk!.open(); } catch { open = []; }
+      let deskOpenReadable = true;
+      try { open = d.desk!.open(); } catch { open = []; deskOpenReadable = false; }
       deskOut.inFlight = open.length;
       used += open.length;
       for (const j of open) { deskOpenPrs.add(j.pr); for (const f of currentPrs.get(j.pr)?.files ?? []) touched.add(f); }
@@ -2109,9 +2138,18 @@ export async function tickLand(d0: LandDeps): Promise<TickResult> {
           if (cur && !landingResolved(p.pr, p.head)) row({ pr: p.pr, head: p.head, event: 'refused', cls: 'land-error', why: 'reservation released: the head moved while the gate desk was refusing lands · next tick re-decides' });
           continue;
         }
+        if (submitRetired) {
+          if (deskOpenReadable && !deskOpenPrs.has(p.pr)) {
+            outage.pending = outage.pending.filter(x => x !== p);
+            if (!landingResolved(p.pr, p.head)) {
+              const reservation = p.n || rowsOf(p.pr).filter(x => x.pr === p.pr && x.head === p.head && x.event === 'landing').length;
+              row({ pr: p.pr, head: p.head, event: 'landing-claim-released', reservation, why: 'submit retired: legacy desk outage reservation released · the train owns the landing' });
+            }
+          }
+          continue;
+        }
         used++; for (const f of cur.files) touched.add(f);
         if (!tryNow || down) continue;
-        if (submitRetired) continue; // LAND-GRAPH-SUBMIT-RETIRE: outage resubmit is retired — the train owns the landing
         try {
           const s = d.desk!.submit({ pr: cur, why: p.why, ctx: p.ctx, retry: false, n: p.n, ...(p.lane ? { lane: p.lane } : {}), tscAttempt: p.tscAttempt, ratchetAttempt: p.ratchetAttempt });
           deskTried++; deskOut.submitted++; if (s.reused) deskOut.reused++;
@@ -2131,8 +2169,12 @@ export async function tickLand(d0: LandDeps): Promise<TickResult> {
         const k = `${r.pr}@${r.head}`;
         if (seen.has(k)) continue; seen.add(k);
         if (currentPrs.get(r.pr)?.head !== r.head) continue; // closed · merged · moved on — the decide pass never reads it again
-        if (deskOpenPrs.has(r.pr) || outage.pending.some(p => p.pr === r.pr && p.head === r.head) || landingResolved(r.pr, r.head)) continue;
-        if (submitRetired) continue; // LAND-GRAPH-SUBMIT-RETIRE: a retired reservation has no desk job by design — the train lands it
+        if (!deskOpenReadable || deskOpenPrs.has(r.pr) || outage.pending.some(p => p.pr === r.pr && p.head === r.head) || landingResolved(r.pr, r.head)) continue;
+        if (submitRetired) {
+          const reservation = rowsOf(r.pr).filter(x => x.pr === r.pr && x.head === r.head && x.event === 'landing').length;
+          row({ pr: r.pr, head: r.head, event: 'landing-claim-released', reservation, why: 'submit retired: orphan reservation without a desk job released · the train owns the landing' });
+          continue;
+        }
         row({ pr: r.pr, head: r.head, event: 'refused', cls: 'land-error', why: 'reservation without a desk job (crash between reservation and submit) · next tick re-decides' });
         deskOut.settled.push({ pr: r.pr, outcome: 'lost' });
       }
@@ -2658,11 +2700,11 @@ export async function tickLand(d0: LandDeps): Promise<TickResult> {
       if (decidedLand && !gateRefusal) readyPrs.add(pr.number);
       else if (decidedLand) gateRefusedPrs.add(pr.number);
       if (dec.action === 'land' && pr.files.some(f => touched.has(f))) dec = { action: 'wait', cls: 'main-moved-overlap', why: 'same files landed this tick' };
-      if (dec.action === 'land' && used >= slotCap()) dec = { action: 'wait', why: `slots ${slotCap()} full` };
+      if (!submitRetired && dec.action === 'land' && used >= slotCap()) dec = { action: 'wait', why: `slots ${slotCap()} full` };
       // TRAIN-MANAGER v4: past the tick budget no new land is submitted (the next tick takes it · nothing is reserved).
-      if (dec.action === 'land' && useDesk && overBudget()) { deferredLands++; dec = { action: 'wait', why: 'tick budget spent · next tick' }; }
+      if (!submitRetired && dec.action === 'land' && useDesk && overBudget()) { deferredLands++; dec = { action: 'wait', why: 'tick budget spent · next tick' }; }
       // TRAIN-DESK-NO-FALLBACK: the desk is refusing → the land waits (never runs here) · nothing reserved
-      { const blocked = dec.action === 'land' ? deskBlocked() : null; if (blocked) dec = { action: 'wait', why: blocked }; }
+      { const blocked = !submitRetired && dec.action === 'land' ? deskBlocked() : null; if (blocked) dec = { action: 'wait', why: blocked }; }
       if (dec.action === 'land') {
         const order = await checkDeclaredOrder(pr, n => d.prNow(n));
         if (order) dec = { action: order.includes('cycle') ? 'refuse' : 'wait', why: order };
@@ -2769,7 +2811,8 @@ export async function tickLand(d0: LandDeps): Promise<TickResult> {
         row({ pr: pr.number, head: pr.head, event: 'stall', why: dec.why });
         if (!d.dry && (d.mode === 'live' || d.cardSeat)) for (const to of mailable(d.cardSeat ? [d.cardSeat] : [owner])) d.post(to, `[land-graph · stall] #${pr.number} ready ${STALL_MIN}+ min, not landed: ${dec.why}`);
       }
-      if (dec.action !== 'land') continue;
+      // The ready decision is enough for train intake. Never claim its paths or reserve a land job.
+      if (dec.action !== 'land' || submitRetired) continue;
       if (d.mode === 'shadow' || d.dry) { used++; pr.files.forEach(f => touched.add(f)); continue; }
 
       // Live: re-check head and hold right before the merge (head moved / JUD hold mid-land).
@@ -2847,12 +2890,6 @@ export async function tickLand(d0: LandDeps): Promise<TickResult> {
       // RATCHET-UNMEASURED rotation: the head's earlier unmeasured refusals rotate its lane host — same shape as tscAttempt.
       const landCtx = { ...(decLane ? { lane: decLane } : {}), baselineDiff, tscAttempt: tscTries(rowsOf(pr.number), pr.number, pr.head), ratchetAttempt: ratchetUnmeasuredRows(rowsOf(pr.number), pr.number, pr.head).length };
       // TRAIN-MANAGER v4: the land command is a GATE-DESK job (submit · never wait · the next tick collects and settles it).
-      // LAND-GRAPH-SUBMIT-RETIRE: the train lands PRs itself — the graph never submits (0 desk land jobs); the reservation
-      // `landing` row stays so the resume pass notices it when the train merges, and the finisher keeps its last miles.
-      if (submitRetired) {
-        row({ pr: pr.number, head: pr.head, event: 'decision', action: 'wait', why: 'submit retired · the train lands PRs itself · graph collects and notices only' });
-        continue;
-      }
       if (useDesk) {
         const nth = rowsOf(pr.number).filter(x => x.pr === pr.number && x.head === pr.head && x.event === 'landing').length; // this landing row is the nth
         try {

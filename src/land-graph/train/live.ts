@@ -26,7 +26,7 @@ import { appendRepairRow, noteRepairWake, readRepairRows, readRepairWake, repair
 import { readRepairCellClaims, type FleetBatchLiveness } from '../../worker/assign.js';
 import { liveSecurityReviewState } from '../security-review-policy.js';
 import { liveCapacityRanking } from '../land-check-hosts.js';
-import { cachedSlotProbe, liveReserveKind, loadLandChecksPolicy, orderByTscMemory, SLOT_PROBE, type LandChecksPolicy, type ReserveKind } from '../land-checks-remote.js';
+import { readRatchetRegistry, cachedSlotProbe, liveReserveKind, loadLandChecksPolicy, orderByTscMemory, SLOT_PROBE, type LandChecksPolicy, type ReserveKind } from '../land-checks-remote.js';
 import { materializeResolution } from '../../kit/smart-merge/api.js';
 import { readGreenSmartMergeParent, readSmartMergeReceipt } from '../smart-merge/body.js';
 import { elanousCliArgv } from '../../instance/cli-bin.js';
@@ -43,6 +43,7 @@ import { dispatchTrainReview, reviewSettledOn, trainReviewVerdict } from './revi
 import { fileReviewLedgerStore, projectReviewLedger, REVIEW_STAGE, type ReviewLedgerProjection } from '../../kit/stage-ledger/review.js';
 import { stageLedgerPath } from '../../kit/stage-ledger/index.js';
 import { REVIEW_PLACEMENT_FAILED } from '../../agent-substrate/review-placement.js';
+import { liveSelfLevers } from '../../kit/elan-organ/self-breach-act.js';
 import { LAND_TRAIN_GRAPH, LAND_TRAIN_SITUATIONS, type ReviewResult, type ShardResult, type TrainPorts, type TrainPredictor, type TrainAutopsyCard, type TrainClassifyMemory } from './body.js';
 import { landTrainQueuePath } from './queue.js';
 import { withTrainMergeLock } from './upgrade-handoff.js';
@@ -57,6 +58,8 @@ import { loadInterRoundPolicy, readSavedRounds, triageRound, type RoundTriage } 
 import { greenReceiptIn, intakeBlockers, type GreenCarries, type GreenPr } from './green-intake.js';
 import type { classifyTrainPregateCarry } from '../../../scripts/release-loop/gate-train-receipts.js';
 import { rehomeCurrent, type ReceiptRehome } from '../receipt-rehome.js';
+import { loadHostTagSchema, ratchetGateHosts } from '../../kit/resource-facts/host-tags.js';
+import type { HostFact } from '../../kit/resource-facts/types.js';
 import { eligibleOverride, liveKnobLookup, type KnobCarrier } from '../../kit/resource-facts/cap-knobs.js';
 import { liveTrainRepo, portableHostPathLive } from '../../kit/host-paths/live.js';
 
@@ -816,10 +819,42 @@ export function shardRanked(pretscOrder: readonly string[] | undefined, ranked: 
   try { return ranked().filter(eligible); } catch { return []; }
 }
 
-export function shardCommand(paths: LivePaths, kind: ShardKind, pr: string, commit: string, main: string, placed: string, ranked: () => string[] = capacityHosts, excluded: ReadonlySet<string> = new Set()): [string, string[], Record<string, string>] {
-  const order = (placed ? [placed, ...ranked().filter((h) => h !== placed)] : ranked()).filter(h => !excluded.has(h));
+function liveGateFacts(): readonly HostFact[] {
+  const registry = readRatchetRegistry();
+  return registry.facts?.hosts ?? [];
+}
+
+function gateHosts(facts: readonly HostFact[]): string[] {
+  return ratchetGateHosts(facts, loadHostTagSchema()).filter(h => !ledgerRulesOutIn(h, facts));
+}
+
+/** One gate snapshot for placement, confirmation and remote fallback. Capacity is a ranking, not membership. */
+export function ratchetPool(paths: LivePaths, policy: LandTrainPolicy, cars: readonly Car[], facts = liveGateFacts(), ranked = capacityHosts()) {
+  const gates = gateHosts(facts);
+  const order = [...new Set([...ranked, ...gates])].filter(h => gates.includes(h));
+  let lines = '';
+  try { lines = readFileSync(paths.ledgerFile, 'utf8'); } catch { /* first attempt */ }
+  const repeated = repeatedUnmeasuredHosts(lines, 'ratchet', cars);
+  const cold = benchedColdHosts(lines, 'ratchet', policy.check.hostUnmeasuredBench, Date.now());
+  const warm = order.filter(h => !repeated.has(h) && !cold.has(h));
+  const record = (row: Record<string, unknown>) => {
+    try { appendFileSync(paths.ledgerFile, JSON.stringify({ at: new Date().toISOString(), ...row }) + '\n'); } catch { /* observation only */ }
+  };
+  const benched = order.filter(h => cold.has(h));
+  if (benched.length) record({ event: 'train.shard-cold-bench', shard: 'ratchet', hosts: benched, applied: !!warm.length });
+  if (!warm.length && order.length) record({ event: 'train.ratchet-gate-exclusion-waived', hosts: order, cars: cars.map(c => c.pr) });
+  const available = warm.length ? warm : order;
+  const preferred = available.filter(h => !policy.check.avoidHosts.includes(h));
+  return (preferred.length ? preferred : available).map(host => ({ host, spot: policy.check.spotHosts.includes(host) }));
+}
+
+export function shardCommand(paths: LivePaths, kind: ShardKind, pr: string, commit: string, main: string, placed: string, ranked: () => string[] = capacityHosts, excluded: ReadonlySet<string> = new Set(), gates?: readonly string[]): [string, string[], Record<string, string>] {
+  const allowed = kind === 'ratchet' ? gates ?? gateHosts(liveGateFacts()) : undefined;
+  const candidates = [...new Set([placed, ...ranked(), ...(allowed ?? [])])].filter(h => h && (!allowed || allowed.includes(h)));
+  const remaining = candidates.filter(h => !excluded.has(h));
+  const order = allowed && !remaining.length ? candidates : remaining;
   if (kind === 'tsc') return ['zsh', [join(paths.tools, 'enqueue-tsc-preflight.sh'), pr, commit, main, paths.repo], { LAND_TSC_HOSTS: order.join(' ') }];
-  const pinOrder = order.length > 0 || (kind === 'ratchet' && (Boolean(placed) || excluded.size > 0));
+  const pinOrder = order.length > 0 || kind === 'ratchet';
   const worker = kind === 'ratchet' ? ['--worker', join(paths.tools, 'enqueue-ratchet-remote.sh')] : [];
   return [process.execPath, [REMOTE_RUNNER, kind, pr, commit, main, '--repo', paths.repo, ...worker, ...(pinOrder ? ['--hosts', order.join(' ')] : [])], {}];
 }
@@ -922,32 +957,45 @@ export function ratchetRuns(output: string, rc?: number) {
 }
 
 /** One check shard (the v1 preflight scripts, one per shard) on one pool host · a spot host that dies under it = preempted. */
-async function runShard(paths: LivePaths, policy: LandTrainPolicy, kind: ShardKind, host: { host: string; spot: boolean }, commit: string, main: string, cars: readonly Car[], pretscHosts?: readonly string[], pretscPrePool?: readonly string[], runtime?: { signal?: AbortSignal; timeoutMs?: number }): Promise<ShardResult> {
+export async function runShard(paths: LivePaths, policy: LandTrainPolicy, kind: ShardKind, host: { host: string; spot: boolean }, commit: string, main: string, cars: readonly Car[], pretscHosts?: readonly string[], pretscPrePool?: readonly string[], runtime?: { signal?: AbortSignal; timeoutMs?: number; gates?: readonly string[]; execute?: typeof sh }): Promise<ShardResult> {
   if (runtime?.signal?.aborted) return { verdict: 'unmeasured', detail: `${pretscHosts ? 'pre-' : ''}${kind}@- rc=124 · aborted`, signature: `${kind}:124` };
-  let lines = '';
-  try { lines = readFileSync(paths.ledgerFile, 'utf8'); } catch { /* first attempt */ }
-  const excluded = repeatedUnmeasuredHosts(lines, kind, cars);
-  // SHARD-HOST-COLD-BENCH: a cold host is skipped while any other host is eligible — never the reason a shard has no host at all
-  const cold = benchedColdHosts(lines, kind, policy.check.hostUnmeasuredBench, Date.now());
-  const base = (h: string) => Boolean(h) && !excluded.has(h) && !ledgerRulesOut(h);
-  const warmLeft = [host.host, ...(pretscHosts ?? []), ...capacityHosts()].some(h => base(h) && !cold.has(h));
-  if (cold.size) try { appendFileSync(paths.ledgerFile, JSON.stringify({ at: new Date().toISOString(), event: 'train.shard-cold-bench', shard: kind, hosts: [...cold], applied: warmLeft }) + '\n'); } catch { /* observation only */ }
-  const eligible = (h: string) => base(h) && !(warmLeft && cold.has(h));
-  let pretscOrder = pretscHosts?.filter(eligible);
-  if (pretscHosts && pretscPrePool) {
-    const e = eligiblePretscOrder(pretscHosts, pretscPrePool, (h) => Boolean(eligible(h)));
-    pretscOrder = e.hosts;
-    if (e.fellBack) try { appendFileSync(paths.ledgerFile, JSON.stringify({ at: new Date().toISOString(), event: 'train.pretsc-host-mem', pr: cars[0]?.pr, head: cars[0]?.head, reason: NO_TSC_MEMORY_ELIGIBLE, memPool: pretscHosts, hosts: e.hosts }) + '\n'); } catch { /* observation only */ }
+  let chosen: string | undefined;
+  let pretscOrder: string[] | undefined;
+  let ranked: () => string[];
+  let gates: readonly string[] | undefined;
+  if (kind === 'ratchet') {
+    const pool = runtime?.gates ?? ratchetPool(paths, policy, cars).map(h => h.host);
+    gates = pool;
+    chosen = gates.includes(host.host) ? host.host : gates[0];
+    if (!chosen) return { verdict: 'unmeasured', detail: 'ratchet: no gate host', signature: 'ratchet:no-gate-host' };
+    ranked = () => [...pool];
+  } else {
+    let lines = '';
+    try { lines = readFileSync(paths.ledgerFile, 'utf8'); } catch { /* first attempt */ }
+    const excluded = repeatedUnmeasuredHosts(lines, kind, cars);
+    // SHARD-HOST-COLD-BENCH: a cold host is skipped while any other host is eligible — never the reason a shard has no host at all
+    const cold = benchedColdHosts(lines, kind, policy.check.hostUnmeasuredBench, Date.now());
+    const base = (h: string) => Boolean(h) && !excluded.has(h) && !ledgerRulesOut(h);
+    const warmLeft = [host.host, ...(pretscHosts ?? []), ...capacityHosts()].some(h => base(h) && !cold.has(h));
+    if (cold.size) try { appendFileSync(paths.ledgerFile, JSON.stringify({ at: new Date().toISOString(), event: 'train.shard-cold-bench', shard: kind, hosts: [...cold], applied: warmLeft }) + '\n'); } catch { /* observation only */ }
+    const eligible = (h: string) => base(h) && !(warmLeft && cold.has(h));
+    pretscOrder = pretscHosts?.filter(eligible);
+    if (pretscHosts && pretscPrePool) {
+      const e = eligiblePretscOrder(pretscHosts, pretscPrePool, (h) => Boolean(eligible(h)));
+      pretscOrder = e.hosts;
+      if (e.fellBack) try { appendFileSync(paths.ledgerFile, JSON.stringify({ at: new Date().toISOString(), event: 'train.pretsc-host-mem', pr: cars[0]?.pr, head: cars[0]?.head, reason: NO_TSC_MEMORY_ELIGIBLE, memPool: pretscHosts, hosts: e.hosts }) + '\n'); } catch { /* observation only */ }
+    }
+    chosen = pretscOrder ? pretscOrder[0] : [host.host, ...capacityHosts()].find(eligible);
+    if (!chosen) return { verdict: 'unmeasured', detail: `${kind}: no eligible shard host`, signature: `${kind}:no-eligible-host` };
+    ranked = () => shardRanked(pretscOrder, capacityHosts, eligible);
   }
-  const chosen = pretscOrder ? pretscOrder[0] : [host.host, ...capacityHosts()].find(eligible);
-  if (!chosen) return { verdict: 'unmeasured', detail: `${kind}: no eligible shard host`, signature: `${kind}:no-eligible-host` };
   const pr = String(cars[0]?.pr ?? 1);
   const env = { ...process.env, LAND_TSC_NO_CACHE: '1', LAND_RATCHET_FALLBACK: '' };
   const defaultTimeoutMs = (pretscOrder ? policy.freshness.pretscTimeoutSec : policy.check.timeoutSec) * 1000;
   const timeoutMs = Math.max(1, Math.min(defaultTimeoutMs, runtime?.timeoutMs ?? defaultTimeoutMs));
-  const [cmd, args, extra] = shardCommand(paths, kind, pr, commit, main, chosen, () => shardRanked(pretscOrder, capacityHosts, eligible), warmLeft ? new Set([...excluded, ...cold]) : excluded);
+  const [cmd, args, extra] = shardCommand(paths, kind, pr, commit, main, chosen, ranked, undefined, gates);
   const startedAt = Date.now();
-  const r = await sh(cmd, args, { env: { ...env, ...extra }, timeoutMs, ...(runtime?.signal ? { signal: runtime.signal } : {}) });
+  const r = await (runtime?.execute ?? sh)(cmd, args, { env: { ...env, ...extra }, timeoutMs, ...(runtime?.signal ? { signal: runtime.signal } : {}) });
   // PRETSC-TIMEOUT-MEASURED (12-08): the attempt row carries its wall time, so a host's p50 and its tail are read from the ledger.
   const sec = Math.round((Date.now() - startedAt) / 1000);
   return finishShard(paths, kind, host, chosen, cars, !!pretscOrder, timeoutMs, sec, r);
@@ -1029,6 +1077,7 @@ function liveSupervise(stateRoot: string): NonNullable<TrainPorts['supervise']> 
   };
   return {
     accountable, upOf,
+    remedy: { stateRoot, levers: liveSelfLevers(accountable, stateRoot) },
     rows: () => tail(join(stateRoot, 'land-graph', 'ledger.jsonl'), 6_000_000), // not-policy: ~2 h of the land body's ledger (12-06: 9.5 MB/day)
     post(act, detail) {
       const { liveSignalBoardIo } = require('../../nexus/world/guide/live.js') as typeof import('../../nexus/world/guide/live.js');
@@ -1422,15 +1471,14 @@ export function livePorts(policy: LandTrainPolicy, paths: LivePaths = livePaths(
       // Recording is observational: a ledger failure must not turn a completed merge into a failure.
       try { recordBatchLandOrder(taskAgentStatePath(paths.stateRoot), { pr: car.pr, head: car.head, base: receipt.main, at: new Date().toISOString() }); }
       catch (error) { log(`LAND_TRAIN #${car.pr} land-order ledger write failed: ${String(error)}`); }
-      if (skipWhy) {
-        const doneAt = new Date().toISOString();
-        try {
-          appendLedger(paths.stateRoot, { at: doneAt, doneAt, pr: car.pr, head: car.head, mode: 'live', event: 'landed', why: skipWhy });
-        } catch (error) {
-          log(`LAND_TRAIN #${car.pr} merged; post-land receipt will reconcile from intent: ${String(error)}`);
-        }
-        skippedReviews.delete(car.pr);
+      // The graph observes this receipt for every merge, including cars without a security review.
+      const doneAt = new Date().toISOString();
+      try {
+        appendLedger(paths.stateRoot, { at: doneAt, doneAt, pr: car.pr, head: car.head, mode: 'live', event: 'landed', why: skipWhy ?? why });
+      } catch (error) {
+        log(`LAND_TRAIN #${car.pr} merged; failed to record the landing: ${String(error)}`);
       }
+      skippedReviews.delete(car.pr);
       await gitAsync(paths.repo, ['fetch', '-q', 'origin', 'main'], policy.check.timeoutSec * 1000);
       const sha = await gitAsync(paths.repo, ['log', 'origin/main', '-n', '1', '--format=%H', `--grep=(#${car.pr})`], policy.check.timeoutSec * 1000);
       if (life) {
@@ -1450,7 +1498,8 @@ export function livePorts(policy: LandTrainPolicy, paths: LivePaths = livePaths(
         const ranked = capacityHosts().map((host) => ({ host, spot: policy.check.spotHosts.includes(host) }));
         return ranked.length ? ranked : [{ host: '', spot: false }];
       },
-      run: (kind, host, commit, main, cars, signal) => runShard(paths, policy, kind, host, commit, main, cars, undefined, undefined, { signal }),
+      ratchetPool: cars => ratchetPool(paths, policy, cars),
+      run: (kind, host, commit, main, cars, signal, gates) => runShard(paths, policy, kind, host, commit, main, cars, undefined, undefined, { signal, gates }),
     },
     async sameTree(a, b) {
       const ta = git(paths.repo, ['rev-parse', `${a}^{tree}`]); const tb = git(paths.repo, ['rev-parse', `${b}^{tree}`]);

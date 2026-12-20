@@ -1,0 +1,5 @@
+schema: 1
+world: mail
+scenarios:
+  - id: RX-SUB-NO-DOOR-STRUCT-CARD
+    module: src/ux-sim/sim-world/mail/rx-sub-no-door-struct-card.ts

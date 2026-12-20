@@ -108,7 +108,7 @@ export function createNeedsHumanPush(deps: NeedsHumanDeps): NeedsHumanPush {
     try {
       id = deps.postMail({ from: seat, to, kind: 'request', intent: 'decision', body, correlationId: block.blockId,
         refs: [`block:${block.blockId}`, `seat:${seat}`, `pane:${deps.paneId()}`, `reason:${block.reason}`, ...(block.cause ? [`cause:${block.cause}`] : []), ...urgencyRef(block), ...(block.routed ?? []),
-          ...(from === null && block.ask ? [block.ask] : [])] });
+          ...(from === null ? [] : ['hand-escalation:auto']), ...(from === null && block.ask ? [block.ask] : [])] });
       if (!Number.isSafeInteger(id) || id! <= 0) { failure = 'postMail returned no valid message id'; throw new Error(failure); }
     } catch {
       log('seat.needs-human', { phase: 'route-failed', error: failure, rung: to, seat, blockId: block.blockId });

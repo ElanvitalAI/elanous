@@ -99,3 +99,22 @@ export async function openConductorMapRefreshPr(sourcePr: number, cwd: string, r
     rmSync(tempRoot, { recursive: true, force: true });
   }
 }
+
+/** A repair gets another attempt only while its target PR is observable and open. */
+export function requireOpenConductorRepair(pr: number, view: (pr: number) => { state: string; head: string } | null): string {
+  const target = view(pr);
+  if (!target) throw new Error(`PR #${pr} did not respond`);
+  if (target.state !== 'OPEN') throw new Error(`PR #${pr} is ${target.state}`);
+  if (!/^[0-9a-f]{40}$/i.test(target.head)) throw new Error(`PR #${pr} returned no valid head`);
+  return target.head;
+}
+
+export function reviveConductorGoal(id: string, by: string): void {
+  const { liveDeps, reviveCardedGoal } = require('../kit/fleet-conductor/graph-nodes.js') as typeof import('../kit/fleet-conductor/graph-nodes.js');
+  const { effectiveStateRoot } = require('../instance/resolve.js') as typeof import('../instance/resolve.js');
+  const stateRoot = effectiveStateRoot();
+  const { assertMsgPostLedgerWriteAllowed } = require('../msg/ledger-write-hq-guard.js') as typeof import('../msg/ledger-write-hq-guard.js');
+  assertMsgPostLedgerWriteAllowed({ ledgerRoot: stateRoot });
+  const deps = liveDeps({ input: { vars: { stateRoot } } });
+  reviveCardedGoal(deps, id, by, pr => requireOpenConductorRepair(pr, deps.ports.prView));
+}

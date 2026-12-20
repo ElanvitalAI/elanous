@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FLEET-CANARY-AFTER-RAIL-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-19 FLEET-CANARY-AFTER-RAIL",
+      "reason": "One verified install runs once. Three successful probes open placement. Missing repositories and short capacity hold board work while repairs remain available."
+    }
+  }
+}

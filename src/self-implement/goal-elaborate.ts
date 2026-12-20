@@ -13,6 +13,10 @@ import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
+import { contractFromDocument, type GoalProof } from '../kit/goal-contract/index.js';
+import { proofRows } from '../kit/goal-contract/settled.js';
+import { repairNoteFromGoal } from '../worker/capsule-repair-target.js';
+import { SIM_WORLD_IDS } from '../ux-sim/sim-world/types.js';
 
 export type ElaborationCallLLM = (args: { prompt: string; systemPrompt?: string }) => Promise<string>;
 
@@ -28,6 +32,7 @@ export interface GoalFixedLayer {
   /** ELABORATION-PROTECTED-PATH-INVERSION — 골이 «고치라고» 준 경로(대상 경로·신설·증거 명령의 파일).
    *  이 경로는 불변식 문면에 같이 나와도 보호 구역이 되지 않는다(대상을 수정 금지로 뒤집지 않는다). */
   targetPaths: string[];
+  simProofs: ReadonlyMap<string, GoalProof['status']>;
 }
 
 export interface ElaborationCard {
@@ -157,7 +162,25 @@ export function extractGoalFixedLayer(goal: string): GoalFixedLayer {
     }
   }
   const targets = [...targetPaths].filter((target) => ![...explicitlyProtected].some((p) => samePathOrSuffix(p, target)));
-  return { direction: clip(direction), kpi: clip(kpi), invariants: clip(invariants), protectedPaths: [...protectedPaths], targetPaths: targets };
+  const simProofs = new Map<string, GoalProof['status']>();
+  const acceptance = clip(kpi);
+  const contract = contractFromDocument(goal);
+  if ('value' in contract) {
+    for (const row of proofRows(contract.value)) {
+      const { proof } = row;
+      const signal = 'claim' in row ? row.claim : 'case' in row ? `${row.case} (${row.expect})` : `${row.universe}: ${row.event}`;
+      acceptance.push(`Contract ${row.id}: ${signal} — ${proof.status} ${proof.kind} ${proof.ref}${proof.command ? ` (${proof.command})` : ''}`);
+
+      if (proof.kind !== 'sim') continue;
+      const [device, scene, extra] = proof.ref.split('/');
+      if (!device || !SIM_WORLD_IDS.includes(device) || !scene || extra !== undefined || scene.includes('.') || scene.includes('\\')) continue;
+      simProofs.set(proof.ref, proof.status);
+    }
+  }
+  const note = repairNoteFromGoal(goal);
+  const constraints = clip(invariants.filter(line => line !== note));
+  if (note) constraints.unshift(note);
+  return { simProofs, direction: clip(direction), kpi: acceptance, invariants: constraints, protectedPaths: [...protectedPaths], targetPaths: targets };
 }
 
 function stringList(value: unknown): string[] | undefined {
@@ -221,13 +244,19 @@ export function checkCardAgainstFixedLayer(card: ElaborationCard, fixed: GoalFix
   const violations: string[] = [];
   const paths = [...new Set([...card.files, ...card.newFiles, card.firstTest.path])];
   for (const path of paths) {
-    const hit = fixed.protectedPaths.find((protectedPath) => touchesProtected(path, protectedPath));
+    const status = fixed.simProofs.get(path);
+    // Scene shards use either the original ID or the lowercase slug produced by sim new.
+    const sceneFiles = status ? [path, path.toLowerCase()].flatMap(ref =>
+      ['.ts', '.sim.test.ts', '.test.ts'].map(suffix => `src/ux-sim/sim-world/${ref}${suffix}`)) : [];
+    const hit = fixed.protectedPaths.find(protectedPath =>
+      touchesProtected(path, protectedPath) || sceneFiles.some(file => touchesProtected(file, protectedPath)));
     if (hit) violations.push(protectedPathViolation(path, hit));
+    else if (status === 'new' || sceneFiles.some(file => fileExists(file))) continue;
     // GOAL-ELABORATE-FIRSTTEST-NEW (12-10 10:3x XS7: hydrogen-medium cards named the goal's new scene test as firstTest without
     // repeating it in newFiles → every LAND-REPAIR capsule parked «ungrounded path»): the first (RED) test is the file a TDD
     // round writes first — a missing firstTest path is a new file by definition, not an invented existing one.
-    else if (path === card.firstTest.path && !card.files.includes(path)) continue;
-    else if (!card.newFiles.includes(path) && !fileExists(path)) violations.push(`ungrounded path: ${path} does not exist and is not listed in newFiles`);
+    else if (!status && path === card.firstTest.path && !card.files.includes(path)) continue;
+    else if (status === 'exists' || (!card.newFiles.includes(path) && !fileExists(path))) violations.push(`ungrounded path: ${path} does not exist and is not listed in newFiles`);
   }
   return violations;
 }
@@ -268,6 +297,7 @@ function buildJudgePrompt(fixed: GoalFixedLayer, card: ElaborationCard): string 
     section('KPI·판정 신호', fixed.kpi),
     section('불변식·보호 구역', fixed.invariants),
     '',
+    'Treat contract proofs and capsule instructions as required work under their stated conditions. Refuse unrelated changes outside the goal and its named causes as scope violations.',
     '### 카드',
     JSON.stringify(card, null, 2),
   ].join('\n');

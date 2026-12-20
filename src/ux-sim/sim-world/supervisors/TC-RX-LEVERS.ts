@@ -208,8 +208,8 @@ async function byDesign(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioO
   const g = subRxTick({ stateRoot: u.root, actor: 'GATE-DESK', now: at(1), levers: { 'gate-room-request': gateRoomRequestLever({ scaleTick: () => ({ requested: [{ lane: 'pregate', slots: 2 }], pending: 1 }) }) } });
   if (g.pulled.length !== 1 || g.pulled[0]!.lever !== 'gate-room-request' || !g.pulled[0]!.why.includes('pregate +2')) return fail('ROOM: GATE-DESK asks GUARDIAN for room once', g);
   const t = u.hook('TRAIN-MANAGER', 1);
-  const off = t.handedUp.find(x => x.rx.includes(':subcoord:off-phase:TRAIN-MANAGER@'));
-  if (!off || off.to !== 'TC' || !off.why.includes('code defect')) return fail('BY-DESIGN: off-phase → TC (code defect · the cell carries the fix)', t);
+  const off = u.rows(':subcoord:off-phase:TRAIN-MANAGER@')[0];
+  if (off?.status !== 'carded' || !off.no_act_door?.includes('code defect')) return fail('BY-DESIGN: off-phase structural card', { t, off });
   ctx.recorder.event('rx-lever-by-design', { gate: g.pulled[0]!.why, off: off.why });
   return null;
 }

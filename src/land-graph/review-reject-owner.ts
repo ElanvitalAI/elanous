@@ -149,7 +149,7 @@ export function parseRepairOwnerPolicy(raw: string): RepairOwnerPolicy {
     goal, claim: text(y.claim, 'claim'),
     close: { enabled: close.enabled as boolean, comment: text(close.comment, 'close.comment') },
     exhaustedNotice: n ? { to: text(n.to, 'exhausted_notice.to'), text: text(n.text, 'exhausted_notice.text') } : null,
-    relaunch: { refusedAfterMin: posInt(rl.refused_after_min, 'relaunch.refused_after_min'), maxRefusals: posInt(rl.max_refusals, 'relaunch.max_refusals') },
+    relaunch: { refusedAfterMin: Math.min(24 * 60, posInt(rl.refused_after_min, 'relaunch.refused_after_min')), maxRefusals: posInt(rl.max_refusals, 'relaunch.max_refusals') },
     stranded: { retries: retries as number, retryNote },
     handoff: { to: text(ho.to, 'handoff.to'), stranded: text(ho.stranded, 'handoff.stranded'), refused: text(ho.refused, 'handoff.refused'), retried: text(ho.retried, 'handoff.retried') },
     wallclock, timeout: { retries: nonNeg(to.retries, 'timeout.retries'), factorPct, relaunchMaxMin },
@@ -397,6 +397,7 @@ export function roundFreeHeads(stateRoot: string, p: RepairOwnerPolicy, pr: numb
 export interface RepairGoalRow { readonly id: string; readonly goal: string; readonly pr: number; readonly cell: string; readonly files: readonly string[]; readonly contract: GoalContract; readonly indivisible: true;
   /** C2: a stranded retry runs on the host whose checkout holds the fix commit (the batch door's `preferHost`). */
   readonly preferHost?: string;
+  readonly recovery?: import('../worker/repair-recovery.js').RepairRecovery;
   /** ②: this goal's wallclock (minutes) — the batch door stops the capsule there (repairWallclockMin). */
   readonly timeoutMin: number;
   /** ③: hosts whose lease was lost under an earlier launch — the batch door places elsewhere while another host has room. */
@@ -415,7 +416,7 @@ export function repairWallclockMin(r: Pick<CoreRepair, 'reasons' | 'info'>, p: R
 }
 
 /** The core-only r2 goal of one PR in the fleet batch door's goals-file shape ({goal, pr, cell, files} ⊕ its goal-contract@1). */
-export function repairGoalRow(r: CoreRepair, p: RepairOwnerPolicy, stranded?: RepairAttempt, o: { readonly timeoutStep?: number; readonly avoidHosts?: readonly string[] } = {}): RepairGoalRow {
+export function repairGoalRow(r: CoreRepair, p: RepairOwnerPolicy, stranded?: RepairAttempt, o: { readonly previous?: RepairAttempt; readonly timeoutStep?: number; readonly avoidHosts?: readonly string[] } = {}): RepairGoalRow {
   const cell = `${p.launch.cellPrefix}${r.pr}`;
   const tests = focusedTests(r.info.files);
   const files = [...new Set([...r.info.files, ...tests])];
@@ -427,7 +428,7 @@ export function repairGoalRow(r: CoreRepair, p: RepairOwnerPolicy, stranded?: Re
   const note = s ? `\n\n${fill(p.stranded.retryNote, { host: s.host ?? '?', branch: s.branch, commit: s.commit, gate: s.gate, pr: String(r.pr) })}` : '';
   const host = s?.host && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u.test(s.host) ? s.host : null;
   return { id: cell, goal: `${goal}${note}`, pr: r.pr, cell, files, contract: repairCellContract(cell, r.pr, 'review-core', fill(p.claim, { pr: String(r.pr) })), indivisible: true,
-    ...(host ? { preferHost: host } : {}), timeoutMin: repairWallclockMin(r, p, o.timeoutStep ?? 0),
+    ...(host && s ? { preferHost: host, recovery: { host, branch: s.branch, commit: s.commit, head: r.head, roomWaited: o.previous?.kind === 'refused' && o.previous.detail.includes('waiting for room') } } : {}), timeoutMin: repairWallclockMin(r, p, o.timeoutStep ?? 0),
     ...(o.avoidHosts?.length ? { avoidHosts: o.avoidHosts.filter(h => /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u.test(h)) } : {}) };
 }
 
@@ -580,7 +581,9 @@ export function repairOwnerHandlers(input: {
         try {
           mkdirSync(dir, { recursive: true });
           // C1: a reused request keeps its goal file (one goal file per head) · C2: a retry's goal names the stranded commit
-          if (!existsSync(goalsFile)) writeFileSync(goalsFile, `${JSON.stringify([repairGoalRow(r, policy, dec.stranded, { ...(dec.timeoutStep ? { timeoutStep: dec.timeoutStep } : {}), ...(dec.avoidHosts ? { avoidHosts: dec.avoidHosts } : {}) })], null, 2)}\n`);
+          if (!existsSync(goalsFile)) writeFileSync(goalsFile, `${JSON.stringify([repairGoalRow(r, policy, dec.stranded, {
+            // againDecision releases a refused request only after relaunch.refused_after_min.
+            previous: a, ...(dec.timeoutStep ? { timeoutStep: dec.timeoutStep } : {}), ...(dec.avoidHosts ? { avoidHosts: dec.avoidHosts } : {}) })], null, 2)}\n`);
         } catch (e) {
           input.owners.push({ pr: dec.pr, head: dec.head, kind: 'assign', why: dec.why, status: 'goal-write-failed', batch });
           try { input.event?.({ event: 'review-reject-owner.goal-write-failed', pr: dec.pr, why: String(e).slice(0, 200) }); } catch { /* observation only */ }

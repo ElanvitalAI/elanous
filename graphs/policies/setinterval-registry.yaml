@@ -3,6 +3,10 @@
 # New resident setInterval timers without a registry row fail pregate RED. Burn down via `bun run scripts/ratchets/setinterval-hidden-sched.ts --update`.
 version: 1
 entries:
+  - file: src/loops/tick-load.ts
+    count: 1
+    status: registered
+    reason: HQ-LOAD-TICK-SPAWN-BUDGET — sample local CPU and client state at tick-spawn.yaml sample_sec, unref and dispose on server or view close.
   - file: src/kit/job-overrun/live.ts
     count: 1
     status: registered

@@ -1,0 +1,80 @@
+{
+  "schema": 1,
+  "entries": {
+    "worker/FLEET-POOL-60-MIXED": {
+      "expect": "green",
+      "reason": "UNIFIED-FLEET-POOL: 60 tasks over 11 local RAM slots + 3 workers run 34 at once (no count cap) spread by RAM · one note each · 0 leases",
+      "greenSince": "2026-12-04 UNIFIED-FLEET-POOL"
+    },
+    "worker/FLEET-POOL-ACCOUNT-PACING": {
+      "expect": "green",
+      "reason": "UNIFIED-FLEET-POOL: codex at cap waits while claude runs at 16 x 0.5 = 8 · codex resumes when its pace recovers",
+      "greenSince": "2026-12-04 UNIFIED-FLEET-POOL"
+    },
+    "worker/FLEET-POOL-PARENT-CONTEXT": {
+      "expect": "green",
+      "reason": "UNIFIED-FLEET-POOL: 60 x 5000-char outputs reach the parent as aggregate ref lines under 24000 tokens · outputs stored",
+      "greenSince": "2026-12-04 UNIFIED-FLEET-POOL"
+    },
+    "worker/FLEET-POOL-BODY-BY-SHAPE": {
+      "expect": "green",
+      "reason": "UNIFIED-FLEET-POOL: light in-process · artifact child harness · heavy Pod · interactive hand tab",
+      "greenSince": "2026-12-04 UNIFIED-FLEET-POOL"
+    },
+    "worker/FLEET-POOL-HOST-DIES": {
+      "expect": "green",
+      "reason": "UNIFIED-FLEET-POOL: wk-b dies, its 7 attempts re-dispatch elsewhere and never return to it",
+      "greenSince": "2026-12-04 UNIFIED-FLEET-POOL"
+    },
+    "worker/FLEET-POOL-DUPLICATE": {
+      "expect": "green",
+      "reason": "UNIFIED-FLEET-POOL: first result wins · the in-flight answer and a late copy are dropped (2 counted)",
+      "greenSince": "2026-12-04 UNIFIED-FLEET-POOL"
+    },
+    "worker/FLEET-POOL-JOIN-MID-RUN": {
+      "expect": "green",
+      "reason": "UNIFIED-FLEET-POOL: wk-c appears as a world row mid-run and takes 5 queued tasks on the next tick",
+      "greenSince": "2026-12-04 UNIFIED-FLEET-POOL"
+    },
+    "worker/FLEET-POOL-LEAVE-MID-RUN": {
+      "expect": "green",
+      "reason": "UNIFIED-FLEET-POOL: wk-a row disappears mid-run, its 6 attempts re-dispatch on the next tick",
+      "greenSince": "2026-12-04 UNIFIED-FLEET-POOL"
+    },
+    "worker/FLEET-POOL-MERGE-SPLIT": {
+      "expect": "green",
+      "reason": "UNIFIED-FLEET-POOL: two sessions merge into one scheduler (20 tasks, 3 shared ids run once) and split back with their tasks",
+      "greenSince": "2026-12-04 UNIFIED-FLEET-POOL"
+    },
+    "worker/FLEET-POOL-GOING-AWAY": {
+      "expect": "green",
+      "reason": "UNIFIED-FLEET-POOL: a going-away fact stops new work, aborts 3 attempts, which resume on wk-b from checkpoint test",
+      "greenSince": "2026-12-04 UNIFIED-FLEET-POOL"
+    },
+    "worker/FLEET-POOL-LEASE-EXPIRY": {
+      "expect": "green",
+      "reason": "UNIFIED-FLEET-POOL: a silent attempt is reclaimed after the 90 s heartbeat lease, not before, and re-dispatched",
+      "greenSince": "2026-12-04 UNIFIED-FLEET-POOL"
+    },
+    "worker/FLEET-POOL-CHAOS-30": {
+      "expect": "green",
+      "reason": "UNIFIED-FLEET-POOL: 3 of 10 hosts killed mid-node during 40 x 4-node tasks, all complete, re-run work = one node per loss",
+      "greenSince": "2026-12-04 UNIFIED-FLEET-POOL"
+    },
+    "worker/FLEET-POOL-CONTRACT-MATRIX": {
+      "expect": "green",
+      "reason": "UNIFIED-FLEET-POOL: 4 bodies x 8 failures give the same literal outcome (one note · 0 leases · same note shape)",
+      "greenSince": "2026-12-04 UNIFIED-FLEET-POOL"
+    },
+    "worker/FLEET-POOL-SIZE-BODIES": {
+      "expect": "green",
+      "reason": "UNIFIED-FLEET-POOL: big + workspace runs on a hand tab, heavy RAM on a Pod, human-in-the-loop on a hand tab, a big cell without workspace is refused «decompose first» naming the sizeGoal reasons",
+      "greenSince": "2026-12-04 UNIFIED-FLEET-POOL"
+    },
+    "worker/FLEET-POOL-SIZE-MIXED-PLAN": {
+      "expect": "green",
+      "reason": "UNIFIED-FLEET-POOL: one plan, three bodies — the big piece on a hand tab, 5 satellites on child harnesses, 3 quick ones in-process",
+      "greenSince": "2026-12-04 UNIFIED-FLEET-POOL"
+    }
+  }
+}

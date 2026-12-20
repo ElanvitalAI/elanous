@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-COORD-REQUEST-TO-CELLS-CORE-SPLIT-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-19 COORD-REQUEST-TO-CELLS",
+      "reason": "One request registers three ownerless cells and skips one merged PR. Replay adds nothing. Disabling the door produces zero cells."
+    }
+  }
+}

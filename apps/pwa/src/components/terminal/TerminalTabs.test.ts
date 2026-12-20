@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 
 import {
+  terminalBusy,
   loadTabIds, loadHiddenTabIds, saveHiddenTabIds, nextDefaultId, resolveNewTabId, saveTabIds, shouldReacquireAcp,
   orphanedInitialSpawn, spawnNewTerminal, summarizeTabs, tabCountLabel, tabsCleanableAsUnknown, parseTerminalListResponse,
 } from './TerminalTabs';
@@ -390,5 +391,20 @@ describe('orphanedInitialSpawn — 버린 첫 발급이 남긴 셸만 치운다'
     expect(orphanedInitialSpawn({ spawnFailure: 'spawn-timeout' })).toBeNull();
     expect(orphanedInitialSpawn(undefined)).toBeNull();
     expect(orphanedInitialSpawn({ status: 'spawned', sessionId: ' ', terminalId: 'term-a' })).toBeNull();
+  });
+});
+
+describe('DESKTOP-UPDATE-PUSH-HINT — terminalBusy (the desktop update notice waits only while a command runs)', () => {
+  const now = 1_000_000;
+  test('an idle live shell is not busy (the notice must not wait forever)', () => {
+    expect(terminalBusy({ isAlive: true }, now)).toBe(false);
+    expect(terminalBusy({ isAlive: true, lastOutputAt: now - 60_000 }, now)).toBe(false);
+    expect(terminalBusy({ isAlive: true, ownerRunUsage: 'no-run-id' }, now)).toBe(false);
+  });
+  test('a running owner run or recent output is busy · a dead terminal never is', () => {
+    expect(terminalBusy({ isAlive: true, ownerRunUsage: 'running' }, now)).toBe(true);
+    expect(terminalBusy({ isAlive: true, lastOutputAt: now - 5_000 }, now)).toBe(true);
+    expect(terminalBusy({ isAlive: false, ownerRunUsage: 'running', lastOutputAt: now }, now)).toBe(false);
+    expect(terminalBusy(undefined, now)).toBe(false);
   });
 });

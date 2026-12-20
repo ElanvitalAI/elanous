@@ -97,9 +97,9 @@ describe('remote hand wrapper — HQ gate first, ssh on any miss', () => {
     const r = await runWrapper('HAND-07', ['msg', 'ack', '--to', 'HAND-07', '41'], `http://127.0.0.1:${server.port}`);
     expect([r.rc, r.out, asked.length - before]).toEqual([0, 'via ssh\n', 0]);
   });
-  test('no gate domain → the wrapper has no gate path at all (the HQ-FOLLOWS-LEASE wrapper as is)', () => {
+  test('a forwarded URL works even without a provisioned domain', () => {
     const w = remoteHandWrapper('mshq', 'HAND-07', '/Users/x/elanous-hq/seats');
-    expect(w.includes('gate_try')).toBe(false);
+    expect(w.includes('gate_try')).toBe(true);
     const g = remoteHandWrapper('mshq', 'HAND-07', '/Users/x/elanous-hq/seats', { gateDomain: 'tail00000.ts.net' });
     expect(g).toContain('GATE_DOMAIN=tail00000.ts.net');
     expect(g).toContain('local base="${ELANOUS_HQ_GATE_URL:-https://$hq.$GATE_DOMAIN:31415}" d st e a');

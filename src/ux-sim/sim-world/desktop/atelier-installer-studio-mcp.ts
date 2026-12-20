@@ -1,18 +1,19 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
-import { buildStudioMcpBundle, STUDIO_MCP_SUBDIR } from '../../../../apps/desktop/scripts/build-main.js';
+import { buildAtelierMain } from '../../../../apps/desktop/scripts/build-atelier.js';
 import { createClassCodeSession } from '../../../../apps/desktop/src/atelier-app/first-run.js';
 import { codexConfigPath, type CodexSetupDeps } from '../../../kit/compute-grant/codex-setup.js';
-import { codexStatus, studioServerKey } from '../../../kit/studio-mcp/connect.js';
+import { codexStatus } from '../../../kit/studio-mcp/connect.js';
 import { createStudioMcpPort } from '../../../kit/studio-mcp/desktop-port.js';
 import { resolveStudioMcpServer } from '../../../kit/studio-mcp/locate.js';
 import type { SimWorldScenario } from '../types.js';
+
+const studioDir = 'studio-mcp';
 
 type ResourceEntry = { from?: string; to?: string; filter?: string[] };
 
@@ -20,7 +21,7 @@ type Resources = { extraResources?: ResourceEntry[] };
 export type InstallerResources = Resources & { win?: Resources; mac?: Resources };
 
 function isStudioMcp(item: ResourceEntry) {
-  return item.from === `dist/${STUDIO_MCP_SUBDIR}` && item.to === STUDIO_MCP_SUBDIR && item.filter?.includes('entry.cjs');
+  return item.from === `dist/${studioDir}` && item.to === studioDir && item.filter?.includes('entry.cjs');
 }
 
 export function assertStudioMcpResources(config: InstallerResources) {
@@ -60,14 +61,17 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     assert.throws(() => assertStudioMcpResources({ win: { extraResources: [policyResource] } }), /mac must ship/);
 
     const nodeExec = execFileSync('node', ['-p', 'process.execPath'], { encoding: 'utf8' }).trim();
-    const sandbox = mkdtempSync(join(tmpdir(), 'atelier-studio-mcp-proof-'));
+    const sandbox = mkdtempSync(join(ctx.universeRoot, 'atelier-studio-mcp-proof-'));
     try {
-      // Build the real studio-mcp CJS bundle directly into a simulated packaged Atelier resourcesPath/studio-mcp/entry.cjs.
-      const resourcesPath = join(sandbox, `${builderConfig.productName}.app`, 'Contents', 'Resources');
-      const studioMcpDir = join(resourcesPath, STUDIO_MCP_SUBDIR);
-      mkdirSync(studioMcpDir, { recursive: true });
-      await buildStudioMcpBundle(studioMcpDir);
-      const shippedEntry = join(studioMcpDir, 'entry.cjs');
+      // Stage the actual Atelier build through the builder mapping, then locate independently.
+      const resource = builderConfig.extraResources?.find(isStudioMcp);
+      assert.ok(resource?.from && resource.to);
+      await buildAtelierMain(join(sandbox, 'dist'));
+      const resourcesPath = join(sandbox, 'Atelier', 'resources');
+      const target = join(resourcesPath, resource.to);
+      mkdirSync(target, { recursive: true });
+      copyFileSync(join(sandbox, resource.from, 'entry.cjs'), join(target, 'entry.cjs'));
+      const shippedEntry = join(resourcesPath, 'studio-mcp', 'entry.cjs');
       assert.ok(existsSync(shippedEntry), `expected built bundle at ${shippedEntry}`);
 
       const located = resolveStudioMcpServer({ execPath: nodeExec, resourcesPath });
@@ -112,8 +116,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const parsed = Bun.TOML.parse(afterConnect) as {
         mcp_servers?: Record<string, { command?: string; args?: string[]; env?: Record<string, string> }>;
       };
-      const server = parsed.mcp_servers?.[studioServerKey];
+      const server = parsed.mcp_servers?.['elanous-studio'];
       assert.ok(server, 'missing server table in config.toml');
+      assert.ok(typeof server.command === 'string' && Array.isArray(server.args), 'invalid Studio launch command in config.toml');
       assert.equal(server.command, nodeExec, 'missing execPath command in config.toml');
       assert.deepEqual(server.args, [shippedEntry, '--seats', codes.seatsPath], 'missing bundled entry + Atelier --seats args in config.toml');
       assert.equal(server.env?.ELECTRON_RUN_AS_NODE, '1', 'missing ELECTRON_RUN_AS_NODE in config.toml');
@@ -122,7 +127,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const photo = join(sandbox, 'photo.png');
       writeFileSync(photo, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
       const rpcInput = [
-        { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26' } },
+        { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2024-11-05' } },
         { jsonrpc: '2.0', id: 2, method: 'tools/list' },
         { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'gen3d', arguments: { image_path: photo } } },
       ].map((msg) => JSON.stringify(msg)).join('\n') + '\n';
@@ -137,7 +142,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         .filter(Boolean)
         .map((line) => JSON.parse(line) as { id: number; result?: Record<string, unknown> });
       assert.deepEqual(responses.map((r) => r.id), [1, 2, 3]);
-      assert.equal((responses[0]!.result?.serverInfo as { name: string }).name, studioServerKey);
+      assert.equal(responses[0]!.result?.protocolVersion, '2024-11-05');
+      assert.ok(Object.hasOwn(responses[0]!.result?.capabilities ?? {}, 'tools'), 'installed Studio must advertise tools');
+      assert.equal((responses[0]!.result?.serverInfo as { name: string }).name, 'elanous-studio');
       const toolNames = (responses[1]!.result?.tools as Array<{ name: string }>).map((t) => t.name);
       assert.ok(toolNames.includes('gen3d'), `expected gen3d in tools/list, got ${JSON.stringify(toolNames)}`);
       assert.ok(toolNames.includes('image'), `expected image in tools/list, got ${JSON.stringify(toolNames)}`);
@@ -165,13 +172,13 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const appName = builderConfig.productName;
       const emptyResources = join(sandbox, 'missing-resources');
       const missingRes = resolveStudioMcpServer({ execPath: nodeExec, resourcesPath: emptyResources });
-      assert.deepEqual(missingRes, { missing: join(emptyResources, STUDIO_MCP_SUBDIR, 'entry.cjs') });
+      assert.deepEqual(missingRes, { missing: join(emptyResources, studioDir, 'entry.cjs') });
       if (!('missing' in missingRes)) throw new Error('expected missing result');
       assert.equal(missingRes.missing.includes('\n'), false);
 
       const winExec = `C:\\Users\\student\\AppData\\Local\\Programs\\${appName}\\${appName}.exe`;
       const winRes = `C:\\Users\\student\\AppData\\Local\\Programs\\${appName}\\resources`;
-      const winEntry = `${winRes}\\${STUDIO_MCP_SUBDIR}\\entry.cjs`;
+      const winEntry = `${winRes}\\${studioDir}\\entry.cjs`;
       assert.deepEqual(
         resolveStudioMcpServer({ execPath: winExec, resourcesPath: winRes, exists: (p) => p === winEntry }),
         { command: winExec, entry: winEntry },
@@ -179,14 +186,14 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
 
       const macExec = `/Applications/${appName}.app/Contents/MacOS/${appName}`;
       const macRes = `/Applications/${appName}.app/Contents/Resources`;
-      const macEntry = `${macRes}/${STUDIO_MCP_SUBDIR}/entry.cjs`;
+      const macEntry = `${macRes}/${studioDir}/entry.cjs`;
       assert.deepEqual(
         resolveStudioMcpServer({ execPath: macExec, resourcesPath: macRes, exists: (p) => p === macEntry }),
         { command: macExec, entry: macEntry },
       );
 
       ctx.recorder.event('desktop.atelier-installer-studio-mcp.proof', {
-        serverKey: studioServerKey,
+        serverKey: 'elanous-studio',
         owner: 'atelier',
         tools: toolNames,
         missingPath: missingRes.missing,

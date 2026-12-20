@@ -1,5 +1,4 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import { generateKeyPairSync } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -7,6 +6,7 @@ import { desktopReleasePolicy } from './desktop-build-node.js';
 import { isSignedWindowsBuilder, runDailyDesktop, runDailyDesktopCli, sanitizeDailyError } from './desktop-daily.js';
 import { loadFeedPolicy } from './desktop-feed-publish.js';
 import { stageWindowsFeed, type WinReceipt } from './desktop-win-feed-stage.js';
+import { fixtureFeedKey } from './desktop-win-feed-key.fixture.js';
 
 const dirs: string[] = [];
 function scratch(): string {
@@ -149,10 +149,11 @@ describe('desktop-daily', () => {
       assets: [{ name: `Elanous-${version}-windows-x64-setup.exe`, sha256: 'd'.repeat(64) }],
       verification: { signature: 'valid', timestamped: true, publisherCn: 'Elanous', sha256: 'd'.repeat(64) },
     } as WinReceipt;
+    const feedKey = fixtureFeedKey();
     expect(() => stageWindowsFeed(badWinReceipt, policy, 'elanous', {
       ELANOUS_WINDOWS_SIGNING_PUBLISHER: 'Elanous',
-      ELANOUS_DESKTOP_FEED_SIGNING_KID: 'k1',
-      ELANOUS_DESKTOP_FEED_SIGNING_KEY: generateKeyPairSync('ed25519').privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
-    })).toThrow(/unsigned builder path/);
+      ELANOUS_DESKTOP_FEED_SIGNING_KID: feedKey.kid,
+      ELANOUS_DESKTOP_FEED_SIGNING_KEY: feedKey.publicPem,
+    }, feedKey.signer)).toThrow(/unsigned builder path/);
   });
 });

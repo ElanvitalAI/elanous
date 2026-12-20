@@ -1,0 +1,30 @@
+# LLM-CURVE-BYPASS-PATHS — every place that CHOOSES a brain · model · provider · account, held to the usage-curve door
+# (kit/resource-facts/llm-mix.ts curveFactorFor · curveAllows · livePayerCurve, or a helper already built on it).
+# S: #48309 made the curve (mix.yaml usage_curve: claude · grok 0 from 80 %, openai-codex · agy 0 from 95 %); its own audit found
+#    13 selection paths that kept their own fixed caps (0.8 / 85 / 95 · accountCap · stopAt), so a payer the curve had turned off
+#    could still be picked.
+# A: each site below calls the door inside the named function; scripts/ratchets/llm-curve-door.ts fails when one does not
+#    (bypass = 0), and when a site here no longer exists (the list cannot rot). A new selection site is added here with its door.
+# 세 얼굴: 관측 = `bun scripts/ratchets/llm-curve-door.ts` (site · door found / BYPASS) · 판단 근거 = this list ⊕ the function body ·
+#          수복과 인계 = a BYPASS line names file · function · the door to call.
+version: 1
+door: '\b(?:curveFactorFor|curveAllows|livePayerCurve|curveOf|payerCurve|grokCurve|curvePolicy|splitByPace|liveMixWeights|livePacing)\b'
+sites:
+  - { file: src/kit/brain-door/door.ts, fn: windowOf, chooses: provider route (brain door) }
+  - { file: src/kit/resource-facts/llm-pick.ts, fn: pickLlm, chooses: roles step / payer }
+  - { file: src/kit/resource-facts/llm-pick.ts, fn: livePick, chooses: live wiring of the payer curve }
+  - { file: src/llm-route/router.ts, fn: pickRoute, chooses: route per use (and its fallback) }
+  - { file: src/allocation/allocator.ts, fn: llmBlock, chooses: provider step-down }
+  - { file: src/harness/allocator-supervisor.ts, fn: allocateBrain, chooses: lease route }
+  - { file: src/graph-runner/allocator-midrun-rebind.ts, fn: rebindMidrunLease, chooses: mid-run rebind route }
+  - { file: src/task-orchestrator/surfaces/pod-account-broker.ts, fn: planPodProvider, chooses: pod provider codex / grok }
+  - { file: src/seat/model-by-difficulty.ts, fn: pickHandModel, chooses: hand model per tier }
+  - { file: src/kit/hand-spawn/converge-tick.ts, fn: runHandConvergeTick, chooses: hand-spawn model weights }
+  - { file: src/kit/llm-allocation/index.ts, fn: classifyClaudeAccount, chooses: claude hand / review account }
+  - { file: src/self-dev/review-provider-fallback.ts, fn: subscriptionReviewerAvailability, chooses: claude ACP reviewer }
+  - { file: src/kit/llm-supply/index.ts, fn: splitByPace, chooses: member shares (review split · supply) }
+  - { file: src/kit/review-mix/index.ts, fn: pickClaudeAccount, chooses: claude review pool account }
+  - { file: src/oauth/codex-account-rotation.ts, fn: balancedCandidate, chooses: codex account draw }
+not_selection:
+  - { file: src/kit/cos-capacity/index.ts, why: message intake budget — admits mail, never selects an LLM }
+  - { file: src/allocation/fold.ts, why: budget view / report only — the choice is allocator.ts llmBlock }

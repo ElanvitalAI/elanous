@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "entries": {
+    "gate-host/PREGATE-RUNTIME-DRIFT-P0": { "expect": "green", "reason": "The running pregate copy is compared to main by content; drift, a missing file or an unreadable main is never ok.", "greenSince": "PREGATE-RUNTIME-DRIFT-P0" }
+  }
+}

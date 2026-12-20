@@ -3,10 +3,16 @@ import { setDefaultTimeout, expect, spyOn, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { OPENROUTER_API_URL } from './config.js';
 import { debug } from './debug/log.js';
-import { _setGpt6CodexGuardFlagsForTest, _usesAdaptiveThinkingForContractTest, AnthropicProvider, billingRouteForProvider, codexOAuthAvailable, getProvider, getGpt6CodexGuardFlags, getGpt6CodexGuardStats, logAgentTurnUsage, PROVIDERS, resetGpt6CodexGuardObservations, streamLLM, streamLLMWithTools, type Gpt6CodexGuardId, type LLMMessage, type LLMProvider } from './llm.js';
+import { _setGpt6CodexGuardFlagsForTest, _usesAdaptiveThinkingForContractTest, AnthropicProvider, billingRouteForProvider, codexOAuthAvailable, getProvider, getProviderForConfig, getGpt6CodexGuardFlags, getGpt6CodexGuardStats, logAgentTurnUsage, PROVIDERS, resetGpt6CodexGuardObservations, streamLLM, streamLLMWithTools, type Gpt6CodexGuardId, type LLMMessage, type LLMProvider, type LLMStreamEvent } from './llm.js';
 import { _resetCodexBillingDecisionForTesting, noteCodexBillingDecision } from './oauth/codex-billing-route.js';
+import { isSolarPro4Model } from './prompt-library/providers/solar.js';
+import { getCatalog } from './registry/loader.js';
+import { OverloadFailoverError } from './session-runtime/retry-api.js';
+import { getUserConfig, setUserConfigOverlay } from './user-config.js';
 import { withRealProviderFakeFetchDevice } from './ux-sim/fake-fetch.js';
+import { testFakeLlmProvider } from './ux-sim/fake-llm.js';
 
 test('access-only remote routes explicit Codex GPT model requests to the mirrored subscription provider', () => {
   const previous = process.env.ELANOUS_REMOTE_CODEX_ACCESS_ONLY;
@@ -982,4 +988,123 @@ beforeEach(() => { previousWireMode = process.env.ELANOUS_LLM_MODE; process.env.
 afterEach(() => {
   if (previousWireMode === undefined) delete process.env.ELANOUS_LLM_MODE;
   else process.env.ELANOUS_LLM_MODE = previousWireMode;
+});
+
+test('SOLAR-OPTIMIZE bounds native tools by catalog output and preserves structured caller settings', async () => {
+  const spec = [...getCatalog().models.values()].find(entry => isSolarPro4Model(entry.id))!;
+  const schema = { type: 'object', properties: { city: { type: 'string' } }, required: ['city'], additionalProperties: false };
+  const tool = { name: 'lookup', description: '도시 조회', parameters: { ...schema, $comment: 'author note' } };
+  const format = { type: 'json_schema' as const, json_schema: { name: 'city', strict: true as const, schema } };
+  const messages = [{ role: 'user' as const, content: '서울을 조회해 주세요.' }];
+  await withRealProviderFakeFetchDevice([{
+    url: OPENROUTER_API_URL, method: 'POST',
+    response: () => new Response('data: {"choices":[{"delta":{"content":"서울"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n'),
+  }], async device => {
+    const config = getUserConfig();
+    const provider = getProviderForConfig({ ...config, llm: { ...config.llm, provider: 'openrouter', model: spec.id, apiKey: 'simulation-only', reasoningLevel: undefined } });
+    for await (const _ of provider.streamChat!(messages, { maxTokens: spec.contextSize, tools: [tool] })) {}
+    for await (const _ of provider.streamChat!(messages, { responseFormat: format, reasoningEffort: 'high' })) {}
+    const longInput = '서울'.repeat(spec.contextSize! - spec.outputMaxTokens!);
+    for await (const _ of provider.streamChat!([{ role: 'user', content: longInput }], {
+      maxTokens: spec.outputMaxTokens, responseFormat: format,
+    })) {}
+    const requests = device.calls().map(call => JSON.parse(call.body!));
+    const longRequest = requests.pop();
+    expect(longRequest.max_tokens).toBeGreaterThan(0);
+    expect(longRequest.max_tokens).toBeLessThan(spec.outputMaxTokens!);
+    expect(longRequest).not.toHaveProperty('reasoning');
+    expect(tool.parameters.$comment).toBe('author note');
+    expect(requests).toEqual([
+      expect.objectContaining({ max_tokens: spec.outputMaxTokens, tools: [{ type: 'function', function: { ...tool, parameters: schema } }] }),
+      expect.objectContaining({ response_format: format, reasoning: { effort: 'high' } }),
+    ]);
+    expect(requests.at(0)).not.toHaveProperty('reasoning');
+    expect(requests.at(-1)).not.toHaveProperty('max_tokens');
+  });
+});
+
+test('SOLAR-OPTIMIZE overload failover uses configured fallbackChain instead of unconfigured grok in streamLLM and streamLLMWithTools', async () => {
+  const savedOpenRouter = PROVIDERS.openrouter;
+  const savedGlm = PROVIDERS.glm;
+  const savedGrok = PROVIDERS.grok;
+  const spec = [...getCatalog().models.values()].find(entry => isSolarPro4Model(entry.id))!;
+  const calls: string[] = [];
+
+  try {
+    setUserConfigOverlay((config) => ({
+      ...config,
+      llm: { ...config.llm, provider: 'openrouter', model: spec.id, fallbackChain: ['zai'] },
+    }));
+    PROVIDERS.openrouter = {
+      name: 'openrouter',
+      defaultModel: spec.id,
+      available: () => true,
+      async *chat() {},
+      async *streamChat() {
+        calls.push('openrouter');
+        throw new OverloadFailoverError({
+          provider: 'openrouter',
+          status: 503,
+          kind: 'overloaded',
+          streak: 3,
+          cause: new Error('overloaded'),
+        });
+      },
+    };
+    PROVIDERS.glm = {
+      ...testFakeLlmProvider,
+      name: 'glm',
+      defaultModel: 'glm-5.3',
+      available: () => true,
+      async *chat() {
+        calls.push('glm');
+        yield 'glm-ok';
+      },
+      async *streamChat(): AsyncGenerator<LLMStreamEvent, void, unknown> {
+        calls.push('glm');
+        yield { type: 'text', delta: 'glm-ok' };
+        yield { type: 'finish', reason: 'stop' };
+      },
+    };
+    PROVIDERS.grok = {
+      ...testFakeLlmProvider,
+      name: 'grok',
+      defaultModel: 'grok-4',
+      available: () => true,
+      async *chat() {
+        calls.push('grok');
+        yield 'grok-unexpected';
+      },
+      async *streamChat(): AsyncGenerator<LLMStreamEvent, void, unknown> {
+        calls.push('grok');
+        yield { type: 'text', delta: 'grok-unexpected' };
+        yield { type: 'finish', reason: 'stop' };
+      },
+    };
+
+    const text = await streamLLM([{ role: 'user', content: 'hi' }], () => {}, {
+      initialProvider: PROVIDERS.openrouter,
+      model: spec.id,
+    });
+    expect(text).toBe('glm-ok');
+    expect(calls).toEqual(['openrouter', 'glm']);
+
+    calls.length = 0;
+    const toolText = await streamLLMWithTools(
+      [{ role: 'user', content: 'hi' }],
+      { onText() {}, dispatchTool: async () => '' },
+      {
+        initialProvider: PROVIDERS.openrouter,
+        model: spec.id,
+        tools: [{ name: 'lookup', description: 'lookup', parameters: { type: 'object', properties: {} } }],
+      },
+    );
+    expect(toolText).toBe('glm-ok');
+    expect(calls).toEqual(['openrouter', 'glm']);
+  } finally {
+    setUserConfigOverlay(null);
+    PROVIDERS.openrouter = savedOpenRouter;
+    PROVIDERS.glm = savedGlm;
+    PROVIDERS.grok = savedGrok;
+  }
 });

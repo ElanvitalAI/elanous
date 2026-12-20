@@ -31,6 +31,7 @@ import { labelsForAxis, PR_LABEL_NAMES } from '../github/pr-labels.js';
 import { getUserConfig } from '../user-config/reader.js';
 import { runSuffixKey } from '../self-implement/salvage-branches.js';
 import { forecastPrPushConflicts, recordUnmeasuredPrPushConflict } from '../cli/pr-land-overlap-evidence.js';
+import { isReleaseDevBumpPrIdentity, loadVersionBumpPolicy } from '../cli/pr-land-version-bump.js';
 
 /** ★ stderr 캡처(대표 2026-07-21·관측 갭) — 종전엔 stdout 만 담아 git/gh 실패 사유가 소실됐다
  *  (705308: makePr 실패가 bare null 로 뭉뚱그려져 triage 가 "인증·네트워크"로 환각 오라우팅).
@@ -517,6 +518,16 @@ export function gitFailureCause(result: CmdResult): string | undefined {
   const line = lines.find(l => /^(fatal|error):/i.test(l)) ?? lines.find(l => !/^(warning|hint):/i.test(l)) ?? lines[0];
   // a git error line can carry a remote URL with credentials — the refusal and its log line get the redacted text only
   return line === undefined ? undefined : redactSecretText(line);
+}
+
+// Only the advisory push forecast is optional. A missing policy or unverified
+// committed diff keeps the normal census, including for a lookalike title.
+function heldReleaseDevBump(input: UpsertPrInput, base: string, run: CmdRunner): boolean {
+  if (!input.landCurrentHead || !input.draft) return false;
+  const policy = loadVersionBumpPolicy();
+  if (!policy?.devBumpBranch?.test(input.branch) || !policy.devBumpTitle?.test(input.title)) return false;
+  const diff = run('git', ['-C', input.worktreePath, 'diff', '--unified=0', `${base}...HEAD`]);
+  return diff.ok && isReleaseDevBumpPrIdentity({ diff: diff.out, branch: input.branch, title: input.title }, policy).ok;
 }
 
 export function defaultPrCreateGuard(input: { cwd: string; base: string | undefined; seat: Seat | null; body: string; shallowDeepen?: number }, run: CmdRunner): GuardVerdict {
@@ -1156,13 +1167,15 @@ export function makePrManager(
           }
         };
         try {
-          const inventory = readOpenPrs(run, { cwd,
+          const inventory = heldReleaseDevBump(input, comparisonBase, run) ? null : readOpenPrs(run, { cwd,
             ...(runner === defaultCmdRunner ? { runParallel: defaultCensusParallelRunner, diffCache: sharedCensusDiffCache,
               sharedOpenPrs: snapshotOpenPrSource, localPatch: gitLocalPatch } : {}),
           });
           const head = run('git', ['-C', cwd, 'rev-parse', 'HEAD'], opts);
           observedHead = head.ok && head.out.trim() ? head.out.trim() : null;
-          if (inventory.status === 'checked' && observedHead) {
+          if (!inventory) {
+            recordUnknown('held-release-dev-bump');
+          } else if (inventory.status === 'checked' && observedHead) {
             forecastPrPushConflicts({
               cwd, pr: candidatePr, head: observedHead, base: comparisonBase,
               owner, peers: inventory.prs.filter(pr => pr.number !== candidatePr)

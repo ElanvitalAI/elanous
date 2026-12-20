@@ -1,3 +1,4 @@
+import { classifyCapsuleStage, type CapsuleCode } from './capsule-stage.js';
 // CHILD-HARNESS-PARALLEL-BATCH (0.4.4 · 대표 12-02 22:4x «자식 하니스를 한 번에 멀티플 병렬로 실행은 왜 안 되나요»).
 //
 // S: every capsule (child harness) already has its own worktree and its own process (src/worker/fleet-child-harness.ts), and
@@ -26,6 +27,7 @@
 // data · media) and/or `completion` (task-hand COMPLETION_KINDS) — and the capsule's params carry them, so a non-code goal grows
 // the hetero-body work-graph body (graphs/work/<completion>.yaml) instead of a code body. Neither named = a code body (today).
 // An unknown kind, or a deliverable that contradicts its completion (code vs plain), is a `refused` envelope before any spawn.
+import type { BrainReceipt } from '../kit/brain-supply/index.js';
 import { contractDocumentBlock, contractFromDocument, type GoalContract } from '../kit/goal-contract/index.js';
 import { guardSupplyLaunch, issueSupplyReceipt, loadSupplyContracts, requisitionFromGoalContract } from '../kit/supply-requisition/index.js';
 import { execFileSync } from 'node:child_process';
@@ -59,7 +61,28 @@ export function accountGateSlots(gate: BatchAccountGate): number {
 
 // ---------- hot-file lanes ----------
 
-export interface BatchGoal {
+interface BatchBrainEvidence {
+  readonly brainReceipt?: string;
+  readonly selectedBrain?: BrainReceipt['brain'];
+  readonly brainAttempts?: BrainReceipt['attempts'];
+}
+
+export function withBrainReceipt<T extends BatchGoal>(goal: T, receipt: BrainReceipt) {
+  return { ...goal, brainEnv: receipt.env, brainReceipt: receipt.id, selectedBrain: receipt.brain, brainAttempts: receipt.attempts };
+}
+
+export function batchGoalPayer(goal: BatchGoal, preferred?: string): string | null {
+  return batchBrainPayer(goal.selectedBrain?.model ?? goal.brain ?? preferred);
+}
+
+// Only the public receipt fields belong in JSON, never the seed environment.
+export function batchBrainEvidence(goal?: BatchGoal): BatchBrainEvidence {
+  if (!goal?.brainReceipt) return {};
+  const { brainReceipt, selectedBrain, brainAttempts } = goal;
+  return { brainReceipt, selectedBrain, brainAttempts };
+}
+
+export interface BatchGoal extends BatchBrainEvidence {
   /** Caller's label (default g1, g2, …). */
   readonly id?: string;
   readonly goal: string;
@@ -82,6 +105,7 @@ export interface BatchGoal {
   /** REPAIR-PLACEMENT-NEEDS-PR-READ C2: the host this goal should run on (a stranded repair's retry — that host's checkout holds the
    *  fix commit) · the batch waits for that host's room rather than run elsewhere (fleet-batch-remote.ts batchRemoteRoom `prefer`). */
   readonly preferHost?: string;
+  readonly recovery?: import('./repair-recovery.js').RepairRecovery;
   /** FLEET-DECOMPOSE-FLEET-FAILURES: failures of this cell across the fleet (the caller's count) — the size node takes the larger of
    *  this and the host's own outcomes ledger. */
   readonly pastFailures?: number;
@@ -98,7 +122,6 @@ export interface BatchGoal {
   /** LAUNCH-ON-LIVE-SUPPLY: the brain receipt's seed env (ELANOUS_LLM_MODEL · ELANOUS_LLM_PROVIDER) and its id — the capsule's
    *  child rides exactly this brain. */
   readonly brainEnv?: Readonly<Record<string, string>>;
-  readonly brainReceipt?: string;
   /** TRAIN-MANAGER-REVIEW-FAIL-REPAIR-LEVER ②: this goal's own wallclock (minutes) — batchGoalTimeout. */
   readonly timeoutMin?: number;
   /** ③: hosts this goal avoids while another has room (batchAvoidHosts ⊕ avoidRoom). */
@@ -277,7 +300,7 @@ export function placeRemoteBatch(here: string, excluded: string, byHost: NonNull
 
 export type EnvelopeState = 'done' | 'failed' | 'refused' | 'stopped' | 'timeout' | 'placed' | 'planned';
 
-export interface BatchEnvelope {
+export interface BatchEnvelope extends BatchBrainEvidence, Partial<CapsuleCode> {
   readonly id: string;
   readonly goal: string;
   readonly lane: string;
@@ -362,12 +385,16 @@ export interface RunFleetBatchInput {
   readonly accountGate?: BatchAccountGate | null;
 }
 
+// Only checkout diagnostics are intended for the envelope. Transport errors stay generic.
+export class BatchCheckoutError extends Error {}
+
 /**
  * A preflight may reject a host before any work starts. A lost dispatch has an
  * uncertain outcome and may be retried only after the attempt lease expires.
  */
 export interface BatchRemoteDispatch {
   readonly leaseMs: number;
+  notReadyReason?(host: string): string | undefined;
   ready(host: string, signal?: AbortSignal): Promise<boolean>;
   run(host: string, goal: BatchGoal, signal?: AbortSignal, renewClaim?: () => boolean): Promise<
     { readonly state: 'lost'; readonly detail: string } | { readonly state: 'finished'; readonly envelope: BatchEnvelope }
@@ -427,11 +454,12 @@ export async function runFleetBatch(input: RunFleetBatchInput): Promise<BatchRes
   const laneOf = new Map(plan.lanes.flatMap((l) => l.goals.map((g) => [g, l.lane] as const)));
   const byId = new Map(ids.map((id, i) => [id, input.goals[i]!] as const));
   const envelopes = new Map<string, BatchEnvelope>();
-  const base = (id: string): Omit<BatchEnvelope, 'state' | 'summary'> => ({ id, goal: byId.get(id)!.goal, lane: laneOf.get(id)!, workerId: null, left: [] });
+  const base = (id: string): Omit<BatchEnvelope, 'state' | 'summary'> => ({ ...batchBrainEvidence(byId.get(id)), id, goal: byId.get(id)!.goal, lane: laneOf.get(id)!, workerId: null, left: [] });
 
+  const coded = (e: BatchEnvelope) => ({ ...e, ...classifyCapsuleStage(e) });
   const notRun = (state: EnvelopeState, summary: string, refusal?: BatchEnvelope['refusal']): BatchResult => {
     const env = ids.map((id) => ({ ...base(id), state, summary, ...(refusal ? { refusal } : {}) }));
-    return { plan, envelopes: env, maxConcurrent: 0, worktreesLeft: 0, summary: batchSummaryLine(plan, env, 0, 0) };
+    return { plan, envelopes: env.map(coded), maxConcurrent: 0, worktreesLeft: 0, summary: batchSummaryLine(plan, env, 0, 0) };
   };
   const placed = plan.placement.mode === 'placed';
   const leasedDispatch = placed && input.kind === 'child-harness' ? input.remote : undefined;
@@ -453,7 +481,7 @@ export async function runFleetBatch(input: RunFleetBatchInput): Promise<BatchRes
       return body.ok ? { ...base(id), state: 'planned' as const, summary: `dry run — nothing spawned${body.code ? '' : ` · ${body.params.deliverable} body · completion ${body.params.completion ?? '(default)'}`}` }
         : { ...base(id), state: 'refused' as const, summary: body.refused };
     });
-    return { plan, envelopes: env, maxConcurrent: 0, worktreesLeft: 0, summary: batchSummaryLine(plan, env, 0, 0) };
+    return { plan, envelopes: env.map(coded), maxConcurrent: 0, worktreesLeft: 0, summary: batchSummaryLine(plan, env, 0, 0) };
   }
   const fleet = plan.placement.mode === 'placed' && remote && !leasedDispatch ? remote(plan.placement.host) : input.fleet;
   const gateSlots = input.accountGate ? accountGateSlots(input.accountGate) : Infinity;
@@ -491,9 +519,11 @@ export async function runFleetBatch(input: RunFleetBatchInput): Promise<BatchRes
     for (const { host, idle, active } of targets) {
       if (input.signal?.aborted) break;
       if (idle < 1 || unavailable.has(host)) continue;
-      if (!await remote.ready(host, input.signal).catch(() => false)) {
+      const ready = await remote.ready(host, input.signal).catch((error: unknown) =>
+        error instanceof BatchCheckoutError ? error.message : false);
+      if (ready !== true) {
         unavailable.add(host);
-        notes.push(`${host} unreachable or unavailable`);
+        notes.push(`${host} ${ready || remote.notReadyReason?.(host) || 'unreachable or unavailable'}`);
         continue;
       }
       if (input.signal?.aborted) break;
@@ -517,7 +547,7 @@ export async function runFleetBatch(input: RunFleetBatchInput): Promise<BatchRes
       active.delete(attempt);
       running -= 1;
       if (answer.state === 'finished') return {
-        ...answer.envelope, id, goal: byId.get(id)!.goal, lane: laneOf.get(id)!,
+        ...batchBrainEvidence(byId.get(id)), ...answer.envelope, ...classifyCapsuleStage(answer.envelope), id, goal: byId.get(id)!.goal, lane: laneOf.get(id)!,
         summary: [...notes, `${host}: ${answer.envelope.summary}`].join(' · '),
       };
 
@@ -585,7 +615,7 @@ export async function runFleetBatch(input: RunFleetBatchInput): Promise<BatchRes
     let spawned;
     try {
       spawned = await fleet.spawn({ target: input.kind, goal: g.contract && 'error' in contractFromDocument(g.goal) ? g.goal.trimEnd() + '\n\n' + contractDocumentBlock(g.contract) : g.goal, owner: input.owner ?? 'fleet-batch',
-        params: { ...(input.params ?? {}), ...(requisitionId ? { requisitionId } : {}), ...(supplyReceiptId ? { supplyReceiptId } : {}), ...(g.base !== undefined ? { base: g.base } : {}), ...(g.seat !== undefined ? { seat: g.seat } : {}), ...(g.correlation !== undefined ? { correlation: g.correlation } : {}), ...(g.askRunId !== undefined ? { askRunId: g.askRunId } : {}), ...(input.workdir ? { workdir: input.workdir.contract } : {}), ...(g.pr ? { repairPr: g.pr, goalId: id } : input.params?.goalId === undefined ? { goalId: id } : {}),   // SPOT-WORK-CHECKPOINT-TO-HQ: every capsule knows its goal (the checkpoint ref name)
+        params: { ...(input.params ?? {}), ...(requisitionId ? { requisitionId } : {}), ...(supplyReceiptId ? { supplyReceiptId } : {}), ...(g.base !== undefined ? { base: g.base } : {}), ...(g.seat !== undefined ? { seat: g.seat } : {}), ...(g.correlation !== undefined ? { correlation: g.correlation } : {}), ...(g.askRunId !== undefined ? { askRunId: g.askRunId } : {}), ...(input.workdir ? { workdir: input.workdir.contract } : {}), ...(g.pr ? { repairPr: g.pr, goalId: id, ...(g.recovery ? { recovery: g.recovery } : {}) } : input.params?.goalId === undefined ? { goalId: id } : {}),   // SPOT-WORK-CHECKPOINT-TO-HQ: every capsule knows its goal (the checkpoint ref name)
           ...(g.parent && g.contract ? { splitChild: { contract: g.contract, files: g.files ?? [] } } : {}),
           ...(body.ok ? body.params : {}), phaseCutAfterMs: measurePhases ? timeoutMs / 2 : null,
           ...(g.brainEnv ? { brainEnv: g.brainEnv, ...(g.brainReceipt ? { brainReceipt: g.brainReceipt } : {}) } : {}),
@@ -717,7 +747,7 @@ export async function runFleetBatch(input: RunFleetBatchInput): Promise<BatchRes
   // only a batch that measured no room at all waits — one that got room keeps the old fixed slot count (its runners drain the queue)
   if (slotWait && slots < 1 && queue.length > 0) await waitForSlots(slotWait);
   await Promise.all(runners);
-  const env = ids.map((id) => envelopes.get(id)!);
+  const env = ids.map((id) => coded(envelopes.get(id)!));
   const left = env.reduce((n, e) => n + e.left.length, 0);
   const cost = fleet.policy?.drivers['child-harness']?.cost;
   return { plan, envelopes: env, maxConcurrent, worktreesLeft: left, summary: batchSummaryLine(plan, env, maxConcurrent, left, fleet.kpi?.({ landings: 0 }).idleRssBytes ?? null, cost?.rssMb != null && cost.minutes != null) };

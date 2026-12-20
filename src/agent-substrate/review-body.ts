@@ -1,0 +1,155 @@
+// REVIEW-VIA-BODY-DOOR. The loop owns the slot and watches this small placement process.
+// Only the selected body boots the review CLI. POSIX workers use the gate process-group watchdog.
+import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { effectiveInstanceRoot } from '../instance/resolve.js';
+import { spawnElanous } from '../instance/spawn-elanous.js';
+import { shellQuote as q } from '../kit/fleet-conductor/index.js';
+import { REVIEW_FULL_BY_ENV } from '../kit/review-loop/full-request.js';
+import { liveAdaptivePolicy } from '../kit/review-mix/live.js';
+import { remoteSupervisorScript } from '../self-implement/gate-remote.js';
+import { REVIEW_BRAIN_ENV, placedReviewArgv, reviewBrainRequest, type PlacedReviewBrain } from './review-brain-placement.js';
+import { EX_TEMPFAIL, REVIEW_PLACED_ENV, livePlacementDeps, loadReviewPlacementPolicy, placementUnavailableResult,
+  placeSelfReview, reviewResultsFromStdout, selfReviewOptionsOf, type PlacementRunDeps } from './review-placement.js';
+
+type Ports = PlacementRunDeps & { localHost: string };
+type Timing = Parameters<typeof remoteSupervisorScript>[1];
+
+export function publishReview(root: string, host: string, pr: number, head: string, raw: Buffer) {
+  const { name, output } = JSON.parse(raw.toString());
+  const suffix = pr + '-' + head.slice(0, 12);
+  if (typeof name !== 'string' || !/^[a-f0-9]{40}$/u.test(head) || output.headCommit !== head || output.currentHeadCommit !== head
+    || output.reviewed !== true || output.stale || output.invalid || output.reviewHost !== host
+    || Number(output.pr) !== pr || typeof output.verdict !== 'string'
+    || !(name === `pr-${suffix}.json` && !output.reviewScope
+      || output.reviewScope && /^[a-z][a-z-]*$/u.test(output.reviewScope)
+        && new RegExp(`^scoped-${output.reviewScope}-${suffix}(?:[.][a-f0-9-]+)?[.]json$`, 'u').test(name))) {
+    throw new Error('Review publication does not match this job');
+  }
+  const dir = join(root, 'review-results');
+  mkdirSync(dir, { recursive: true });
+  const path = join(dir, name);
+  const data = JSON.stringify(output) + '\n';
+  try { if (readFileSync(path, 'utf8') === data) return; } catch { /* first pull */ }
+  if (!output.reviewScope && readdirSync(dir).some(n => n.endsWith(suffix + '.json'))
+    && (require('./self-review-cli.js') as typeof import('./self-review-cli.js')).sameHeadLoweringOf(path, pr, head, output).lowering) {
+    throw new Error('A newer HQ review has open findings');
+  }
+  const tmp = path + '.' + randomUUID() + '.tmp';
+  writeFileSync(tmp, data, { flag: 'wx', mode: 0o600 });
+  renameSync(tmp, path);
+}
+
+// Only the waiter inherits SSH descriptors. A new session owns the job and its stable directory
+// through the supervisor's final reap. Reconnecting to the waiter never launches another review.
+export function reviewJobCommands(job: string, command: string, limit: number, timing?: Timing) {
+  const init = `export W="${job}"`;
+  const owner = [
+    'export GATE_REMOTE_SSH_SHELL=$$',
+    'sh "$W/watch" >"$W/stdout" 2>"$W/stderr"',
+    'echo $? >"$W/status.tmp" && mv "$W/status.tmp" "$W/status"',
+  ].join('\n');
+  const launch = [
+    ': ELANOUS_REVIEW_PLACED=1 self review', // keep placedReviewsByHost visible on the first ps line
+    'umask 077', init, 'mkdir "$W" || exit 125',
+    `printf '%s\\n' ${q('export ELANOUS_REVIEW_JOB="$W"\n' + command)} >"$W/run.sh" || exit 125`,
+    `printf '%s' ${q(remoteSupervisorScript(limit, timing))} >"$W/watch" || exit 125`,
+    `perl -MPOSIX -e 'POSIX::setsid() >= 0 or die; exec @ARGV' sh -c ${q(owner)} </dev/null >/dev/null 2>&1 &`,
+    'echo $! >"$W/owner"',
+  ].join('\n');
+  const wait = [
+    init, 'test -f "$W/owner" || exit 125',
+    'while ! test -f "$W/status"; do kill -0 "$(cat "$W/owner")" 2>/dev/null || exit 125; sleep 1; done',
+    'cat "$W/stdout"; exit "$(cat "$W/status")"',
+  ].join('\n');
+  return { start: 'sh -c ' + q(launch + '\n' + wait), resume: 'sh -c ' + q(wait) };
+}
+
+export async function dispatchReview(argv: string[], env: NodeJS.ProcessEnv, root: string, ports: Ports,
+  local: (args: string[], env: NodeJS.ProcessEnv) => Promise<number>, policy = loadReviewPlacementPolicy(), timing?: Timing) {
+  const [, , arg, ...options] = argv;
+  const pr = Number(arg);
+  const limit = policy.loopBodyLimitSec;
+  if (!limit || !arg || !Number.isSafeInteger(pr) || pr <= 0) throw new Error('Invalid review body request');
+  const deadline = ports.now() + limit * 1000;
+  const remaining = () => deadline - ports.now();
+  const value = (key: string) => options.includes(key) ? options[options.indexOf(key) + 1] : undefined;
+  const selection = reviewBrainRequest(pr, { model: value('--model'), acp: options.includes('--acp'),
+    acpModel: value('--acp-model'), acpBackend: value('--acp-backend') }, env, p => liveAdaptivePolicy(p, root));
+  if (!selection.brain) throw new Error(selection.refusal);
+  const neutral = selfReviewOptionsOf(options, new Set(['--model', '--acp-backend', '--acp-model', '--context-text']),
+    new Set(['--model', '--acp', '--acp-model', '--acp-backend']));
+  const argsFor = (brain: PlacedReviewBrain) => placedReviewArgv(arg, options, neutral, brain, false);
+  const transferMs = policy.sshConnectTimeoutSec * 1000;
+  const ssh: Ports['ssh'] = async (host, cmd, opts) => {
+    const timeoutMs = Math.min(remaining(), opts.timeoutMs ?? transferMs);
+    if (timeoutMs <= 0) return { rc: null };
+    try { return await ports.ssh(host, cmd, { ...opts, timeoutMs }); }
+    catch { return { rc: null }; }
+  };
+  const loopBody = async (host: string, command: string, outbox: string, canRetry: boolean) => {
+    // Keep time for the SSH waiter to observe the remote watchdog's final reap.
+    const available = remaining() - transferMs;
+    const seconds = Math.floor(available / (canRetry ? 2 : 1) / 1000);
+    if (seconds < 1) return { rc: null };
+    const job = outbox + '-job';
+    const exports = ['GH_REPO', REVIEW_FULL_BY_ENV].filter(k => env[k]).map(k => `export ${k}=${q(env[k]!)}`);
+    const script = reviewJobCommands(job, [...exports, `export ELANOUS_REVIEW_HOST=${q(host)}`, command].join('\n'), seconds, timing);
+    const end = Math.min(deadline, ports.now() + seconds * 1000 + transferMs);
+    const run = (cmd: string) => ssh(host, cmd, { capture: true, timeoutMs: Math.max(1, end - ports.now()) });
+    let result = await run(script.start);
+    if (result.rc === 255 && ports.now() < end) result = await run(script.resume);
+    const row = result.stdout && reviewResultsFromStdout(result.stdout)[0];
+    if ((result.rc !== 0 && result.rc !== 1) || !row) {
+      ports.log('body-lost', { host, job, rc: result.rc });
+      // A disconnected owner may still be running. Only reap scratch after its atomic terminal marker.
+      if (result.rc !== null && result.rc !== 255) await ssh(host, `test -f "${job}/status" && rm -rf "${job}"`, {});
+      return { rc: null };
+    }
+    if (row.reviewed === true && !row.invalid && !row.stale) {
+      const expected = env.ELANOUS_REVIEW_LOOP_HEAD;
+      if (expected && typeof row.headCommit === 'string' && !row.headCommit.startsWith(expected)) {
+        return { rc: 1, stdout: Buffer.from(JSON.stringify({ pr, reviewed: false, stale: true, headCommit: row.headCommit })) };
+      }
+      const got = await ssh(host, `cat "${job}/publication.json"`, { capture: true });
+      if (got.rc !== 0 || !got.stdout) return { rc: null };
+      try { publishReview(root, host, pr, String(row.headCommit), got.stdout); }
+      catch (error) { ports.log('body-pull-failed', { host, job, error: String(error) }); return { rc: null }; }
+    }
+    await ssh(host, `rm -rf "${job}"`, {});
+    return result;
+  };
+  const code = await placeSelfReview({ localHost: ports.localHost, env, policy, brain: selection.brain, loopBody,
+    prArgs: [arg], reviewArgv: [arg, ...options], remoteArgv: argsFor,
+    ...(options.includes('--full') ? { takeStdout: (stdout: Buffer) => ports.out?.(stdout) }
+      : { takeResults: (rows: readonly Record<string, unknown>[]) => ports.out?.(Buffer.from(JSON.stringify(rows) + '\n')) }),
+    runLocal: brain => local(['self', 'review', ...argsFor(brain)], { ...env, [REVIEW_PLACED_ENV]: '1',
+      [REVIEW_BRAIN_ENV]: JSON.stringify(brain), ELANOUS_REVIEW_HOST: ports.localHost,
+      ELANOUS_REVIEW_OVERCAP_ALLOW: ports.overCapAllow()?.includes(pr) ? arg : '' }),
+  }, { ...ports, ssh, sleep: async ms => {
+    const left = remaining();
+    return left > 0 && await ports.sleep(Math.min(ms, left)) !== false && remaining() > 0;
+  } }) ?? EX_TEMPFAIL;
+  if (code === EX_TEMPFAIL) ports.out?.(Buffer.from(JSON.stringify(placementUnavailableResult(pr, undefined)) + '\n'));
+  return code;
+}
+
+if (import.meta.main) {
+  const root = effectiveInstanceRoot();
+  const args = process.argv.slice(2);
+  let code = EX_TEMPFAIL;
+  try {
+    code = await dispatchReview(args, process.env, root, livePlacementDeps(root, { loopRoute: 'review' }), (argv, env) => new Promise((resolve, reject) => {
+      const child = spawnElanous(argv, { env, stdio: 'inherit' });
+      const stop = () => child.kill('SIGTERM');
+      process.once('SIGTERM', stop);
+      child.once('error', reject);
+      child.once('exit', rc => { process.off('SIGTERM', stop); resolve(rc ?? EX_TEMPFAIL); });
+    }));
+  } catch (error) {
+    console.error(String(error));
+    console.log(JSON.stringify(placementUnavailableResult(Number(args[2]), undefined)));
+  }
+  process.exitCode = code;
+}

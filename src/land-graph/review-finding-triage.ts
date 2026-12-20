@@ -59,6 +59,8 @@ export interface ReviewTriagePolicy {
   readonly personMayAnswer: readonly string[];
   readonly split: { readonly maxCore: number; readonly maxFiles: number; readonly maxLines: number; readonly afterRounds: number };
   readonly contract: { readonly coreId: RegExp; readonly edgeId: RegExp; readonly minOverlap: number; readonly tokenMin: number };
+  /** REVIEW-TRIAGE-CORE-LABEL-NOT-LOWERED: a must the reviewer labelled core (`markers` on the raw text) is `cls` — no periphery marker lowers it. */
+  readonly reviewerCoreLabel: { readonly cls: string; readonly markers: readonly RegExp[] };
 }
 /** The cell's goal-contract@1 lines the PR delivers (core C claims · edge E cases ⊕ universe U events). */
 export interface TriageContract { readonly core: readonly string[]; readonly edges: readonly string[] }
@@ -116,6 +118,10 @@ export function parseReviewTriagePolicy(text: string): ReviewTriagePolicy {
   if (recheck.classes.some(k => !blocking.includes(k))) fail('recheck.classes must be blocking classes');
   if (blocking.includes(recheck.edgeClass)) fail('recheck.edge_class must be a non-blocking class');
   if (!blocking.includes(recheck.coreClass)) fail('recheck.core_class must be a blocking class');
+  const rl = isObj(p.reviewer_core_label) ? p.reviewer_core_label : fail('reviewer_core_label section missing (fail closed · #47446)');
+  const reviewerCoreLabel = { cls: cls(rl.class, 'reviewer_core_label.class'), markers: res(rl.markers, 'reviewer_core_label.markers') };
+  if (!blocking.includes(reviewerCoreLabel.cls)) fail('reviewer_core_label.class must be a blocking class (a reviewer core must is never delegated by a marker)');
+  if (!reviewerCoreLabel.markers.length) fail('reviewer_core_label.markers must be non-empty');
   const split = isObj(p.split) ? p.split : fail('split section missing');
   const contract = isObj(p.contract) ? p.contract : fail('contract section missing');
   return {
@@ -126,6 +132,7 @@ export function parseReviewTriagePolicy(text: string): ReviewTriagePolicy {
     split: { maxCore: nat(split, 'max_core', 'split.'), maxFiles: nat(split, 'max_files', 'split.'), maxLines: nat(split, 'max_lines', 'split.'), afterRounds: nat(split, 'after_rounds', 'split.') },
     contract: { coreId: res([contract.core_id], 'contract.core_id')[0]!, edgeId: res([contract.edge_id], 'contract.edge_id')[0]!,
       minOverlap: nat(contract, 'min_overlap', 'contract.'), tokenMin: nat(contract, 'token_min', 'contract.') },
+    reviewerCoreLabel,
   };
 }
 
@@ -208,12 +215,26 @@ export function contractTokens(text: string, min: number): Set<string> {
 }
 const overlap = (a: Set<string>, line: string, min: number): number => { let n = 0; for (const t of contractTokens(line, min)) if (a.has(t)) n++; return n; };
 
+/** REVIEW-TRIAGE-CORE-LABEL-NOT-LOWERED: the reviewer labelled this must core — on the raw text, or after a carry prefix
+ *  («앞 지적(직전 head must #N): [core …] …» · #47468 r1: a re-raised core must keeps its label). */
+export function coreLabelled(raw: string, policy: ReviewTriagePolicy): boolean {
+  let bare = raw;
+  for (const m of policy.carryOver.markers) bare = bare.replace(m, '');
+  bare = bare.replace(/^[\s:：-]+/u, '');
+  return policy.reviewerCoreLabel.markers.some(m => m.test(raw) || m.test(bare));
+}
+
 /** One finding → its class and the rule that decided, in this order: `unparsed` · the first matching rule when it `beats_contract`
  *  (a core family) or is a security class · `carry-over` (a carried must whose claim is no `keep` class) · `contract-edge` /
  *  `contract-edge-line` (대표 12-13 «코어 C 줄의 정합성을 깨면 must · 엣지·범위 밖은 거절» — a finding outside the families closer to an
  *  E / U line than to every C claim) · the first matching rule `<class>#<rule>.<marker>` · `default` (blocks). `carried` = the
  *  caller found the same claim among an earlier FAIL head's must (the prefix marker is read here). */
-export function classifyFinding(raw: string, policy: ReviewTriagePolicy, contract?: TriageContract | null, carried = false, r1?: TriageR1 | null): TriageFinding {
+/*  REVIEW-TRIAGE-CORE-LABEL-NOT-LOWERED (OP 12-17 · #47468 r1 ⊕ neon): whether a must is core is read from the structured review
+ *  fields first — the r1 evaluation's core list (`r1.isCore` · the saved review's r1Eval.core) — and the reviewer's text label
+ *  (`[core …]` anywhere in the text) is the auxiliary, one-way fail-closed reading. `inheritedCore` = the caller found the same claim
+ *  among an earlier FAIL head's must that was core (labelled) — a carried finding keeps the original's core-ness. The one lowering
+ *  left is r1's own rejection of the claim as an edge (대표 «r1 에서 리젝한 엣지는 다시 막지 않음»). */
+export function classifyFinding(raw: string, policy: ReviewTriagePolicy, contract?: TriageContract | null, carried = false, r1?: TriageR1 | null, inheritedCore = false): TriageFinding {
   let text = raw;
   for (const s of policy.strip) text = text.replace(s, '');
   text = text.trim();
@@ -222,6 +243,9 @@ export function classifyFinding(raw: string, policy: ReviewTriagePolicy, contrac
   if (r1 && (carried || policy.carryOver.markers.some(m => m.test(raw)))) {
     if (r1.isCore(raw)) return { text: raw, cls: policy.carryOver.cls, rule: 'carry-r1-core' };
     const was = r1.edgeCls(raw);
+    // REVIEW-TRIAGE-CORE-LABEL-NOT-LOWERED (#47468 r1): a must the reviewer labels core again is lowered only when r1 really rejected
+    // that claim as an edge (`was`) — a core-labelled claim r1 never judged is core, never the carried default edge.
+    if (!was && (inheritedCore || coreLabelled(raw, policy))) return { text: raw, cls: policy.reviewerCoreLabel.cls, rule: inheritedCore ? 'carry-inherited-core' : 'reviewer-core-label' };
     return { text: raw, cls: was && !policy.blocking.includes(was) ? was : policy.carryOver.r1NonCoreClass, rule: 'carry-r1-edge' };
   }
   let hit: { cls: string; rule: string; first: TriageRule } | null = null;
@@ -238,6 +262,12 @@ export function classifyFinding(raw: string, policy: ReviewTriagePolicy, contrac
   }
   // ③ a core family (or a security class — post-landing, never turned into a contract edge) is decided before the contract lines.
   if (hit && (hit.first.beatsContract || hit.cls.startsWith('security'))) return { text: raw, cls: hit.cls, rule: hit.rule };
+  // REVIEW-TRIAGE-CORE-LABEL-NOT-LOWERED (#47446): the reviewer labelled this must core — no periphery marker («주석» · «로그» …),
+  // contract line or carry rule below lowers it (a security class above keeps its post-landing path · a reviewer-seat row may still lower it).
+  // Structured first (r1 core), then the inherited core of a carried claim, then the text label (anywhere) — none of them is lowered.
+  if (r1?.isCore(raw)) return { text: raw, cls: policy.reviewerCoreLabel.cls, rule: 'r1-core' };
+  if (inheritedCore) return { text: raw, cls: policy.reviewerCoreLabel.cls, rule: 'carry-inherited-core' };
+  if (coreLabelled(raw, policy)) return { text: raw, cls: policy.reviewerCoreLabel.cls, rule: 'reviewer-core-label' };
   // ② the reviewer re-raised an earlier head's must: it was not fixed — neither the contract nor the default may delegate it.
   if ((carried || policy.carryOver.markers.some(m => m.test(raw))) && !(hit && policy.carryOver.keep.includes(hit.cls))) {
     return { text: raw, cls: policy.carryOver.cls, rule: hit ? `carry-over(${hit.rule})` : 'carry-over' };
@@ -273,7 +303,9 @@ export function triageFindings(i: TriageInput, policy: ReviewTriagePolicy): Tria
     const line = honored?.lines[k];
     const lowered = line?.cls.trim().toLowerCase() ?? '';
     const reason = line?.reason?.trim() ?? '';
-    const engine = classifyFinding(finding, policy, i.contract, !!prior && prior.must.some(p => prior.same(p, finding)), i.r1);
+    const carriedFrom = prior ? prior.must.filter(p => prior.same(p, finding)) : [];
+    // a carried claim inherits the core-ness of the earlier head's must it repeats (labelled there · OP 12-17 #47468 r1).
+    const engine = classifyFinding(finding, policy, i.contract, carriedFrom.length > 0, i.r1, carriedFrom.some(p => coreLabelled(p, policy)));
     // Reviewer line first, then the engine label. A reason lowers an engine core only. A security class stays on its own path.
     if (honored && line && reason && (REVIEWER_DELEGABLE as readonly string[]).includes(lowered)
       && policy.blocking.includes(engine.cls) && !engine.cls.startsWith('security')) {

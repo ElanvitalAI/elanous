@@ -219,13 +219,33 @@ export function registerSecretCommands(program: Command, deps: SecretCliDeps = {
   const desktopUpdateKey = secret.command('desktop-update-key')
     .description('Issue or check a desktop update signing key and print a public verification receipt.')
     .option('--existing <id>', 'Verify a previously issued key from the configured vault')
+    .option('--lookup', 'Print the receipt of an already issued key (with --existing: that key); never issues (exit 3 when none exists)')
+    .option('--sign', 'With --existing: sign stdin bytes inside the vault and print kid and signature only')
     .allowExcessArguments(false)
-    .action(async (options: { existing?: string }) => {
+    .action(async (options: { existing?: string; lookup?: boolean; sign?: boolean }) => {
       try {
-        const { proveDesktopUpdateSigning } = await import('../secret/desktop-update-signing.js');
+        const signing = await import('../secret/desktop-update-signing.js');
         cli.initializeBackend();
-        const receipt = await proveDesktopUpdateSigning({ get: cli.getSecret, set: cli.saveSecret }, options.existing);
-        cli.output.log(JSON.stringify(receipt));
+        const vault = { get: cli.getSecret, set: cli.saveSecret };
+        if (options.sign) {
+          if (!options.existing) throw new Error('sign needs an existing key');
+          const { readFileSync } = await import('node:fs');
+          cli.output.log(JSON.stringify(await signing.signDesktopUpdatePointer(vault, options.existing, readFileSync(0))));
+          cli.setExitCode(0);
+          return;
+        }
+        let existing = options.existing;
+        if (options.lookup) {
+          // --lookup --existing <id>: that slot only (a rotated vault holds several keys); bare --lookup: any issued slot
+          const ids = await cli.listSecrets();
+          existing = existing ? (ids.includes(existing) ? existing : undefined) : signing.findDesktopUpdateKeyId(ids);
+          if (!existing) {
+            cli.output.log(JSON.stringify({ status: 'missing' }));
+            cli.setExitCode(3);
+            return;
+          }
+        }
+        cli.output.log(JSON.stringify(await signing.proveDesktopUpdateSigning(vault, existing)));
         cli.setExitCode(0);
       } catch {
         cli.output.error('Desktop update signing key issuance or verification failed. Check the vault configuration and key ID.');

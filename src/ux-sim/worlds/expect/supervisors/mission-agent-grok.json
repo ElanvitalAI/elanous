@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MISSION-AGENT-GROK": {
+      "expect": "green",
+      "greenSince": "2026-12-20 MISSION-AGENT-GROK",
+      "reason": "createProcessAgentRunner + runMissionOutWorker over a scripted child: a host without ~/.grok/auth.json is refused before any spawn; with it the child is `grok -p --output-format stream-json --always-approve` with the prompt on stdin, XAI/GROK API keys scrubbed and GROK_DISABLE_API_KEY_AUTH=1; the worker completes with one final reply and a `grok` completed try row. Mutation (drop scrubGrokBillingEnv) turns it red."
+    }
+  }
+}

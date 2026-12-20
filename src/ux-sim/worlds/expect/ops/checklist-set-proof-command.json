@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/CHECKLIST-SET-PROOF-COMMAND": {
+      "expect": "green",
+      "greenSince": "2026-12-18 CHECKLIST-SET-PROOF-COMMAND",
+      "reason": "Checklist set replaces both proof fields. Incomplete updates fail and list retains the replacement."
+    }
+  }
+}

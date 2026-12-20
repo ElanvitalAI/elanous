@@ -11,7 +11,9 @@ import { openRouterKeysClient } from './llm-keys.js';
 import { makeGrantRelay } from './relay.js';
 import { makeLlmRelay, relayToolSetup, type LlmRelayAudit } from './llm-relay.js';
 import { loadGrantPolicy, parseGrantPolicy, pickClassModel } from './policy.js';
-import { createClassGrant } from './cli.js';
+import { Command } from 'commander';
+import { getUserConfig, runWithUserConfigSnapshot } from '../../user-config/reader.js';
+import { createClassGrant, registerGrantVersions } from './cli.js';
 import { GrantStore } from './store.js';
 
 const MGMT = 'sk-or-v1-MGMTSIMKEY0123456789abcdefSECRET';
@@ -27,7 +29,7 @@ const policyFor = (extra: Record<string, unknown> = {}) => parseGrantPolicy({
     codex: { provider_id: 'elanous-class', env_key: 'ELANOUS_CLASS_TOKEN', model: 'openai/gpt-5-mini', wire_api: 'responses' } } },
 });
 
-function fakeOpenRouter() {
+function fakeOpenRouter(stream?: ReadableStream) {
   type K = { hash: string; name: string; key: string; limit: number; usage: number; disabled: boolean };
   const keys: K[] = [];
   const inference: Array<{ path: string; auth: string; body: string }> = [];
@@ -63,6 +65,7 @@ function fakeOpenRouter() {
     if (k.usage + 0.01 > k.limit) return Response.json({ error: { message: 'Key limit exceeded' } }, { status: 402 });
     k.usage += 0.01;
     if (u.pathname === '/api/v1/responses') {
+      if (stream) return new Response(stream, { headers: { 'content-type': 'text/event-stream' } });
       const sse = new ReadableStream({ start(c) { for (const e of ['event: response.created\ndata: {"type":"response.created"}\n\n', 'event: response.completed\ndata: {"type":"response.completed"}\n\n']) c.enqueue(new TextEncoder().encode(e)); c.close(); } });
       return new Response(sse, { status: 200, headers: { 'content-type': 'text/event-stream' } });
     }
@@ -74,10 +77,10 @@ function fakeOpenRouter() {
   return { fetch, keys, inference, echo: (on: boolean) => { echo = on; }, refuse: (value: typeof refusal) => { refusal = value; } };
 }
 
-function world(opts: { policy?: ReturnType<typeof policyFor>; perSeat?: number } = {}) {
+function world(opts: { policy?: ReturnType<typeof policyFor>; perSeat?: number; stream?: ReadableStream } = {}) {
   let clock = Date.parse('2027-01-04T01:00:00Z');
   const now = () => clock;
-  const or = fakeOpenRouter();
+  const or = fakeOpenRouter(opts.stream);
   const store = new GrantStore(':memory:', () => new Date(now()));
   const audit: LlmRelayAudit[] = [];
   const policy = opts.policy ?? policyFor();
@@ -483,4 +486,218 @@ describe('CLASS-IMAGE-RELAY — one picture per call, the class image model, the
     expect(unknown.ok).toBe(true);
     expect('costUsd' in unknown).toBe(false);
   });
+});
+
+describe('CLASS-CODEX-402-MAXTOKENS', () => {
+  test('direct delivery accepts only a live issued key on Responses, clamps large or omitted limits, preserves smaller limits', async () => {
+    const w = world({ policy: loadGrantPolicy(), perSeat: 100000 });
+    const relay = makeGrantRelay({ store: w.store, policy: () => w.policy, adapters: {}, keyFor: async () => null,
+      peer: () => 'sim', record: () => {}, llmKeysFor: async () => w.client, llm: w.relay(), now: w.now });
+    const res = await relay.handle(new Request(RELAY + '/v1/grant/redeem', { method: 'POST',
+      body: JSON.stringify({ code: w.code, install: 'simulation-direct' }) }));
+    expect(res.status).toBe(200);
+    const path = '/llm/openai/v1/responses';
+    const key = w.or.keys[0]!.key;
+    const body = { input: 'Hello', stream: true };
+    expect((await w.call(path, 'unissued', { body })).status).toBe(401);
+    expect((await w.call('/llm/anthropic/v1/messages', key, { body })).status).toBe(401);
+    expect(w.or.inference).toHaveLength(0);
+    for (const max_output_tokens of [undefined, 65536, 512]) {
+      expect((await w.call(path, key, { body: { ...body, max_output_tokens } })).status).toBe(200);
+      expect(JSON.parse(w.or.inference.at(-1)!.body)).toMatchObject({ ...body, max_output_tokens: max_output_tokens === 512 ? 512 : 16384 });
+    }
+    w.store.keyDisabled(w.store.keys(w.grant.id)[0]!.id, 0);
+    expect((await w.call(path, key, { body })).status).toBe(401);
+    expect(w.or.inference).toHaveLength(3);
+    expect(w.or.keys).toHaveLength(1);
+  });
+
+  test('only the affected seat sees the warning, and only until its next successful Responses turn', async () => {
+    const w = world();
+    const a = w.seatOf('one'), b = w.seatOf('two');
+    const relay = makeGrantRelay({ store: w.store, policy: () => w.policy, adapters: {}, keyFor: async () => null,
+      peer: () => 'sim', record: () => {}, llm: w.relay(), now: w.now });
+    const blocked = async (token: string) => {
+      const res = await relay.handle(new Request(RELAY + '/v1/grant/me', { headers: { authorization: 'Bearer ' + token } }));
+      expect(res.status).toBe(200);
+      return (await res.json()).badge.creditBlocked === true;
+    };
+    const turn = () => w.call('/llm/openai/v1/responses', a.token, { body: { input: 'Hello' } });
+    w.or.refuse({ status: 402, message: 'private provider detail' });
+    expect((await turn()).status).toBe(402);
+    expect(JSON.stringify(w.audit)).not.toContain('private provider detail');
+    expect(await blocked(a.token)).toBe(true);
+    expect(await blocked(b.token)).toBe(false);
+    w.or.refuse(undefined);
+    await w.call('/llm/openai/v1/models', a.token);
+    expect(await blocked(a.token)).toBe(true);
+    expect((await turn()).status).toBe(200);
+    expect(await blocked(a.token)).toBe(false);
+  });
+});
+
+test('desktop/GOAL-DESKTOP-UPDATE-PUSH-HINT-B-PROOF — hello, versions, me and open SSE share one feed', async () => {
+  let controller!: ReadableStreamDefaultController<Uint8Array>;
+  const stream = new ReadableStream<Uint8Array>({ start(c) { controller = c; c.enqueue(new TextEncoder().encode('data: first\n\n')); } });
+  const policy = policyFor();
+  policy.desktopHint = loadGrantPolicy().desktopHint;
+  const w = world({ stream, policy });
+  const a = w.seatOf('Student');
+  const b = w.seatOf('Second');
+  expect(await w.relay().prepare(w.grant, a.seat)).toEqual({ ok: true });
+  let calls = 0;
+  let down = false;
+  let release!: () => void;
+  const slow = new Promise<void>(resolve => { release = resolve; });
+  const feedFetch = async () => {
+    calls++;
+    await slow;
+    if (down) throw new Error('offline');
+    return Response.json({ v: 1, channels: { stable: { version: '0.4.18', win32: { version: '0.4.20' } } } });
+  };
+  const relay = makeGrantRelay({ store: w.store, policy: () => policy, now: w.now, feedFetch,
+    adapters: {}, keyFor: async () => null, peer: () => null, record() {}, llm: w.relay() });
+  const hello = '/v1/desktop/hello';
+  const header = 'x-elanous-desktop-latest';
+  const send = (path = hello, version = '0.4.9', platform = 'win32', token = a.token) =>
+    relay.handle(new Request(RELAY + path, {
+      headers: { authorization: 'Bearer ' + token, 'x-elanous-desktop': `v=${version}; p=${platform}; u=failed` },
+      ...(path.startsWith('/llm/') ? { method: 'POST', body: JSON.stringify({ input: 'hi', stream: true }) } : {}),
+    }));
+  const config = getUserConfig(join(mkdtempSync(join(tmpdir(), 'grant-hint-')), 'config.json'));
+  await runWithUserConfigSnapshot({ ...config, raw: {} }, async () => {
+    const changes = () => w.store.db.query<{ n: number }, []>('SELECT total_changes() AS n').get()!.n;
+    const before = changes();
+    const replies = await Promise.all(Array.from({ length: 80 }, () => send()));
+    expect(calls).toBe(1);
+    expect(changes() - before).toBe(1);
+    expect(replies.every(r => r.status === 200 && !r.headers.has(header))).toBe(true);
+    expect(await replies[0]!.json()).toEqual({ latest: null, critical: false });
+    const me = await send('/v1/grant/me');
+    expect(me.status).toBe(200);
+    expect(me.headers.has(header)).toBe(false);
+    const sse = await send('/llm/openai/v1/responses');
+    expect(sse.status).toBe(200);
+    expect(sse.headers.has(header)).toBe(false);
+    const first = await sse.body!.getReader().read();
+    expect(new TextDecoder().decode(first.value)).toBe('data: first\n\n');
+    controller.close();
+    expect(calls).toBe(1);
+    release();
+    await Bun.sleep(0);
+    expect(await (await send()).json()).toEqual({ latest: '0.4.20', critical: false });
+    expect(w.store.desktopSeen()).toMatchObject([{ name: 'Student', version: '0.4.9', update_outcome: 'failed' }]);
+    expect((await send('/v1/grant/me')).headers.get(header)).toBe('0.4.20');
+    expect((await send(hello, '0.4.20')).headers.has(header)).toBe(false);
+    expect((await send(hello, '0.4.18', 'darwin')).headers.has(header)).toBe(false);
+    expect((await send(hello, '0.4.9', 'darwin')).headers.get(header)).toBe('0.4.18');
+    expect((await send(hello, '0.4.9', 'darwin', 'unknown')).status).toBe(401);
+    w.store.revokeSeat(w.grant.id, b.seat.id);
+    expect((await send(hello, '0.4.9', 'darwin', b.token)).status).toBe(403);
+    expect(calls).toBe(1);
+  });
+  const raw = { grant: { desktopUpdate: { criticalMin: '0.4.15' } } };
+  await runWithUserConfigSnapshot({ ...config, raw }, async () => {
+    w.tick(59_999);
+    expect((await send(hello, '0.4.15')).headers.get(header)).toBe('0.4.20');
+    expect(w.store.desktopSeen().map(r => r.version)).toEqual(['0.4.9']);
+    w.tick(1);
+    down = true;
+    const res = await send('/v1/grant/me', '0.4.14');
+    expect(calls).toBe(2);
+    expect(res.headers.get(header)).toBe('0.4.20; critical');
+    expect(await (await send()).json()).toEqual({ latest: '0.4.20', critical: true });
+    expect(calls).toBe(2);
+  });
+  down = false;
+  const program = new Command();
+  let output = '';
+  registerGrantVersions(program.command('grant'), () => w.store, line => { output = line; }, feedFetch);
+  await program.parseAsync(['grant', 'versions', w.grant.id], { from: 'user' });
+  expect(output.split('\n')).toEqual(['1 seats · 0 on latest 0.4.20 · 1 behind', '0.4.14 · 1',
+    'Student · win32 · 0.4.14 · failed · ' + new Date(w.now()).toISOString() + ' · behind']);
+});
+
+test('desktop hints — malformed first pointer, recovery, JSON counts by platform and cache bounds', async () => {
+  const policy = policyFor();
+  policy.desktopHint = parseGrantPolicy({ desktop_hint: { pointer_cache_ms: 1 } }).desktopHint;
+  expect(policy.desktopHint.pointerCacheMs).toBe(10_000);
+  expect(parseGrantPolicy({ desktop_hint: { pointer_cache_ms: 9_000_000 } }).desktopHint.pointerCacheMs).toBe(3_600_000);
+  const w = world({ policy });
+  let version = 'invalid';
+  const feedFetch = async () => Response.json({ v: 1, channels: { stable: { version, darwin: { version: '1.0.0' } } } });
+  const relay = makeGrantRelay({ store: w.store, policy: () => policy, now: w.now, feedFetch,
+    adapters: {}, keyFor: async () => null, peer: () => null, record() {} });
+  const send = (token: string, platform: string) => relay.handle(new Request(RELAY + '/v1/desktop/hello', {
+    headers: { authorization: 'Bearer ' + token, 'x-elanous-desktop': `v=1.0.0; p=${platform}; u=none` },
+  }));
+  const first = await send(w.seatOf('Current').token, 'darwin');
+  const behind = w.seatOf('Behind');
+  expect(first.headers.has('x-elanous-desktop-latest')).toBe(false);
+  expect(await first.json()).toEqual({ latest: null, critical: false });
+  await Bun.sleep(0);
+  w.tick(10_000);
+  version = '1.1.0';
+  expect((await send(behind.token, 'win32')).headers.has('x-elanous-desktop-latest')).toBe(false);
+  await Bun.sleep(0);
+  expect((await send(behind.token, 'win32')).headers.get('x-elanous-desktop-latest')).toBe(version);
+  const program = new Command();
+  let output = '';
+  registerGrantVersions(program.command('grant'), () => w.store, line => { output = line; }, feedFetch);
+  await program.parseAsync(['grant', 'versions', '--json'], { from: 'user' });
+  expect(JSON.parse(output)).toMatchObject({ counts: { '1.0.0': 2 }, onLatest: 1,
+    seats: [{ name: 'Behind', platform: 'win32', version: '1.0.0', update_outcome: 'none', seen_at: new Date(w.now()).toISOString(), status: 'behind' },
+      { name: 'Current', platform: 'darwin', version: '1.0.0', update_outcome: 'none', seen_at: new Date(w.now() - 10_000).toISOString(), status: 'latest' }],
+    behind: [{ name: 'Behind', platform: 'win32', update_outcome: 'none' }] });
+});
+
+test.each(['text', 'json', 'offline text', 'offline json', 'partial text', 'partial json'])('desktop versions — platform-only pointer and every seat in %s', async mode => {
+  const w = world();
+  const win = w.seatOf('Windows');
+  const mac = w.seatOf('Mac');
+  let stable: object = { win32: { version: '1.1.0' }, darwin: { version: '1.0.0' } };
+  const feedFetch = async () => Response.json({ v: 1, channels: { stable } });
+  const relay = makeGrantRelay({ store: w.store, policy: () => w.policy, now: w.now, feedFetch,
+    adapters: {}, keyFor: async () => null, peer: () => null, record() {} });
+  const hello = (platform: string, token: string, version = '1.0.0') => relay.handle(new Request(RELAY + '/v1/desktop/hello', {
+    headers: { authorization: 'Bearer ' + token, 'x-elanous-desktop': `v=${version}; p=${platform}; u=none` },
+  }));
+  const header = 'x-elanous-desktop-latest';
+  await hello('darwin', mac.token);
+  await Bun.sleep(0);
+  expect((await hello('win32', win.token)).headers.get(header)).toBe('1.1.0');
+  expect((await hello('darwin', mac.token, '0.9.0')).headers.get(header)).toBe('1.0.0');
+  expect((await hello('darwin', mac.token)).headers.has(header)).toBe(false);
+  const program = new Command();
+  let output = '';
+  const offline = mode.startsWith('offline');
+  registerGrantVersions(program.command('grant'), () => w.store, line => { output = line; },
+    offline ? async () => { throw new Error('offline'); } : feedFetch);
+  const partial = mode.startsWith('partial');
+  if (partial) {
+    stable = { darwin: { version: '1.2.0' } };
+    w.tick(w.policy.desktopHint.pointerCacheMs);
+    expect((await hello('win32', win.token)).headers.get(header)).toBe('1.1.0');
+    await Bun.sleep(0);
+    expect((await hello('win32', win.token)).headers.has(header)).toBe(false);
+    expect((await hello('darwin', mac.token)).headers.get(header)).toBe('1.2.0');
+  }
+  const json = mode.endsWith('json');
+  await program.parseAsync(['grant', 'versions', ...(json ? ['--json'] : [])], { from: 'user' });
+  const summary = offline ? '2 seats · unknown on latest unknown · unknown behind'
+    : partial ? '2 seats · unknown on latest win32 unknown / darwin 1.2.0 · unknown behind'
+    : '2 seats · 1 on latest win32 1.1.0 / darwin 1.0.0 · 1 behind';
+  const macStatus = offline ? 'unknown' : partial ? 'behind' : 'latest';
+  const winStatus = offline || partial ? 'unknown' : 'behind';
+  if (json) {
+    expect(JSON.parse(output)).toMatchObject({
+      summary, onLatest: offline || partial ? null : 1, behind: offline || partial ? null : [{ name: 'Windows' }],
+      seats: [{ name: 'Mac', status: macStatus }, { name: 'Windows', status: winStatus }],
+    });
+  } else {
+    expect(output.split('\n')[0]).toBe(summary);
+    const timestamp = new Date(w.now()).toISOString();
+    expect(output).toContain(`Mac · darwin · 1.0.0 · none · ${timestamp} · ${macStatus}`);
+    expect(output).toContain(`Windows · win32 · 1.0.0 · none · ${timestamp} · ${winStatus}`);
+  }
 });

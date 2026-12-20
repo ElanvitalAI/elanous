@@ -26,13 +26,12 @@ export function checklistContractOpt(opts: { contract?: string }): { contract?: 
   return { contract: requireChecklistContract(text) };
 }
 
-/** PRINCIPLES-LINT — `--proof-universe` ⊕ `--proof-command` → the cell's structured E4 proof (the cell door judges it).
- *  CHECKLIST-PROOF-AMEND: amending the command of one cell keeps its stored universe when `--proof-universe` is absent. */
-export function doneProofOpt(opts: { proofUniverse?: string; proofCommand?: string }, stored?: { universe: string; command: string }): { universe: string; command: string } | undefined {
+/** PRINCIPLES-LINT — `--proof-universe` ⊕ `--proof-command` → the cell's structured E4 proof (the cell door judges it). */
+export function doneProofOpt(opts: { proofUniverse?: string; proofCommand?: string }): { universe: string; command: string } | undefined {
   if (opts.proofUniverse === undefined && opts.proofCommand === undefined) return undefined;
-  const universe = opts.proofUniverse?.trim() || stored?.universe;
+  const universe = opts.proofUniverse?.trim();
   if (!universe) throw new CliUserError('--proof-command 에는 --proof-universe 가 필요하다', '--proof-universe test|ops-synthetic|sim');
-  return { universe, command: opts.proofCommand ?? stored?.command ?? '' };
+  return { universe, command: opts.proofCommand ?? '' };
 }
 
 export interface ChecklistAmendPlan {
@@ -48,8 +47,9 @@ export function prepareChecklistAmend(version: string, ids: readonly string[], o
   const rows = listChecklist(version).items;
   if (opts.contract !== undefined && !opts.reason?.trim() && ids.some((id) => rows.find((row) => row.id === id)?.contract))
     throw new CliUserError('계약 개정은 사유가 필요하다 — 등록된 계약을 바꾼다', `release checklist set ${ids.join(' ')} --contract <file> --reason "<왜 바꾸나>"`);
-  const storedProof = ids.length === 1 ? rows.find((row) => row.id === ids[0])?.doneProof : undefined;
-  const proof = doneProofOpt(opts, storedProof);
+  if ((opts.proofUniverse !== undefined || opts.proofCommand !== undefined) && (!opts.proofUniverse?.trim() || !opts.proofCommand?.trim()))
+    throw new CliUserError('Provide both --proof-universe and --proof-command.', '--proof-universe test --proof-command "bun test src/example.test.ts"');
+  const proof = doneProofOpt(opts);
   return {
     patch: { origin: { by: 'hand', via: 'cli' } as const, ...checklistContractOpt(opts), ...(proof ? { doneProof: proof } : {}), ...(opts.reason?.trim() ? { reason: opts.reason.trim() } : {}) },
     ...(opts.contract !== undefined ? { statusBefore: new Map(ids.map((id) => [id, rows.find((row) => row.id === id)?.status])) } : {}),

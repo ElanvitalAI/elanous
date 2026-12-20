@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FLEET-E2E-INTEGRATION-SCENE-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-19 FLEET-E2E-INTEGRATION-SCENE",
+      "reason": "Implement and spot repair must reach a pushed commit and ledger receipt. Injected faults must stop at their declared stage."
+    }
+  }
+}

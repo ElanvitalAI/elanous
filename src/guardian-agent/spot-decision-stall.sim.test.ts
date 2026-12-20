@@ -1,0 +1,100 @@
+import { afterEach, expect, test } from 'bun:test';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { decideCapacity, parseCapacityPolicy, type RequestRow } from '../kit/gate-desk/capacity.js';
+import { openTriggerRegistry, readTriggerDecl, registerTrigger, tickTriggers } from '../loops/trigger-registry.js';
+import { spotWorld } from '../ux-sim/sim-world/fleet/guardian-spot-workers.js';
+import { parse } from 'yaml';
+import { wakeSpotWorkers } from '../kit/gate-desk/spot-wake.js';
+
+const repo = resolve(import.meta.dir, '../..');
+// the canonical monthly cap and rate (gate-pool-elastic.yaml monthly_budget · NUMGUARD: no copied bound in the fixture)
+const MONTH = (parse(readFileSync(join(repo, 'graphs/policies/gate-pool-elastic.yaml'), 'utf8')) as { monthly_budget: { cap_krw: number; krw_per_usd: number } }).monthly_budget;
+const graph = 'guardian-spot-workers';
+const now = new Date('2026-12-15T01:00:00Z'); // outside the graph's cron minute
+const cleanup: Array<() => void> = [];
+afterEach(() => { for (const f of cleanup.splice(0)) f(); });
+
+function scene(needSlots: number, monthSpendUsd = 0, quota = 100) {
+  const root = mkdtempSync(join(tmpdir(), 'guardian-standing-'));
+  const req: RequestRow = { v: 1, id: 'desk-1', type: 'request', kind: 'scale-up', at: '2026-12-15T00:59:00Z',
+    by: 'GATE-DESK', why: 'queue', lane: 'test-run', slots: 3, ttlMin: 10, expiresAt: '2026-12-15T01:09:00Z',
+    reason: { queued: 30, oldestAgeMin: 5, estMin: 3, targetMin: 10, running: 0, room: 0, needSlots } };
+  const answer = decideCapacity({ rows: [req], nowMs: now.getTime(), planCapSlots: 27,
+    policy: parseCapacityPolicy(readFileSync(join(repo, 'graphs/policies/job-kinds.yaml'), 'utf8')),
+    candidates: [], leases: [], failures: [], spend: { estKrw: 0, capKrw: MONTH.cap_krw, usdKrw: MONTH.krw_per_usd } },
+  { requestLease: () => { throw Error('unexpected lease'); }, releaseLease: () => {}, card: () => 'unexpected' });
+  const op: string[] = [];
+  const w = spotWorld(root, { now, monthSpendUsd, monthlyKrw: 5600000, // looser than res-budget so only the canonical cap can block
+    quotaAvailable: () => quota,
+    deskRows: () => [req, ...answer.rows], askOp: (_, detail) => op.push(detail) });
+  cleanup.push(() => { w.restoreEnv(); rmSync(root, { recursive: true, force: true }); });
+  return { root, w, op, answer };
+}
+
+test('no candidate → pulse wakes the real trigger → one guarded spot launch and receipt in one tick', async () => {
+  const { root, w, op, answer } = scene(3);
+  const db = openTriggerRegistry(root);
+  try {
+    registerTrigger(db, readTriggerDecl(join(repo, 'graphs/triggers/guardian-spot-workers.yaml'), repo), { now, packageRoot: repo });
+    // Settle the prior cron window before the desk refusal arrives.
+    await tickTriggers(db, { now: () => new Date('2026-12-15T00:57:00Z'), vars: { stateRoot: root, seatState: join(root, 'seat') },
+      scheduleAction: async () => {}, postCard: async () => 'sim', runGraph: async (_, __, runId) => ({ status: 'done', runId }) });
+    expect(wakeSpotWorkers(root, answer.responses, now)?.window).toBe(now.toISOString());
+    expect(wakeSpotWorkers(root, answer.responses, now)).toBeNull();
+    const paths: string[][] = [];
+    await tickTriggers(db, { now: () => now, vars: { stateRoot: root, seatState: join(root, 'seat') },
+      scheduleAction: async () => {}, postCard: async () => 'sim', runGraph: async (decl, _, runId) => {
+        if (decl.graphId !== graph) throw Error(decl.graphId);
+        paths.push(await w.walk(graph));
+        return { status: 'done', runId };
+      } });
+    expect(paths).toEqual([['facts', 'guard', 'launch', 'join', 'onboard', 'report', 'done']]);
+    expect(w.calls.filter(x => x.startsWith('launch:'))).toHaveLength(1);
+    expect(w.events().filter(e => e.kind === 'launch')).toMatchObject([{ decidedBy: 'standing', requestIds: ['desk-1'], market: 'spot', instanceId: 'i-spot-aws-sim-1' }]);
+    expect(w.fleet().workers[0]?.state).toBe('ready');
+    w.tick(1);
+    await w.walk(graph);
+    expect(w.calls.filter(x => x.startsWith('launch:'))).toHaveLength(1);
+    expect(op).toEqual([]);
+  } finally { db.close(); }
+});
+
+for (const [need, spend, reason] of [[28, 0, 'scale_slots_max'], [3, 3100, 'budget']] as const) {
+  test(`outside standing approval: ${reason} → OP, no launch`, async () => {
+    const { w, op } = scene(need, spend);
+    expect(await w.walk(graph)).toEqual(['facts', 'guard', 'report', 'done']);
+    expect(op).toHaveLength(1);
+    expect(op[0]).toContain(reason);
+    expect(w.calls).toEqual([]);
+  });
+}
+
+test('zero need and quota exhaustion do not ask OP or start a worker', async () => {
+  const zero = scene(0);
+  expect(wakeSpotWorkers(zero.root, zero.answer.responses, now)).toBeNull();
+  expect(await zero.w.walk(graph)).toEqual(['facts', 'guard', 'report', 'done']);
+  const { w, op } = scene(3, 0, 0);
+  expect(await w.walk(graph)).toEqual(['facts', 'guard', 'launch', 'report', 'done']);
+  expect(w.calls.some(x => x.startsWith('launch:'))).toBe(false);
+  expect(w.events().some(e => e.kind === 'launch')).toBe(false);
+  expect([...zero.op, ...op]).toEqual([]);
+});
+
+test('the offer itself pushes projected spend over res-budget → OP before the actuator', async () => {
+  const { w, op } = scene(3, 2999);
+  expect(await w.walk(graph)).toEqual(['facts', 'guard', 'launch', 'report', 'done']);
+  expect(w.calls.some(x => x.startsWith('launch:'))).toBe(false);
+  expect(op).toHaveLength(1);
+  expect(op[0]).toContain('budget');
+});
+
+test('the ACCEL limit is inclusive and the launch wave remains step bounded', async () => {
+  const { w, op } = scene(27);
+  expect((await w.walk(graph)).slice(0, 3)).toEqual(['facts', 'guard', 'launch']);
+  const n = w.calls.filter(x => x.startsWith('launch:')).length;
+  expect(n).toBeGreaterThan(0);
+  expect(n).toBeLessThanOrEqual(Math.min(9, w.deps().policy.scaleUp.stepMax));
+  expect(op).toEqual([]);
+});

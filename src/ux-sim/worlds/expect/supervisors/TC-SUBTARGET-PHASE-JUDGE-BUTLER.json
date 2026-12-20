@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-SUBTARGET-PHASE-JUDGE-BUTLER": {
+      "expect": "green",
+      "greenSince": "TC-SUBTARGET-PHASE-JUDGE-B",
+      "reason": "The judge butler reads the greens target from the phase and TC's subcoord watch sees the same target."
+    }
+  }
+}

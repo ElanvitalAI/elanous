@@ -299,6 +299,7 @@ export type CancelWakeupResult = { ok: true } | { ok: false; error: string; capp
 	  cancel(id: string): boolean;
   /** cancel 과 같되 거부 사유(없는 id · 턴 상한)를 값으로 낸다 — LLM 도구가 쓴다. */
   tryCancel(id: string): CancelWakeupResult;
+  cancelAll(): CancelWakeupResult & { cancelled?: string[] };
   /** 모든 타이머를 거둔다(TUI 종료). */
   dispose(): void;
   /** «턴 끝 배출»(ELN-SEAT-WAKEUP-SCHEDULE-FAIL · OP #88346): H2 의 yield port 를 감싸 «입력칸이
@@ -446,6 +447,58 @@ export function createWakeupScheduler(deps: WakeupSchedulerDeps): WakeupSchedule
     queuedForTurnEnd.delete(id);
 	    log('tui.wakeup', 'cancelled', { id });
 	    return { ok: true };
+  };
+
+  // One atomic save and one turn-budget charge, regardless of the number of entries.
+  const cancelAll = (): CancelWakeupResult & { cancelled?: string[] } => {
+    const capped = loopCapError('cancel');
+    if (capped) return { ok: false, error: capped, capped: true };
+    if (writeRefused) return { ok: false, error: writeRefused };
+    const previous = [...entries.entries()];
+    // SQLite can roll back the entire batch, but the separate file cannot share its transaction.
+    // Keep the live timers and entries untouched until both writes have succeeded.
+    const db = deps.registryDb && deps.sessionId ? deps.registryDb : undefined;
+    let savepoint = false;
+    let fileSaved = false;
+    try {
+      if (db) { db.exec('SAVEPOINT wakeup_cancel_all'); savepoint = true; }
+      if (persist) { persist.save([]); fileSaved = true; }
+      if (db && deps.sessionId) {
+        for (const [id] of previous) {
+          retireSessionTrigger(db, sessionTriggerGraphId('wakeup', deps.sessionId, id), 'wakeup-cancelled', new Date(now()));
+        }
+        db.exec('RELEASE SAVEPOINT wakeup_cancel_all');
+        savepoint = false;
+      }
+    } catch (error) {
+      const rollbackErrors: string[] = [];
+      if (db && savepoint) {
+        let rolledBack = false;
+        try { db.exec('ROLLBACK TO SAVEPOINT wakeup_cancel_all'); rolledBack = true; }
+        catch (rollbackError) { rollbackErrors.push(`registry rollback: ${String(rollbackError)} (savepoint left open)`); }
+        // Releasing after a failed rollback could commit the partial retirements.
+        if (rolledBack) {
+          try { db.exec('RELEASE SAVEPOINT wakeup_cancel_all'); }
+          catch (rollbackError) { rollbackErrors.push(`registry release: ${String(rollbackError)}`); }
+        }
+      }
+      if (fileSaved && persist) {
+        try { persist.save(previous.map(([, entry]) => ({ ...entry }))); }
+        catch (rollbackError) { rollbackErrors.push(`file rollback: ${String(rollbackError)}`); }
+      }
+      const detail = `cancel-all failed: ${String(error)}${rollbackErrors.length ? `; 복구 실패 (상태 불일치 가능): ${rollbackErrors.join('; ')}` : ''}`;
+      log('tui.wakeup', 'cancel-all-failed', { error: detail });
+      return { ok: false, error: detail };
+    }
+    entries.clear();
+    for (const [id] of previous) {
+      const handle = timers.get(id);
+      if (handle !== undefined) clearTimer(handle);
+      timers.delete(id);
+      queuedForTurnEnd.delete(id);
+      log('tui.wakeup', 'cancelled', { id });
+    }
+    return { ok: true, cancelled: previous.map(([id]) => id) };
   };
 
   const arm = (entry: WakeupEntry): void => {
@@ -995,6 +1048,7 @@ export function createWakeupScheduler(deps: WakeupSchedulerDeps): WakeupSchedule
       return tryCancel(id).ok;
     },
     tryCancel,
+    cancelAll,
     dispose() {
       for (const handle of timers.values()) clearTimer(handle);
       timers.clear();
@@ -1040,14 +1094,14 @@ export function buildScheduleWakeupHostTool(scheduler: WakeupScheduler): LLMTool
       'Wake THIS TUI later with an internal turn: when you would write «다음 점검 HH:MM» and end the turn, call this instead so the check actually happens. '
       + 'action=schedule (default) needs reason plus one of at ("HH:MM" local, past → tomorrow) / delaySeconds (≥60) / repeatMinutes (≥1; repeats expire after 7 days). Never provide both at and delaySeconds; the scheduler validates the timing choice. '
       + 'ONE-SHOT (wake once): give only delaySeconds or at and OMIT repeatMinutes (0 also means one-shot). Set repeatMinutes only when you really want it to repeat. '
-      + `action=list shows pending wakeups; action=cancel needs id. Limits: ≥60s ahead, ≤7 days, at most ${WAKEUP_MAX_ENTRIES} upcoming (past-due one-shots do not count: they are delivered together in one notice — at the next idle turn, or on the next turn's inbox after 10 busy minutes), an identical reason re-times the existing wakeup instead of adding a duplicate, a refusal returns success:false with the oldest wakeups to cancel, at most ${WAKEUP_MAX_CALLS_PER_TURN} schedule/cancel calls per turn. `
+      + `action=list shows pending wakeups; action=cancel needs id; action=cancel-all cancels all current session wakeups in one call. Limits: ≥60s ahead, ≤7 days, at most ${WAKEUP_MAX_ENTRIES} upcoming (past-due one-shots do not count: they are delivered together in one notice — at the next idle turn, or on the next turn's inbox after 10 busy minutes), an identical reason re-times the existing wakeup instead of adding a duplicate, a refusal returns success:false with the oldest wakeups to cancel, at most ${WAKEUP_MAX_CALLS_PER_TURN} schedule/cancel calls per turn. `
       + 'If the TUI is busy or the human is typing at that time it retries once a minute (up to 30 minutes), then stays queued and wakes exactly once the moment the current turn ends — a scheduled wakeup is never silently lost. '
       + durable
       + 'Not the same as schedule_manage — that is an OS cron job that runs a command outside this TUI and never opens a turn here.',
     parameters: {
       type: 'object',
       properties: {
-        action: { type: 'string', enum: ['schedule', 'list', 'cancel'], description: 'Default schedule.' },
+        action: { type: 'string', enum: ['schedule', 'list', 'cancel', 'cancel-all'], description: 'Default schedule.' },
         at: { type: 'string', description: 'Local wall-clock time "HH:MM" (24h). If already past today, schedules for tomorrow.' },
         delaySeconds: { type: 'number', description: 'Seconds from now (≥60). Use instead of at.' },
         repeatMinutes: { type: 'number', description: 'Repeat interval in minutes (≥1). Expires 7 days after scheduling. Omit (or 0) for a one-shot wakeup.' },
@@ -1059,6 +1113,10 @@ export function buildScheduleWakeupHostTool(scheduler: WakeupScheduler): LLMTool
     handler: async (args) => {
       const action = typeof args.action === 'string' ? args.action : 'schedule';
       if (action === 'list') return { wakeups: scheduler.list().map(describeEntry) };
+      if (action === 'cancel-all') {
+        const r = scheduler.cancelAll();
+        return r.ok ? { cancelled: r.cancelled, saved: scheduler.persists() } : { error: r.error };
+      }
       if (action === 'cancel') {
         const id = typeof args.id === 'string' ? args.id : '';
         const r = scheduler.tryCancel(id);

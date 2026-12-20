@@ -212,7 +212,8 @@ export function conductorOverflowFleet(o: { dir: string; staleMin: number; polic
       const id = askRunId ? elanGoalId('ask', askRunId) : repairUnit ? `${o.repair!.prefix}${repairUnit.pr}` : elanGoalId(elan, unit);
       const done = repairUnit ? o.repair!.done(repairUnit.pr, repairUnit.cls) : 'the PR is open, its pregate is green and the train can take it';
       const goal: ExternalGoal = { id, title: text.split('\n')[0]!.slice(0, 160), goal: text, done, priority: 'P0', world: o.world, version: o.version };
-      const why = `elan overflow — ${elan}: the world host has no organ slot (ELAN-CODE-BODY-PLACEMENT)`;
+      const delegated = typeof params?.delegatedByRecipe === 'string' ? params.delegatedByRecipe : null;
+      const why = delegated ? `elan ${elan} delegated by recipe ${delegated}` : `elan overflow — ${elan}: the world host has no organ slot (ELAN-CODE-BODY-PLACEMENT)`;
       const current = now();
       const w = withConductorLock(o.dir, runId, current, o.staleMin, (l): { state: string; id: string; joined: boolean; attempt?: number } => {
         const prior = l.goals[id];
@@ -263,7 +264,7 @@ export function conductorOverflowFleet(o: { dir: string; staleMin: number; polic
       const handle = `conductor:${w.value.id}${w.value.attempt ? `@${w.value.attempt}` : ''}`;
       const workerId = w.value.joined ? `${handle}#${elan}` : handle;
       mine.add(workerId);
-      return { ok: true, workerId, driver: 'conductor', selection: { target: 'conductor', reason: `the world host has no slot — the fleet conductor places ${w.value.id} (${w.value.state})` } };
+      return { ok: true, workerId, driver: 'conductor', selection: { target: 'conductor', reason: `${delegated ? `recipe ${delegated}` : 'the world host has no slot'} — the fleet conductor places ${w.value.id} (${w.value.state})` } };
     },
     observe(workerId) { return mine.has(workerId) ? { workerId, driver: 'conductor', state: 'working', events: [], lastSeq: 0 } : { refused: 'unknown worker' }; },
     async send() { return unsupported('send'); },

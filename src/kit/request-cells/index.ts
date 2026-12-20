@@ -1,0 +1,117 @@
+// A PR list in an authorized request is a board operation. The inbox owns reply deduplication.
+import { readFileSync, statSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { parse } from 'yaml';
+import { debug } from '../../debug/log.js';
+import type { Message } from '../../msg/msg-store.js';
+import type { DoorReply } from '../../loop-agent/own-inbox.js';
+import { readBoardPointer } from '../../ops-dashboard/current-version.js';
+import { addItems, listChecklist, unassignItem, type ChecklistAddInput } from '../../release-loop/checklist.js';
+import { repairCellContract } from '../../land-graph/repair-cell.js';
+import { liveGhGovernorPolicy } from '../gh-governor/index.js';
+import { readOpenPrSnapshotFile } from '../gh-governor/open-pr-snapshot.js';
+
+function policy() {
+  const path = resolve(import.meta.dir, '../../../graphs/policies/request-cells.yaml');
+  const y = parse(readFileSync(path, 'utf8')) as Record<string, unknown>;
+  function seats(key: string): string[] {
+    const xs = y[key];
+    if (!Array.isArray(xs) || !xs.every(x => typeof x === 'string' && x.trim())) throw Error(key);
+    return xs.map(x => x.trim().toUpperCase());
+  }
+  const priority = y.priority;
+  if (priority !== 'P0' && priority !== 'P1' && priority !== 'P2') throw Error('priority');
+  if (typeof y.cell_prefix !== 'string' || !/^[A-Z][A-Z0-9-]+-$/.test(y.cell_prefix)) throw Error('cell_prefix');
+  const bytes = Number(y.tsv_max_bytes);
+  if (!Number.isSafeInteger(bytes)) throw Error('tsv_max_bytes');
+  return { actors: seats('actors'), senders: seats('senders'), clear: seats('clear_owners'),
+    prefix: y.cell_prefix, priority, maxBytes: Math.max(1, Math.min(bytes, 16 * 1024 * 1024)) } as const;
+}
+
+function collectTsv(path: string, maxBytes: number, prs: Set<number>) {
+  const stat = statSync(path);
+  if (!stat.isFile() || stat.size > maxBytes) throw Error('Invalid TSV');
+  const [header, ...rows] = readFileSync(path, 'utf8').split(/\r?\n/);
+  const col = header?.split('\t').findIndex(x => x.trim().toLowerCase() === 'pr') ?? -1;
+  if (col < 0) throw Error('Missing pr column');
+  for (const row of rows) {
+    const value = row.split('\t')[col]?.trim().replace(/^#/, '');
+    if (value && /^\d{4,7}$/.test(value)) prs.add(Number(value));
+  }
+}
+
+const pending: DoorReply = { retry: true, reply: '', refs: [] };
+
+export function requestCellsDoor(address: string, root: string, now: Date) {
+  let p: ReturnType<typeof policy>;
+  try { p = policy(); } catch (error) {
+    debug.log('request-cells', 'invalid-policy', { error: String(error) });
+    return null;
+  }
+  if (!p.actors.includes(address.toUpperCase())) return null;
+  return (m: Message): DoorReply | null => {
+    if (!p.senders.includes(m.from.trim().toUpperCase()) || (m.kind !== 'request' && m.intent !== 'request')) return null;
+    const prs = new Set(Array.from(m.body.matchAll(/(?<![\w/])#(\d{4,7})\b/g), x => Number(x[1])));
+    const paths = new Set(Array.from(m.body.matchAll(/(?:^|[\s(«'"`=])(\/[^\s»'"`)]+\.tsv)\b/g), x => x[1]!));
+    if (!prs.size && !paths.size) return null;
+    try {
+      for (const path of paths) collectTsv(path, p.maxBytes, prs);
+    } catch {
+      return { citeInRefsOnly: true, reply: 'No changes. Resend a readable TSV with a pr column within the size limit.', refs: ['request-cells:tsv'] };
+    }
+    // A failed board read/write must leave the mail pending instead of falling through to the voice.
+    try {
+      const version = readBoardPointer();
+      const snapshot = readOpenPrSnapshotFile(root, { slug: null });
+      const limits = liveGhGovernorPolicy()?.snapshot;
+      if (!version || !snapshot || !limits || now.getTime() - snapshot.fetchedAt > limits.staleMaxSec * 1000
+        || snapshot.skipped?.some(x => prs.has(x.number))) return pending;
+      const open = new Map(snapshot.prs.filter(x => !x.state || x.state === 'OPEN').map(x => [x.number, x]));
+      const cells = new Map(listChecklist(version).items.map(x => [x.id, x]));
+      const additions: ChecklistAddInput[] = [];
+      let cleared = 0, existing = 0, skipped = 0;
+      for (const pr of [...prs].sort((a, b) => a - b)) {
+        const info = open.get(pr);
+        if (!info) { skipped++; continue; }
+        const id = p.prefix + pr;
+        const row = cells.get(id);
+        if (row) {
+          const owner = row.owner?.trim().toUpperCase().split(/[/:]/)[0];
+          if (owner && row.owner && !row.writer && p.clear.includes(owner)) {
+            const result = unassignItem(version, id, { actor: address, expectedWriterlessOwner: row.owner,
+              reason: `Release coordinator hold for ${m.from} request msg:${m.id}` });
+            if (result.outcome === 'unassigned') { cleared++; continue; }
+          }
+          existing++;
+          continue;
+        }
+        const claim = `#${pr} merges with a green same-head receipt or closes as obsolete with a reason`;
+        additions.push({
+          id, title: `Land repair #${pr} — ${info.title ?? ''}`.slice(0, 160), priority: p.priority, dispatchKind: 'code',
+          body: `Repair PR #${pr} at ${info.headRefName ?? `pull/${pr}/head`} (${info.headRefOid}). Resolve review findings and failing checks, then push for review.`,
+          doneCriterion: claim, source: `msg:${m.id}`, contract: repairCellContract(id, pr, 'supply-order', claim),
+          origin: { by: 'generator', generator: 'request-cells', purpose: 'work' },
+        });
+      }
+      if (additions.length) {
+        const previous = process.env.ELANOUS_TRACK;
+        try {
+          process.env.ELANOUS_TRACK = address;
+          const result = addItems(version, additions);
+          if (result.errors.length) {
+            debug.log('request-cells', 'add-refused', { mail: m.id, version, first: result.errors[0] });
+            return pending;
+          }
+        } finally {
+          if (previous === undefined) delete process.env.ELANOUS_TRACK;
+          else process.env.ELANOUS_TRACK = previous;
+        }
+      }
+      return { citeInRefsOnly: true, reply: `registered ${additions.length} · cleared ${cleared} · existing ${existing} · skipped ${skipped}`,
+        refs: [`request-cells:${version}:${m.id}`] };
+    } catch (error) {
+      debug.log('request-cells', 'pending', { mail: m.id, error: String(error) });
+      return pending;
+    }
+  };
+}

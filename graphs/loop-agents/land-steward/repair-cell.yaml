@@ -30,6 +30,8 @@ classes:
   # CONFLICT-REWORK-CLS-GAPS: the land tick used to skip these with no cls, so no LAND-REPAIR cell was ever planned.
   tsc-preflight: "standalone typecheck failed before the train (train-pretsc) — fix the type errors the repair lane names, push"
   content-vanished: "merging main leaves this PR's own diff empty — close it, or push only the lines that must stay (the repair lane does not close the PR)"
+  # LAND-GATE-REQUIRE-CONTRACT-SCENE: a head whose contract proof scene is missing has no finisher kind — the cell names the scene to write.
+  contract-scene-absent: "the landing gate refused this head because its cell contract's proof scene is missing, red, or was never checked — write the scene (eln sim new <world>/<SCENE>), make it green, push, re-run pregate"
   # ELAN-REPAIR-GOAL-CONTRACT-MISSING (12-12 13:39 KST: the 1st refusal «review fail by terra on this head» × 15 on 7 PRs — no cell,
   # no repair goal: the class was not listed, and the land-repair organ skips a head that already has a green receipt).
   review-must-fix: "the review of this head FAILED with must-fix findings (listed below) — fix each on a new head and push (pregate light → re-review), or, when a finding is outside this PR's scope, post a [review-over-strict] PR comment AFTER the review naming the finding and why"

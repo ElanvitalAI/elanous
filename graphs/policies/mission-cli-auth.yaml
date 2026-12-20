@@ -16,3 +16,8 @@ agents:
       - { dir_env: CLAUDE_CONFIG_DIR, dir_default: '', file: .claude.json, require_any: [oauthAccount] }
       - { dir_env: CLAUDE_CONFIG_DIR, dir_default: .claude, file: .credentials.json, require_any: [claudeAiOauth] }
     lease: { item: ANTHROPIC_API_KEY, env: ANTHROPIC_API_KEY }
+  # MISSION-AGENT-GROK: subscription login only (`grok login` → ~/.grok/auth.json, keyed by auth origin → '*' = any non-empty entry).
+  # No lease: an xAI API key is a different billing path — the mission child scrubs XAI/GROK keys and sets GROK_DISABLE_API_KEY_AUTH=1.
+  grok:
+    native:
+      - { dir_env: GROK_HOME, dir_default: .grok, file: auth.json, require_any: ['*'] }

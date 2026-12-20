@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/TM-LEVERS-FROM-REFUSAL-TAXONOMY": {
+      "expect": "green",
+      "greenSince": "2026-12-19 TM-LEVERS-FROM-REFUSAL-TAXONOMY",
+      "reason": "Today's five refusal bottlenecks each pull their own TRAIN-MANAGER lever or leave one Rx row: train gap and pre-check capacity pin the lane, the lost bundle and the Win real-machine wait wake the repair lane, the pregate-resubmit orphan rebinds its stalled stack, and an unclassified class is one TC defect row. A mutated class with no lever and no row is red."
+    }
+  }
+}

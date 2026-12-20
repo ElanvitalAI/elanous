@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "entries": {
+    "worker/DECOMPOSE-BIG-FIVE": {
+      "expect": "green",
+      "reason": "goal-decompose: a cell with 4 past failures is big → scout gives the brain repo files → 5 sub-cells registered under the parent with depends_on → launched in dependency waves {1 ∥ 3} → 2 → 4 → 5 (one map-reduce@1 call per wave) → decomposed with 5 PRs",
+      "greenSince": "2026-12-04 FLEET-GOAL-AUTO-DECOMPOSE"
+    },
+    "worker/DECOMPOSE-CYCLE-REPLAN": {
+      "expect": "green",
+      "reason": "goal-decompose: a plan with a 1→2→1 cycle is rejected naming the cycle → the second brain call gets the reason → the acyclic plan runs to decomposed",
+      "greenSince": "2026-12-04 FLEET-GOAL-AUTO-DECOMPOSE"
+    },
+    "worker/DECOMPOSE-TINY-UNTOUCHED": {
+      "expect": "green",
+      "reason": "goal-decompose: a one-file cell with no history is small → launch as is (0 brain calls · 0 board rows · 0 children from the graph)",
+      "greenSince": "2026-12-04 FLEET-GOAL-AUTO-DECOMPOSE"
+    },
+    "worker/DECOMPOSE-NEEDS-DESIGN": {
+      "expect": "green",
+      "reason": "goal-decompose: a cell with two open questions → one decision card carrying both questions · 0 brain calls · 0 launches",
+      "greenSince": "2026-12-04 FLEET-GOAL-AUTO-DECOMPOSE"
+    },
+    "worker/DECOMPOSE-INDIVISIBLE": {
+      "expect": "green",
+      "reason": "goal-decompose: a big cell whose every plan is one step is rejected max_replans times → indivisible (the batch launches it as one capsule) · 0 board rows · 0 children · 0 cards",
+      "greenSince": "2026-12-04 FLEET-GOAL-AUTO-DECOMPOSE"
+    },
+    "worker/DECOMPOSE-BOARD-UNREGISTERED": {
+      "expect": "green",
+      "reason": "goal-decompose: every sub-cell board write refused (HQ relay included) → register answers unregistered → needs-human · 0 children launched · the summary names the unwritten rows",
+      "greenSince": "2026-12-04 FLEET-GOAL-AUTO-DECOMPOSE"
+    },
+    "worker/DECOMPOSE-GRAPH-CHILD-PR": {
+      "expect": "green",
+      "reason": "goal-decompose: graph-engine children ending «graph pr-opened · … · pr <url>» count as done on the first try — one launch per sub-cell, no duplicate PR, parent decomposed · a gate-failed graph child still blocks",
+      "greenSince": "2026-12-08 FLEET-DECOMPOSE-GRAPH-PR"
+    },
+    "worker/DECOMPOSE-SUBCELL-FAILS-TWICE": {
+      "expect": "green",
+      "reason": "goal-decompose: sub-cell 2 fails both tries → its dependant never starts · the independent lane still runs · parent blocked with the 2/2 autopsy",
+      "greenSince": "2026-12-04 FLEET-GOAL-AUTO-DECOMPOSE"
+    },
+    "worker/DECOMPOSE-NEW-FILE-GOAL-LAUNCHES": {
+      "expect": "green",
+      "reason": "a one-line goal listing two new files in a new dir → launch as is · 0 brain calls",
+      "greenSince": "2026-12-06 FLEET-BATCH-NO-REFUSE"
+    },
+    "worker/DECOMPOSE-SMALL-SKIPS": {
+      "expect": "green",
+      "reason": "a goal listing ≤ size.as_is_max_listed_files files → small even with past failures · 0 brain calls",
+      "greenSince": "2026-12-06 FLEET-BATCH-NO-REFUSE"
+    },
+    "worker/DECOMPOSE-BIG-NEW-FILES-SPLIT": {
+      "expect": "green",
+      "reason": "a big goal listing 4 new files → plan over those new files accepted → 2 sub-cells run",
+      "greenSince": "2026-12-06 FLEET-BATCH-NO-REFUSE"
+    },
+    "worker/GOAL-RUBRIC-ATOMIC-MULTI-MODULE": {
+      "expect": "green",
+      "reason": "One atomic three-module goal reaches the launch batch intact and the independent three-module goal splits",
+      "greenSince": "2026-12-07 GOAL-RUBRIC-ATOMIC-MULTI-MODULE"
+    },
+    "worker/DECOMPOSE-BATCH-SIXTEEN": {
+      "expect": "green",
+      "reason": "16 mixed goals → launched 13 of 16 (2 indivisible as one capsule) · 2 decomposed · 1 needs-design",
+      "greenSince": "2026-12-06 FLEET-BATCH-NO-REFUSE"
+    }
+  }
+}

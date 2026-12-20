@@ -105,6 +105,7 @@ export interface LlmSurfaceSpec {
   image?: { path: string; model: string } | null;
 }
 export interface GrantPolicy {
+  desktopHint: { pointerCacheMs: number; recordMinIntervalMs: number; criticalMinConfig: string | null };
   runpodServerlessHost?: { endpoint: string; usdPerHour: number };
   recovery?: { windowMs: number; maxAttempts: number; pollLeaseMs: number };
   relay: { bind: string; port: number; publicBase: string | null; maxBodyBytes: number;
@@ -115,6 +116,7 @@ export interface GrantPolicy {
     trustedProxies: string[] };
   defaults: { runsPerSeatPerHour: number; concurrentPerSeat: number };
   jobs: Record<string, GrantJobSpec>;
+  classDefaultProvider: string | null;
   llmKeys: Record<string, LlmKeyProviderSpec>;
   providerAdapters?: Record<string, ProviderAdapterSpec>;
   /** shown next to dollars: ₩ per $ and the zone a `YYYY-MM-DD` expiry ends in (23:59:59 local) */
@@ -254,7 +256,14 @@ export function parseGrantPolicy(
   const normalizedRelay = normalizeRelayPeerFailLimit(relay);
   const redeemFailPerDevicePerMin = parseRelayFailLimit(normalizedRelay.redeem_fail_per_device_per_min, 'redeem_fail_per_device_per_min') ?? 10;
   const redeemFailPerPeerPerMin = parseRelayFailLimit(normalizedRelay.redeem_fail_per_peer_per_min, 'redeem_fail_per_peer_per_min') ?? redeemFailPerDevicePerMin;
+  const hint = r.desktop_hint ?? {};
+  const interval = (value: unknown) => Math.min(3_600_000, Math.max(10_000, Math.trunc(num(value, 60_000, -Infinity))));
   return {
+    desktopHint: {
+      pointerCacheMs: interval(hint.pointer_cache_ms),
+      recordMinIntervalMs: interval(hint.record_min_interval_ms),
+      criticalMinConfig: str(hint.critical_min_config),
+    },
     recovery: r.recover === undefined ? undefined : (() => {
       const rec = r.recover && typeof r.recover === 'object' && !Array.isArray(r.recover) ? r.recover as Record<string, unknown> : null;
       if (!rec) throw new Error('compute-grant policy: invalid recover');
@@ -276,6 +285,7 @@ export function parseGrantPolicy(
     },
     defaults: { runsPerSeatPerHour: num(defaults.runs_per_seat_per_hour, 20, 1), concurrentPerSeat: num(defaults.concurrent_per_seat, 1, 1) },
     jobs,
+    classDefaultProvider: str(r.class_default_provider),
     llmKeys: parseLlmKeys(r.llm_keys),
     providerAdapters: Object.fromEntries(Object.entries((r.provider_adapters ?? {}) as Record<string, unknown>).map(([id, adapter]) => [id, loadProviderAdapter(adapter)])),
     display: {

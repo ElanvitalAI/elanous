@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/HQ-RETURN-LOCAL-1900-2": {
+      "expect": "green",
+      "greenSince": "2026-12-08",
+      "reason": "Synthetic mshq promotion applies six ordered steps through a fake runner; no real host is contacted."
+    }
+  }
+}

@@ -23,6 +23,7 @@ import { parse as parseYaml } from 'yaml';
 import type { SimWorldDeviceDef, SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome } from '../types.js';
 import { ghGovernorDevice, ghGovernorScenarios, type GhGovDevice } from './gh-governor-scenes.js';
 import { prGuardStaleBaseScene } from './pr-guard-scenes.js';
+import { workNextStaleSnapshotScenes } from './work-next-stale-snapshot-scenes.js';
 import { ghQuotaScenarios } from './gh-quota-scenes.js';
 import { ghProxyDevice, ghProxyScenarios, type GhProxyDevice } from './gh-proxy-scenes.js';
 import { localGitLatestScenarios } from './local-git-latest-scenes.js';
@@ -747,4 +748,5 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
   // LAND-BATCH-TRAIN (0.4.2 P0): ready PRs → disjoint batch · one merged gate · bisect · land in order · review/HOLD out.
   ...landBatchTrainScenarios,
   prGuardStaleBaseScene,
+  ...workNextStaleSnapshotScenes,
 ];

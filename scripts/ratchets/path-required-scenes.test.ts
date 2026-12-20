@@ -1,0 +1,96 @@
+import { expect, test } from 'bun:test';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { simWorldScenarios } from '../../src/ux-sim/sim-world/supervisors/GOAL-FLEET-E2E-PREGATE-GATE-PROOF.js';
+import type { SimWorldScenarioContext } from '../../src/ux-sim/sim-world/types.js';
+import {
+  PATH_REQUIRED_SCENES_POLICY_PATH, parsePathRequiredScenesPolicy, resolveRequiredScenes, runPathRequiredScenesCli,
+} from './path-required-scenes.js';
+
+const shipped = readFileSync(resolve(import.meta.dir, '../..', PATH_REQUIRED_SCENES_POLICY_PATH), 'utf8');
+const scene = 'src/ux-sim/sim-world/fleet/capsule-e2e-chain.sim.test.ts';
+const repair = 'src/ux-sim/sim-world/fleet/capsule-e2e-repair.sim.test.ts';
+
+test('shipped fleet policy covers each boundary and matches files exactly', () => {
+  const policy = parsePathRequiredScenesPolicy(shipped);
+  for (const missing of [scene, repair]) {
+    expect(() => resolveRequiredScenes(policy, ['src/worker/fleet-batch.ts'], path => path !== missing))
+      .toThrow('Missing required scene: ' + missing);
+  }
+  for (const file of [
+    'src/worker/nested/a.ts', 'src/self-implement/seams.ts', 'src/kit/fleet-conductor/index.ts',
+    'src/cli/universe-flags.ts', 'src/llm/brain-relay/policy.ts', 'src/kit/brain-supply/fleet.ts',
+    'src/git-fs/worktree.ts', 'graphs/policies/fleet-conductor.yaml', 'graphs/policies/remote-universe.yaml',
+  ]) {
+    expect(resolveRequiredScenes(policy, [file], () => true)).toMatchObject({
+      matched: ['fleet-capsule-chain'], tests: [scene, repair],
+    });
+  }
+  expect(resolveRequiredScenes(policy, ['src/workers/a.ts', 'src/git-fs/worktree.ts.bak'], () => true).tests).toEqual([]);
+});
+
+const rule = { id: 'test', paths: ['src/'], scenes: ['z.test.ts', 'a.test.ts'] };
+const parseRules = (rules: unknown[], pending: unknown[] = []) =>
+  parsePathRequiredScenesPolicy(JSON.stringify({ schema: 1, rules, pending }));
+
+test('overlapping rules deduplicate and sort, pending is scoped to one scene', () => {
+  const policy = parseRules([rule, { ...rule, id: 'also' }],
+    [{ scene: 'z.test.ts', cell: 'NEXT', on_missing: 'skip-until-present' }]);
+  const changed = ['src/a.ts', 'src/b.ts'];
+  expect(resolveRequiredScenes(policy, changed, () => true).tests).toEqual(['a.test.ts', 'z.test.ts']);
+  expect(resolveRequiredScenes(policy, changed, file => file !== 'z.test.ts').skipped).toEqual(['z.test.ts']);
+  expect(() => resolveRequiredScenes(policy, changed, () => false)).toThrow('Missing required scene: a.test.ts');
+});
+
+test('unsafe or malformed rules fail even before matching', () => {
+  for (const path of ['/a', '../a', 'a/../b', 'a//b', 'a/./b', '-a', '.git/a', 'node_modules/x', 'a\\b', '**', 'a/*']) {
+    expect(() => parseRules([{ ...rule, paths: [path] }])).toThrow();
+    expect(() => parseRules([{ ...rule, scenes: [path + '/a.test.ts'] }])).toThrow();
+  }
+  for (const scenes of [[], ['x.ts'], ['*.test.ts'], ['a.spec.ts']]) {
+    expect(() => parseRules([{ ...rule, scenes }])).toThrow();
+  }
+  expect(() => parseRules([rule], [{ scene: 'z.test.ts', cell: 'NEXT', on_missing: 'skip' }])).toThrow();
+  expect(() => parseRules([rule, rule])).toThrow();
+  expect(() => parsePathRequiredScenesPolicy('schema: 2')).toThrow();
+});
+
+test('changed-from reads CRLF and pending never permits a symlink', () => {
+  const root = mkdtempSync(join(tmpdir(), 'required-scenes-'));
+  try {
+    const policy = join(root, PATH_REQUIRED_SCENES_POLICY_PATH);
+    mkdirSync(dirname(policy), { recursive: true });
+    writeFileSync(policy, JSON.stringify(parseRules([{ ...rule, paths: ['src/a.ts'], scenes: ['z.test.ts'] }],
+      [{ scene: 'z.test.ts', cell: 'NEXT', on_missing: 'skip-until-present' }])));
+    const list = join(root, 'changed');
+    writeFileSync(list, 'README.md\r\nsrc/a.ts\r\n');
+    const lines: string[] = [];
+    const run = () => runPathRequiredScenesCli(['--json', '--changed-from', list], root,
+      { log: line => lines.push(line), error: line => lines.push(line) });
+    expect(run()).toBe(0);
+    expect(JSON.parse(lines[0]!)).toMatchObject({ tests: [], skipped: ['z.test.ts'] });
+    // git diff -z: raw non-ASCII bytes, NUL-separated. The only matching path is non-ASCII and deleted (never on disk):
+    // the resolver matches changed names, it never stats them.
+    writeFileSync(policy, JSON.stringify(parseRules([{ ...rule, paths: ['src/'], scenes: ['z.test.ts'] }],
+      [{ scene: 'z.test.ts', cell: 'NEXT', on_missing: 'skip-until-present' }])));
+    writeFileSync(list, 'docs/x.md\0src/한글/지운 파일.ts\0');
+    lines.length = 0;
+    expect(run()).toBe(0);
+    expect(JSON.parse(lines[0]!)).toMatchObject({ matched: ['test'], skipped: ['z.test.ts'] });
+    lines.length = 0;
+    symlinkSync('missing', join(root, 'z.test.ts'));
+    expect(run()).toBe(1);
+    expect(lines[0]).toContain('Symlink');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('supervisors proof exercises the real resolver CLI in an isolated checkout', async () => {
+  const universeRoot = mkdtempSync(join(tmpdir(), 'pregate-proof-'));
+  try {
+    const events: string[] = [];
+    const ctx = { universeRoot, recorder: { event: (kind: string) => events.push(kind) } } as unknown as SimWorldScenarioContext;
+    expect(await simWorldScenarios[0]!.run(ctx)).toEqual({ ok: true });
+    expect(events).toEqual(['missing', 'pending', 'unsafe', 'fleet', 'unrelated', 'worker', 'policy', 'unrelated', 'missing', 'delta', 'mixed', 'rename']);
+  } finally { rmSync(universeRoot, { recursive: true, force: true }); }
+});

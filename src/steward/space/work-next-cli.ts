@@ -6,7 +6,7 @@ import { workScopeOf } from '../../kit/seat-area/contract.js';
 import { fileLearningStore } from '../../kit/work-pull/stimulus-learning.js';
 import { recordFact } from '../../fed-state/ledger.js';
 import { liveSeatUsage } from '../../fed-state/work-event.js'; // HAND-POOL-LEDGER-SCALE — runtime on the claim row
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { homedir, hostname } from 'node:os';
 import { join } from 'node:path';
@@ -29,6 +29,7 @@ import { blockKindRefusal, freshPullHint, hasCoordinatorAuthority, livePullPolic
 import { blockWipRefusal, canonSeat, liveWriterPolicy, ownPrCells } from '../../kit/work-pull/seat-wip.js';
 import { liveSeatWip } from '../../kit/work-pull/seat-wip-live.js';
 import { liveWorkNext, liveWorkNextContext, type WorkNextContext } from '../../kit/work-pull/board-walk-live.js';
+import { workNextJsonLine, workPullPrFactsNote } from '../../kit/work-pull/pr-facts-note.js';
 import { authorOfBranch } from './model.js';
 import { liveBusyOf } from '../../kit/cell-busy/live.js';
 import { pullLedgerPath } from './sources.js';
@@ -36,6 +37,7 @@ import { appendJsonl, type BoardCell, type WorkNextDeps } from './work-next.js';
 import { onHandWorkEnded, pullRowEvents, workEventFact } from '../../fed-state/work-event.js';
 import { cellBlocksPath, readCellBlockRows, workBlock, type CellBlockRow } from './cell-block.js';
 import { closeCellBlock, withCellBlockLedger } from '../../kit/work-pull/block-close.js';
+import { unverifiedPathConflict } from '../../kit/work-pull/stale-pr-facts.js';
 import { defaultMsgStorePath, openMsgStore, openMsgStoreReadOnly } from '../../msg/msg-store.js';
 
 // HAND-MODEL-MIX — every claim door sets the hand model (seat/model-by-difficulty claimModelDirective · read at call time).
@@ -187,6 +189,9 @@ export function liveWorkNextDeps(seatRaw: string, opts: { version?: string; now?
     if (!f) return 'awaiting-verdict';
     const named = f || l ? cellWaitOf(cell.id, { prs: f?.prs ?? [], receipts: f?.receipts ?? [], verdicts: f?.verdicts ?? [], ...(l ? { lanes: l } : {}) }) : null;
     if (named) return named;
+    // WORK-NEXT-STALE-PR-SNAPSHOT-CLAIMABLE-ZERO — PR facts from an old snapshot file: a cell whose declared paths a listed PR
+    // touches is unconfirmed (awaiting-verdict) · a cell no listed PR touches stays claimable.
+    if (f.prFacts?.mode === 'unverified' && unverifiedPathConflict(cell, f.prs as readonly { number: number; files?: readonly string[] }[])) return 'awaiting-verdict';
     // A cell the gh-side facts call active (or cannot read) but whose evidence PR waits on the land line / judge is parked:
     // never offered to another hand, never the writer's WIP. Only when the gh facts do not name the cell's PR at all —
     // a PR they read as red / FAIL keeps the cell active.
@@ -456,7 +461,8 @@ export function liveWorkNextDeps(seatRaw: string, opts: { version?: string; now?
   return out;
 }
 
-export async function runWorkNextCli(opts: { scope?: string; seat?: string; version?: string; json?: boolean }): Promise<number> {
+export async function runWorkNextCli(opts: { scope?: string; seat?: string; version?: string; json?: boolean; ctx?: WorkNextContext; write?: (line: string) => void }): Promise<number> {
+  const out = opts.write ?? console.log;
   const { resolveSeatId } = await import('../../tui/seat-mail-boot.js');
   const seat = (opts.seat ?? process.env.ELANOUS_TRACK ?? resolveSeatId(process.cwd()) ?? '').trim().toUpperCase();
   if (!seat) { console.error('work next: no seat (run from seats/<SEAT>, set ELANOUS_TRACK, or pass --seat)'); return 2; }
@@ -466,15 +472,17 @@ export async function runWorkNextCli(opts: { scope?: string; seat?: string; vers
   if (waiting && waiting.waitingOn > 0) {
     const line = waitingOnLine(waiting);
     recordFact({ type: 'work', seat, state: 'continue', source: 'work-next' });
-    console.log(opts.json ? JSON.stringify({ code: 4, line, waitingOn: waiting.waitingOn, childIds: waiting.childIds }) : line);
+    out(opts.json ? JSON.stringify({ code: 4, line, waitingOn: waiting.waitingOn, childIds: waiting.childIds }) : line);
     return 4;
   }
   // WORK-NEXT-CURRENT-BOARD-FIRST — the working board first, the next scheduled boards only when it has 0 claimable.
   // WORK-NEXT-NO-SIDE-LS-CHILD — owners' activity: the shared pane file, refreshed in process when older than panes.ttl_s.
-  { const { primePanes } = await import('../../kit/work-pull/panes-cache.js'); const { livePullPolicy: lp, PANES_CACHE_DEFAULT } = await import('../../kit/work-pull/policy.js');
-    await primePanes(lp().policy.panesCache ?? PANES_CACHE_DEFAULT); }
+  if (!opts.ctx) {
+    const { primePanes } = await import('../../kit/work-pull/panes-cache.js'); const { livePullPolicy: lp, PANES_CACHE_DEFAULT } = await import('../../kit/work-pull/policy.js');
+    await primePanes(lp().policy.panesCache ?? PANES_CACHE_DEFAULT);
+  }
   const pullStartedMs = Date.now();
-  const walkCtx = liveWorkNextContext(pullStartedMs);
+  const walkCtx = opts.ctx ?? liveWorkNextContext(pullStartedMs);
   const result = liveWorkNext(seat, { ...(opts.version ? { version: opts.version } : {}), ...(opts.scope ? { scope: opts.scope } : {}), ctx: walkCtx });
   // HAND-TAB-ONE-CONTRACT ⓒ — a claim's `claimed` event is written by the pull row (liveWorkNextDeps record · every door);
   // empty / continue stay pull outcomes here.
@@ -536,23 +544,27 @@ export async function runWorkNextCli(opts: { scope?: string; seat?: string; vers
   // claim row (HAND-MODEL-MIX · every door); here only its line, computed now if this result is not a fresh claim row.
   const modelLine: string | null = result.code === 0 ? claimModelDirective(seat, result.cell.id, result.cell, { root: effectiveInstanceRoot() })?.line ?? null : null;
   const pointerLine: string | null = result.code === 0 ? formatDataPointerLine(extractDataPointer(result.cell)) : null;
-  if (opts.json) console.log(JSON.stringify(result));
+  // WORK-NEXT-STALE-PR-SNAPSHOT-CLAIMABLE-ZERO ⓒ — a degraded / unreadable open-PR read is named in the answer and leaves one
+  // ledger row (gh-governor/work-pull-pr-facts.jsonl) for GATE-DESK ⊕ GUARDIAN: the snapshot producer needs a restart / backoff look.
+  const prFactsNote = workPullPrFactsNote(walkCtx, seat, result.code);
+  if (opts.json) out(workNextJsonLine(result, prFactsNote, walkCtx));
   else {
-    if (result.code === 0 && result.freeze) console.log(result.freeze);
-    console.log(result.line);
-    if (pointerLine) console.log(pointerLine);
-    if (result.versionLine) console.log(`(${result.versionLine})`);
-    if (result.tried.length > 1 && result.code !== 3) console.log(`(board ${result.version} — ${result.versionReason ?? 'fallthrough'})`);
-    if (modelLine) console.log(modelLine);
-    for (const line of principleLines) console.log(`⚠ ${line}`);
-    if (hotLine) console.log(`🔥 ${hotLine}`);
-    if (prefetchHitLine) console.log(prefetchHitLine);
-    if (result.code === 3 && result.breakdown) console.log(`(${result.breakdown})`);
-    if (result.code === 0 && result.lentTo) console.log(`(pool.lend — borrowed into ${result.lentTo}; you return to the pool when the cell closes)`);
-    if (result.code === 0 && result.waiting?.length) console.log(`(handed to land line: ${result.waiting.join(' · ')} — the land line takes the receipt and the main merge; you come back only if it is refused)`);
+    if (result.code === 0 && result.freeze) out(result.freeze);
+    out(result.line);
+    if (pointerLine) out(pointerLine);
+    if (result.versionLine) out(`(${result.versionLine})`);
+    if (result.tried.length > 1 && result.code !== 3) out(`(board ${result.version} — ${result.versionReason ?? 'fallthrough'})`);
+    if (modelLine) out(modelLine);
+    for (const line of principleLines) out(`⚠ ${line}`);
+    if (hotLine) out(`🔥 ${hotLine}`);
+    if (prefetchHitLine) out(prefetchHitLine);
+    if (result.code === 3 && result.breakdown) out(`(${result.breakdown})`);
+    if (prFactsNote) out(`(${prFactsNote})`);
+    if (result.code === 0 && result.lentTo) out(`(pool.lend — borrowed into ${result.lentTo}; you return to the pool when the cell closes)`);
+    if (result.code === 0 && result.waiting?.length) out(`(handed to land line: ${result.waiting.join(' · ')} — the land line takes the receipt and the main merge; you come back only if it is refused)`);
     // RECIPE-REACH — every hand (eln · agy · Claude Code) reads this output: prefer pre-action recall hints on prefetch hit,
     // else resolve live signals ⊕ this result line (kit/recipe-book/live · fail-open).
-    try { console.log(prefetchedRecallLine ?? (await import('../../kit/recipe-book/live.js')).liveRecipeReachLine({ text: result.line, door: true })); } catch { /* fail-open */ }
+    try { out(prefetchedRecallLine ?? (await import('../../kit/recipe-book/live.js')).liveRecipeReachLine({ text: result.line, door: true })); } catch { /* fail-open */ }
   }
   return result.code;
 }

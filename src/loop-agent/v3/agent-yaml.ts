@@ -26,6 +26,8 @@ import { isOrgAuthority, type OrgAuthority } from '../../org/org-contract.js';
 import { DUTY_ROLES, orgDuty, type OrgDeps } from '../../org/org-map.js';
 import { parsePredicate, parseWhen, type Predicate } from '../../loops/trigger-conditions.js';
 import { parseFireSpec, type FireSpec } from '../../kit/fire/index.js';
+import { registeredBodyActions } from '../registry.js';
+import { BODYLESS_LINT, bodylessOrgans } from '../../kit/elan-resident/contract.js';
 import { parseElanResident, type ElanResidentSpec } from '../../kit/elan-resident/spec.js';
 import { parseCapabilities } from '../../kit/actor-resolve/index.js';
 import { parseElanV2Spec, type ElanV2Spec } from '../../kit/elan-memory/index.js';
@@ -317,6 +319,8 @@ const AGENT_TOP_KEYS: ReadonlySet<string> = new Set([
   'memory', 'rights', 'absorbs', 'canary', 'doors', 'mail_queue', 'memory_steward', 'obligations', 'phase', 'rights_turn', 'threads',
   // read outside this linter: `contract` (eln federation lint · src/kit/pipeline · #42063) · `receptors` (world guide via nexus · #42092)
   'contract', 'receptors',
+  // Read and validated by the Elan simulation runner, including for graph-only agents.
+  'simulation',
   // SUPER-ELAN-GRADE-GATE (B1): `grade: super` = the gate in kit/elan-grade (refused when the v2 contract is missing)
   'grade',
   // Review tick bounds are read by review-loop-kind, outside the fallback card and its phase policies.
@@ -766,6 +770,43 @@ export function lintAgentYaml(text: string, dir: string, env: LintEnv = {}): Lin
     if (node && actions.some(x => x.node === node)) errors.push(`${at}.node ${node} already runs ${actions.find(x => x.node === node)!.id} — one action per node`);
     actions.push({ id: aid, channel, target, serves, cost: cost?.n ?? 0, isDefault: a.default === true, ...(fallback ? { fallback } : {}), ...(node ? { node } : {}) });
   });
+  // Rights and plan rows alone cannot take a pick. Resolve only the installed body's
+  // handlers, validated node bindings, graph receipts and concrete sub-loop operations.
+  if (elan?.contract) {
+    const kind = nodes.find(n => n.node_id === entry)?.kind ?? '';
+    const reachable = new Set<string>();
+    if (ids.has(entry)) {
+      const queue = [entry];
+      reachable.add(entry);
+      while (queue.length) {
+        const cur = queue.shift()!;
+        for (const e of edges) {
+          if (e.from !== cur) continue;
+          for (const next of Object.values(e.map)) {
+            if (ids.has(next) && !reachable.has(next)) {
+              reachable.add(next);
+              queue.push(next);
+            }
+          }
+        }
+      }
+    }
+    const available = new Set(Object.keys(elan.contract.graphOrgans ?? {}));
+    for (const action of registeredBodyActions(id, kind)) {
+      if (card?.actions.includes(action)) available.add(action);
+    }
+    for (const action of actions) if (action.node && reachable.has(action.node)) available.add(action.id);
+    for (const sub of subs) {
+      if (sub.stateConverge) available.add(sub.stateConverge.action);
+      for (const check of sub.resourceCheck?.checks ?? []) {
+        if (check.act) available.add(check.act.action);
+        if (check.acted) available.add(check.acted.action);
+      }
+    }
+    for (const action of bodylessOrgans(elan.contract.organs, available)) {
+      errors.push(`${BODYLESS_LINT}: ${id}.${action} in elan.contract.organs has no registered body`);
+    }
+  }
   // LOOP-AGENT-V3-SMART-2: `fallback:` = what the plan runs instead once a lesson / knowhow line says this action keeps failing
   for (const a of actions) if (a.fallback !== undefined) {
     if (a.fallback === a.id) errors.push(`actions ${a.id}: fallback must be another action`);

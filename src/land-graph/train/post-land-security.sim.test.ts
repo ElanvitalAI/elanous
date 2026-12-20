@@ -52,7 +52,9 @@ test('three train lands feed one check-scored post-land review and one security 
     renameSync(`${ledger}.before`, ledger);
     const sec = loadSecurityReviewPolicy();
     const lands = readLedger(root).filter(r => r.event === 'landed').sort((a, b) => a.pr - b.pr);
-    expect(lands.map(r => [r.pr, r.head, r.why])).toEqual(queue.slice(0, 1).map(c => [c.pr, c.head, `${sec.receiptLine} · land-train`]));
+    expect(lands.map(r => [r.pr, r.head])).toEqual([[101, '1'.repeat(40)], [103, '3'.repeat(40)]]);
+    expect(lands[0]!.why).toBe('security-review: skipped (temp-HQ policy) · land-train');
+    expect(lands[1]!.why).toStartWith('land-train ');
     expect(lands.every(r => !!r.doneAt)).toBe(true);
     expect(readLedger(root)).toContainEqual(expect.objectContaining({
       event: 'post-land-review-intent', pr: 102, head: queue[1]!.head,

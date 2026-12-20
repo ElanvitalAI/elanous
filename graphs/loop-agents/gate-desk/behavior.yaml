@@ -1,0 +1,12 @@
+apiVersion: elanous.dev/elan-behavior/v1
+agent: gate-desk
+rows:
+  - id: room-zero-scale-out
+    when: { kpi: lanes_over_target, below_target: true }
+    expect: { acts_at_least: 1, acts_at_most: 1 }
+  - id: idle-scale-in
+    when: { kpi: lanes_over_target, below_target: false }
+    expect: { acts_at_most: 0 }
+  - id: budget-card
+    when: { request: scale-up }
+    expect: { card_to: OP, acts: [] }

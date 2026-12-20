@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: ATELIER-INSTALLER-STUDIO-MCP-OPS
+    module: src/ux-sim/sim-world/ops/atelier-installer-studio-mcp.ts

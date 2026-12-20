@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-47729-PROOF": {
+      "expect": "green",
+      "reason": "DSP delegates the stale receipt and only a green receipt for the repaired head permits landing.",
+      "greenSince": "2026-12-20"
+    }
+  }
+}

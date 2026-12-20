@@ -3,7 +3,8 @@ import { readRemoteUrl } from '../../git-fs/origin-url.js';
 import { effectiveInstanceRoot } from '../../instance/resolve.js';
 import { GhGovernorRefusal, liveGhGovernorPolicy } from '../gh-governor/index.js';
 import { currentRateWindow, liveRateLimitFetch } from '../gh-governor/rate-window.js';
-import { readOpenPrSnapshot, sleepSync, type SnapshotTarget } from '../gh-governor/open-pr-snapshot.js';
+import { readOpenPrSnapshot, readOpenPrSnapshotFile, sleepSync, type SnapshotTarget } from '../gh-governor/open-pr-snapshot.js';
+import { readWorkPullPrs, type PrFactsState } from './stale-pr-facts.js';
 import type { SharedOpenPr } from '../../pr-tool/census.js';
 
 /**
@@ -37,14 +38,33 @@ export function readAllOpenPrs(target: { readonly cwd?: string; readonly args: r
   }
 }
 
+/**
+ * WORK-NEXT-STALE-PR-SNAPSHOT-CLAIMABLE-ZERO — the work pull's open PRs with their freshness state (kit/work-pull/stale-pr-facts.ts):
+ * a stale snapshot the governor serves is used; a failed read or a snapshot past stale_max_sec fails closed.
+ * Never refreshes past `timeoutMs` (the pull's child budget). Other bounded callers keep readAllOpenPrs (stale = throw).
+ */
+export function readWorkPullOpenPrs(target: { readonly cwd?: string; readonly args: readonly string[] }, timeoutMs: number): { readonly prs: readonly unknown[]; readonly state: PrFactsState } {
+  const repo = target.args[0] === '--repo' ? target.args[1] : undefined;
+  const policy = liveGhGovernorPolicy();
+  if (!policy) throw new Error('gh-governor policy unreadable (graphs/policies/gh-governor.yaml) — open PR snapshot unavailable');
+  const t: SnapshotTarget = { slug: repo ?? null, ...(target.cwd ? { cwd: target.cwd } : {}) };
+  const stateRoot = effectiveInstanceRoot();
+  return readWorkPullPrs({
+    read: () => readOpenPrSnapshot(t, { stateRoot, now: Date.now, policy, sleep: sleepSync, timeoutMs, totalTimeoutMs: timeoutMs, run: (args, opts) => runGhCliWithResult(args, opts) }),
+    readFile: () => readOpenPrSnapshotFile(stateRoot, t),
+    now: Date.now,
+    unverifiedMaxSec: 0, // A failed governor read is not permission to claim from an older file.
+  });
+}
+
 /** GH-QUOTA-BURN-1204: the PR census's open set (pr-tool/census.ts readOpenPrs `sharedOpenPrs`) = this shared snapshot —
  *  the repo of `cwd`, one GraphQL refresher per host, files cached per head — instead of REST list ⊕ per-PR REST file pages. */
-export const snapshotOpenPrSource = (cwd?: string): readonly SharedOpenPr[] => {
+export const snapshotOpenPrSource = (cwd?: string, timeoutMs?: number): readonly SharedOpenPr[] => {
   // The slug keys the snapshot file (open-prs-<owner>_<repo>.json — the one the land graph and `eln work next` share); a cwd
   // whose origin is not a GitHub URL keeps gh's own repo resolution (key «cwd»).
   const url = cwd ? readRemoteUrl(cwd) : null;
   const slug = url ? /github\.com[:/]([^/\s]+\/[^/\s]+?)(?:\.git)?\/?$/.exec(url.trim())?.[1] ?? null : null;
-  return readAllOpenPrs({ ...(cwd ? { cwd } : {}), args: slug ? ['--repo', slug] : [] }) as SharedOpenPr[];
+  return readAllOpenPrs({ ...(cwd ? { cwd } : {}), args: slug ? ['--repo', slug] : [] }, timeoutMs) as SharedOpenPr[];
 };
 
 /** Pages of the old paged GraphQL answer (pullRequests.nodes) → rows (files = nodes). Kept for recorded pages / tests. */

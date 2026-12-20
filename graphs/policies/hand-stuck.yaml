@@ -15,6 +15,8 @@
 version: 1
 
 decision:
+  # Unanswered hand orders release their cell after this many minutes.
+  decision_wait_min: 30
   # A decision posted without --expires/--standing/--no-expiry lapses this long after it is posted — the same window as
   # `msg post --standing` (src/msg/directive-expiry.ts STANDING_TTL_MS): a standing order is a day long unless reissued.
   ttl_h: 24

@@ -46,7 +46,7 @@ export interface LandRepairPorts {
 }
 
 /** Pure: the heads to (re)wake and the hour's refusal classes. */
-export function landRepairPlan(p: Pick<LandRepairPorts, 'churnClasses'> & { ledger: readonly LandRow[]; repairs: readonly RepairFact[]; excluded: ReadonlyMap<string, string>; wake: readonly WakeEntry[] }, nowMs: number):
+export function landRepairPlan(p: Pick<LandRepairPorts, 'churnClasses'> & { ledger: readonly LandRow[]; repairs: readonly RepairFact[]; excluded: ReadonlyMap<string, string>; wake: readonly WakeEntry[]; conflicts?: readonly RepairFact[] }, nowMs: number):
   { heads: Array<{ pr: number; head: string; since: string; again: boolean }>; classes: Array<[string, number]>; skipped: { excluded: number; taken: number; held: number }; prune: string[] } {
   const rows = p.ledger.filter(r => !r.synthetic && !r.persist);
   const current = new Map<number, string>(); const landed = new Set<number>();
@@ -65,8 +65,10 @@ export function landRepairPlan(p: Pick<LandRepairPorts, 'churnClasses'> & { ledg
   const classes = new Map<string, number>();
   for (const r of hour) classes.set(r.cls ?? 'unclassified', (classes.get(r.cls ?? 'unclassified') ?? 0) + 1);
   const first = new Map<string, { pr: number; head: string; since: string }>();
-  for (const r of hour) {
-    if (!r.cls || !p.churnClasses.includes(r.cls) || landed.has(r.pr) || current.get(r.pr) !== r.head) continue;
+  const candidates = p.conflicts ?? hour.filter(r => r.cls && p.churnClasses.includes(r.cls));
+  for (const r of candidates) {
+    if (!(nowMs - Date.parse(r.at) < HOUR_MS && Date.parse(r.at) <= nowMs) || landed.has(r.pr)
+      || (current.has(r.pr) && current.get(r.pr) !== r.head)) continue;
     const k = `${r.pr}@${r.head}`;
     if (!first.has(k) || Date.parse(r.at) < Date.parse(first.get(k)!.since)) first.set(k, { pr: r.pr, head: r.head, since: r.at });
   }
@@ -87,9 +89,13 @@ export function landRepairPlan(p: Pick<LandRepairPorts, 'churnClasses'> & { ledg
   return { heads, classes: [...classes].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])), skipped: { excluded, taken, held }, prune };
 }
 
-export function landRepairLaneLever(ports: LandRepairPorts): Lever {
+export function landRepairLaneLever(ports: LandRepairPorts, prIds?: readonly number[], conflicts?: readonly RepairFact[]): Lever {
   return (_rx, now) => {
-    const plan = landRepairPlan({ churnClasses: ports.churnClasses, ledger: ports.ledger(), repairs: ports.repairRows(), excluded: ports.excluded(), wake: ports.wake() }, now.getTime());
+    const plan = landRepairPlan({ conflicts, churnClasses: ports.churnClasses, ledger: ports.ledger(), repairs: ports.repairRows(), excluded: ports.excluded(), wake: ports.wake() }, now.getTime());
+    if (prIds) {
+      plan.heads = plan.heads.filter(h => prIds.includes(h.pr));
+      plan.prune = plan.prune.filter(key => prIds.includes(Number(key.split('@')[0])));
+    }
     const top = plan.classes.slice(0, 3).map(([c, n]) => `${c} ${n}`).join(' · ') || 'none';
     const pruned = new Set(plan.prune);
     const kept = ports.wake().filter(w => !pruned.has(`${w.pr}@${w.head}`));
@@ -173,12 +179,22 @@ function reviewerSwapPull(ports: ReviewSwapPorts): Lever {
     const outNow = (r: string) => { const v = s.overload[r]; return !!v && v.streak >= pol.streakMax && nowMs - Date.parse(v.lastAt) < pol.coolMin * MIN_MS; };
     const counts = [...noResultByReviewer(s, nowMs)].filter(([r]) => !outNow(r)).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
     if (!counts.length) return { ok: false, why: 'no reviewer failed in the hour — the held waits are cap / new-diff holds, not a reviewer (no swap)' };
-    const [who, n] = counts[0]!;
-    const left = ports.reviewers.filter(r => r !== who && !outNow(r));
-    if (!left.length) return { ok: false, why: `${who} failed ${n}× in the hour but it is the last reviewer standing — no swap target` };
-    s.overload[who] = { streak: Math.max(s.overload[who]?.streak ?? 0, pol.streakMax), lastAt: now.toISOString() };
+    // TC-RX-MULTI-SUBJECT-AND-SUBJECT-FIELD ④: one pull takes the worst reviewer (as before) AND every other reviewer that failed as
+    // a dead one does — at least overload_streak_max no-result runs in the hour (the loop's own overload bar) — so two dead reviewers
+    // of the same cause go out in ONE tick (TC-FLOW S2) · a reviewer with one stray no-result run stays · never the last one standing
+    const out: Array<[string, number]> = [];
+    for (const [who, n] of counts) {
+      if (out.length && n < pol.streakMax) break;
+      if (!ports.reviewers.some(r => r !== who && !outNow(r) && !out.some(([o]) => o === r))) break;
+      out.push([who, n]);
+    }
+    if (!out.length) { const [who, n] = counts[0]!; return { ok: false, why: `${who} failed ${n}× in the hour but it is the last reviewer standing — no swap target` }; }
+    for (const [who] of out) s.overload[who] = { streak: Math.max(s.overload[who]?.streak ?? 0, pol.streakMax), lastAt: now.toISOString() };
     if (!ports.write(s)) return { ok: false, why: 'review-loop state write failed' };
-    return { ok: true, why: `${who} out for ${pol.coolMin} min (${n} no-result run(s) in the hour) → the next pick takes ${left.join(' / ')}` };
+    const left = ports.reviewers.filter(r => !outNow(r) && !out.some(([o]) => o === r));
+    const [who, n] = out[0]!;
+    const also = out.slice(1).map(([w, k]) => `${w} (${k})`).join(' · ');
+    return { ok: true, why: `${who} out for ${pol.coolMin} min (${n} no-result run(s) in the hour)${also ? ` ⊕ also out: ${also}` : ''} → the next pick takes ${left.join(' / ')}` };
   };
 }
 

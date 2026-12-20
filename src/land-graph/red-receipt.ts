@@ -21,7 +21,7 @@ import type { LedgerRow, PrInfo, Receipt, RefusalClass } from './land-graph.js';
 import { existsSync, readFileSync } from 'node:fs';
 import { parse as parseYaml } from 'yaml';
 import { landPolicyPath } from './lane-order.js';
-import { filterRoutable, hostsFor, resourceFacts, type ResourceFacts } from '../kit/resource-facts/index.js';
+import { filterRoutable, hasRetirementInfo, hostsFor, resourceFacts, type ResourceFacts } from '../kit/resource-facts/index.js';
 
 /** Steps of a focused failure and its own same-host baseline run. */
 export const FOCUSED_STEPS = new Set(['focused', 'baseline-install', 'baseline-focused']);
@@ -309,6 +309,7 @@ export function ratchetUnmeasuredPolicy(path = landPolicyPath()): RatchetUnmeasu
 /** Default host rotation for re-runs — the registry's retryHosts (resource facts) minus any host it rules out for tsc;
  *  when every listed host is out, the registry's tsc hosts (RESOURCE-FACTS-FROM-LEDGER · no fixed list). */
 export function defaultRetryHosts(facts: ResourceFacts = resourceFacts()): string[] {
+  if (!hasRetirementInfo(facts)) return [];
   const listed = filterRoutable(facts.retryHosts, 'tsc', facts);
   return listed.length ? listed : hostsFor('tsc', { facts });
 }
@@ -323,7 +324,7 @@ export function nextHost(avoid: string | undefined, hosts: readonly string[] = d
 
 /** LAND_TSC_HOSTS for the n-th land attempt of a head (n = earlier tsc-unmeasured refusals): rotate the list. */
 export function tscHostsFor(attempt: number, hosts: readonly string[] = defaultRetryHosts()): string {
-  if (!hosts.length) return hostsFor('tsc')[0] ?? '';
+  if (!hosts.length) return '';
   const k = attempt % hosts.length;
   return [...hosts.slice(k), ...hosts.slice(0, k)].join(' ');
 }
