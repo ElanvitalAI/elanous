@@ -19,7 +19,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       const at = (min: number) => new Date(start + min * 60_000);
       const change = (id: string, from: number, to: number, min: number, knob = 'retry_budget') => {
         const row = knobChange({ id, elan: 'WORKER', knob, from, to, clamp: [1, 8],
-          reason: 'rx-retry-budget', verify_at: at(min + 1).toISOString(), revert_if: 'failure_rate >= 5' }, readKnobs(path), at(min));
+          reason: 'rx-retry-budget', verify_at: at(min + 1).toISOString(), revert_if: 'failure_rate >= 5' }, readKnobs(path), at(min), p.knob.freezeTtlMin);
         appendKnob(path, [row]);
         return row;
       };

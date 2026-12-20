@@ -12,7 +12,12 @@ import { parse as parseYaml } from 'yaml';
 import { readHqTickHealth } from '../../hq/tick-gate.js';
 import { inferHqRoot } from '../../instance/work-root.js';
 import { latestTriggerErrors } from '../../loops/trigger-ledger-read.js';
-import { runOpDecide, type OpDecidePorts } from '../op-decide/live.js';
+import { opKnobs } from '../op-decide/knobs.js';
+import { runOpDecide, type DecideResult, type OpDecidePorts } from '../op-decide/live.js';
+import type { DecisionRow } from '../op-decide/index.js';
+import type { ActPort } from '../elan-organ/act-doors.js';
+import type { FlowFacts } from './flow-audit.js';
+import { runFlowAudit } from './flow-audit-live.js';
 import { ceoTick, groupLoadCauses, loadMandate, type CeoFacts, type CeoTickRow, type HqCauseSample, type HqTui, type Mandate } from './index.js';
 
 const REPO = join(import.meta.dir, '../../..');
@@ -182,11 +187,13 @@ export async function startWithReadback(argv: readonly string[], tickFile: strin
  *  is wrong (reviveMapAudit) is refused (rc 2) instead of reviving the wrong Elan. */
 export async function runCeoTick(o: { root: string; nowMs: number; version: string; door: Door | null; detach?: DetachDoor; ports: LiveFactsPorts; mandate?: Mandate; mapAudit?: Record<string, string>;
   /** OP-ELAN-DECIDES-FIRST: no-reader addresses (coordinator-organs.yaml) ⊕ the decision step's ports — absent = no decision step */
-  noReader?: readonly string[]; decide?: OpDecidePorts }) {
-  const m = o.mandate ?? loadMandate();
+  noReader?: readonly string[]; decide?: OpDecidePorts;
+  /** OP-ELAN-IDLE-HAND-AUDIT: the flow audit beside the one-heal pick (kit/op-mandate/flow-audit) — absent = not run */
+  flow?: { facts: (landsPerHour: number | null) => FlowFacts; ports: Readonly<Record<string, ActPort>> } }) {
+  const m = o.mandate ?? loadMandate(undefined, opKnobs(o.root));
   const prev = readTicks(o.root, m);
   const facts = liveFacts(o.root, m, o.nowMs, o.ports, prev);
-  const row = ceoTick({ facts, mandate: m, prev, nowMs: o.nowMs, version: o.version, ...(o.noReader ? { noReader: o.noReader } : {}) }) as CeoTickRow & { rc?: number | null; out?: string; unobserved?: string[]; decide?: unknown };
+  const row = ceoTick({ facts, mandate: m, prev, nowMs: o.nowMs, version: o.version, ...(o.noReader ? { noReader: o.noReader } : {}) }) as CeoTickRow & { rc?: number | null; out?: string; unobserved?: string[]; decide?: { rows: Pick<DecisionRow, 'key' | 'kind' | 'subject' | 'tier' | 'reason' | 'rc'>[]; digest: DecideResult['digest']; deferred: number; progress: boolean } };
   // not-landed = the reader exists only after that PR lands (the guardian world rows) — never a guessed symptom meanwhile
   row.unobserved = ['guardian.brainExhausted', 'guardian.harmful', 'guardian.ledgerSplit', 'guardian.turns'].map(k => `${k} (not-landed: guardian world rows #44547)`)
     .concat(['patterns (not-landed: org sensor OP-ELAN-ORG-SENSOR)', 'budgetOverrun (not-landed: quartermaster bill #44547)']);
@@ -226,6 +233,14 @@ export async function runCeoTick(o: { root: string; nowMs: number; version: stri
     const failed = d.rows.find(r => r.source === 'tick' && r.rc !== undefined && r.rc !== null && r.rc !== 0);
     if (failed && row.heal) { row.rc = row.rc && row.rc !== 0 ? row.rc : failed.rc!; row.out = `${row.out ?? ''} · decide ${failed.kind} ${failed.subject} rc ${failed.rc}`.slice(0, 480); }
     else if (row.heal && row.rc === undefined && o.door) row.rc = 0;
+  }
+  if (o.flow) {
+    // OP-ELAN-IDLE-HAND-AUDIT: every tick, whatever heal won — its own ledger · a throw is a row field, never the tick's death
+    try {
+      const f = runFlowAudit({ root: o.root, nowMs: o.nowMs, version: o.version, door: o.door, ports: o.flow.ports,
+        facts: o.flow.facts(facts.kpis.find(k => k.name === 'lands_per_hour')?.value ?? null) });
+      (row as { flow?: unknown }).flow = { red: f.red, orders: f.orders.map(x => `${x.key}→${x.to} rc ${x.rc ?? '-'}`), acts: f.acts.map(a => `${a.door} ${a.acted ?? '-'}/${a.items.length}`) };
+    } catch (e) { (row as { flow?: unknown }).flow = { error: String(e).slice(0, 200) }; }
   }
   if (o.door) {
     const p = ticksPath(o.root, m);
@@ -282,7 +297,7 @@ export interface LiveTickIo {
   readonly ps: (timeoutMs: number) => string | null;
   /** detached revive child (startWithReadback) */
   readonly start: (argv: readonly string[], log: string) => Started;
-  readonly readbackMs: number;
+  readonly readbackMs?: number;
   readonly loadPerCpu?: () => number;
   readonly git?: (cwd: string, args: readonly string[], timeoutMs: number) => string | null;
   readonly cwds?: (timeoutMs: number) => readonly string[] | null;
@@ -293,15 +308,16 @@ export async function buildLiveTick(io: LiveTickIo) {
   const { readSeatWorktrees } = await import('../op-decide/live.js');
   const { mailPolicy } = await import('../elan-organ/coordinator-observe.js');
   const { loadLiaisonMap } = await import('../liaison/index.js');
-  const pol = loadOpDecide();
-  const m0 = io.mandate ?? loadMandate();
+  const rows = opKnobs(io.root);
+  const pol = loadOpDecide(undefined, rows);
+  const m0 = io.mandate ?? loadMandate(undefined, rows);
   const calls = tickCalls({ budgetMs: pol.tick.budget_sec * 1000, minCallMs: pol.tick.min_call_sec * 1000, clock: io.clock, call: io.spawn }); // not-policy: unit conversion
   const json = (argv: readonly string[]): unknown => calls.json(argv);
   const mtimeMs = (p: string) => (existsSync(p) ? statSync(p).mtimeMs : null);
   const detach: DetachDoor = (argv, ctx) => {
     const left = calls.bound(Infinity);
     if (left === null) return { rc: null, out: 'tick budget spent — revive not started' };
-    return startWithReadback(argv, ctx.tickFile, { readbackMs: Math.min(io.readbackMs, left), mtimeMs,
+    return startWithReadback(argv, ctx.tickFile, { readbackMs: Math.min(io.readbackMs ?? m0.revival.readback_sec * 1000, left), mtimeMs,
       start: (a) => io.start(a, join(io.root, 'elan/organs/op/revive', `${ctx.address.toLowerCase()}.log`)) });
   };
   const fedKpi = () => calls.json(['fed', 'kpi', '--json'], 60_000) as ReturnType<LiveFactsPorts['fedKpi']>; // not-policy: one read call bound
@@ -317,6 +333,7 @@ export async function buildLiveTick(io: LiveTickIo) {
   const liaison = loadLiaisonMap();
   // OP-ELAN-DECIDES-FIRST: the decision step's live ports (each read failure = null → critical / nothing removed · fail closed)
   const decide: OpDecidePorts = {
+    policy: pol,
     crownConflict: () => {
       const active = (json(['phase', 'show', '--json']) as { active?: { by?: string; why?: string } | null } | null)?.active;
       if (active === undefined) return null;
@@ -332,12 +349,48 @@ export async function buildLiveTick(io: LiveTickIo) {
     remainingMs: calls.remaining,
   };
   const ports: LiveFactsPorts = { fedKpi, tuis, openCells, replies, hqCauses, ...(io.loadPerCpu ? { loadPerCpu: io.loadPerCpu } : {}) };
-  return { calls, door: calls.run, detach, ports, noReader, decide, mandate: m0 };
+  // a flow-audit init failure (policy · import) is the tick row's flow.error — never the CEO tick's death (#48678 r1 C5)
+  const flow = await liveFlowPorts(io, calls).catch((e: unknown) => ({ facts: (): never => { throw e; }, ports: {} as Record<string, ActPort> }));
+  return { calls, door: calls.run, detach, ports, noReader, decide, mandate: m0, flow };
+}
+
+/** OP-ELAN-IDLE-HAND-AUDIT: the flow audit's live facts ⊕ act ports — every read bounded by the tick deadline · a failed read = null
+ *  (unmeasured · never a guessed violation). */
+async function liveFlowPorts(io: LiveTickIo, calls: ReturnType<typeof tickCalls>) {
+  const { loadFlowAudit } = await import('./flow-audit.js');
+  const { claimsFromWorkNext, idleSeatsFromCensus, mergeLogArgs, parseMergeLog } = await import('./flow-audit-live.js');
+  const { readAudits } = await import('../landing-audit/live.js');
+  const { readTailRows } = await import('../pipeline-check/probes.js');
+  const { installJsonCommit } = await import('../../land-graph/rail-watch.js');
+  const { defaultInstallRoot } = await import('../../cli/self-update.js');
+  const { claimForHandLive } = await import('../work-pull/claim-for-live.js');
+  const p = loadFlowAudit();
+  const git = io.git ?? ((cwd: string, args: readonly string[], timeoutMs: number) => { const r = spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8', timeout: timeoutMs, maxBuffer: 16 << 20 }); return r.status === 0 ? String(r.stdout ?? '') : null; }); // not-policy: read buffer
+  const facts = (landsPerHour: number | null) => {
+    const phase = calls.json(['phase', 'show', '--json']) as { active?: { targets?: { landsPerHour?: unknown } } | null } | null;
+    const t = phase?.active?.targets?.landsPerHour;
+    const wn = join(io.root, 'steward', 'work-next.jsonl');
+    const installed = installJsonCommit(defaultInstallRoot());
+    const ms = calls.bound(15_000); // not-policy: one git read bound
+    const log = installed && ms !== null ? git(join(io.hqRoot, 'repo.git'), mergeLogArgs(installed, new Date(io.nowMs - p.install.window_h * 3_600_000).toISOString()), ms) : null; // not-policy: unit conversion
+    return {
+      landsPerHour, phaseLandTarget: typeof t === 'number' && Number.isFinite(t) ? t : null,
+      refusalTop: (readAudits(io.root).at(-1)?.top ?? []).map(x => ({ class: x.id, count: x.count })),
+      idleSeats: idleSeatsFromCensus(calls.json(['work', 'workers', '--json'])),
+      claims: (() => { try { return existsSync(wn) ? claimsFromWorkNext(readTailRows(wn, 1 << 20)) : null; } catch { return null; } })(), // not-policy: tail bytes · unread = null (idle unmeasured)
+      uninstalled: log === null ? null : parseMergeLog(log),
+    };
+  };
+  const ports: Record<string, ActPort> = {
+    [p.idle.fallback.door]: { run: (_d, item) => { const r = claimForHandLive(item.id, { by: p.from, nowMs: io.nowMs }); return r.ok ? true : { ok: false, detail: `${r.reason} ${r.line}`, transient: r.reason === 'error' }; } },
+    [p.install.door]: { run: (_d, item) => { const r = calls.run(['loop', 'trigger', 'emit', 'rail.now', '--data', `actor=${p.from}`, `why=${item.why}`, `expected_sha=${item.id}`, '--json']); return r.rc === 0 ? true : { ok: false, detail: `rc=${r.rc} ${r.out}`, transient: r.rc === null }; } },
+  };
+  return { facts, ports };
 }
 
 if (import.meta.main && process.argv[2] === 'verify') {
   const { effectiveInstanceRoot } = await import('../../instance/resolve.js');
-  const m = loadMandate();
+  const m = loadMandate(undefined, opKnobs(effectiveInstanceRoot()));
   console.log(JSON.stringify(verifyTick(effectiveInstanceRoot(), m, Date.now(), m.order_due_min)));
 } else if (import.meta.main) {
   const { effectiveInstanceRoot } = await import('../../instance/resolve.js');
@@ -349,7 +402,6 @@ if (import.meta.main && process.argv[2] === 'verify') {
     const env = { ...process.env, ELANOUS_TRACK: 'OP' };
     const t = await buildLiveTick({
       root, hqRoot: process.env.ELANOUS_HQ_ROOT?.trim() || inferHqRoot(), nowMs: Date.now(), clock: Date.now,
-      readbackMs: ((loadMandate().revival as { readback_sec?: number }).readback_sec ?? 3) * 1000, // not-policy: unit conversion
       spawn: (argv, timeout) => { const out = spawnElanousSync(argv, { executable: 'eln', encoding: 'utf8', timeout, maxBuffer: 64 * 1024 * 1024, env }); return { status: out.status, stdout: String(out.stdout ?? ''), stderr: String(out.stderr ?? '') }; }, // not-policy: read buffer
       ps: readPs,
       start: (a, log) => {
@@ -362,7 +414,7 @@ if (import.meta.main && process.argv[2] === 'verify') {
         } finally { closeSync(fd); }
       },
     });
-    const row = await runCeoTick({ root, nowMs: Date.now(), version, door: plan ? null : t.door, detach: t.detach, ports: t.ports, mandate: t.mandate, noReader: t.noReader, decide: t.decide });
+    const row = await runCeoTick({ root, nowMs: Date.now(), version, door: plan ? null : t.door, detach: t.detach, ports: t.ports, mandate: t.mandate, noReader: t.noReader, decide: t.decide, flow: t.flow });
     console.log(JSON.stringify({ outcome: 'ok', result: row }));
   } catch (error) {
     console.log(JSON.stringify({ outcome: 'error', error: String(error) }));

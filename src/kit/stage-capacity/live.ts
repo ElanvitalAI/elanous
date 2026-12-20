@@ -7,7 +7,10 @@
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fedStatePath, type Fact } from '../../fed-state/ledger.js';
+import { agentHome } from '../../loop-agent/memory.js';
 import { handWorkEvents } from '../../fed-state/work-event.js';
+import { withOpsValues } from '../ops-values/reader.js';
+import { projectRail, readRailRows, loadRailPolicy } from '../stage-ledger/rail.js';
 import { parse } from 'yaml';
 import { foldStageTable, metMap, parseStageCapacityPolicy, type StageCapacityPolicy, type StageReadings, type StageTable } from './index.js';
 
@@ -24,15 +27,15 @@ export function liaisonOwner(domain: string): string | null {
   return Array.isArray(a) && a.length === 1 ? String(a[0]).toUpperCase() : null;
 }
 
-export function loadStageCapacity(path = stageCapacityPolicyPath(), ownerOf = liaisonOwner): StageCapacityPolicy {
-  const r = parseStageCapacityPolicy(parse(readFileSync(path, 'utf8')), ownerOf);
+export function loadStageCapacity(path = stageCapacityPolicyPath(), ownerOf = liaisonOwner, stateRoot?: string): StageCapacityPolicy {
+  const r = parseStageCapacityPolicy(withOpsValues('stage-capacity.yaml', parse(readFileSync(path, 'utf8')), { stateRoot }), ownerOf);
   if (!r.policy) throw new Error(`stage-capacity.yaml refused: ${r.errors.join(' · ')}`);
   return r.policy;
 }
 
 /** The lever rules (stage-capacity.yaml levers) — refused when absent (no invented default). */
 export function loadStageCapacityLevers(path = stageCapacityPolicyPath()): { idleClaimMaxPerPull: number; reviewRefireMaxPerPull: number } {
-  const l = (parse(readFileSync(path, 'utf8')) as { levers?: Record<string, unknown> }).levers ?? {};
+  const l = (withOpsValues('stage-capacity.yaml', parse(readFileSync(path, 'utf8'))) as { levers?: Record<string, unknown> }).levers ?? {};   // CAPACITY-OPS-VALUES overlay
   const int = (k: string) => { const v = l[k]; if (typeof v !== 'number' || !Number.isInteger(v) || v < 1) throw new Error(`stage-capacity.yaml levers.${k}: a positive integer`); return v; };
   return { idleClaimMaxPerPull: int('idle_claim_max_per_pull'), reviewRefireMaxPerPull: int('review_refire_max_per_pull') };
 }
@@ -65,7 +68,7 @@ export interface DoctorBase {
 
 export function deskReadings(stateRoot: string, nowMs: number, p: StageCapacityPolicy) {
   const t = tailSince(join(stateRoot, 'gate-desk', 'events.jsonl'), p.sources.deskTailBytes, nowMs - p.rates.windowH * HOUR);
-  const none = { submitsPerHour: null, greensPerHour: null, redsPerHour: null, submits: null, done: null, green: null, oldestMin: null };
+  const none = { waits: [] as number[], submitsPerHour: null, greensPerHour: null, redsPerHour: null, submits: null, done: null, green: null, oldestMin: null };
   if (!t) return none;
   const hourOk = t.covers || t.rows.some(r => atOf(r) <= nowMs - HOUR);
   const skip = new Set(p.sources.notAuthorRequesters);
@@ -74,6 +77,7 @@ export function deskReadings(stateRoot: string, nowMs: number, p: StageCapacityP
   for (const r of t.rows) {
     if (r.kind !== p.sources.pregateKind || typeof r.key !== 'string') continue;
     const at = atOf(r);
+    if (!Number.isFinite(at) || at > nowMs) continue;
     if (r.ev === 'submitted' && Number.isFinite(at) && !open.has(r.key)) open.set(r.key, at);
     if (r.ev === 'done' || r.ev === 'failed' || r.ev === 'lost' || r.ev === 'cancelled' || r.ev === 'expired' || r.ev === 'answered') open.delete(r.key);
   }
@@ -87,6 +91,7 @@ export function deskReadings(stateRoot: string, nowMs: number, p: StageCapacityP
   }
   return { submitsPerHour: hourOk ? sH : null, greensPerHour: hourOk ? gH : null, redsPerHour: hourOk ? rH : null,
     submits: t.covers ? sW : null, done: t.covers ? dW : null, green: t.covers ? gW : null,
+    waits: [...open.values()].map(at => (nowMs - at) / MIN),
     oldestMin: open.size ? Math.round((nowMs - Math.min(...open.values())) / MIN) : 0 };
 }
 
@@ -132,9 +137,12 @@ export function reviewReadings(stateRoot: string, nowMs: number, p: StageCapacit
 
 export function trainReadings(stateRoot: string, nowMs: number, p: StageCapacityPolicy) {
   const t = tailSince(join(stateRoot, 'land-graph', 'train.jsonl'), p.sources.trainTailBytes, nowMs - p.rates.windowH * HOUR);
-  const none = { takenPerHour: null, landedPerHour: null, taken: null, landed: null, asks: null as Map<string, number> | null };
+  const none = { running: null, waits: [] as number[], takenPerHour: null, landedPerHour: null, taken: null, landed: null, asks: null as Map<string, number> | null };
   if (!t) return none;
   const hourOk = t.covers || t.rows.some(r => atOf(r) <= nowMs - HOUR);
+  const waits: number[] = []; // observed green intake to take, for cars loaded in the last hour
+  const active = new Set<number>();
+  const intake = new Map<number, number>();
   const takeH = new Set<number>(), takeW = new Set<number>(), landH = new Set<number>(), landW = new Set<number>();
   // REVIEW-THROUGHPUT-KPI (대표 12-18 13:5x «리뷰 요청 안 하는 것 자체가 오류»): the train's review asks (review-ask-ahead queued · asked) by pr@head
   const asks = new Map<string, number>();
@@ -142,22 +150,28 @@ export function trainReadings(stateRoot: string, nowMs: number, p: StageCapacity
     const at = atOf(r);
     if (!Number.isFinite(at) || at > nowMs || at < nowMs - p.rates.windowH * HOUR) continue;
     const hour = at >= nowMs - HOUR;
-    if (r.event === 'train.take' && Array.isArray(r.prs)) for (const pr of r.prs) if (typeof pr === 'number') { takeW.add(pr); if (hour) takeH.add(pr); }
+    if (r.event === 'train.green-intake' && typeof r.pr === 'number' && !intake.has(r.pr)) intake.set(r.pr, at);
+    if (r.event === 'train.take' && Array.isArray(r.prs)) for (const pr of r.prs) if (typeof pr === 'number') {
+      const queued = intake.get(pr);
+      if (hour && queued !== undefined && queued <= at) waits.push((at - queued) / MIN);
+      intake.delete(pr); active.add(pr); takeW.add(pr); if (hour) takeH.add(pr);
+    }
+    if (r.event === 'train.serve-done' && Array.isArray(r.cars)) for (const car of r.cars) active.delete(Number(car));
+    if (r.event === 'train.landed' && typeof r.pr === 'number') active.delete(r.pr);
     if (r.event === 'train.landed' && typeof r.pr === 'number' && !r.synthetic) { landW.add(r.pr); if (hour) landH.add(r.pr); }
     if (r.event === 'train.review-ask-ahead' && typeof r.pr === 'number' && typeof r.head === 'string' && (r.state === 'queued' || r.state === 'asked')) {
       const k = `${r.pr}@${r.head}`; if (!asks.has(k)) asks.set(k, at);
     }
     if (r.event === 'train.landed' && typeof r.pr === 'number') for (const k of [...asks.keys()]) if (k.startsWith(`${r.pr}@`)) asks.delete(k);
   }
-  return { takenPerHour: hourOk ? takeH.size : null, landedPerHour: hourOk ? landH.size : null, taken: t.covers ? takeW.size : null, landed: t.covers ? landW.size : null,
+  return { running: t.covers ? active.size : null, waits, takenPerHour: hourOk ? takeH.size : null, landedPerHour: hourOk ? landH.size : null, taken: t.covers ? takeW.size : null, landed: t.covers ? landW.size : null,
     asks: t.covers ? asks : null };
 }
 
 // Handoffs are recorded per seat × cell × PR. Count the first observation of each PR
 // across the retained history, so a second seat handing off an old PR cannot refresh it.
-function handOutput(root: string, now: number, p: StageCapacityPolicy): StageReadings['handOutput'] {
+function handOutput(tail: ReturnType<typeof tailSince>, now: number, p: StageCapacityPolicy): StageReadings['handOutput'] {
   const since = now - p.rates.windowH * HOUR;
-  const tail = tailSince(fedStatePath(root), p.sources.factsTailBytes, since);
   if (!tail) return null;
   const facts = tail.rows.filter((r): r is Fact & Record<string, unknown> =>
     r.type === 'work' && typeof r.ts === 'string' && typeof r.seat === 'string' && typeof r.cell === 'string');
@@ -181,16 +195,36 @@ function handOutput(root: string, now: number, p: StageCapacityPolicy): StageRea
     windowPrs: tail.covers ? times.filter(t => t >= since).length : null };
 }
 
-export function handReadings(stateRoot: string, nowMs: number, p: StageCapacityPolicy) {
+const handTail = (root: string, now: number, p: StageCapacityPolicy) =>
+  tailSince(fedStatePath(root), p.sources.factsTailBytes, now - p.rates.windowH * HOUR);
+
+export function handReadings(stateRoot: string, nowMs: number, p: StageCapacityPolicy, tail = handTail(stateRoot, nowMs, p)) {
   const dir = join(stateRoot, 'fed-state', 'snapshots');
   const fresh = (at: unknown) => typeof at === 'string' && nowMs - Date.parse(at) <= p.sources.maxSnapshotAgeMin * MIN && Date.parse(at) <= nowMs + MIN;
-  const read = (f: string) => { try { return JSON.parse(readFileSync(join(dir, f), 'utf8')) as Record<string, any>; } catch { return null; } };
-  const sit = read('situation.json'); const fed = read('latest.json');
+  const read = (f: string) => { try { return JSON.parse(readFileSync(f, 'utf8')) as Record<string, any>; } catch { return null; } };
+  const sit = read(join(dir, 'situation.json')); const fed = read(join(dir, 'latest.json'));
   const hands = fed && fresh(fed.at) ? fed.totals?.hands as Record<string, unknown> | undefined : undefined;
-  const n = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
-  const working = n(hands?.working);
-  const live = hands ? [hands.working, hands.idle, hands.holding].reduce<number | null>((s, v) => (s === null || n(v) === null ? null : s + (v as number)), 0) : null;
-  return { claimable: sit && fresh(sit.at) ? n(sit.readyCells) : null, handsWorking: working, handsLive: live };
+  const n = (v: unknown) => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 ? v : null;
+  // DSP joins the current board, claims, hand registry and live panes once per scan.
+  // Its demand signal counts eligible idle hands only, so hands - idle is NOT working.
+  const dsp = read(join(agentHome(stateRoot, 'dsp'), 'working-hands.json'));
+  const scan = fresh(dsp?.at) ? dsp : null;
+  const facet = scan?.facet;
+  const demand = tail?.rows.filter(r => r.type === 'hand' && r.source === 'dsp' && r.state === 'demand' && fresh(r.ts)).at(-1);
+  // An explicit null means roster classification failed. Only legacy scans lack the field.
+  const claimable = scan && 'rosterReady' in scan ? n(scan.rosterReady)
+    : n(facet?.ready) ?? n(demand?.ready) ?? (fresh(sit?.at) ? n(sit?.readyCells) : null);
+  const counts = n(facet?.working) !== null ? facet : hands;
+  const handsWorking = n(counts?.working);
+  const idle = n(counts?.idle);
+  const held = n(counts?.stalled ?? counts?.holding);
+  const handsLive = handsWorking === null || idle === null || held === null ? null : handsWorking + idle + held;
+  const eligible = idle ?? n(demand?.idle);
+  const idleWithWork = eligible === null || claimable === null ? null : Math.min(eligible, claimable);
+  const idleWaits = fresh(fed?.at) && Array.isArray(fed?.seats) ? fed.seats.flatMap((seat: { hand?: { state: string }; since: string }) =>
+    seat?.hand?.state === 'idle' ? [(nowMs - Date.parse(seat.since)) / MIN] : []) : [];
+  const supplyRate = fresh(sit?.at) && Number.isFinite(sit?.readyToClaimPerH) ? sit?.readyToClaimPerH : null;
+  return { idleWaits, supplyRate, claimable, handsWorking, handsLive, idleWithWork };
 }
 
 /** Mean working hands over the window from this ledger's own rows ⊕ now (null = nothing measured). */
@@ -226,15 +260,62 @@ const maxOf = (xs: readonly (number | null | undefined)[]): number | null => {
 
 export function gatherReadings(stateRoot: string, nowMs: number, p: StageCapacityPolicy, base: DoctorBase): StageReadings {
   const desk = deskReadings(stateRoot, nowMs, p); const rv = reviewReadings(stateRoot, nowMs, p); const tr = trainReadings(stateRoot, nowMs, p);
-  const hands = handReadings(stateRoot, nowMs, p);
+  const tail = handTail(stateRoot, nowMs, p);
+  const hands = handReadings(stateRoot, nowMs, p, tail);
+  const output = handOutput(tail, nowMs, p);
+  const fresh = (path: string) => {
+    try {
+      const doc = JSON.parse(readFileSync(join(stateRoot, path), 'utf8'));
+      const age = nowMs - Date.parse(doc.at);
+      if (age >= 0 && age <= p.sources.maxSnapshotAgeMin * MIN) return doc;
+    } catch { /* missing sample */ }
+  };
+  const slots = fresh('loop-agents/guardian/stage-slots.json')?.stages;
+  const judge = fresh('loop-agents/judge-butler/last-tick.json');
+  const lanes = fresh('gate-desk/last-scale.json')?.lanes;
+  const lane = Array.isArray(lanes) ? lanes.find(l => l?.lane === 'pregate' && !l.jobKind)
+    ?? lanes.find(l => l?.lane === 'pregate' && l.jobKind === p.sources.pregateKind) : null;
+  const n = (v: unknown) => typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : null;
+  const cap = (id: string) => n(slots?.[id]?.cap);
+  const rail = (() => {
+    try {
+      const kinds = loadRailPolicy().policy?.installKinds;
+      const rows = projectRail(readRailRows(stateRoot)).entries.filter(e => kinds?.includes(e.kind) && Date.parse(e.requestedAt) <= nowMs);
+      if (!rows.length) return;
+      const waits = rows.filter(e => e.outcome === 'open').map(e => (nowMs - Date.parse(e.requestedAt)) / MIN);
+      return { waits, queue: waits.length, throughput: rows.filter(e => e.outcome === 'ok' && e.endedAt && Date.parse(e.endedAt) >= nowMs - HOUR && Date.parse(e.endedAt) <= nowMs).length };
+    } catch { return; }
+  })();
+  const signals = tailSince(join(stateRoot, 'loop-agents/guardian/stage-signals.jsonl'), p.sources.deskTailBytes, nowMs - HOUR);
+  const sample = (id: string) => {
+    const row = signals?.rows.slice().reverse().find(x => x.stage === id && atOf(x) <= nowMs && nowMs - atOf(x) <= p.sources.maxSnapshotAgeMin * MIN);
+    return { queue: n(row?.waiting), running: n(row?.inflight), room: cap(id) ?? n(row?.cap), median: n(slots?.[id]?.waitP50Min),
+      waits: Array.isArray(row?.waitMinutes) ? row.waitMinutes : undefined };
+  };
+  const impl = sample('impl');
+  const land = { ...sample('land'), running: tr.running, waits: tr.waits };
+  const review = sample('review');
+  const jq = Array.isArray(judge?.queue) ? judge.queue : null;
   return {
-    handOutput: handOutput(stateRoot, nowMs, p),
+    handOutput: output,
+    flow: {
+      supply: { throughput: hands.supplyRate, waits: hands.idleWaits },
+      hands: { waits: impl.waits, running: hands.handsWorking, room: hands.handsLive, throughput: output?.claimsPerHour },
+      impl: { ...impl, running: hands.handsWorking },
+      review: { ...review, running: review.running ?? (rv.pending && rv.queued ? rv.pending.size - rv.queued.size : null),
+        waits: review.waits ?? [...(rv.queued?.values() ?? [])].map(t => (nowMs - t) / MIN) },
+      pregate: { running: n(lane?.running), waits: desk.waits },
+      judge: { queue: jq?.length, waits: jq?.map((x: { since: string }) => (nowMs - Date.parse(x.since)) / MIN),
+        room: cap('judge'), throughput: n(judge?.kpi?.greensLastHour), median: n(judge?.kpi?.judgeQueueMedianWaitMin),
+        hourlyTarget: (require('../stage-slots/live.js') as typeof import('../stage-slots/live.js')).liveThroughputTargets().greensPerHour },
+      train: land, land, 'rail-install': rail,
+    },
     claimable: hands.claimable, handsWorking: hands.handsWorking, handsLive: hands.handsLive,
-    idleWithWork: base.idleWithWork, ...(base.idleWithWorkSeats ? { idleWithWorkSeats: base.idleWithWorkSeats } : {}),
+    idleWithWork: base.idleWithWork ?? hands.idleWithWork, ...(base.idleWithWorkSeats ? { idleWithWorkSeats: base.idleWithWorkSeats } : {}),
     submitsPerHour: desk.submitsPerHour, pregateGreensPerHour: desk.greensPerHour, pregateRedsPerHour: desk.redsPerHour,
-    pregateWaiting: base.pregateWaiting, pregateRoom: base.pregateRoom,
+    pregateWaiting: n(lane?.queued) ?? base.pregateWaiting, pregateRoom: n(lane?.room) ?? base.pregateRoom,
     reviewRequestsPerHour: rv.requestsPerHour, reviewResultsPerHour: rv.resultsPerHour,
-    trainTakenPerHour: tr.takenPerHour, trainQueue: base.trainQueue ?? null,
+    trainTakenPerHour: tr.takenPerHour, trainQueue: base.trainQueue ?? land.queue,
     landsPerHour: base.landsPerHour ?? tr.landedPerHour,
     ...reviewQueue(rv, tr, nowMs, base),
     pregateOldestMin: desk.oldestMin, ...(base.refusalTop ? { refusalTop: base.refusalTop } : {}),
@@ -263,7 +344,14 @@ export function readLatestTable(stateRoot: string, nowMs: number, maxAgeMin: num
 }
 
 /** One tick: readings → fold → write. Returns the table. */
-export function stageCapacityTick(stateRoot: string, nowMs: number, landTarget: number, base: DoctorBase, policy = loadStageCapacity()): StageTable {
+export function pipelineBoard(root: string, now: number) {
+  try {
+    const table = readLatestTable(root, now, loadStageCapacity(undefined, undefined, root).council.tableMaxAgeMin);
+    return table?.stages?.length && table.stages.every(s => s.lever) ? { at: table.at, stages: table.stages } : null;
+  } catch { return null; }
+}
+
+export function stageCapacityTick(stateRoot: string, nowMs: number, landTarget: number, base: DoctorBase, policy = loadStageCapacity(undefined, undefined, stateRoot)): StageTable {
   const readings = gatherReadings(stateRoot, nowMs, policy, base);
   const table = foldStageTable(readings, landTarget, policy, nowMs);
   // Keep the inputs only in latest.json, not in every historical desired row.

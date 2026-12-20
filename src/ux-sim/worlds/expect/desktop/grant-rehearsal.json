@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/GOAL-GRANT-TEST-CODE-FOR-REHEARSAL-PROOF": {
+      "expect": "green",
+      "greenSince": "GRANT-TEST-CODE-FOR-REHEARSAL",
+      "reason": "A local link reaches the first-run success card with an audited temporary grant and no production seat."
+    }
+  }
+}

@@ -9,6 +9,7 @@ version: 1
 schema: op-phase@1          # the ledger row contract ({stateRoot}/op-phase/ledger.jsonl) — bump on a breaking change
 calibrator: COS             # R (기안) — 대표 12-01 21:2x 확정 · the address that writes calibration «recommended» rows
 decider: OP                 # A (결정) — `--apply` writes the new desired row under this address
+expiry_warning_min: 30
 default_phase: NORMAL       # no open desired row (none yet · until passed) → this phase
 
 # The phase table. targets: null = graphs/policies/throughput-targets.yaml (the standing numbers). fast: true = the THROUGHPUT-FAST
@@ -20,7 +21,8 @@ phases:
   # but ACCEL still carried 20 — the guardian opens ACCEL on its own (KPI-TARGET-CAPACITY), so «accelerate» LOWERED the target to 20 and
   # the fleet conductor read «lands 20 ≥ target 20 → want 0» with 56 goals waiting. ACCEL = the standing numbers ⊕ the FAST window;
   # SURGE sits above them.
-  ACCEL:        { targets: null,                                     fast: true,  default_until_h: 2,  max_until_h: 8,  why: "대표 «가속» — FAST 창 · 손잡이 한 단 올림" }
+  # CEO 2026-12-20 19:2x «가속 국면 유지해주세요 2월까지» — allow an explicit hold through February.
+  ACCEL:        { targets: null,                                     fast: true,  default_until_h: 2,  max_until_h: 1700,  why: "대표 «가속» — FAST 창 · 손잡이 한 단 올림" }
   SURGE:        { targets: { lands_per_hour: 60, greens_per_hour: 15 }, fast: true,  default_until_h: 2,  max_until_h: 4,  why: "발행 직전·적체 소화 — 손잡이 끝까지(가드는 그대로)" }
   MAINT:        { targets: { lands_per_hour: 5,  greens_per_hour: 3 },  fast: false, default_until_h: 2,  max_until_h: 3,  why: "본부 정비 창(수호자 2시간) — 착지 줄이고 자원 비움" }
   BUDGET-TIGHT: { targets: { lands_per_hour: 10, greens_per_hour: 5 },  fast: false, default_until_h: 12, max_until_h: 24, why: "예산 빠듯 — 유료 VM·OR 줄이고 구독 안에서만" }

@@ -413,3 +413,13 @@ export function createDefunctReaper(opts: DefunctReaperOptions = {}): DefunctRea
 
   return { sweep, start, stop, preExecPids };
 }
+
+// Keep double-forked children under the passive REPL so terminateTree can still see them at tab exit.
+export function adoptPassiveDescendants(): void {
+  if (process.platform !== 'linux') return;
+  const { dlopen } = require('bun:ffi') as typeof import('bun:ffi');
+  const libc = dlopen('libc.so.6', { prctl: { args: ['i32', 'i32', 'i32', 'i32', 'i32'], returns: 'i32' } });
+  try {
+    if (libc.symbols.prctl(36 /* PR_SET_CHILD_SUBREAPER */, 1, 0, 0, 0)) throw new Error('Cannot supervise passive REPL children');
+  } finally { libc.close(); }
+}

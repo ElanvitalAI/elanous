@@ -43,6 +43,8 @@ export function codexAccountCandidates(requested: string, order: readonly string
 // ── the host probe (facts, never secrets) ───────────────────────────────────────────────────────────────────────────────
 
 export interface ProbeFacts {
+  readonly cliVersion?: string;
+  readonly versionAfterEof?: boolean;
   readonly platform: 'darwin' | 'linux';
   readonly home: string;
   readonly cores: number;
@@ -263,6 +265,14 @@ export function agentArgv(input: LaunchInput, policy: HandSpawnPolicy): { env: s
   }
   // eln on the codex subscription: an explicit account pins it (ELANOUS_CODEX_ACCOUNT ⊕ its mirrored home) · none = eln's own pick (mix.yaml pace).
   const pin = plan.provider === CODEX_PROVIDER && input.account ? [`ELANOUS_CODEX_ACCOUNT=${input.account}`, `ELANOUS_CODEX_ACCOUNT_HOME=${codexHome(input.home, input.account, policy)}`] : [];
+  if (plan.provider === 'auto') {
+    const { accountHome, loadClaudeHandsPolicy } = require('../claude-hands/index.js') as typeof import('../claude-hands/index.js');
+    const fuel = loadClaudeHandsPolicy();
+    if (plan.modelId.split(':')[0] === fuel.participation?.payer) {
+      if (!input.account || !fuel.accounts[input.account]?.hands) throw new Error('ACP hand requires an eligible login');
+      pin.push(`CLAUDE_CONFIG_DIR=${accountHome(input.account, fuel, input.home)}`);
+    }
+  }
   return { env: pin, argv: ['eln', '--provider', plan.provider ?? '', '--model', plan.modelId] };
 }
 
@@ -283,6 +293,7 @@ export function launchScript(input: LaunchInput, policy: HandSpawnPolicy): strin
     input.platform === 'linux' ? '#!/bin/bash -l' : '#!/bin/zsh -l',
     `# HAND-SPAWN-CLI — written by \`eln hand spawn\` (src/kit/hand-spawn) · ${seat}@${input.host} · ${plan.word}${input.account ? ` · ${input.account}` : ''}`,
     `clean_env=(/usr/bin/env -i ${fixedEnv.map(q).join(' ')} "TERM=\${TERM:-dumb}")`,
+    ...(plan.runtime === 'eln' ? ['clean_env+=("ELANOUS_ELS_PANE=${ELANOUS_ELS_PANE:-}" "ELANOUS_ELS_WS=${ELANOUS_ELS_WS:-}")'] : []),
     `cd ${dir} || exit 1`,
     `GATE=${gate}`,
   ];

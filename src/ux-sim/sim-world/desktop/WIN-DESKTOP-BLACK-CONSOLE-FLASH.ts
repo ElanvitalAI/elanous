@@ -44,7 +44,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const execSync = (command: string) => execFileSync('cmd.exe', ['/c', command]);
     spawn('git.exe', ['status', '--porcelain']);
     execFileSync('where.exe', ['codex']);
-    exec('powershell.exe -NoProfile -Command Get-Date');
+    exec('ver');
     execSync('where.exe git');
     bun.spawn(['codex.exe', '--version']);
     const stdio = [0, 1, 2];

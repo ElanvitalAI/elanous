@@ -523,8 +523,10 @@ export async function* runAgent(
   // the same provider/model decision path as the parent.
   const modelResolution = resolveAgentModelObserved(task.definition, opts.provider?.name);
   // HARNESS-CHILD-PROVIDER-PASSTHROUGH: one line per Agent child launch naming the provider it inherits.
+  let grokChild = opts.provider?.name === 'grok';
   try {
     const child = opts.provider ?? resolveDefaultProvider(modelResolution.model);
+    grokChild = child.name === 'grok';
     debug.log('child.provider', 'resolve', {
       mode: 'passthrough', kind: 'agent', agent: task.definition.name,
       parentProvider: process.env.ELANOUS_LLM_PROVIDER ?? null, parentModel: process.env.ELANOUS_LLM_MODEL ?? null,
@@ -619,6 +621,11 @@ export async function* runAgent(
   // AGENT-STEER — a correction that arrived during the child's last request (no further request to drain it)
   // becomes one more step instead of being lost: the old answer is superseded by the latest instruction.
   const runPromise = (async () => {
+    // Inherited and TOX-pinned providers bypass the graph draw. Refuse before the first model call.
+    if (grokChild) {
+      const { livePayerCurve } = await import('../kit/resource-facts/llm-mix.js');
+      if (livePayerCurve('grok') <= 0) throw new Error('Grok usage curve is closed for this subagent');
+    }
     let text = await runBody(task, runOnce, stepBuffer);
     while (!task.controller.signal.aborted && hasAgentSteer(task.id)) {
       const message = buildInterjectionMessage(drainSteerLogged(task, 'after-step'), 'mid-turn', undefined, null); // a subagent's steer is not the seat's digest (no fold-once claim)

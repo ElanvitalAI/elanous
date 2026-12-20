@@ -136,8 +136,8 @@ describe('W3 · TerminalPane frame tap', () => {
     pane.mount(makeCtx());
 
     const frames: FrameChunk[] = [];
-    const off = pane.addTap('frame', (f) => {
-      frames.push(f as FrameChunk);
+    const off = pane.addTap('frame', (f: FrameChunk) => {
+      frames.push(f);
     }, { throttleMs: 30 });
 
     renderOutput.value = 'frame-1';
@@ -184,7 +184,7 @@ describe('W3-ext · TerminalPane event tap', () => {
     const pane = new TerminalPane(makeRef('te1'), makeFakeTerminalInstance(pty));
     pane.mount(makeCtx());
     const events: PaneEvent[] = [];
-    const off = pane.addTap('event', (e) => { events.push(e as PaneEvent); });
+    const off = pane.addTap('event', (e: PaneEvent) => { events.push(e); });
 
     emitter.emit!({ kind: 'cursor', row: 5, col: 12 });
     expect(events.length).toBe(1);
@@ -200,7 +200,7 @@ describe('W3-ext · TerminalPane event tap', () => {
     const pane = new TerminalPane(makeRef('te2'), makeFakeTerminalInstance(pty));
     pane.mount(makeCtx());
     const events: PaneEvent[] = [];
-    const off = pane.addTap('event', (e) => { events.push(e as PaneEvent); });
+    const off = pane.addTap('event', (e: PaneEvent) => { events.push(e); });
 
     emitter.emit!({ kind: 'resize', cols: 120, rows: 40 });
     expect(events.length).toBe(1);
@@ -219,7 +219,7 @@ describe('W3-ext · TerminalPane event tap', () => {
     const pane = new TerminalPane(makeRef('te3'), makeFakeTerminalInstance(pty));
     pane.mount(makeCtx());
     const events: PaneEvent[] = [];
-    const off = pane.addTap('event', (e) => { events.push(e as PaneEvent); });
+    const off = pane.addTap('event', (e: PaneEvent) => { events.push(e); });
 
     emitter.emit!({ kind: 'title', title: 'my-session' });
     expect(events.length).toBe(1);
@@ -274,7 +274,7 @@ describe('W3 · ExternalTerminalPane lossy frame tap', () => {
     pane.mount(makeCtx());
 
     const frames: FrameChunk[] = [];
-    const off = pane.addTap('frame', (f) => { frames.push(f as FrameChunk); }, { throttleMs: 30 });
+    const off = pane.addTap('frame', (f: FrameChunk) => { frames.push(f); }, { throttleMs: 30 });
 
     // Inject chunks via the captured emitter.
     emit.chunkEmitter?.({ bytes: 'hello ', ts: Date.now(), stream: 'stdout' });
@@ -313,7 +313,7 @@ describe('W3 · ExternalTerminalPane lossy frame tap', () => {
     const pane = new ExternalTerminalPane(makeRef('e4'), makeFakeShellHandle(emit));
     pane.mount(makeCtx());
     const frames: FrameChunk[] = [];
-    const off = pane.addTap('frame', (f) => { frames.push(f as FrameChunk); }, {
+    const off = pane.addTap('frame', (f: FrameChunk) => { frames.push(f); }, {
       throttleMs: 40,
       maxBufferBytes: 1024,
     });
@@ -336,7 +336,7 @@ describe('W3-ext-2 · ExternalTerminalPane event tap', () => {
     const pane = new ExternalTerminalPane(makeRef('ee1'), makeFakeShellHandle(emit));
     pane.mount(makeCtx());
     const events: PaneEvent[] = [];
-    const off = pane.addTap('event', (e) => { events.push(e as PaneEvent); });
+    const off = pane.addTap('event', (e: PaneEvent) => { events.push(e); });
 
     emit.boundaryEmitter({ kind: 'cmd-end', exitCode: 0, source: 'exit', at: Date.now() });
     expect(events.length).toBe(1);
@@ -351,7 +351,7 @@ describe('W3-ext-2 · ExternalTerminalPane event tap', () => {
     const pane = new ExternalTerminalPane(makeRef('ee2'), makeFakeShellHandle(emit));
     pane.mount(makeCtx());
     const events: PaneEvent[] = [];
-    const off = pane.addTap('event', (e) => { events.push(e as PaneEvent); });
+    const off = pane.addTap('event', (e: PaneEvent) => { events.push(e); });
 
     emit.statusEmitter('completed');
     expect(events.length).toBe(1);
@@ -366,7 +366,7 @@ describe('W3-ext-2 · ExternalTerminalPane event tap', () => {
     const pane = new ExternalTerminalPane(makeRef('ee3'), makeFakeShellHandle(emit));
     pane.mount(makeCtx());
     const events: PaneEvent[] = [];
-    const off = pane.addTap('event', (e) => { events.push(e as PaneEvent); });
+    const off = pane.addTap('event', (e: PaneEvent) => { events.push(e); });
 
     emit.boundaryEmitter({ kind: 'cmd-end', exitCode: 1, source: 'exit', at: Date.now() });
     emit.statusEmitter('killed');
@@ -382,7 +382,7 @@ describe('W3-ext-2 · ExternalTerminalPane event tap', () => {
     const pane = new ExternalTerminalPane(makeRef('ee4'), makeFakeShellHandle(emit));
     pane.mount(makeCtx());
     const events: PaneEvent[] = [];
-    const off = pane.addTap('event', (e) => { events.push(e as PaneEvent); });
+    const off = pane.addTap('event', (e: PaneEvent) => { events.push(e); });
 
     emit.boundaryEmitter({ kind: 'prompt-start', source: 'osc-133', at: Date.now() });
     expect(events).toEqual([{ kind: 'title', title: 'prompt-start' }]);
@@ -396,7 +396,7 @@ describe('W3-ext-2 · ExternalTerminalPane event tap', () => {
     const pane = new ExternalTerminalPane(makeRef('ee5'), makeFakeShellHandle(emit));
     pane.mount(makeCtx());
     const events: PaneEvent[] = [];
-    const off = pane.addTap('event', (e) => { events.push(e as PaneEvent); });
+    const off = pane.addTap('event', (e: PaneEvent) => { events.push(e); });
 
     emit.statusEmitter('backgrounded');
     expect(events).toEqual([{ kind: 'unmount' }]);
@@ -437,7 +437,7 @@ describe('W3 · WidgetPane event tap (state fingerprint diff)', () => {
     pane.mount(makeCtx());
 
     const events: PaneEvent[] = [];
-    const off = pane.addTap('event', (e) => { events.push(e as PaneEvent); }, { throttleMs: 30 });
+    const off = pane.addTap('event', (e: PaneEvent) => { events.push(e); }, { throttleMs: 30 });
 
     await new Promise((r) => setTimeout(r, 50));
     // First poll captures the initial fingerprint — fires once.

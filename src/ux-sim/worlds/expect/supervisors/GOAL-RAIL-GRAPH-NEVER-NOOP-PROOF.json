@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-RAIL-GRAPH-NEVER-NOOP-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-20",
+      "reason": "rail.now installs approved main in one tick, pins the newest decided first-parent, and retries refusal runs — the landed PR-48629 scene stays green."
+    },
+    "supervisors/RAIL-GRAPH-TRIGGER-CONDITION-STALE": {
+      "expect": "green",
+      "greenSince": "2026-12-20",
+      "reason": "rail.now installs approved main in one tick, pins the newest decided first-parent, and retries refusal runs — the landed PR-48629 scene stays green."
+    }
+  }
+}

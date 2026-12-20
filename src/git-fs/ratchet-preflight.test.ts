@@ -211,10 +211,9 @@ describe('runPushRatchetPreflight', () => {
   });
 });
 
-test('C1 E1 U1 — hand repairs before pushing and describes the pushed head', async () => {
+test.each(['GOAL-HAND-PRE-PR-RATCHET-LIGHT-PROOF', 'GOAL-REPAIR-48736-PROOF'])('C1 E1 U1 — %s', async (only) => {
   const runDir = mkdtempSync(join(tmpdir(), 'hand-ratchets-'));
   const packRoot = join(import.meta.dir, '../ux-sim/worlds');
-  const only = 'GOAL-HAND-PRE-PR-RATCHET-LIGHT-PROOF';
   try {
     const result = await runSimWorldPackInProcess({
       world: 'supervisors', packRoot, only, seed: 1, engine: 'both', runDir,

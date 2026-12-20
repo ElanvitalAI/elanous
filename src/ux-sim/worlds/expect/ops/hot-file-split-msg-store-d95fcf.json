@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/HOT-FILE-SPLIT-MSG-STORE-D95FCF": {
+      "expect": "green",
+      "greenSince": "2026-12-17",
+      "reason": "Message validation and address normalization survive a real isolated store roundtrip."
+    }
+  }
+}

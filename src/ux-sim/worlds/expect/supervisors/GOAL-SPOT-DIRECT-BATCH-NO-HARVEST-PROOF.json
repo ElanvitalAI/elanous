@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SPOT-DIRECT-BATCH-NO-HARVEST-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-20 SPOT-DIRECT-BATCH-NO-HARVEST",
+      "reason": "Through the real batch runner, a code goal whose capsule would run on a spot (by name or by the preemptible fact) is refused before launch: no local spawn, the remote path skips the spot before its probe and a spot-only census is refused; a permanent host and a plain body on a spot still launch."
+    }
+  }
+}

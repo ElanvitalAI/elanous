@@ -7,11 +7,11 @@
  *   (b) an edge OP had already split into its own cell, (c) «cannot confirm» from a truncated reviewer context. The PR never moves.
  * - C: the review ledger waiver row (CROWN / OP · land-graph/review-waivers.jsonl) is written only by the CROWN card and the verified
  *   break-glass CLI — the OP seat's own adjudication has no door, so every such FAIL waits for a new head that changes nothing.
- * - A: one more admission, narrow and fail-closed (review-hold.ts reviewAdmission asks judgeOpCoreWaiver): an OP stamp on this exact head
+ * - A: one more admission, narrow and fail-closed (review-hold.ts reviewAdmission asks judgeOpCoreWaiver): an OP stamp on this PR-own diff
  *   whose every must carries one of the dispositions with its evidence token, signed by OP under the CEO standing grant, over FAILs that
  *   were all reviewed before the stamp. CEO 12-19 15:5x widened it: security-4 musts too (disposition security-post-fu with its FU
  *   cell → one post-land security FU row is registered on admission · 12-07 rule) and any other must likely fixed later (post-fix-likely
- *   ⊕ FU cell). Still refused: a missing token / FU cell, any signer but OP, not this exact head, a FAIL after the stamp, an unknown count. Policy waiver.op_core_scope absent = off.
+ *   ⊕ FU cell). Still refused: a missing token / FU cell, any signer but OP, a different PR-own diff, a FAIL after the stamp, an unknown count. Policy waiver.op_core_scope absent = off.
  *   Every admission appends one audit row (who · which disposition · evidence) to the policy's audit ledger; the daily post-audit list
  *   for the COS bundle is `opCoreWaiverAuditList` (security waivers first).
  * 세 얼굴: 관측 = admission why «OP core waiver …» / «op core waiver refused: …» ⊕ the audit ledger · 판단 근거 = this judge ⊕
@@ -45,6 +45,7 @@ export interface OpCoreFail { readonly security: number | undefined; readonly co
 export interface OpCoreDispositionRow { readonly finding: number; readonly disposition: OpCoreDisposition; readonly evidence: string; readonly must?: string }
 export interface OpCoreWaiverRow {
   readonly pr: number; readonly head: string; readonly by: string; readonly approvedBy: string; readonly at: string; readonly reason: string;
+  readonly stampHead?: string;
   readonly dispositions: readonly OpCoreDispositionRow[];
   /** A blocking FAIL counted (or left unknown) security-4 findings — the audit list puts such a waiver first. */
   readonly security: boolean;
@@ -76,13 +77,14 @@ export function evidenceGap(d: OpCoreDisposition, evidence: string, head: string
 /** OP-WAIVER-CORE-SCOPE mutation switch for the proof scene only (never set live): true = the judge is skipped (the pre-fix door). */
 export const opCoreWaiverMutation = { off: false };
 
-/** Does this OP stamp cover the blocking FAILs of this exact head? Pure. */
-export function judgeOpCoreWaiver(stamp: unknown, ctx: { readonly pr: number; readonly head: string; readonly fails: readonly OpCoreFail[]; readonly policy: OpCoreScopePolicy }): OpCoreJudgement {
+/** Does this OP stamp cover the blocking FAILs of this PR-own diff? Pure. */
+export function judgeOpCoreWaiver(stamp: unknown, ctx: { readonly pr: number; readonly head: string; readonly carries?: (head: string) => boolean; readonly fails: readonly OpCoreFail[]; readonly policy: OpCoreScopePolicy }): OpCoreJudgement {
   if (opCoreWaiverMutation.off) return { ok: false, why: 'op core scope off' };
   if (!isObj(stamp) || !isObj(stamp.waiver)) return { ok: false, why: 'no waiver record' };
   const w = stamp.waiver;
   if (Number(stamp.pr) !== ctx.pr) return { ok: false, why: 'stamp names another PR' };
-  if (typeof stamp.headCommit !== 'string' || !/^[0-9a-f]{40}$/.test(stamp.headCommit) || stamp.headCommit !== ctx.head) return { ok: false, why: 'stamp is not for this exact head' };
+  if (typeof stamp.headCommit !== 'string' || !/^[0-9a-f]{40}$/.test(stamp.headCommit)) return { ok: false, why: 'invalid stamp head' };
+  if (stamp.headCommit !== ctx.head && !ctx.carries?.(stamp.headCommit)) return { ok: false, why: `stamp on ${stamp.headCommit.slice(0, 12)} does not carry to this PR-own diff` };
   if (w.scope !== OP_CORE_SCOPE) return { ok: false, why: `stamp scope ${String(w.scope ?? 'none')} (core musts need ${OP_CORE_SCOPE})` };
   if (w.by !== 'OP') return { ok: false, why: `issuer ${String(w.by ?? '?')} is not OP` };
   const approvedBy = typeof w.approvedBy === 'string' ? w.approvedBy : '';
@@ -112,7 +114,7 @@ export function judgeOpCoreWaiver(stamp: unknown, ctx: { readonly pr: number; re
   for (const d of ds) {
     if (!isObj(d) || typeof d.finding !== 'number' || typeof d.disposition !== 'string' || typeof d.evidence !== 'string') return { ok: false, why: 'malformed disposition' };
     if (!(OP_CORE_DISPOSITIONS as readonly string[]).includes(d.disposition)) return { ok: false, why: `disposition ${d.disposition} not in ${OP_CORE_DISPOSITIONS.join('|')}` };
-    const gap = evidenceGap(d.disposition as OpCoreDisposition, d.evidence, ctx.head);
+    const gap = evidenceGap(d.disposition as OpCoreDisposition, d.evidence, stamp.headCommit);
     if (gap) return { ok: false, why: `finding ${d.finding}: ${gap}` };
     rows.push({ finding: d.finding, disposition: d.disposition as OpCoreDisposition, evidence: d.evidence.trim().slice(0, 300),
       ...(typeof d.must === 'string' && d.must.trim() ? { must: d.must.replace(/\s+/g, ' ').trim() } : {}) });
@@ -138,7 +140,7 @@ export function judgeOpCoreWaiver(stamp: unknown, ctx: { readonly pr: number; re
   const findings = rows.map(r => r.finding).sort((a, b) => a - b);
   if (findings.some((x, i) => x !== i + 1)) return { ok: false, why: `findings must be 1..${n}` };
   const fuCells = [...new Set(rows.filter(r => OP_FU_DISPOSITIONS.includes(r.disposition)).map(r => r.evidence.match(CELL)![0]))];
-  return { ok: true, row: { pr: ctx.pr, head: ctx.head, by: 'OP', approvedBy, at, reason: String(w.reason ?? '').slice(0, 300), dispositions: rows, security, fuCells } };
+  return { ok: true, row: { pr: ctx.pr, head: ctx.head, stampHead: stamp.headCommit, by: 'OP', approvedBy, at, reason: String(w.reason ?? '').slice(0, 300), dispositions: rows, security, fuCells } };
 }
 
 /** «carried-over×1, op-decision-split×1» */
@@ -182,7 +184,7 @@ export function recordOpCoreWaiver(stateRoot: string, policy: OpCoreScopePolicy,
   const audit = recordOpCoreWaiverAudit(stateRoot, policy, row, now);
   if (!row.security) return { audit, securityFu: false };
   appendSecurityFu(stateRoot, { at: now.toISOString(), pr: row.pr, head: row.head, score: fu.threshold, owner: fu.fuOwner, cc: 'OP', state: 'open', source: 'review',
-    findingsRef: `opwaiver-${row.pr}-${row.head.slice(0, 12)}.json · ${row.fuCells.join(',') || 'FU?'}` }, fu.ledger);
+    findingsRef: `${opCoreWaiverFile(row.pr, row.stampHead ?? row.head)} · ${row.fuCells.join(',') || 'FU?'}` }, fu.ledger);
   return { audit, securityFu: true };
 }
 
@@ -197,6 +199,18 @@ export function readOpCoreWaiver(configRoot: string, pr: number, head: string): 
   try {
     return JSON.parse(readFileSync(join(configRoot, 'review-results', opCoreWaiverFile(pr, head)), 'utf8'));
   } catch { return null; }
+}
+
+/** Select by signature time before judging dispositions. Never fall back past a newer matching refusal. */
+export function selectOpCoreStamp(stamps: readonly unknown[], carries: (head: string) => boolean): unknown {
+  const time = (s: unknown) => {
+    const at = isObj(s) && isObj(s.waiver) ? s.waiver.at : undefined;
+    const t = typeof at === 'string' ? Date.parse(at) : NaN;
+    return Number.isFinite(t) ? t : Infinity; // unreadable time on a matching stamp fails closed
+  };
+  const ordered = [...stamps].sort((a, b) => time(b) - time(a));
+  return ordered.find(s => isObj(s) && typeof s.headCommit === 'string' && /^[0-9a-f]{40}$/.test(s.headCommit)
+    && carries(s.headCommit)) ?? ordered[0]; // retain a mismatch for the refusal
 }
 
 /** One line per waiver of the daily COS bundle (security first). */

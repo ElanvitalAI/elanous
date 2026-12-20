@@ -5,11 +5,14 @@ import { join } from 'node:path';
 import { security4Hits } from '../../judge-butler/done-when.js';
 import { evaluateDecisionNode, type DecisionLlmInvoker } from '../../graph-runner/decision-node.js';
 import { applyTriage, fileOverlap, readyHoldOf, triageIndex, triageRows,
-  type PrTriagePolicy, type TriageEffects, type TriageJob, type TriagePr, type TriageRow } from './index.js';
-import { fleetTriageRows, type FleetFacts, type FleetPr, type FleetTriagePolicy } from './fleet-triage.js';
+  type PrTriagePolicy, type TriageAct, type TriageEffects, type TriageJob, type TriagePr, type TriageRow } from './index.js';
+import { classify as classifyDoors, deriveFlags, type TriageRow as DoorRow } from '../pr-triage/index.js';
+import type { standingJobs } from '../pr-triage/node.js';
+import { fleetProtections, fleetTriageRows, type FleetFacts, type FleetPr, type FleetTriagePolicy } from './fleet-triage.js';
 
-type Bucket = 'queue' | 'pregate' | 'hand-back' | 'dup-close' | 'absorbed-close' | 'stale-close' | 'keep';
+type Bucket = 'merge-regate' | 'repair' | 'queue' | 'pregate' | 'hand-back' | 'dup-close' | 'absorbed-close' | 'stale-close' | 'keep';
 export async function runTriageShards(o: {
+  doors?: ReturnType<typeof standingJobs>;
   inputs: readonly TriagePr[]; fleet: readonly FleetPr[]; facts: ReadonlyMap<number, FleetFacts>;
   policy: PrTriagePolicy; fleetPolicy: FleetTriagePolicy; now: Date; home: string;
   effects: TriageEffects; jobs: Record<string, TriageJob>; decide?: DecisionLlmInvoker;
@@ -22,6 +25,7 @@ export async function runTriageShards(o: {
   const facts = fleetTriageRows(o.fleet, o.facts, o.fleetPolicy, policy.closeCellStatuses);
   const evidence = new Map(facts.map(f => [f.pr, f]));
   const width = Math.min(20, Math.floor(o.fleetPolicy.judge.batchSize)); // contract: at most 20 PRs per shard
+  const pending = new Map<number, DoorRow>();
   async function classify(row: TriageRow, shard: number) {
     const p = byPr.get(row.pr)!;
     const f = fleet.get(row.pr)!;
@@ -36,6 +40,34 @@ export async function runTriageShards(o: {
     if (hold) return keep(hold);
     if (p.landRefusals.some(c => c === 'security-finding' || c === 'review-fail' || c === 'review-required') ||
         p.labels.some(l => /security|sec-?4/i.test(l)) || p.redSteps.some(s => /security/i.test(s))) return keep('Security or review hold');
+    if (!f.green && (f.crossRepo || f.leasedBy)) return keep(f.crossRepo ? 'Fork branch' : 'Active writer lease');
+    if (o.doors && !f.green && !f.stackParent && !f.landRepairOpen && p.base === policy.readyBase &&
+        !security4Hits(p.files ?? []).length && !p.labels.some(l => policy.keepLabels.includes(l))) {
+      const { policy: pol, repairs } = o.doors;
+      const input = { ...p, olderReceipt: p.olderReceipt || !!o.doors.pendingGate(p.pr, p.head),
+        green: f.green, branch: f.headRef, body: p.body ?? '', review: null,
+        cell: p.cell?.id ?? null, leasedBy: f.leasedBy ?? null, owner: f.author,
+        pushedAtMs: p.headAt?.at ?? null, inMain: git.cls === 'in-main' ? git.why : null };
+      const flags = deriveFlags(input, pol, now.getTime());
+      const door = classifyDoors([input], pol, now.getTime(), repairs)[0]!;
+      if (flags.owner_signal || p.reviewFail) return back('Owner review required', 'review-required');
+      if (git.cls === 'in-main') {
+        if (door.cls !== 'E' || git.protectedBy.length || p.cell === undefined)
+          return keep(door.closeBlocked || git.protectedBy.join(', ') || 'Unverified close');
+        return result('absorbed-close', 'close', git.why);
+      }
+      // RED blocks automatic closure, but a formulaic RED is exactly what C repairs.
+      const protectedBranch = fleetProtections({ ...f, triageCls: 'wait' }, o.fleetPolicy, policy.closeCellStatuses).hard;
+      const fact = o.facts.get(p.pr);
+      if (!flags.conflict && !(fact?.head === p.head && fact.conflict) && git.cls !== 'dup-patch' &&
+          !row.dupOf && !protectedBranch.length && p.cell !== undefined && /^[a-f0-9]{40}$/i.test(p.head)) {
+        if (door.autopsy) return back(door.why, 'review-required');
+        if (door.cls === 'B' || door.cls === 'C') {
+          pending.set(p.pr, door);
+          return result(door.cls === 'B' ? 'merge-regate' : 'repair', 'wait', door.why);
+        }
+      }
+    }
     // PR-TRIAGE-DRAFT-HARVEST: the row's readyHold rides along (the smart-merge «up-to-date → ready» step reads it).
     if (row.cls === 'incident') return result('hand-back', 'incident', row.why, { incident: row.incident!, ...(row.readyHold ? { readyHold: row.readyHold } : {}) });
     if (f.green) return p.base === policy.readyBase ? result('queue', 'ready', 'Same-head GREEN') : keep(row.why);
@@ -58,6 +90,7 @@ export async function runTriageShards(o: {
       return decision?.ok && decision.outcome === 'hand-back' ? back(row.why, 'review-required') : keep('Unconfirmed duplicate');
     }
     if (row.cls === 'close') return result('stale-close', 'close', row.why);
+    if (row.cls === 'pregate' && o.doors?.gated(p.pr, p.head)) return keep('Post-merge gate already submitted');
     if (row.cls === 'pregate') return result('pregate', 'pregate', row.why);
     if (p.redSteps.length) return back(row.why, 'review-required');
     return keep(row.why);
@@ -69,7 +102,19 @@ export async function runTriageShards(o: {
     return out;
   }))).flat();
   const rows = plans.map(x => x.row);
-  const applied = applyTriage(rows, policy, { ...o.effects, expired: o.expired }, o.jobs, now);
+  const dispatched: TriageAct[] = [];
+  let budget = policy.perRun.pregate;
+  for (const row of rows) {
+    const door = pending.get(row.pr);
+    if (!door || !o.doors) continue;
+    const action = o.expired() || budget <= 0
+      ? { state: 'deferred' as const, why: 'Run budget reached' } : await o.doors.send(door);
+    if (action.state === 'launched' || action.state === 'failed') budget--;
+    dispatched.push({ ...row, ...action });
+  }
+  const applied = applyTriage(rows, { ...policy, perRun: { ...policy.perRun, pregate: budget } },
+    { ...o.effects, expired: o.expired }, o.jobs, now);
+  applied.acts.push(...dispatched);
   const actions = new Map(applied.acts.map(a => [a.pr, a]));
   const ledger = plans.map(({ bucket, shard, row }) => {
     const action = actions.get(row.pr);

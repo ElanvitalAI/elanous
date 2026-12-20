@@ -75,7 +75,7 @@ async function handWorktreeAgeGc(o: { last?: boolean; detach?: boolean; hqRoot?:
     return;
   }
   try {
-    const r = k.runHandWtAge({ root, apply: !!o.apply, policy });
+    const r = k.runHandWtAge({ root, apply: !!o.apply, policy, ...(stateRoot === prodInstanceRoot() ? { stateRoot } : {}) });
     const { declaredHqHost } = await import('../../hq/declaration.js');
     const { hqLocalHostName } = await import('../../hq/hq.js');
     const { homedir } = await import('node:os');

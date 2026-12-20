@@ -189,3 +189,55 @@ test('a remove is not started with less than remove_min_sec left on the tick (ne
     expect(ledgerOf(state).find(r => r.reason.includes('act-budget'))).toBeDefined();
   } finally { rmSync(state, { recursive: true, force: true }); }
 });
+
+test('per_tick_max caps tick-originated decisions and defers the overflow to the next tick without loss', () => {
+  const state = mkdtempSync(join(tmpdir(), 'op-decide-tick-cap-'));
+  try {
+    const cappedPolicy = loadOpDecide(undefined, [{
+      kind: 'knob', id: 'GUARDIAN:op-decide.per_tick_max:2026-12-19T00:00:00Z',
+      elan: 'GUARDIAN', knob: 'op-decide.per_tick_max', from: 5, to: 1, clamp: [1, 5],
+      at: '2026-12-19T00:00:00Z', reason: 'cap to 1', status: 'kept', verify_at: '2026-12-19T00:00:00Z',
+      revert_if: '', why: 'test', clamped: false,
+    }]);
+    expect(cappedPolicy.per_tick_max).toBe(1);
+    const multiCauseHeal = {
+      symptom: 'hq-overload',
+      key: 'hq-overload:worktrees',
+      owner: 'OP',
+      door: 'order',
+      orders: [
+        { cause: 'worktrees', owner: 'OP', order: 'worktree 정리 OP', decide: true, subject: 'OP', value: 114 },
+        { cause: 'worktrees', owner: 'OP', order: 'worktree 정리 TC', decide: true, subject: 'TC', value: 80 },
+      ],
+    };
+    const sweptSeats: string[] = [];
+    const ports: OpDecidePorts = {
+      crownConflict: () => false,
+      deputyOf: () => null,
+      triggerOf: () => null,
+      worktrees: (seat) => {
+        sweptSeats.push(seat);
+        return { repo: `/s/${seat}`, list: [{ path: `/s/${seat}/wt/0`, branch: 'b0', clean: true, lastUsedMs: NOW - 2 * DAY, cwdInside: false, primary: false }], skipped: {} };
+      },
+    };
+    const executed: string[] = [];
+    const door = (argv: readonly string[]) => {
+      if (argv.includes('worktree')) executed.push(argv.join(' '));
+      return { rc: 0, out: 'ok' };
+    };
+    const t1 = runOpDecide({ root: state, nowMs: NOW, heal: multiCauseHeal, door, ports, policy: cappedPolicy });
+    expect(t1.rows.length).toBe(1);
+    expect(t1.deferred).toBe(1);
+    expect(sweptSeats).toEqual(['OP']);
+    expect(executed.length).toBe(1);
+
+    const t2 = runOpDecide({ root: state, nowMs: NOW + 60_000, heal: null, door, ports, policy: cappedPolicy });
+    expect(t2.rows.length).toBe(1);
+    expect(t2.deferred).toBe(0);
+    expect(t2.rows[0]!.subject).toBe('TC');
+    expect(t2.rows[0]!.kind).toBe('worktree-sweep');
+    expect(sweptSeats).toEqual(['OP', 'TC']);
+    expect(executed.length).toBe(2);
+    expect(ledgerOf(state).length).toBe(2);
+  } finally { rmSync(state, { recursive: true, force: true }); }
+});

@@ -14,7 +14,11 @@ const dirs: string[] = [];
 const tmp = (p: string): string => { const d = mkdtempSync(join(tmpdir(), p)); dirs.push(d); return d; };
 afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
 /** One install: a fresh copy of the shipped pack (what a rail puts on a host). */
-const install = (): string => { const d = tmp('pool-install-'); cpSync(SHIPPED, d, { recursive: true }); return d; };
+const install = (): string => { const d = tmp('pool-install-'); cpSync(SHIPPED, d, { recursive: true });
+  // Legacy fixed-cap installations still inherit their saved pool.
+  const file = join(d, 'hands.yaml');
+  writeFileSync(file, readFileSync(file, 'utf8').replace('paced: true', 'paced: false').replace('models: {}', 'models: { terra: 28, luna: 12, glm-flash: 2, glm: 2, grok: 4 }'));
+  return d; };
 
 const share = (table: Record<string, number | null>) => (provider: string): number | null => table[provider] ?? null;
 // 출처: #42255 kit/resource-facts defaults caps.accountCap (대표 11-27 «codex team/third ~95%» — an account at/over it gets no new cells)
@@ -23,7 +27,7 @@ const OPEN = share({ 'openai-codex': 0.03, glm: 0.2, grok: 0.15, openrouter: 0 }
 
 describe('HANDS-POOL-DYNAMIC — the live pool is GUARDIAN state, the YAML is the limit', () => {
   test('shipped limits: caps cover the max seats · paid off · codex brains named', () => {
-    const limits = llmActivePool(SHIPPED)!;
+    const limits = llmActivePool(install())!;
     expect(limits.size).toBe(44);
     expect(Object.values(limits.models).reduce((a, n) => a + n, 0)).toBeGreaterThanOrEqual(limits.size);
     expect(limits.paid).toBe('off');

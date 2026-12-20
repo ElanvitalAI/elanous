@@ -22,7 +22,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { MsgStore } from '../../msg/msg-store.js';
-import { appendRxOnce, loadElanLedgerPolicy, rxPath, rxRow } from '../../kit/elan-ledger/index.js';
+import { appendRxOnce, loadElanLedgerPolicy, readRx, rxPath, rxRow } from '../../kit/elan-ledger/index.js';
 import { agentDoors } from '../../kit/mail-act-door/index.js';
 import { elanTalkRule, ELAN_TALK_HELD, ELAN_TALK_RX, ELAN_TALK_SURFACE } from '../../policy/rules.js';
 import { ownInboxAgent } from '../own-inbox-pass.js';
@@ -147,25 +147,48 @@ function routeTalk(d: SayDeps, text: string): { msgId: number; question: boolean
   if (refused || waiting) refs.push(ELAN_TALK_HELD);
   if (waiting) refs.push('talk:confirm', `talk:confirm:${rule.ref}`);
   const executable = rule.kind === 'prescribe' && !waiting;
-  const ledger = executable ? loadElanLedgerPolicy() : null;
-  // Persist the Rx before publishing the runnable request to the inbox reader.
-  return d.store.db.transaction(() => {
-    const row = { from: d.speaker, to: d.address, body, kind: 'request' as const, intent: 'request' as const,
-      refs: executable ? [...refs, rule.ref, ELAN_TALK_RX] : refs, origin: { kind: 'human' as const, seat: d.speaker } };
-    const msg = original
-      ? d.store.appendWithProvenance(row, `talk:confirmed:${original.id}`)
-      : d.store.post(row, { dedupe: false });
-    if (!msg.id || msg.to !== d.address) throw new Error('대화 우편이 엘란 수신함에 보관되지 않았습니다');
-    if (executable && ledger) {
-      const id = `talk-${msg.id}`;
-      const path = rxPath(d.stateRoot, 'default', { elan: d.agentId }, ledger);
-      // The person who typed the instruction prescribes; the Elan is its actor (self_owned_rx). The row lives in the Elan's ledger.
-      const rx = rxRow({ id, elan: d.speaker, kpi: rule.door, symptom: msg.body, actor: d.address, door: rule.door,
-        due: new Date(d.now.getTime() + rule.dueMin * 60_000).toISOString(), verify: rule.verify.replace('{door}', rule.door).replace('{mail}', String(msg.id)),
-        succession: parent ? [parent] : [] }, d.now, ledger);
-      const written = appendRxOnce(path, [rx]);
-      if (original && !written.length) return { ok: true, msgId: msg.id, busId: null, woke: false, line: '이미 확인한 지시입니다' } as const;
+  const row = { from: d.speaker, to: d.address, body, kind: 'request' as const, intent: 'request' as const,
+    refs, origin: { kind: 'human' as const, seat: d.speaker } };
+  const db = d.store.db;
+  if (executable) {
+    // Commit an inbox-invisible request first. Retrying the same line resumes a failed
+    // projection, even when the Rx append succeeded but publication failed at COMMIT.
+    if (db.inTransaction) throw new Error('대화 우편은 독립 커밋이 필요합니다');
+    const held = [...refs, ELAN_TALK_HELD, `talk:pending:${rule.ref}`];
+    const msg = db.transaction(() => {
+      const pending = original ? null : db.query(`SELECT id FROM msg_messages WHERE sender=? AND recipient=?
+        AND body=? AND from_kind='human' AND refs_json=? ORDER BY id DESC LIMIT 1`)
+        .get(d.speaker, d.address, body, JSON.stringify(held)) as { id: number } | null;
+      const request = { ...row, refs: held };
+      const saved = original ? d.store.appendWithProvenance(request, `talk:confirmed:${original.id}`)
+        : pending ? d.store.getMessage(pending.id) : d.store.post(request, { dedupe: false });
+      if (!saved?.id || saved.to !== d.address) throw new Error('대화 우편이 엘란 수신함에 보관되지 않았습니다');
+      return saved;
+    }).immediate();
+    try {
+      return db.transaction(() => {
+        if (!d.store.getMessage(msg.id)?.refs?.includes(ELAN_TALK_HELD))
+          return { ok: true, msgId: msg.id, busId: null, woke: false, line: '이미 확인한 지시입니다' } as const;
+        const ledger = loadElanLedgerPolicy();
+        const path = rxPath(d.stateRoot, 'default', { elan: d.agentId }, ledger);
+        const rx = rxRow({ id: `talk-${msg.id}`, elan: d.speaker, kpi: rule.door, symptom: msg.body, actor: d.address, door: rule.door,
+          due: new Date(d.now.getTime() + rule.dueMin * 60_000).toISOString(), verify: rule.verify.replace('{door}', rule.door).replace('{mail}', String(msg.id)),
+          succession: parent ? [parent] : [] }, d.now, ledger);
+        if (!appendRxOnce(path, [rx]).length) {
+          const prior = readRx(path).find(r => r.id === rx.id);
+          if (!prior || prior.symptom !== rx.symptom || prior.door !== rx.door || prior.actor !== rx.actor ||
+              prior.elan !== rx.elan || prior.verify !== rx.verify) throw new Error('기존 처방과 우편이 일치하지 않습니다');
+        }
+        db.query('UPDATE msg_messages SET refs_json=? WHERE id=?').run(JSON.stringify([...refs, rule.ref, ELAN_TALK_RX]), msg.id);
+        return { msgId: msg.id, question: false };
+      }).immediate();
+    } catch (error) {
+      return { ok: false, line: `✕ #${msg.id} 실행 보류 · 같은 입력으로 재시도하세요 (${String(error)})` };
     }
+  }
+  return db.transaction(() => {
+    const msg = d.store.post(row, { dedupe: false });
+    if (!msg.id || msg.to !== d.address) throw new Error('대화 우편이 엘란 수신함에 보관되지 않았습니다');
     if (refused || waiting) {
       const line = refused
         ? `위임장에 이 지시를 수행할 문이 없어 거절했습니다 · ${parent}에 상향했습니다`

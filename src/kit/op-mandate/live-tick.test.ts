@@ -90,3 +90,19 @@ test('quiet live tick (every call answers at once) — same wiring, row and ledg
     expect(existsSync(join(w.root, pol.paths.ledger))).toBe(true);
   } finally { w.close(); }
 });
+
+test('OP-ELAN-IDLE-HAND-AUDIT: the flow audit rides the same tick — worst case stays inside the budget · an init failure is flow.error, the row still lands', async () => {
+  const w = world();
+  try {
+    const h = hangingIo(w);
+    const t = await buildLiveTick(h.io);
+    const row = await runCeoTick({ root: w.root, nowMs: NOW, version: '0.4.19', door: t.door, detach: t.detach, ports: t.ports, mandate: t.mandate, noReader: t.noReader, decide: t.decide, flow: t.flow }) as { flow?: { red?: unknown; error?: string } };
+    expect(h.clock()).toBeLessThanOrEqual(pol.tick.budget_sec * 1000);
+    expect(row.flow?.error).toBeUndefined();
+    expect(row.flow?.red).toEqual({ lands: false, idle: false }); // every read hung → unmeasured, never a guessed violation
+    const broken = { facts: (): never => { throw new Error('op-flow-audit.yaml: lands.floor must be a number ≥ 0'); }, ports: {} };
+    const again = await runCeoTick({ root: w.root, nowMs: NOW + 900_000, version: '0.4.19', door: t.door, ports: t.ports, mandate: t.mandate, flow: broken }) as { flow?: { error?: string } };
+    expect(again.flow?.error).toContain('lands.floor');
+    expect(readFileSync(ticksPath(w.root, m), 'utf8').trim().split('\n').length).toBe(2);
+  } finally { w.close(); }
+});

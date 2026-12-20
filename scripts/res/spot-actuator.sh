@@ -9,7 +9,7 @@
 #                                    Instances carry tag/label owner=guardian-spot ⊕ elanous-host=<host> (the ownership mark).
 #                                    The boot script (aws user-data · gcp startup-script) sets the hostname, adds the HQ ⊕ worker-mesh
 #                                    public keys (WORKER-HOST-SSH-MESH-20261204) and joins the tailnet with a fresh identity
-#                                    (TAILSCALE_AUTHKEY from `eln secret env` → stdin → one private S3 object · the boot script gets a
+#                                    (policy-named secret from `eln secret env` → stdin → one private S3 object · the boot script gets a
 #                                    15-min presigned URL only · never in user-data/metadata · never argv · never printed).
 #   join      <host> <offer-json>  → {"tailnetIp"} · waits for the node on the tailnet, writes the HQ ssh alias, starts the notice watcher.
 #   version   <host>               → {"eln"} — the installed eln runs (spot onboarding catch-up = the daily golden image)
@@ -183,9 +183,14 @@ case $step in
     boot=$(mktemp); chmod 600 "$boot"; trap 'rm -f "$boot"' EXIT
     bucket=$(j .joinBucket); [[ -n $bucket ]] || die 2 "no joinBucket given"
     obj="s3://$bucket/spot-join/$host/$(od -An -N12 -tx1 /dev/urandom | tr -d ' \n').key"
-    ( eval "$(eln secret env --names TAILSCALE_AUTHKEY 2>/dev/null)"; [[ -n ${TAILSCALE_AUTHKEY:-} ]] || exit 9
-      printf '%s' "$TAILSCALE_AUTHKEY" | timeout 60 aws s3 cp - "$obj" --sse AES256 --only-show-errors --region "$JOIN_REGION" ) \
-      || { (( $? == 9 )) && die 1 "TAILSCALE_AUTHKEY missing in eln secret"; die 1 "join key upload failed"; }
+    secret=$(j .joinKeySecret); tag=$(j .tailnetTag)
+    [[ $secret =~ ^[A-Z_][A-Z0-9_]*$ && $tag =~ ^tag:[a-z][a-z0-9-]*$ ]] || die 2 "invalid spot tailnet identity"
+    # Match the vault's single quoted export. Never eval it or fall back to an inherited value.
+    ( line=$(eln secret env --names "$secret" 2>/dev/null) || exit 9
+      pattern="^export $secret='([A-Za-z0-9_-]+)'$"
+      [[ $line =~ $pattern ]] || exit 9
+      printf '%s' "${BASH_REMATCH[1]}" | timeout 60 aws s3 cp - "$obj" --sse AES256 --only-show-errors --region "$JOIN_REGION" ) \
+      || { (( $? == 9 )) && die 1 "$secret missing in eln secret"; die 1 "join key upload failed"; }
     url=$(timeout 30 aws s3 presign "$obj" --expires-in 900 --region "$JOIN_REGION" 2>/dev/null) || { join_key_drop "$host"; die 1 "presign failed"; }
     keys=$(cat "$KEY.pub"; for w in $(j '.meshPeers | join(" ")'); do timeout 15 ssh -o BatchMode=yes -o ConnectTimeout=8 "$w" 'cat ~/.ssh/id_ed25519.pub' 2>/dev/null; done)
     {
@@ -224,7 +229,7 @@ NODE_BOOT
       printf 'sysctl -qw kernel.apparmor_restrict_unprivileged_userns=0 2>/dev/null; [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ] && echo kernel.apparmor_restrict_unprivileged_userns=0 > /etc/sysctl.d/60-elanous-sim-userns.conf\n'
       printf 'systemctl stop tailscaled; rm -f /var/lib/tailscale/tailscaled.state; systemctl start tailscaled\n'
       printf 'umask 077; for i in $(seq 1 20); do curl -fsS --max-time 20 %q -o /root/.ts.key && break; sleep 6; done\n' "$url"
-      printf 'for i in 1 2 3 4 5; do tailscale up --reset --auth-key=file:/root/.ts.key --hostname="$HN" && break; sleep 10; done\nrm -f /root/.ts.key\n'
+      printf 'for i in 1 2 3 4 5; do tailscale up --reset --auth-key=file:/root/.ts.key --hostname="$HN" --advertise-tags=%s && break; sleep 10; done\nrm -f /root/.ts.key\n' "$tag"
     } > "$boot"
     case $prov in
       aws)
@@ -295,7 +300,7 @@ NODE_BOOT
       [[ $v == *"$want"* ]] || die 1 "catch-up left eln at ${v:0:80} (want ${want:0:12})"
     fi
     # A fresh spot may have no checkout for the native package loop yet.
-    checkout=$(j '.checkout')
+    checkout=$(j '.checkoutScript // .checkout')
     if [[ -n $checkout ]]; then
       ssh -o BatchMode=yes -o ConnectTimeout=10 "$host" "$checkout" || die 1 "fleet checkout failed on $host"
     fi

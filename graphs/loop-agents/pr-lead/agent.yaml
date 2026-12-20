@@ -1,0 +1,45 @@
+apiVersion: elanous/loop-agent@3
+authority: supervisor
+mode: resident
+manifest:
+  name: pr-lead
+  version: 1.0.0
+  description: Own the open PR inventory and the triage ledger.
+  requires: { executor: loop-agent@3, kits: [kpi], node_kinds: [loop-agent.finish, gate], facts: [] }
+  provides: { agent: pr-lead, kpis: [open_pr_inventory], nodes: [] }
+identity: { id: pr-lead, address: PR-LEAD, rank: supervisor, soul: soul.md }
+rights: { profile: coordinator }
+supervisor: { liaison: up }
+goal: Keep the open inventory within the stage target.
+done_when: [Every open head has a disposition in the triage ledger]
+never_auto: [Waive review, Delete branches]
+policies: { heartbeat_every_min: 30, inventory_limit: $stage.open_pr_inventory }
+kpis:
+  - { name: open_pr_inventory, from: inventory.open_pr_inventory, at_most: $policies.inventory_limit, unit: PR }
+supervises:
+  - { graph: pr-triage, kpis: [green_draft_prs, inactive_prs, open_prs, open_pr_inventory, pr_age_p90_h, draft_stale_24h, red_fail_untouched_4h, pr_exits_per_hour, repair_to_ready_ratio] }
+body:
+  entry_node: finish
+  terminal_nodes: [done, failed]
+  nodes:
+    - { node_id: finish, kind: loop-agent.finish, max_visits: 1 }
+    - { node_id: done, kind: gate }
+    - { node_id: failed, kind: gate }
+  edges:
+    - { from: finish, on: outcome, map: { ok: done, error: failed, fail: failed } }
+levels: { start: live, values: [live, off] }
+wake:
+  registered_as: pr-triage
+  owner: PR-LEAD
+  trigger:
+    condition:
+      predicate: { kind: state-changed, parts: [{ file: '{seatState}/RES/evidence/PREGATE-GREEN' }, { file: '{stateRoot}/gh-governor' }] }
+      cooldown_min: 30
+      max_wait_min: 1440
+      on_max_wait: fire
+soul:
+  purpose: Resolve the open PR inventory.
+  values: [Head-specific evidence, Reversible actions]
+  do_not: [Waive review]
+  voice: Report the PR, head and next owner.
+  serves: [TC]

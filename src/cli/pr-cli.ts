@@ -94,7 +94,7 @@ import { guardHotspotStart, hotspotApprovalCommentId, type HotspotApproval, type
 import { recordHotspotStartForecast, type HotspotStartForecastRow } from './hotspot-start-forecast.js';
 import { registerRestackPlanCommand } from './pr-land-restack.js';
 import { remoteUrlVia } from '../git-fs/origin-url.js';
-import { isOpFaceSeat } from '../seat/director-seat.js';
+import { OP_FACE_SEATS } from '../seat/director-seat.js';
 
 export { branchLineageSlug, findSiblingPrs };
 
@@ -129,7 +129,7 @@ export interface PrLandOpts {
 }
 
 type PrLandDirectAuthorization =
-  | { allowed: true; auditActor?: 'OP' | 'train-runner' }
+  | { allowed: true; auditActor?: 'OP' | 'train-runner'; seat?: string }
   | { allowed: false; seat: string };
 
 /**
@@ -143,10 +143,14 @@ export function authorizePrLandDirectMerge(
   env: NodeJS.ProcessEnv = process.env,
 ): PrLandDirectAuthorization {
   if (opts.hold) return { allowed: true };
-  const seat = env.ELANOUS_TRACK?.trim();
-  if (isOpFaceSeat(seat)) return { allowed: true, auditActor: 'OP' };
-  if (env.ELANOUS_TRAIN_RUNNER?.trim() === '1') return { allowed: true, auditActor: 'train-runner' };
-  return seat ? { allowed: false, seat } : { allowed: true };
+  const raw = env.ELANOUS_TRACK?.trim() ?? '';
+  // SECURITY-FU-48126 (#48126 authz): the grant and the audit must name the SAME seat. The grant is an exact face
+  // seat (DIRECTOR, or OP during the cutover) after trim and case fold; the audit records that normalized seat,
+  // never the raw track, so a folded or padded track cannot land as a different seat than the one that was allowed.
+  const seat = raw.toUpperCase();
+  if ((OP_FACE_SEATS as readonly string[]).includes(seat)) return { allowed: true, auditActor: 'OP', seat };
+  if (env.ELANOUS_TRAIN_RUNNER?.trim() === '1') return { allowed: true, auditActor: 'train-runner', ...(raw ? { seat: raw } : {}) };
+  return raw ? { allowed: false, seat: raw } : { allowed: true };
 }
 
 export interface PrGranularityOpts {
@@ -1777,7 +1781,7 @@ export async function runPrLand(opts: PrLandOpts = {}, deps: PrLandDeps = {}): P
   if (directAuthorization.auditActor) {
     // Durable single-line JSONL ledger entry for each OP/train exception to train-only landing.
     debug.log('pr.land', 'train-only-bypass', {
-      actor: directAuthorization.auditActor, seat: process.env.ELANOUS_TRACK?.trim() || null,
+      actor: directAuthorization.auditActor, seat: directAuthorization.seat ?? null,
       pr: Number(opts.pr) || null, hold: false,
     });
   }

@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-LAND-REPAIR-ORGAN-GH-READS-PROOF, module: src/ux-sim/sim-world/supervisors/land-repair-organ-gh-reads.ts }

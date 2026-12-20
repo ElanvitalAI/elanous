@@ -13,6 +13,7 @@
 // the start-only SA ⊕ door/DR ledger rows ⊕ one DR telegram line. The VM's startup-script pulls the decision and runs the move.
 // Policy: graphs/policies/hq-dr-failover-door.yaml (one reader) · thresholds and paths: graphs/policies/hq-dr-ladder.yaml.
 // ⛔ No shadow mode · no secret printed (tokens stay in the config file) · no host name literal (target = ladder policy · HQ = lease holder).
+import { isStatusJson, spawnTailnetStatus } from '../kit/tailnet-status.js';
 import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { Database } from 'bun:sqlite';
@@ -521,7 +522,9 @@ export function liveDoorPorts(configDir: string, channel: string): DoorPorts {
   return {
     now: () => Math.floor(Date.now() / 1000),
     run: (cmd, args, env) => {
-      const r = spawnSync(cmd, [...args], { encoding: 'utf8', timeout: 60_000, env: { ...process.env, ...(env ?? {}) } });
+      const r = cmd === 'tailscale' && isStatusJson(args)
+        ? spawnTailnetStatus({ timeout: 60_000, env: { ...process.env, ...env } })
+        : spawnSync(cmd, [...args], { encoding: 'utf8', timeout: 60_000, env: { ...process.env, ...(env ?? {}) } });
       return { status: r.status ?? (r.signal ? 128 : 1), stdout: r.stdout ?? '', stderr: `${r.stderr ?? ''}${r.error ? ` ${r.error.message}` : ''}` };
     },
     home: homedir(),

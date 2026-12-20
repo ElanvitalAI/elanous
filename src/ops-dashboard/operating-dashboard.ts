@@ -258,6 +258,8 @@ function defaultCtx(now: Date, version: string, hqRoot: string, current?: Curren
     eln: async (args, t) => {
       const { elanousInvocation } = await import('../instance/spawn-elanous.js');
       const inv = elanousInvocation(args);
+      const hit = await (await import('../kit/hq-query-gate/client.js')).hubRead(args, inv.env, t);
+      if (hit) { if (hit.status) throw new Error(hit.stderr); return hit.stdout; }
       return run(inv.command, inv.args, t ?? 30_000, inv.env);
     },
   };

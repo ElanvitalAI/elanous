@@ -101,6 +101,7 @@ export interface ApprovalRequest { readonly mailId: number; readonly seat: strin
 
 /** Everything known about one hand pane (live: kit/hand-stall/live · sim: fixtures). */
 export interface HandView {
+  readonly duplicateTabs?: number;
   readonly seat: string;
   readonly address: string;
   readonly host?: string;
@@ -339,4 +340,8 @@ export function deadlineCardBody(s: HandStall, nowMs: number, policy: HandStallP
   const due = new Date(nowMs + (step?.deadline_min ?? 30) * 60_000).toISOString();
   const what = s.kind === 'approval' && s.approval ? `승인 요청 #${s.approval.mailId} (${s.approval.reason}) — 답: eln msg receipt ${s.approval.mailId} accepted|rejected --to OP` : s.why;
   return `[RUN-DOCTOR · 멈춘 손 기한] ${s.seat} 가 ${policy.labels[s.kind]} ${s.minutes}분 — ${what}\n기한 ${due} · 넘기면 ${policy.escalateTo} 로 올림 · 손 주소 ${s.address}`;
+}
+
+export function duplicateTabReading(value: number | null) {
+  return { name: 'duplicate_hand_tabs', value, ok: value === null ? null : value === 0, source: 'els federation hand panes' };
 }

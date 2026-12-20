@@ -44,6 +44,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       await send(question);
       await send('자원 현황 확인해줘');
       await send('판을 배포해줘');
+      await send('서버 삭제해주세요');
+      const deletion = threadRows(store, [address], 20)?.find(m => m.body === '서버 삭제해주세요');
+      assert.ok(deletion && store.getMessage(deletion.id)?.refs?.includes('talk:held'), 'unmapped deletion must be held');
+      assert.ok(store.list(speaker, 0, 20).some(m => m.replyTo === deletion.id && m.body.includes('거절했습니다')));
+      assert.ok(store.list('OP', 0, 20).some(m => m.refs?.includes(`msg:${deletion.id}`) && m.body.includes(deletion.body)));
 
       const ledger = rxPath(stateRoot, 'default', { elan: agentId }, loadElanLedgerPolicy());
       assert.deepEqual(readRx(ledger).map(({ elan, actor, door, due, verify }) => ({ elan, actor, door, due, verify })), [{
@@ -82,6 +87,15 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       assert.ok(pendingOwnMail(store, address, now.getTime()).some(row => row.id === automatic.id));
       assert.ok(!executions.some(argv => argv.includes('stop')));
       ctx.recorder.event('human-first', { answered: question, automatic: 'pending' });
+
+      const status = 'what is the current status';
+      await send(status);
+      const asked = threadRows(store, [address], 20)?.find(row => row.body === status);
+      assert.ok(asked);
+      assert.ok(await runElanTalkFirst(store, address, now, answer), status);
+      assert.deepEqual(turns, [question, status]);
+      assert.ok(store.list(speaker, 0, 20).some(m => m.replyTo === asked.id && m.body.includes('부하 정상')));
+      assert.ok(!store.list('OP', 0, 20).some(m => m.refs?.includes(`msg:${asked.id}`)));
 
       await send(`확인 ${held.replyTo}`);
       await send(`확인 ${held.replyTo}`);

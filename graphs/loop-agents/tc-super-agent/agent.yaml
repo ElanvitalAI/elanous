@@ -47,6 +47,9 @@ policies:
   brain_outcomes_kept: 10            # pick outcomes shown to the next turn (done · no-effect · not-run)
   brain_no_effect_exclude_after: 2   # the same pick with no effect this many times leaves the table
   # v2 perception ages (ELAN-V2 V5) — the organ tick wakes ≤ 10 min (wake.max_wait_min)
+  front_red_stage_dwell_min_max: 60
+  orders_closed_ratio_min: 0.7
+  manual_op_interventions_min: 0  # informational count
   input_max_age_min: 30
   organ_contract_breaches_max: 0   # the targets themselves live in the organ's contract (_organs/tc/organ.yaml policies) — one source
   capsule_reassignments_max: 5
@@ -78,6 +81,9 @@ scale:
   shard_by: cell+head
   lease_ttl_min: $policies.scale_lease_ttl_min
 kpis:
+  - { name: front_red_stage_dwell_min, at_most: $policies.front_red_stage_dwell_min_max, unit: min, from: { file: organ-observe.json, path: conductor.front_red_stage_dwell_min } }
+  - { name: orders_closed_ratio, at_least: $policies.orders_closed_ratio_min, unit: ratio, from: { file: organ-observe.json, path: conductor.orders_closed_ratio } }
+  - { name: manual_op_interventions_per_day, tier: info, at_least: $policies.manual_op_interventions_min, unit: /day, from: { file: organ-observe.json, path: conductor.manual_op_interventions_per_day } }
   - { name: organ_contract_breaches, at_most: $policies.organ_contract_breaches_max, unit: "건", from: { file: organ-observe.json, path: kpi.breaches } }
   - { name: capsule_reassignments, at_most: $policies.capsule_reassignments_max, unit: "건" }
   - { name: seat_cells_waiting, at_most: $policies.seat_cells_waiting_max, unit: "칸", from: { file: organ-observe.json, path: kpi.seatCellsWaiting } }

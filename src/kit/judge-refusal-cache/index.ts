@@ -26,7 +26,8 @@ import { appendAuditSafe } from '../audit-ledger/index.js';
 import { evidenceFacts, judgedFact } from '../judge-door/index.js';
 
 export const REFUSAL_CACHE_FILE = 'refusal-cache.jsonl';
-export const REFUSAL_CACHE_SCHEMA = 'judge-refusal-cache/1';
+// v1 did not distinguish review waits from evidence gaps. Rejudge once even on unchanged inputs.
+export const REFUSAL_CACHE_SCHEMA = 'judge-refusal-cache/2';
 
 /** The cell fields a refusal depends on (derived fields such as `verifiedSimE4` are left out — they follow the evidence). */
 export interface RefusalCacheCell {
@@ -68,7 +69,7 @@ export function refusalKey(input: RefusalKeyInput): RefusalKey {
   const receipt = fp([evidenceFacts(input.cell.evidence), facts.map(([pr, f]) => [pr, judgedFact(f)])]); // the same input view as the door
   const scene = fp([input.mainBaseline, prs.map(pr => [pr, [...input.scenes(pr)].sort()])]);
   const contract = fp([input.cell.status, input.cell.doneCriterion ?? '', input.cell.contract ?? null, input.cell.doneProof ?? null, input.rules ?? '']);
-  return { key: fp([input.cell.id, head, receipt, scene, contract]), parts: { head, receipt, scene, contract } };
+  return { key: fp([REFUSAL_CACHE_SCHEMA, input.cell.id, head, receipt, scene, contract]), parts: { head, receipt, scene, contract } };
 }
 
 /** Main runs can settle any PR. Hash the sorted ids once per tick. */
@@ -92,16 +93,17 @@ export interface RefusalCacheRow {
   readonly key: string;
   readonly parts: RefusalKey['parts'];
   readonly why: string;
+  readonly wait?: 'review';
   readonly at: string;
 }
 
 const isRow = (v: unknown): v is RefusalCacheRow => rec(v) && typeof v.cell === 'string' && typeof v.key === 'string' &&
-  typeof v.why === 'string' && typeof v.at === 'string' && Number.isFinite(Date.parse(v.at)) && rec(v.parts);
+  typeof v.why === 'string' && (v.wait === undefined || v.wait === 'review') && typeof v.at === 'string' && Number.isFinite(Date.parse(v.at)) && rec(v.parts);
 
 /** The newest row per cell (rows in write order). */
 export function foldRefusalCache(rows: Iterable<unknown>): Map<string, RefusalCacheRow> {
   const out = new Map<string, RefusalCacheRow>();
-  for (const r of rows) if (isRow(r)) out.set(r.cell, { cell: r.cell, key: r.key, parts: r.parts, why: r.why, at: r.at });
+  for (const r of rows) if (isRow(r)) out.set(r.cell, { cell: r.cell, key: r.key, parts: r.parts, why: r.why, ...(r.wait ? { wait: r.wait } : {}), at: r.at });
   return out;
 }
 

@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { chmodSync, closeSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { publishStateChange } from '../../nexus/config/user-config.js';
+import { basename, dirname, join } from 'node:path';
 
 export interface SeatEntry { relay: string; grant: string; seat: string; token: string; from: string; jobs: string[]; until: string; redeemedAt: string;
   /** class code v1 — where the class key went (never the key itself) */
@@ -44,7 +45,13 @@ function writeState(path: string, state: SeatState): void {
   const tmp = `${path}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
   writeFileSync(tmp, `${JSON.stringify(state, null, 2)}\n`, { mode: 0o600 });
   chmodSync(tmp, 0o600);
-  renameSync(tmp, path);
+  const root = dirname(dirname(path));
+  const publish = () => renameSync(tmp, path);
+  try {
+    if (path === seatsFile(root)) publishStateChange(root, path, publish);
+    else if (basename(path) === basename(deviceSeatsFile(root))) publishStateChange(dirname(path), path, publish);
+    else publish();
+  } finally { rmSync(tmp, { force: true }); }
 }
 
 /** Read-modify-write under an exclusive lock file (two redeems at once never drop each other's seat). */

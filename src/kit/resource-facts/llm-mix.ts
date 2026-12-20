@@ -10,9 +10,9 @@
 //    · `lintMix` · show/usage lines — and thin live wrappers (snapshot · caps · eln phase · codex subscription phase, 30 s memo).
 // 세 얼굴: 관측 = `eln usage` 페이스 table ⊕ `eln llm policy show` mix lines ⊕ debug `llm-mix` · 판단 근거 = mix.yaml ⊕ usage snapshot ⊕
 //          eln phase · 수복과 인계 = no mix.yaml / no fact → factor 1 and the reader's own order (never a silent block).
-import { readFileSync, statSync } from 'node:fs';
+import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { opsValuesSig, withOpsValues } from '../ops-values/live.js';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { parseDocument } from 'yaml';
 
 type Obj = Record<string, unknown>;
@@ -572,9 +572,30 @@ export function loadMix(dir?: string): { policy: MixPolicy | null; errors: strin
   return { policy: fileCache.policy, errors: fileCache.errors, present: true };
 }
 
-export interface LivePacing { readonly policy: MixPolicy; readonly rows: readonly PaceRow[]; readonly factors: Readonly<Record<string, number>>; readonly opPhase: string | null; readonly phase: MixPhase; readonly order: readonly string[] }
+// HQ is the single writer. Keep provider resets separate from periodic usage
+// snapshots so a stale poll cannot reopen the pool or replace account data.
+function relayQuotas(path: string): Map<string, number> {
+  try {
+    const data = JSON.parse(readFileSync(path, 'utf8'));
+    return new Map(Object.entries(data).filter((pair): pair is [string, number] => Number.isFinite(pair[1])));
+  } catch { return new Map(); }
+}
+
+export function recordRelayQuota(payer: string, until: number): void {
+  const us = require('../../statusline/sources/llm-usage.js') as typeof import('../../statusline/sources/llm-usage.js');
+  const path = us.llmUsageCachePath() + '.relay-quota';
+  const windows = relayQuotas(path);
+  windows.set(payer, Math.max(windows.get(payer) ?? 0, until));
+  mkdirSync(dirname(path), { recursive: true });
+  const temp = path + '.' + process.pid;
+  writeFileSync(temp, JSON.stringify(Object.fromEntries(windows)));
+  renameSync(temp, path);
+  liveMemo = null;
+}
+
+export interface LivePacing { readonly exhausted?: ReadonlySet<string>; readonly policy: MixPolicy; readonly rows: readonly PaceRow[]; readonly factors: Readonly<Record<string, number>>; readonly opPhase: string | null; readonly phase: MixPhase; readonly order: readonly string[] }
 const LIVE_MEMO_MS = 30_000; // not-policy: one claim / one voice turn burst reads the same snapshot
-let liveMemo: { at: number; mixPath: string; usagePath: string; out: LivePacing | null } | null = null;
+let liveMemo: { expires: number; at: number; mixPath: string; usagePath: string; out: LivePacing | null } | null = null;
 export function resetLivePacing(): void { liveMemo = null; fileCache = null; }
 
 /** Read account caps, daily credit budgets/floors, and prepaid account IDs from `accounts.yaml`. */
@@ -609,7 +630,8 @@ export function livePacing(nowMs = Date.now(), packDir?: string): LivePacing | n
     const usagePath = us.llmUsageCachePath();
     // A process can enter a different policy pack or isolated state during the memo window.
     if (liveMemo?.mixPath === mixPath && liveMemo.usagePath === usagePath
-      && nowMs - liveMemo.at < LIVE_MEMO_MS && nowMs >= liveMemo.at) return liveMemo.out;
+      && nowMs < liveMemo.expires && nowMs >= liveMemo.at) return liveMemo.out;
+    let expires = nowMs + LIVE_MEMO_MS;
     let out: LivePacing | null = null;
     const { policy } = loadMix(packDir);
     if (policy) {
@@ -627,9 +649,17 @@ export function livePacing(nowMs = Date.now(), packDir?: string): LivePacing | n
       } catch { /* default */ }
       /* eslint-enable @typescript-eslint/no-require-imports */
       const rows = snap ? paceRowsWithBudgets(snap.accounts, caps, policy, nowMs, snap.ts, prepaidBudgets) : [];
-      out = { policy, rows, factors: payerFactors(rows, policy, opPhase, nowMs), opPhase, phase, order: burnOrder(rows, prepaid) };
+      const factors = payerFactors(rows, policy, opPhase, nowMs);
+      const exhausted = new Set<string>();
+      for (const [payer, until] of relayQuotas(usagePath + '.relay-quota')) {
+        if (until <= nowMs) continue;
+        exhausted.add(payer);
+        factors[payer] = 0;
+        expires = Math.min(expires, until);
+      }
+      out = { policy, rows, factors, exhausted, opPhase, phase, order: burnOrder(rows, prepaid) };
     }
-    liveMemo = { at: nowMs, mixPath, usagePath, out };
+    liveMemo = { expires, at: nowMs, mixPath, usagePath, out };
     return out;
   } catch {
     return null;
@@ -649,6 +679,7 @@ export function livePayerCurve(provider: string, nowMs = Date.now()): number {
   const lp = livePacing(nowMs);
   if (!lp) return 1;
   const payer = curvePayerOf(provider, lp.policy);
+  if (lp.exhausted?.has(payer)) return 0;
   const used = lp.rows.filter(r => curvePayerOf(r.provider, lp.policy) === payer && r.usedPercent !== null).map(r => r.usedPercent!);
   return used.length ? usageCurveFactor(lp.policy, payer, Math.min(...used)) : 1;
 }

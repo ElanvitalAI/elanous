@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-JUDGE-SIGN-PENDING-NULL-READ-FU-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-JUDGE-SIGN-PENDING-NULL-READ-FU-PROOF.ts }

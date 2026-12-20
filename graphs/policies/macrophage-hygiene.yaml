@@ -50,6 +50,7 @@ host_gc:
 #    after the pass → the host's world row is reserved (out of hand placement and pregate) until it is back over
 #    hold.release_free_mb_at_least — released by the same pass, no hand.
 hand_wt_age:
+  mission_idle_hours: 2                 # terminal batch/cell checkouts, even outside pressure
   max_age_days: 2
   mtime_scan_depth: 3                    # how deep the «any file changed?» walk goes (the scratch cleaner's find -maxdepth 3)
   mtime_skip_dirs: ['.git', 'node_modules']
@@ -57,7 +58,7 @@ hand_wt_age:
   max_remove_per_run: 40
   salvage_dir: _salvage
   salvage_max_mb: 256                    # a dirty tree whose patch is bigger is kept (reported), never removed unsaved
-  host_timeout_sec: 40                   # one host's «last receipt ⊕ start the next pass» call (the pass itself runs detached)
+  host_timeout_sec: 40                   # host call budget (held hosts return the current pass)
   run_stale_min: 60                      # a pass lock older than this (its pid gone) is taken over
   pressure:
     free_mb_below: 20480

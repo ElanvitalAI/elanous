@@ -144,6 +144,6 @@ export function readInventoryMeasures(triageFile: string, nowMs: number, pol: Pr
 export function prInventoryLine(m: PrInventoryMeasures, wants: Readonly<Record<string, string>> = {}): string {
   const cell = (label: string, key: keyof PrInventoryMeasures, unit = ''): string =>
     `${label} ${m[key] === null ? '미측정' : `${m[key]}${unit}`}${wants[key] ? `/${wants[key]}` : ''}`;
-  if (Object.values(m).every(v => v === null)) return 'PR 재고 (TC): UNMEASURED (no fresh land-graph/pr-triage.json inventory)';
-  return `PR 재고 (TC): ${[cell('열린', 'openPrInventory'), cell('나이 p90', 'prAgeP90H', 'h'), cell('24h 묵은 draft', 'draftStale24h'), cell('RED/FAIL 4h 방치', 'redFailUntouched4h')].join(' · ')}`;
+  if (Object.values(m).every(v => v === null)) return 'PR 재고 (PR-LEAD): UNMEASURED (no fresh land-graph/pr-triage.json inventory)';
+  return `PR 재고 (PR-LEAD): ${[cell('열린', 'openPrInventory'), cell('나이 p90', 'prAgeP90H', 'h'), cell('24h 묵은 draft', 'draftStale24h'), cell('RED/FAIL 4h 방치', 'redFailUntouched4h')].join(' · ')}`;
 }

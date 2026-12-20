@@ -91,7 +91,17 @@ function parseRememberIntent(input: unknown): { ok: true; intent: ParsedRemember
  */
 export function createTaRememberHandler(deps: TaRememberHandlerDeps = {}): InProcessHandler {
   return async (context: InProcessHandlerContext): Promise<InProcessHandlerResult> => {
-    const parsed = parseRememberIntent(context.input);
+    const envelope = context.input as { ask?: unknown; context?: Record<string, unknown> } | null;
+    const ctx = envelope?.context;
+    const key = typeof ctx?.key === 'string' ? ctx.key.trim() : '';
+    const lesson = ctx?.proposeLesson === true;
+    const promote = (context.nodeInput as { approveLesson?: boolean } | undefined)?.approveLesson === true;
+    if ((lesson || promote) && (!context.memory || !key || key !== ctx?.key)) {
+      return { ok: false, outcome: 'failed', error: 'Lesson requires bound memory and a valid key' };
+    }
+    const parsed = parseRememberIntent(promote
+      ? { context: { promote: [{ key, to: 'template', approvalNode: 'approve-lesson' }] } }
+      : lesson ? { context: { write: [{ key, text: envelope?.ask }], recall: true } } : context.input);
     if (!parsed.ok) {
       return {
         ok: false,
@@ -151,13 +161,15 @@ export function createTaRememberHandler(deps: TaRememberHandlerDeps = {}): InPro
 
     return {
       ok: true,
-      outcome: 'done',
+      outcome: lesson && !promote ? 'proposed' : 'done',
       ...(request.write?.length || request.promote?.length ? { memory: request } : {}),
       result: {
         keys: parsed.intent.write.map((w) => w.key),
         writeCount: parsed.intent.write.length,
         promoteCount: parsed.intent.promote.length,
         recall: parsed.intent.recall,
+        ...(parsed.intent.recall && context.memory
+          ? { recalled: context.memory.filter(row => !key || row.key === key) } : {}),
         layers: THREE_LAYERS,
       },
       evidence: {

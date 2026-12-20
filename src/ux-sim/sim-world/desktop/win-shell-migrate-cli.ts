@@ -52,7 +52,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
     title: 'Windows runs scripts through Git Bash and opens PowerShell 7',
     async run(ctx) {
       const git = 'C:\\Program Files\\Git\\bin\\bash.exe';
-      const pc = machine('win32', { PATH: 'C:\\Tools;C:\\Program Files\\Git\\bin' }, ['C:\\Tools\\pwsh.exe', git]);
+      const pc = machine('win32', { ProgramFiles: 'C:\\Program Files', PATH: 'C:\\Tools;C:\\Program Files\\Git\\bin' }, ['C:\\Tools\\pwsh.exe', git]);
       assert.deepEqual(pc.window(), ['C:\\Tools\\pwsh.exe', '-NoLogo']);
       assert.deepEqual(pc.sideShell(), ['C:\\Tools\\pwsh.exe', '-NoLogo']);
       assert.deepEqual(pc.popup(), ['C:\\Tools\\pwsh.exe', '-NoLogo']);
@@ -79,8 +79,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         assert.deepEqual(await pc.hook(), { abort: { reason: error } });
         assert.deepEqual(await pc.evaluate(), { done: false, keep: false, error });
         const result = await pc.install();
-        assert.deepEqual(result, { exit: 127, reason: 'needs-sh', error });
-        assert.equal(nodeInstallResultLine('node --version', result), error);
+        const installError = lang === 'ko' ? 'needs-sh: Git for Windows의 Git Bash가 필요합니다.' : 'needs-sh: Git Bash from Git for Windows is required.';
+        assert.deepEqual(result, { exit: 127, reason: 'needs-sh', error: installError });
+        assert.equal(nodeInstallResultLine('node --version', result), installError);
         assert.deepEqual(pc.calls, []);
       }
       for (const [platform, sideFallback] of [['darwin', '/bin/zsh'], ['linux', '/bin/sh']] as const) {

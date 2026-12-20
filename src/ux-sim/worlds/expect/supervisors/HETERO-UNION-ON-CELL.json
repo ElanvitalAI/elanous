@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HETERO-UNION-ON-CELL": {
+      "expect": "green",
+      "reason": "The board cell and graph run share one receipt. Review or supervision failure leaves no receipt.",
+      "greenSince": "2026-12-20"
+    }
+  }
+}

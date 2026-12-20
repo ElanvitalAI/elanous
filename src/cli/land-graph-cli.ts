@@ -31,6 +31,7 @@ import { hotFileSets } from '../kit/smart-merge/registry-merge.js';
 import { getElanousConfigDir, getElanousConfigDirOverride } from '../elanous-config-dir.js';
 import { userConfigPath } from '../user-config.js';
 import { landingOwner, mayRunLandOps } from '../org/land-authority.js';
+import { focusedDisagreement } from '../land-graph/focused-disagreement.js';
 import { contentRed, defaultRetryHosts, nextHost, redVerdict, tscHostsFor } from '../land-graph/red-receipt.js';
 import { filterRoutable, hasRetirementInfo, hostsFor, resourceFacts } from '../kit/resource-facts/index.js';
 import { capacityOrder, loadCapacityPolicy } from '../land-graph/land-check-hosts.js';
@@ -66,6 +67,7 @@ import {
   applyFleet, fleetDue, fleetFactsCommand, fleetProtections, parseFleetFacts, parseFleetTriagePolicy,
   type FleetBook, type FleetPr, type FleetRow, type FleetEffects, type JudgeItem,
 } from '../kit/pr-aging/fleet-triage.js';
+import { loadReadinessPolicy } from '../kit/host-readiness/index.js';
 import { runTriageShards } from '../kit/pr-aging/triage-run.js';
 import { livePrInventoryPolicy, prInventory, type PrInventory } from '../kit/pr-aging/inventory.js';
 import { liveStewardPolicy, runStewardTick } from '../kit/pr-steward/tick.js';
@@ -625,6 +627,13 @@ export function landToolPath(path: string | undefined, exists: (dir: string) => 
   return front.length ? [...front, ...rest].join(':') : path;
 }
 
+// The push can succeed before repair one finishes refreshing the snapshot and printing JSON.
+export function repairPushConfirmed(branch: string, candidate: string, repo = landTarget().root ?? process.cwd()): boolean {
+  const ref = `refs/heads/${branch}`;
+  const r = gitAt(repo, { timeoutMs: 30_000 })(['ls-remote', '--refs', 'origin', ref]);
+  return r.status === 0 && r.stdout.trim() === `${candidate}\t${ref}`;
+}
+
 /** Async spawn with a kill timeout — the land command's spawnSync twin (status null on a signal / timeout, like spawnSync).
  *  Own process group (ssh / remote tsc grandchildren included): timeout → SIGTERM to the group, SIGKILL 30 s later; resolves on
  *  `exit` (a grandchild holding the pipe can no longer keep the tick lock past the timeout). */
@@ -637,7 +646,7 @@ export function spawnLand(cmd: string, args: string[], o: { cwd: string; env: No
     const t = setTimeout(() => { group('SIGTERM'); killT = setTimeout(() => group('SIGKILL'), 30_000); }, o.timeoutMs);
     const finish = (status: number | null, extra = '') => {
       if (done) return; done = true; clearTimeout(t); if (killT) clearTimeout(killT);
-      resolve({ status, stdout, stderr: extra ? `${stderr}\n${extra}` : stderr });
+      resolve({ status: killT ? null : status, stdout, stderr: extra ? `${stderr}\n${extra}` : stderr });
     };
     ch.stdout?.on('data', b => { stdout += String(b); });
     ch.stderr?.on('data', b => { stderr += String(b); });
@@ -1323,8 +1332,15 @@ export function pickLandPregateReceipt(pr: number, head: string, repoCwd: string
       // SMART-RECEIPT-GAPS-PREGATE: a main-touched own / focused file whose bytes the new head kept is no touch (security-4 = still a touch).
       { enabled: ns.pregateCarry.sameContentIsNoTouch, isSecurity: (f) => security4PathHits([f]).length > 0 }) === null
   );
-  const green = pickSameHeadReceipt(rs, r => localFocusedRaw(r) !== null, r => readFocused(r)) ??
-    reuseByIdentity(all, head, (old, rec) => id.carries(pr, 'pregate-green', old, head, rec), id.carried, pr, eligible);
+  // Resolve scope before local-raw preference, so a stale local GREEN cannot mask a remeasurement.
+  const carry = (receipts: Receipt[], record = false) => reuseByIdentity(receipts, head,
+    (old, rec) => id.carries(pr, 'pregate-green', old, head, rec), record ? id.carried : undefined, pr, eligible);
+  const candidates = rs.length ? rs : [carry(all, true)].filter((r): r is Receipt => !!r);
+  const { conflict, recovered } = focusedDisagreement(candidates, reds, red =>
+    candidates.length ? carry(all.filter(g => g.host && g.host !== red.host))?.host : undefined);
+  if (conflict) return conflict;
+  const eligibleGreens = recovered.length ? recovered : candidates;
+  const green = pickSameHeadReceipt(eligibleGreens, r => localFocusedRaw(r) !== null, r => readFocused(r));
   // LAND-RECEIPT-REHOME ②: a GREEN stranded on a down host loses to a newer readable same-head RED.
   const measured = (green ? preferReadableRed(green, reds, { readable: r => localFocusedRaw(r) !== null || readFocused(r) !== 'unreadable' || preexistingOnlyRule(r.focusedBaseline), at: receiptAt }) : null) ?? reds[0];
   if (measured && !measured.reusedFrom) return measured;
@@ -1852,14 +1868,32 @@ interface TriageFileBody { at: string; phase: 'count' | 'run'; kpi: TriageKpi; i
 /** The triage count node (`eln land triage count`): the KPI ⊕ duplicate pairs ⊕ the PR inventory (PR-INVENTORY-KPI) over the open set,
  *  written to land-graph/pr-triage.json. `src` = where receipts / cells / review come from (absent = live · a sim world passes its own). */
 export async function triageCountOnce(d: Pick<LandDeps, 'listPrs' | 'headTimes' | 'stateRoot' | 'basePrState' | 'now'> & Partial<Pick<LandDeps, 'receipt'>>, pol: PrTriagePolicy,
-  src?: Parameters<typeof triageInputs>[1]): Promise<{ kpi: TriageKpi; dup: ReturnType<typeof countDuplicateWorkPairs>; inventory: PrInventory | null }> {
+  src?: Parameters<typeof triageInputs>[1] & { board?: readonly ChecklistItem[] | null }): Promise<{ outcome: 'due' | 'idle'; kpi: TriageKpi; dup: ReturnType<typeof countDuplicateWorkPairs>; inventory: PrInventory | null }> {
   const now = d.now();
-  const { inputs } = await triageInputs(d, src);
+  const source = src ?? liveTriageSrc(d.stateRoot);
+  const { prs, inputs } = await triageInputs(d, source);
   const kpi = triageKpi(inputs, pol, now.getTime());
   const dup = countDuplicateWorkPairs(inputs, { keepLabels: pol.keepLabels, minFileOverlap: pol.duplicate.minFileOverlap });
   const inventory = triageInventory(inputs, now);
   writeTriageFile(d.stateRoot, { at: now.toISOString(), phase: 'count', kpi, inventory, duplicate_work_pairs: dup.pairs, duplicate_groups: dup.groups, jobs: readTriageJobs(d.stateRoot) });
-  return { kpi, dup, inventory };
+  const eligible = repairEligibility(prs, source.board ?? null, pol);
+  const repairDue = inventoryRepairs(inputs, inventory).some(p => eligible(p.pr, p.headRef));
+  return { kpi, dup, inventory, outcome: kpi.breaches.length || dup.pairs > 0 || repairDue ? 'due' : 'idle' };
+}
+
+function repairEligibility(prs: readonly PrInfo[], board: readonly ChecklistItem[] | null, policy: PrTriagePolicy) {
+  if (!board) return () => false;
+  const bases = new Set(prs.map(p => p.base));
+  const local = new Set(prs.filter(p => !p.crossRepo && p.base === policy.readyBase).map(p => p.number));
+  const active = new Set(board.filter(i => !policy.closeCellStatuses.includes(i.status)).map(i => i.id));
+  return (pr: number, branch: string) => local.has(pr) && !bases.has(branch) && !active.has(`LAND-REPAIR-${pr}`);
+}
+
+// Review failures have their own authorized review-repair path. An unreadable review gate also blocks dispatch.
+function inventoryRepairs(inputs: readonly TriagePr[], inventory: PrInventory | null) {
+  const stale = new Set(inventory?.untouchedAfterFail);
+  return inputs.filter((p): p is TriagePr & { headRef: string } =>
+    stale.has(p.pr) && p.sameHeadRed === true && p.reviewFail === false && !p.green && !!p.headRef);
 }
 
 /** PR-INVENTORY-KPI: the «PR 재고» stage numbers over this run's open set (kit/pr-aging/inventory) · null = policy unreadable (unmeasured). */
@@ -1883,6 +1917,11 @@ export async function triageRunOnce(d: Pick<LandDeps, 'listPrs' | 'headTimes' | 
   const stClosed = (st?.acts ?? []).filter(a => a.act === 'close' && a.ok).map(a => a.pr);
   const kpi = triageKpi(inputs, pol, now.getTime(), { readied: [...r.acts.filter(a => a.state === 'readied').map(a => a.pr), ...stReady], closed: [...r.acts.filter(a => a.state === 'closed').map(a => a.pr), ...stClosed] });
   const inventory = triageRunInventory(inputs, [...r.acts, ...stClosed.map(pr => ({ pr, state: 'closed' }))], now);
+  // Only hand-backs that still have a same-head RED after the inventory window belong to PR-LEAD.
+  const handBack = new Set(r.ledger.filter(row => row.cls === 'hand-back').map(row => row.pr));
+  for (const p of inventoryRepairs(inputs, inventory)) {
+    if (handBack.has(p.pr)) r.submitRepair(p.pr, p.head, p.headRef);
+  }
   writeTriageFile(d.stateRoot, { at: now.toISOString(), phase: 'run', kpi, inventory, jobs: r.jobs, rows: r.ledger, acts: r.ledger, incidents: r.incidents });
   return { kpi, r, inventory, steward: st };
 }
@@ -1918,12 +1957,16 @@ export function triageCellsFrom(items: readonly ChecklistItem[] | null): TriageC
   return pr => { const m = matchCell(pr, items); if (!m) return null; const it = items.find(i => i.id === m.id); return it ? { id: it.id, status: it.status } : undefined; };
 }
 /** The current board's cells (release/current-board pointer → checklist). */
-function triageCells(): TriageCellOf {
+export function triageBoard(read?: () => readonly ChecklistItem[]): readonly ChecklistItem[] | null {
   /* eslint-disable @typescript-eslint/no-require-imports */
   const { readBoardPointer } = require('../ops-dashboard/current-version.js') as typeof import('../ops-dashboard/current-version.js');
   const { listChecklist } = require('../release-loop/checklist.js') as typeof import('../release-loop/checklist.js');
   /* eslint-enable @typescript-eslint/no-require-imports */
-  return triageCellsFrom((() => { try { const v = readBoardPointer(); return v ? listChecklist(v).items : null; } catch { return null; } })());
+  try {
+    if (read) return read();
+    const v = readBoardPointer();
+    return v ? listChecklist(v).items : null;
+  } catch { return null; }
 }
 
 /** PREGATE-AUTO-READY-RESPECTS-REVIEW C9: the current head's open review must as the land admission reads it (the same live gate as
@@ -1953,9 +1996,10 @@ export function liveTriageReview(stateRoot: string): { must: (p: PrInfo) => stri
   };
 }
 
-function liveTriageSrc(stateRoot: string): { seatRoot: string; cellOf: TriageCellOf; reviewMust: (p: PrInfo) => string | null; reviewFail: (p: PrInfo) => boolean | null } {
+function liveTriageSrc(stateRoot: string): { board: readonly ChecklistItem[] | null; seatRoot: string; cellOf: TriageCellOf; reviewMust: (p: PrInfo) => string | null; reviewFail: (p: PrInfo) => boolean | null } {
   const review = liveTriageReview(stateRoot);
-  return { seatRoot: seatState(), cellOf: triageCells(), reviewMust: review.must, reviewFail: review.fail };
+  const board = triageBoard();
+  return { board, seatRoot: seatState(), cellOf: triageCellsFrom(board), reviewMust: review.must, reviewFail: review.fail };
 }
 
 /** Every open PR (drafts included) as the triage reads it. Throws when the open set is unreadable (the run fails · retried).
@@ -2118,7 +2162,7 @@ function triageEffects(d: LandDeps, prs: readonly TriageInfo[], now: Date): Tria
 
 // Gather global git evidence before any action. BRD also reads the same-head in-main rows.
 const fleetFile = (stateRoot: string): string => join(landHome(stateRoot), 'pr-triage-fleet.json');
-interface FleetFileBody { at: string; due: string; facts?: { host: string; status: string; n: number }; rows?: FleetRow[]; acts?: ReturnType<typeof applyFleet>['acts']; book: FleetBook }
+interface FleetFileBody { at?: string; failedAt?: string; due: string; facts?: { host: string; status: string; n: number }; rows?: FleetRow[]; acts?: ReturnType<typeof applyFleet>['acts']; book: FleetBook }
 function readFleetFile(stateRoot: string): Partial<FleetFileBody> {
   if (!existsSync(fleetFile(stateRoot))) return {};
   // An unreadable job book cannot safely be treated as zero running judges.
@@ -2127,35 +2171,45 @@ function readFleetFile(stateRoot: string): Partial<FleetFileBody> {
 export async function triageFleetStep(d: Pick<LandDeps, 'stateRoot'>, prs: readonly TriageInfo[], inputs: readonly TriagePr[],
   policy: PrTriagePolicy, now: Date, options: { force: boolean; enabled: boolean; started: number }, external: TriageExternal,
   devices?: {
+    jobPorts?: import('../kit/pr-triage/node.js').JobPorts;
     judge?: Pick<FleetEffects, 'dispatch' | 'readOut'>;
     facts?: ReturnType<typeof parseFleetFacts>;
     route?: (command: string) => { status: string; exitCode: number | null; host: string; stdout: string };
-    board: ChecklistItem[]; queue: string; decide: import('../graph-runner/decision-node.js').DecisionLlmInvoker;
+    board: readonly ChecklistItem[] | null; queue: string; decide: import('../graph-runner/decision-node.js').DecisionLlmInvoker;
   }) {
   const { prAgingPolicyPath } = require('../kit/pr-aging/index.js') as typeof import('../kit/pr-aging/index.js');
   const pol = parseFleetTriagePolicy(readFileSync(prAgingPolicyPath(), 'utf8'));
   const { greenStatuses, closeCellStatuses } = policy;
   const prev = readFleetFile(d.stateRoot);
-  const due = fleetDue(prev.at ? Date.parse(prev.at) : null, prs.length, pol, now.getTime());
+  // Legacy snapshots put the failed attempt in at. Migrate even when collection is skipped.
+  const legacyFailure = prev.facts && prev.facts.status !== 'ok' && !prev.failedAt;
+  const lastSuccess = legacyFailure ? undefined : prev.at;
+  const lastFailure = legacyFailure ? prev.at || now.toISOString() : prev.failedAt;
+  const due = lastFailure
+    ? { due: now.getTime() - Date.parse(lastFailure) >= pol.retryMinutes * 60_000, why: 'Retry failed fleet facts' }
+    : fleetDue(lastSuccess ? Date.parse(lastSuccess) : null, prs.length, pol, now.getTime());
   const { force, enabled, started } = options;
   const expired = () => Date.now() - started >= pol.runBudgetMs;
   let facts = (devices?.route ? undefined : devices?.facts) ?? new Map<number, import('../kit/pr-aging/fleet-triage.js').FleetFacts>();
   let factsInfo: FleetFileBody['facts'];
   if ((!devices || devices.route) && enabled && !expired() && (force || due.due)) {
     const { execOnRoutedHost } = require('../kit/host-exec/index.js') as typeof import('../kit/host-exec/index.js');
-    const command = fleetFactsCommand(pol.remoteRepo, prs.map(p => p.number), pol.mainPatchIdDays);
-    const r = devices?.route ? devices.route(command) : execOnRoutedHost({ purpose: pol.routePurpose as Parameters<typeof execOnRoutedHost>[0]['purpose'], command, timeoutMs: pol.factsTimeoutMs, maxOutputBytes: 4_000_000 });
-    if (r.status === 'ok' && r.exitCode === 0) facts = parseFleetFacts(r.stdout);
-    factsInfo = { host: r.host, status: r.status, n: facts.size };
+    try {
+      const command = fleetFactsCommand(loadReadinessPolicy().repoPaths, prs.map(p => p.number), pol.mainPatchIdDays);
+      const r = devices?.route ? devices.route(command) : execOnRoutedHost({ purpose: pol.routePurpose as Parameters<typeof execOnRoutedHost>[0]['purpose'], command, timeoutMs: pol.factsTimeoutMs, maxOutputBytes: 4_000_000 });
+      const status = r.status === 'ok' && r.exitCode !== 0 ? 'command-failed' : r.status;
+      if (status === 'ok') facts = parseFleetFacts(r.stdout);
+      factsInfo = { host: r.host, status, n: facts.size };
+    } catch {
+      factsInfo = { host: '', status: 'facts-read-error', n: 0 };
+    }
   }
-  const board = devices?.board ?? (() => { try {
-    /* eslint-disable @typescript-eslint/no-require-imports */
-    const { readBoardPointer } = require('../ops-dashboard/current-version.js') as typeof import('../ops-dashboard/current-version.js');
-    const { listChecklist } = require('../release-loop/checklist.js') as typeof import('../release-loop/checklist.js');
-    /* eslint-enable @typescript-eslint/no-require-imports */
-    const v = readBoardPointer(); return v ? listChecklist(v).items : [];
-  } catch { return []; } })();
-  const boardBy = new Map(board.map(i => [i.id, i] as const));
+  const stamp = now.toISOString();
+  const success = factsInfo ? factsInfo.status === 'ok' : !!devices?.facts && !devices.route;
+  const failedAt = success ? undefined : factsInfo ? stamp : lastFailure;
+  const board = devices ? devices.board : triageBoard();
+  const eligible = repairEligibility(prs, board, policy);
+  const boardBy = new Map((board ?? []).map(i => [i.id, i] as const));
   const queue = devices?.queue ?? landTrainQueuePath(d.stateRoot);
   // A new installation may have no queue yet. Other read failures must never look empty.
   const queued = new Set(parseQueue(existsSync(queue) ? readFileSync(queue, 'utf8') : '').map(q => q.pr));
@@ -2164,6 +2218,9 @@ export async function triageFleetStep(d: Pick<LandDeps, 'stateRoot'>, prs: reado
   const riding = (n: number) => { const e = lastEv.get(n); return !!e && e.event === 'landing' && now.getTime() - Date.parse(e.at) < pol.ridingTrainHours * 3_600_000; };
   const bases = new Set(prs.map(p => p.base));
   const infoOf = new Map(prs.map(p => [p.number, p] as const));
+  const { liveWriter } = await import('../kit/work-pull/index.js');
+  const { livePullPolicy } = await import('../kit/work-pull/policy.js');
+  const pull = livePullPolicy().policy;
   const fleetPrs: FleetPr[] = inputs.map(p => {
     const info = infoOf.get(p.pr);
     const idle = p.headAt ? Math.max(0, (now.getTime() - p.headAt.at) / 3_600_000) : null;
@@ -2172,6 +2229,7 @@ export async function triageFleetStep(d: Pick<LandDeps, 'stateRoot'>, prs: reado
     const lr = boardBy.get(`LAND-REPAIR-${p.pr}`);
     return {
       pr: p.pr, head: p.head, base: p.base, headRef: p.headRef ?? info?.headRef ?? '', author: info?.authorLogin ?? (devices ? info?.author : undefined) ?? '', title: p.title, draft: p.draft, labels: p.labels,
+      crossRepo: info?.crossRepo, leasedBy: it ? liveWriter(it, { nowMs: now.getTime() }, pull) : undefined,
       idleHours: idle, green: p.green !== null && greenStatuses.includes(p.green), triageCls: p.held || p.labels.some(l => policy.keepLabels.includes(l)) ||
         policy.keepTitleMarkers.some(m => p.title.toLowerCase().includes(m)) || readyHoldOf(p, policy) ||
         p.landRefusals.some(c => ['security-finding', 'review-fail', 'review-required'].includes(c)) ||
@@ -2202,6 +2260,7 @@ export async function triageFleetStep(d: Pick<LandDeps, 'stateRoot'>, prs: reado
     },
     close(n, comment) {
       const p = fleetByNo.get(n);
+      if (failedAt) return { ok: false, why: 'Fleet facts unavailable' };
       if (!p || expired() || fleetProtections(p, pol, closeCellStatuses).hard.length)
         return { ok: false, why: 'Protected PR' };
       try {
@@ -2217,7 +2276,10 @@ export async function triageFleetStep(d: Pick<LandDeps, 'stateRoot'>, prs: reado
       return { ok: true, log: job.key };
     },
   };
-  const r = await runTriageShards({ inputs, fleet: fleetPrs, facts, policy, fleetPolicy: pol, now, home, effects,
+  const { liveJobPorts, standingJobs } = await import('../kit/pr-triage/node.js');
+  const ports = devices ? devices.jobPorts : await liveJobPorts();
+  const doors = ports && enabled ? standingJobs(d.stateRoot, now, ports) : undefined;
+  const r = await runTriageShards({ doors, inputs, fleet: fleetPrs, facts, policy, fleetPolicy: pol, now, home, effects,
     jobs: readTriageJobs(d.stateRoot), expired, decide: devices?.decide ?? (enabled ? async request => {
       const { agentVoiceLlm } = require('../loop-agent/role-llm.js') as typeof import('../loop-agent/role-llm.js');
       const { llm } = agentVoiceLlm({ id: 'train-manager', voice: { role: 'coordinator' } },
@@ -2225,7 +2287,7 @@ export async function triageFleetStep(d: Pick<LandDeps, 'stateRoot'>, prs: reado
       if (!llm) throw new Error('No triage Brain available');
       return (await llm.complete(`${request.prompt} Return JSON {choice: "hand-back" or "keep", rationale: string, confidence: number}.`, JSON.stringify(request.input))).text;
     } : undefined) });
-  if (enabled && (devices || factsInfo || Object.keys(prev.book?.jobs ?? {}).length)) {
+  if (legacyFailure || (enabled && (devices || factsInfo || Object.keys(prev.book?.jobs ?? {}).length))) {
     // Shards already applied the facts. Only untouched grey rows may receive a judge action.
     const kept = new Set(r.ledger.filter(x => x.cls === 'keep').map(x => x.pr));
     const rows = r.facts.map(x => x.cls === 'judge' && kept.has(x.pr) ? x : { ...x, cls: 'none' as const });
@@ -2257,10 +2319,15 @@ export async function triageFleetStep(d: Pick<LandDeps, 'stateRoot'>, prs: reado
       },
     };
     const remaining = Math.max(0, Math.min(pol.closePerRun, policy.perRun.close) - r.acts.filter(a => a.state === 'closed').length);
-    const result = applyFleet(rows, items, { ...pol, closePerRun: expired() ? 0 : remaining },
+    // Preserve pending verdicts until a successful read can recheck their heads and protections.
+    const result = failedAt ? { acts: [], book: prev.book ?? { jobs: {}, judged: {} } } : applyFleet(rows, items, { ...pol, closePerRun: expired() ? 0 : remaining },
       { ...judge, close: effects.close }, prev.book ?? { jobs: {}, judged: {} }, now, key => join(dir, key + '.json'));
-    const body: FleetFileBody = { at: factsInfo || devices ? now.toISOString() : prev.at!, due: due.why, facts: factsInfo ?? prev.facts,
-      rows: factsInfo || devices ? r.facts.filter(x => x.cls !== 'none') : prev.rows, ...result };
+    const body: FleetFileBody = { at: success ? stamp : lastSuccess, failedAt, due: due.why, facts: factsInfo ?? prev.facts,
+      rows: failedAt ? [] : success ? r.facts.filter(x => x.cls !== 'none') : prev.rows, ...result };
+    if (failedAt && !prev.failedAt) {
+      appendFileSync(join(home, 'pr-triage.jsonl'), JSON.stringify({ at: stamp, phase: 'fleet', state: 'facts-failed',
+        ...body.facts, retryMinutes: pol.retryMinutes }) + '\n');
+    }
     for (const act of result.acts) {
       appendFileSync(join(home, 'pr-triage.jsonl'), JSON.stringify({ at: now.toISOString(), phase: 'fleet', ...act }) + '\n');
       if (act.state === 'closed') r.acts.push({ ...act, cls: 'close', state: 'closed' });
@@ -2271,7 +2338,10 @@ export async function triageFleetStep(d: Pick<LandDeps, 'stateRoot'>, prs: reado
     writeFileSync(tmp, JSON.stringify(body)); renameSync(tmp, fleetFile(d.stateRoot));
   }
   // PR-STEWARD-ELAN review r1: the steward closes through this same protected door (queue · landing · hard protections)
-  return Object.assign(r, { protectedClose: effects.close });
+  return Object.assign(r, { protectedClose: effects.close, submitRepair(pr: number, head: string, branch: string) {
+    if (!eligible(pr, branch)) return;
+    submit(store, kinds, { kind: 'pr-repair', by: 'PR-LEAD', params: { pr: String(pr), head, branch } }, now.getTime());
+  } });
 }
 
 /** PR-STEWARD-ELAN: one steward tick after the triage (src/kit/pr-steward/tick.ts) · null = policy unreadable or off (logged, never
@@ -2601,8 +2671,7 @@ export function registerLandCommands(program: Command, deps: () => LandDeps = ()
     const pol = livePrTriagePolicy();
     if (!pol) throw new Error('pr-triage policy unreadable (graphs/policies/pr-aging.yaml triage:)');
     const d = deps();
-    const { kpi, dup } = await triageCountOnce(d, pol);
-    const outcome = kpi.breaches.length || dup.pairs > 0 ? 'due' : 'idle';
+    const { kpi, dup, outcome } = await triageCountOnce(d, pol);
     emit({ outcome, kpi, duplicate_work_pairs: dup.pairs, duplicate_groups: dup.groups }, !!o.json, () => `triage count · ${outcome} · green drafts ${kpi.green_draft_prs} · inactive ${kpi.inactive_prs} · open ${kpi.open_prs} · dup pairs ${dup.pairs}${kpi.breaches.length ? ` · breach ${kpi.breaches.join(', ')}` : ''}`);
   }));
   triage.command('run').description('classify open PRs in shards and queue, submit pregate, hand back, close or keep').option('--json').option('--no-fleet', 'skip the fleet step').option('--fleet-now', 'run the fleet step even when not due').action((o: { json?: boolean; fleet?: boolean; fleetNow?: boolean }) => handle(async () => {
@@ -2786,6 +2855,7 @@ export function registerLandCommands(program: Command, deps: () => LandDeps = ()
       const n = Number(pr);
       const stateRoot = effectiveInstanceRoot();
       const out = rl.repairPr({ repo, pr: n, head: o.head, branch: o.branch, lockDir: smartMergeLockDir(),
+        onPushAttempt: candidate => process.stderr.write(`repair-push ${n} ${o.head} ${candidate}\n`),
         stillOpen: () => isPrStillOpenWithLsRemoteFallback({
           repo, pr: n, branch: o.branch, head: o.head, stateRoot, caller: 'repair-lane:one',
           snapshotState: () => resolveLandPrNow(n, { repo: target, stateRoot })?.state ?? null,

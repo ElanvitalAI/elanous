@@ -299,8 +299,10 @@ export interface Situation {
   readonly readyToClaimPerH?: number | null;
   readonly blockResolveP50Min?: number | null;
   readonly prescriptionConsumeP50Min?: number | null;
+  readonly fleetGoalsDonePerHour?: number | null;
   readonly fleetGoalsToPrRatio?: number | null;
   /** PREGATE-DESK-KPI-CORE-PROOF (A = GATE-DESK) — the desk's pregate KPI row, first window · null = not measured (never 0) · absent = not read. */
+  readonly opsInstallLagMin?: number | null;
   readonly pregateCoreProofRed?: number | null; readonly pregateCoreProofUnmeasured?: number | null; readonly pregateRatchetRed?: number | null;
   /** PR-INVENTORY-KPI (A = TC · R = DSP ⊕ PR triage) — the «PR 재고» stage from pr-triage.json `inventory` (kit/pr-aging/inventory) ·
    *  null = not measured (no / stale triage file · every fact unknown — never 0) · absent = not read. */

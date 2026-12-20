@@ -1,3 +1,4 @@
+import { stageLabel } from '../org/stage-label.js';
 import type { Command } from 'commander';
 import { writeStdoutJson } from '../cli/stdout-json.js';
 import { listAllLoops, listLoops, loopStatus, runLoop, runLoopCron, setLoopEnabled, unregisteredCronLoops, type AllLoopEntry, type LoopRegistryOptions } from './registry.js';
@@ -85,7 +86,7 @@ export function registerLoopCommands(program: Command, checkerDeps: RegistryAdap
       if (opts.out) publishJsonAtomic(opts.out, { results, counts, scope, prune });
       if (opts.json) { await output({ results, counts, scope, prune }, true); return; }
       console.log('id\tstate\tlast run\texpected interval\towner\treason');
-      for (const result of results) console.log(`${result.id}\t${result.state}\t${result.lastRunAt ?? '—'}\t${result.expectEveryMinutes === undefined ? '—' : `${result.expectEveryMinutes}m`}\t${result.owner ?? '—'}\t${result.reason}`);
+      for (const result of results) console.log(`${result.id}\t${result.state}\t${result.lastRunAt ?? '—'}\t${result.expectEveryMinutes === undefined ? '—' : `${result.expectEveryMinutes}m`}\t${stageLabel(result.owner ?? '—')}\t${result.reason}`);
       console.log(`${LOOP_STATES.map(state => `${state} ${counts[state]}`).join(' · ')} · scope ${scope}`);
       if (opts.prune) console.log(pruneText(prune));
     }));

@@ -8,6 +8,7 @@
 //   3. Atomic unique-temp + fsync + rename for both DESIRED.prev.json and DESIRED.json; backup failure fails
 //      closed with DESIRED.json byte-for-byte untouched.
 //   4. Monotonic generation (`gen`) + explicit `rollbackDesiredSha` restoring DESIRED.prev.json cleanly.
+import { isPidAlive } from '../../process/pid-liveness.js';
 import { randomBytes } from 'node:crypto';
 import {
   closeSync,
@@ -100,7 +101,7 @@ export type RailLockAcquireResult =
   | { readonly ok: true; readonly lockPath: string; release(): void }
   | { readonly ok: false; readonly reason: 'rail-locked'; readonly holder: string };
 
-/** Atomic O_EXCL lock preventing concurrent rail runs. Breaks locks strictly older than staleMs. */
+/** Atomic O_EXCL lock preventing concurrent rail runs. Reclaim a dead owner immediately or an expired lease. */
 export function acquireRailLock(
   railDir: string,
   holder: string,
@@ -111,16 +112,21 @@ export function acquireRailLock(
   const lockPath = join(railDir, RAIL_LOCK_FILENAME);
   if (existsSync(lockPath)) {
     try {
-      let lockAtMs = statSync(lockPath).mtimeMs;
+      const original = statSync(lockPath);
+      let lockAtMs = original.mtimeMs;
+      let dead = false;
       try {
-        const parsed = JSON.parse(readFileSync(lockPath, 'utf8')) as { at?: unknown };
+        const parsed = JSON.parse(readFileSync(lockPath, 'utf8')) as { at?: unknown; pid?: number };
+        if (typeof parsed.pid === 'number' && Number.isSafeInteger(parsed.pid) && parsed.pid > 0) {
+          dead = !isPidAlive(parsed.pid);
+        }
         if (typeof parsed.at === 'string') {
           const parsedMs = Date.parse(parsed.at);
           if (Number.isFinite(parsedMs)) lockAtMs = parsedMs;
         }
       } catch { /* fallback to mtimeMs */ }
       const ageMs = now.getTime() - lockAtMs;
-      if (ageMs > staleMs) unlinkSync(lockPath);
+      if ((dead || ageMs > staleMs) && statSync(lockPath).ino === original.ino) unlinkSync(lockPath);
     } catch { /* raced */ }
   }
   try {

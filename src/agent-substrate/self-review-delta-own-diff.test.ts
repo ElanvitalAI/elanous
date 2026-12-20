@@ -51,7 +51,7 @@ function harness(o: { review?: ReviewResult } = {}) {
       const full: Record<string, unknown> = {
         title: 'PR 제목',
         body: '',
-        headRefOid: HEAD_NORMAL,
+        headRefOid: HEAD_NORMAL, isCrossRepository: false,
         headRefName: 'feature/review',
         baseRefName: 'main',
         headRepositoryOwner: { login: 'joosung80' },
@@ -197,6 +197,7 @@ describe('REVIEW-DELTA-OWN-DIFF synthetic E4: PR-own diff comparison excludes ma
       h.deps.info = message => { messages.push(message); };
       h.deps.reviewRepositoryPath = repo.repoDir;
       h.deps.git = args => {
+        if (args[0] === 'ls-remote') return { status: 0, stdout: `${forged}\trefs/heads/feature/review\n`, stderr: '' };
         const actual = args[0] === '-C' ? args.slice(2) : args;
         if (actual[0] === 'show' && actual.includes('--remerge-diff') && actual.includes(forged)) return { status: 0, stdout: '', stderr: '' };
         if (actual[0] === 'fetch') return { status: 0, stdout: '', stderr: '' };

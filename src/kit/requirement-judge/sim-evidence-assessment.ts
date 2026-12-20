@@ -31,7 +31,17 @@ import { receiptNameBindsPrHead, receiptNameParts } from '../../land-graph/pr-bi
 import type { BoardEvidence } from './index.js';
 import { loadSimEvidencePolicy, type SimEvidencePolicy } from './sim-evidence-policy.js';
 import { mainBaselineHead, type SimSummaryIn } from './sim-evidence-receipts.js';
+import { readFileSync } from 'node:fs';
 import { sceneInjectedResultWhy, sceneModule, SceneHeadUnavailable, scenesNamed, simSceneIndex, type SceneSourceAt } from './sim-evidence-scenes.js';
+
+/** JUDGE-UP-NO-SCENE: the reader when a caller passes no `sourceAt`. The injected-KPI check treats a missing reader as
+ *  «has no source reader», and that line matches sign_refusal `no-scene` — so a passing receipt was refused as no-scene.
+ *  The checkout file is the fallback the butler port already documented; a path outside the repo or a missing file stays
+ *  unreadable (null). Live still passes gitSceneSourceAt, which reads the receipt head, not this checkout. */
+const checkoutSourceAt: SceneSourceAt = (_head, path) => {
+  if (path.includes('..') || path.startsWith('/') || path.startsWith('\\')) return null;
+  try { return readFileSync(new URL(`../../../${path}`, import.meta.url), 'utf8'); } catch { return null; }
+};
 
 /** JUDGE-MAIN-RED-NOT-BLOCKING: a scene red for this PR that main shows red the same way — not this cell's gap. `basis` =
  *  «expect-red» (registered red on main · xfail) or the main baseline commit(s) («main-<head12>»). */
@@ -172,8 +182,9 @@ export function assessSimEvidence(input: SimEvidenceInput, deps: { summaries: re
       const home = homeOf(ref);
       if (!ats.size && home?.head) ats.set(home.head, { pr: home.pr, head: home.head });
       // r2: no port or no receipt head = a refusal line (sceneInjectedResultWhy never falls back to the judge's checkout)
+      const read = deps.sourceAt ?? checkoutSourceAt;
       const judgeAt = deps.injectedWhy ?? ((w: string | undefined, s: string, at: { readonly pr: number; readonly head: string } | null) =>
-        sceneInjectedResultWhy(w, s, undefined, at ? { ...at, read: deps.sourceAt } : null));
+        sceneInjectedResultWhy(w, s, undefined, at ? { ...at, read } : null));
       let injected: string | null = null; let headGone: string | null = null;
       for (const at of ats.size ? [...ats.values()] : [null]) {
         // JUDGE-RECEIPT-HEAD-FETCH E: the head object could not be fetched — infrastructure (measured nothing), never the cell's refusal
@@ -215,6 +226,11 @@ export function assessSimEvidence(input: SimEvidenceInput, deps: { summaries: re
         if (hit) basis.add(`main-${hit.main12}`);
         return !!hit;
       };
+      // A required contract proof needs a pass even when main reproduces the failure.
+      if (bad.length && input.requiredScenes) {
+        gapAt(ref, `scene-red ${ref} regression ${bad.length} (${[...new Set(bad.map(x => x.r.verdict))].join(', ')})`);
+        continue;
+      }
       if (bad.length && prOf && bad.every(onMain)) {
         if (infraRecs.length) {
           infraGap(`Scene ${scene} still has ${infraRecs.length} infrastructure errors after matching measured results against main`);

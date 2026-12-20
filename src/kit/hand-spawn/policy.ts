@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse } from 'yaml';
 import { catalogRoute, loadLlmCatalog } from '../resource-facts/llm-catalog.js';
+import { withOpsValues } from '../ops-values/reader.js';
 
 export const HAND_SPAWN_POLICY_FILE = join(import.meta.dir, '../../../graphs/policies/hand-spawn.yaml');
 export const LLM_HANDS_FILE = join(import.meta.dir, '../../../graphs/policies/llm/hands.yaml');
@@ -22,7 +23,7 @@ export interface ModelWord { readonly runtime: SpawnRuntime; readonly runtimes: 
 export interface HandSpawnPolicy {
   readonly models: Readonly<Record<string, ModelWord>>;
   readonly memoryMb: Readonly<Record<SpawnRuntime, number>>;
-  readonly hostCap: { readonly perCore: number; readonly memoryShare: number; readonly max: number; readonly match: readonly string[]; readonly hosts: Readonly<Record<string, { readonly max?: number }>> };
+  readonly hostCap: { readonly gateReserve: number; readonly maxAgeMs: number; readonly breachMs: number; readonly perCore: number; readonly memoryShare: number; readonly max: number; readonly match: readonly string[]; readonly hosts: Readonly<Record<string, { readonly max?: number }>> };
   readonly space: string;
   readonly codex: { readonly stripEnv: readonly string[]; readonly pinVersion: string; readonly pinBin: string; readonly mirror: string; readonly homeDefault: string; readonly homeNamed: string; readonly args: readonly string[];
     /** The hand's own CODEX_HOME (in its seat folder) and the account-home entries linked into it. */
@@ -96,7 +97,11 @@ export function parseHandSpawnPolicy(doc: unknown): HandSpawnPolicy {
   return {
     models,
     memoryMb: { codex: num(mem, 'codex', 'memory_mb', 1), claude: num(mem, 'claude', 'memory_mb', 1), agy: num(mem, 'agy', 'memory_mb', 1), eln: num(mem, 'eln', 'memory_mb', 1) },
-    hostCap: { perCore: num(cap, 'per_core', 'host_cap', 0), memoryShare: num(cap, 'memory_share', 'host_cap', 0, 1), max: num(cap, 'max', 'host_cap', 0), match: strs(cap, 'match', 'host_cap'), hosts: capHosts },
+    hostCap: {
+      gateReserve: Math.min(1, num(cap, 'gate_reserve', 'host_cap')),
+      maxAgeMs: Math.min(60, Math.max(1, num(cap, 'facts_max_age_min', 'host_cap'))) * 60_000,
+      breachMs: Math.min(24 * 60, Math.max(1, num(cap, 'breach_min', 'host_cap'))) * 60_000,
+      perCore: num(cap, 'per_core', 'host_cap', 0), memoryShare: num(cap, 'memory_share', 'host_cap', 0, 1), max: num(cap, 'max', 'host_cap', 0), match: strs(cap, 'match', 'host_cap'), hosts: capHosts },
     space: str(doc, 'space', ''),
     codex: { stripEnv: strs(cx, 'strip_env', 'runtimes.codex', true), pinVersion: str(pin, 'version', 'runtimes.codex.pin'), pinBin, mirror: str(homes, 'mirror', 'runtimes.codex.homes'),
       homeDefault: str(homes, 'default', 'runtimes.codex.homes'), homeNamed: str(homes, 'named', 'runtimes.codex.homes'), args: strs(cx, 'args', 'runtimes.codex'), seatHome, seatHomeLinks },
@@ -119,7 +124,9 @@ export function parseHandSpawnPolicy(doc: unknown): HandSpawnPolicy {
   };
 }
 
-export function loadHandSpawnPolicy(path = HAND_SPAWN_POLICY_FILE): HandSpawnPolicy { return parseHandSpawnPolicy(parse(readFileSync(path, 'utf8'))); }
+/** CAPACITY-OPS-VALUES: the parsed YAML with the ledger overlay (`eln ops-value set hand-spawn.yaml#host_cap.max …`) — host_cap moves without a PR. */
+export function readHandSpawnDoc(path = HAND_SPAWN_POLICY_FILE): unknown { return withOpsValues('hand-spawn.yaml', parse(readFileSync(path, 'utf8'))); }
+export function loadHandSpawnPolicy(path = HAND_SPAWN_POLICY_FILE): HandSpawnPolicy { return parseHandSpawnPolicy(readHandSpawnDoc(path)); }
 
 // ── the model word → what runs ──────────────────────────────────────────────────────────────────────────────────────────
 
@@ -145,12 +152,17 @@ export function loadHandsModels(path = LLM_HANDS_FILE): HandsModels {
   const hands = handsModelsFrom(doc);
   const rows = isObj(doc) && isObj(doc.models) ? doc.models : {};
   const routed = Object.entries(rows).filter(([, raw]) => isObj(raw) && typeof raw.route === 'string');
+  if (isObj(doc) && isObj(doc.active_pool) && Array.isArray(doc.active_pool.acp)) {
+    for (const route of doc.active_pool.acp) routed.push([route, { route }]);
+  }
   if (!routed.length) return hands;
   const catalog = loadLlmCatalog();
   const models = { ...hands.models };
   for (const [id, raw] of routed) {
     const route = catalogRoute((raw as { route: string }).route, catalog);
-    models[id] = { provider: route.provider, model: route.modelId };
+    models[id] = route.channel === 'acp'
+      ? { provider: 'auto', model: `${route.provider}:${route.modelId}` }
+      : { provider: route.provider, model: route.modelId };
   }
   return { ...hands, models };
 }

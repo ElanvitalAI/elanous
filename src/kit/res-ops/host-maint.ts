@@ -3,7 +3,7 @@
 //   - Guards HQ/primary host drains on explicit failover readiness receipt.
 //   - Atomically drains & restores ONLY the target host's `taskAgent.parentHostDrained` and roster `admission` column.
 //   - Records every drain/restore/refusal with explicit actor attribution in `actor-ledger.jsonl`.
-import { spawnSync } from 'node:child_process';
+import { spawnTailnetStatus } from '../tailnet-status.js';
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { dirname, join } from 'node:path';
@@ -261,7 +261,7 @@ export function checkTailscaleHostsOnline(
   const probe = deps.runTailscale
     ? deps.runTailscale()
     : (() => {
-        const res = spawnSync('tailscale', ['status', '--json'], { encoding: 'utf8', timeout: 10_000 });
+        const res = spawnTailnetStatus();
         return {
           status: res.status,
           stdout: res.stdout ?? '',

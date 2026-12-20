@@ -1,3 +1,4 @@
+import { isStatusJson, spawnTailnetStatus } from '../../kit/tailnet-status.js';
 import { existsSync, readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { homedir, hostname, networkInterfaces } from 'node:os';
@@ -115,7 +116,9 @@ export function resolveLocalHostIdentity(host: string, localHostname = hostname(
 
 /** Resolve SSH aliases through the effective OpenSSH config without opening a connection. */
 export function resolveSshHostIdentity(host: string, run: HostLookupRunner = (command, args) => {
-  const result = spawnSync(command, args, { encoding: 'utf8', timeout: 2_000, maxBuffer: 128 * 1024 });
+  const result = command === 'tailscale' && isStatusJson(args)
+    ? spawnTailnetStatus({ timeout: 2_000 })
+    : spawnSync(command, args, { encoding: 'utf8', timeout: 2_000, maxBuffer: 128 * 1024 });
   return { status: result.status, stdout: result.stdout, stderr: result.stderr, error: result.error };
 }, platform: NodeJS.Platform = process.platform, localHostname = hostname(),
   interfaces: NodeJS.Dict<Array<{ address: string; internal: boolean }>> = networkInterfaces()): string | null {

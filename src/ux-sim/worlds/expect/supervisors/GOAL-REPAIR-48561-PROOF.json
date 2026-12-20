@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-REPAIR-48561-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-20 REPAIR-48561",
+      "reason": "Pressure preserves running and unpublished capsules and operator reservations through disk recovery."
+    }
+  }
+}

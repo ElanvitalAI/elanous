@@ -19,8 +19,14 @@ loop:
               - { kind: fact, fact: rail.opsAhead, equals: true }
               - { kind: time, after: rail.opsDueAt }
               - { kind: fact, fact: rail.installPending, equals: true }
+          - { kind: fact, fact: rail.recoveryDue, equals: true }
           - { kind: fact, fact: rail.lagDue, equals: true }
           - { kind: fact, fact: rail.docsOnly, equals: true }
+          # Incident only. The deadline identifies one continuous outage across ticks.
+          - kind: all
+            of:
+              - { kind: fact, fact: rail.factsUnknown, equals: true }
+              - { kind: time, after: rail.unknownDueAt }
       cooldown_min: 1
   goal:
     kind: ledger-line

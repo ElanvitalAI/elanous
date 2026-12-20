@@ -1,10 +1,11 @@
 // Replay the December 9 false positive with a real Git origin and isolated mission outputs.
-import { execFileSync } from 'node:child_process';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { triageFleetStep } from '../../../cli/land-graph-cli.js';
-import { livePrTriagePolicy, type TriagePr } from '../../../kit/pr-aging/index.js';
-import { fleetFactsCommand, parseFleetFacts } from '../../../kit/pr-aging/fleet-triage.js';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { triageFleetStep, triageRunOnce } from '../../../cli/land-graph-cli.js';
+import { livePrTriagePolicy, prAgingPolicyPath, type TriagePr } from '../../../kit/pr-aging/index.js';
+import { fleetFactsCommand, parseFleetFacts, parseFleetTriagePolicy } from '../../../kit/pr-aging/fleet-triage.js';
+import { loadReadinessPolicy } from '../../../kit/host-readiness/index.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
 
 function repository(root: string) {
@@ -92,14 +93,100 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     if (prompts.length !== 3 || prompts.some(p => !p.includes('read-only') || !p.includes('Do NOT push') || p.split('\n').filter(l => l.startsWith('{"pr":')).length !== 20) ||
         !first.acts.some((a: {why:string}) => a.why.includes('(agy)'))) return simWorldFailure('Expected three read-only agy batches of 20');
     const second = await run(1, [1,17,18,19,20,21], 'host-refused');
+    if (closed.join() !== '1,2,5' || second.at !== first.at) return simWorldFailure('Judge acted during failed facts read');
+    await run(1, [17,18,19,20,21], 'ok');
     if (closed.join() !== '1,2,5,17' || second.facts.n !== 0 || comments.some((c,i) => !c.includes('gh pr reopen ' + [1,2,5,17][i])))
       return simWorldFailure('Unsafe close, missing reopening command, or lost verdict: ' + closed);
-    await run(72, [1,20,21], 'failed');
+    await run(72, [20,21], 'ok');
     if (closed.length !== 4 || prompts.some((p,i) => i >= 3 && /"pr":2[01],/.test(p))) return simWorldFailure('Early rejudgment or failed fetch accepted');
-    await run(73, [20,21], 'failed');
+    await run(73, [20,21], 'ok');
     const last = prompts.at(-1)!;
     if (!last.includes('"pr":20,') || !last.includes('"pr":21,')) return simWorldFailure('Missing rejudgment at 72 hours');
     ctx.recorder.event('simkit.metric', { closed: closed.length, batches: prompts.length });
+    return { ok: true };
+  },
+}, {
+  id: 'GOAL-PR-TRIAGE-FLEET-REPO-PATH-PROOF', title: 'Retry routed Git facts until a readiness checkout recovers',
+  async run(ctx) {
+    const root = ctx.universeRoot;
+    const remote = join(root, 'remote');
+    const home = join(root, 'land-graph');
+    mkdirSync(remote, { recursive: true });
+    mkdirSync(home, { recursive: true });
+    const repo = repository(root);
+    const paths = loadReadinessPolicy().repoPaths;
+    const pol = parseFleetTriagePolicy(readFileSync(prAgingPolicyPath(), 'utf8'));
+    const retry = pol.retryMinutes * 60_000;
+    const now = Date.parse('2026-12-20T00:00:00Z');
+    const head = repo.head(1);
+    const pr = { number: 1, head, state: 'OPEN' as const, base: 'main', draft: false, title: 'Change one',
+      headRef: pol.agentBranchPrefixes[0] + 'change', author: pol.agentAuthors[0]!, files: ['a'], labels: [] };
+    const state = join(home, 'pr-triage-fleet.json');
+    const observations = () => readFileSync(join(home, 'pr-triage.jsonl'), 'utf8').trim().split('\n')
+      .map(line => JSON.parse(line)).filter(row => row.state === 'facts-failed');
+    const closed: number[] = [];
+    const calls: string[] = [];
+    const attempts = () => calls.length;
+    let reads = 0;
+    const run = async (offset: number, failure?: string, skip?: 'disabled' | 'expired') => {
+      const stateRoot = skip ? join(root, skip) : root;
+      const { r } = await triageRunOnce({ stateRoot, listPrs: async () => [pr],
+        headTimes: () => new Map([[head, now - 90 * 3600000]]) }, livePrTriagePolicy()!, new Date(now + offset),
+        { enabled: skip !== 'disabled', force: false, started: skip === 'expired' ? 0 : Date.now() },
+        () => ({ close(n) { closed.push(n); return { ok: true }; }, ready: () => ({ ok: false }),
+          alive: () => false, incidents: () => null, notifySuperseded: () => ({ ok: true }) }),
+        { board: [], queue: join(home, 'queue'), decide: () => ({ choice: 'keep', rationale: 'fixture', confidence: 1 }),
+          judge: { dispatch: () => ({ ok: false }), readOut() { reads++; return '[{"pr":1,"verdict":"close"}]'; } },
+          route(command) {
+            calls.push(command);
+            if (failure) return { status: failure, host: '', exitCode: null, stdout: repo.stdout };
+            const result = spawnSync('sh', ['-c', command], { cwd: remote, env: { ...process.env, HOME: remote }, encoding: 'utf8' });
+            return { status: result.status === 0 ? 'ok' : 'command-failed', host: '', exitCode: result.status, stdout: result.stdout };
+          } }, { seatRoot: root, cellOf: () => null, reviewMust: () => null, reviewFail: () => false });
+      return { snapshot: JSON.parse(readFileSync(join(stateRoot, 'land-graph', 'pr-triage-fleet.json'), 'utf8')),
+        rows: r.ledger, close: r.protectedClose };
+    };
+    const atFailure = new Date(now - retry).toISOString();
+    const job = { at: atFailure, missionId: 'pending', out: '', prs: [{ pr: 1, head }] };
+    const failures: string[] = [];
+    for (const skip of ['disabled', 'expired'] as const) {
+      const dir = join(root, skip, 'land-graph');
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, 'pr-triage-fleet.json'), JSON.stringify({ at: atFailure, facts: { status: 'command-failed' },
+        book: { jobs: { pending: job }, judged: {} } }));
+      const { snapshot, close } = await run(0, undefined, skip);
+      const result = close(1, 'steward');
+      if (snapshot.at || snapshot.failedAt !== atFailure || !snapshot.book.jobs.pending || reads || attempts() ||
+          result.ok || result.why !== 'Fleet facts unavailable' || closed.length) failures.push(skip);
+    }
+    if (failures.length) return simWorldFailure('Legacy failure did not hold pending verdict and close: ' + failures);
+    // Old installations have a recent failure incorrectly marked as a completed scan.
+    writeFileSync(state, JSON.stringify({ at: new Date(now - retry).toISOString(), facts: { status: 'command-failed' } }));
+    const first = await run(0);
+    if (first.snapshot.at || observations()[0]?.status !== 'command-failed' || closed.length)
+      return simWorldFailure('Missing checkout advanced success time, closed a PR or lost the failure row');
+    const positions = paths.map(path => calls[0]?.indexOf('$HOME/' + path) ?? -1);
+    if (positions.some((pos, i) => pos < 0 || (i > 0 && pos <= positions[i - 1]!)))
+      return simWorldFailure('Facts command omitted or reordered readiness paths');
+    await run(retry - 1);
+    if (attempts() !== 1) return simWorldFailure('Retried before the policy delay');
+    await run(retry, 'timeout');
+    await run(2 * retry, 'host-refused');
+    if (attempts() !== 3 || observations().length !== 1 || closed.length)
+      return simWorldFailure('Failure streak lost a retry, repeated its observation or accepted failed stdout');
+    const checkout = join(remote, paths[1] ?? paths[0]!);
+    mkdirSync(dirname(checkout), { recursive: true });
+    symlinkSync(join(root, 'clone'), checkout, 'dir');
+    const recovered = await run(3 * retry);
+    const at = new Date(now + 3 * retry).toISOString();
+    if (recovered.snapshot.at !== at || recovered.snapshot.failedAt || closed.join() !== '1' ||
+        !recovered.rows.some(row => row.cls === 'absorbed-close' && row.state === 'closed'))
+      return simWorldFailure('Readiness fallback did not produce the in-main close row');
+    await run(4 * retry);
+    if (attempts() !== 4) return simWorldFailure('Success did not restore the normal schedule');
+    const next = await run(3 * retry + pol.everyHours * 3600000, 'timeout');
+    if (next.snapshot.at !== at || observations().length !== 2) return simWorldFailure('New streak lost the last success or observation');
+    ctx.recorder.event('simkit.metric', { attempts: calls.length, streaks: observations().length, closed });
     return { ok: true };
   },
 }];

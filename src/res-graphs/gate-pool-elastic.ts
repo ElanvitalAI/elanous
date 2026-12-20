@@ -7,6 +7,7 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
+import { withOpsValuesText } from '../kit/ops-values/reader.js';
 import { markRequesterDone, requestLease, type Lease } from './burst.js';
 
 const repoRoot = resolve(import.meta.dir, '../..');
@@ -184,7 +185,7 @@ export function parseGatePoolElasticPolicy(text: string): GatePoolElasticPolicy 
 }
 
 export function loadGatePoolElasticPolicy(path = GATE_POOL_ELASTIC_POLICY_PATH): GatePoolElasticPolicy {
-  return parseGatePoolElasticPolicy(readFileSync(path, 'utf8'));
+  return parseGatePoolElasticPolicy(withOpsValuesText('gate-pool-elastic.yaml', readFileSync(path, 'utf8')));   // CAPACITY-OPS-VALUES overlay
 }
 
 const round2 = (n: number): number => Math.round(n * 100) / 100;

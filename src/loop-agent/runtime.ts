@@ -198,7 +198,7 @@ function provisionalKpi(r: TickRun): boolean {
 }
 
 function tickKpiLine(r: TickRun, value: number | null): string {
-  const line = kpiLine(r.card.kpi, value);
+  const line = r.obs?.kpiBreach ?? kpiLine(r.card.kpi, value);
   return provisionalKpi(r) ? `잠정(partial) · ${line}` : line;
 }
 
@@ -250,7 +250,7 @@ const STEP: Readonly<Record<TickStep, (r: TickRun) => Promise<StepOutcome>>> = {
       r.budgetDeferred.add('observe');
       return 'unknown';
     }
-    r.ok = kpiOk(card.kpi, r.obs.kpi);
+    r.ok = r.obs.kpiBreach ? false : kpiOk(card.kpi, r.obs.kpi);
     // ORGAN-TARGET-FROM-PHASE-LEDGER r1e: the flow verdict is read BEFORE act ⊕ judge, so a missed flow KPI (lands 8 /h against 30)
     // keeps the breach open and cards the L0 in this tick — never a «recovered» because the control KPI held. Fail-open.
     try { const flow = ports.flowKpi?.(); r.flowMiss = flow?.ok === false ? flow.line : null; r.flowUnmeasured = flow?.ok === null; } catch { r.flowMiss = null; r.flowUnmeasured = false; }
@@ -361,13 +361,17 @@ const STEP: Readonly<Record<TickStep, (r: TickRun) => Promise<StepOutcome>>> = {
     if (!obs || obs.partial || r.budgetDeferred.has('observe')) return 'ok';
     // KPI breach — speak once in the channel; card the L0 once if it lasts
     r.judged = true;
-    const breachWhy = r.flowMiss ?? kpiLine(card.kpi, obs.kpi);
+    const breachWhy = obs.kpiBreach ?? r.flowMiss ?? kpiLine(card.kpi, obs.kpi);
     const step = breachStep({ ok: state.kpiOk, since: state.breachSince }, ladderOk(r), at);
     r.breach = step.event; state.breachSince = step.next.since;
-    if (r.breach === 'new') {
+    // A new explicit cause can surface mid-incident. Preserve the escalation clock across it and unknown ticks.
+    const announceCause = r.breach === 'ongoing' && obs.kpiBreach && !state.kpiBreachAnnounced;
+    if (r.breach !== null) state.kpiBreachAnnounced = !!obs.kpiBreach;
+    if (r.breach === 'new' || announceCause) {
       mem.appendCase({ at, kind: 'kpi-breach', subject: card.kpi.name, why: breachWhy, decidedBy: card.address, supervisedBy: card.supervisor });
       ports.speak?.(`⚠️ [${card.name}] ${breachWhy} · 대상 ${obs.subjects.length} · 행동 ${r.acted.length ? r.acted.join(', ') : '없음'}`);
-    } else if (r.breach === 'ongoing') {
+    }
+    if (r.breach === 'ongoing') {
       const since = step.next.since ?? at;
       if ((step.breachMin ?? 0) >= card.escalateAfterMin) {
         const id = ports.post(`kpi-breach:${card.id}:${since}`, card.supervisor,
@@ -648,7 +652,7 @@ export async function tickAgent(baseCard: AgentCard, body: AgentBody, ports: Age
       node = next;
     }
     if (r.ctx && r.obs) {
-      try { body.onTickEnd?.(r.ctx, r.acted); } catch { /* accountability must not interrupt the tick */ }
+      try { await body.onTickEnd?.(r.ctx, r.acted); } catch { /* accountability must not interrupt the tick */ }
     }
     const base = { ...r.obs?.cardCounts, id: card.id, at, level: r.lvl, candidates: r.candidates, promoted: r.promoted };
     if (r.lvl === 'off') return { ...base, subjects: 0, planned: 0, acted: [], refused: [], failed: [], kpi: null, kpiOk: null, kpiLine: kpiLine(card.kpi, null), breach: null, escalated: false };

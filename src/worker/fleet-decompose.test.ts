@@ -1,5 +1,7 @@
 // FLEET-GOAL-AUTO-DECOMPOSE pure core — expected values are literals (never derived from product constants).
-import { describe, expect, test } from 'bun:test';
+import { isInsideOpsRoot } from '../instance/test-write-guard.js';
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { getElanousConfigDirOverride, getElanousConfigDirOverrideSource, resetElanousConfigDir, setElanousConfigDir } from '../elanous-config-dir.js';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -11,6 +13,21 @@ import {
   childResultPr, subCellVerdict, countDoneWhenClauses, scoutCandidates, countPastFailures, loadFleetDecomposePolicy, outcomeState, parseCellText, parsePlanText, planLanes,
   runLane, sizeGoal, subcellContract, subcellContractFor, subcellGoalText, verifyPlan, type DecomposePlan, type SubCell,
 } from './fleet-decompose.js';
+
+// The release ledger follows an explicit config override, even when the preload isolated state.
+let restoreLedger: () => void;
+beforeAll(() => {
+  const previous = getElanousConfigDirOverride();
+  const source = getElanousConfigDirOverrideSource();
+  const root = mkdtempSync(join(isInsideOpsRoot(tmpdir()) ? '/tmp' : tmpdir(), 'fleet-decompose-board-'));
+  setElanousConfigDir(root);
+  restoreLedger = () => {
+    if (previous) setElanousConfigDir(previous, source);
+    else resetElanousConfigDir();
+    rmSync(root, { recursive: true, force: true });
+  };
+});
+afterAll(() => restoreLedger());
 
 const policy = loadFleetDecomposePolicy();
 const s = (id: string, files: string[], dependsOn: string[] = [], over: Partial<SubCell> = {}): SubCell =>

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/GOAL-WIN-SIGN-SKIP-THIRD-PARTY-SIGNED-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-20 WIN-SIGN-SKIP-THIRD-PARTY-SIGNED",
+      "reason": "Preserve valid third-party resource signatures, keep other signing calls and carry distinct skipped signers into the verified release receipt."
+    }
+  }
+}

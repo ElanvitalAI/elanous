@@ -5,7 +5,7 @@ import type { Command } from 'commander';
 
 export function registerHandSpawnCommands(hand: Command): void {
   hand.command('spawn').description('Open one remote hand tab and see it claim a cell: probe → preflight (refuse with one line) → hand folder ⊕ HQ wrapper ⊕ launch → els new --host → gate → registry ⊕ federation.yaml ⊕ lint → first claim')
-    .requiredOption('--host <host>', 'the els host (declared in federation.yaml hosts)')
+    .option('--host <host>', 'pin a federation host (default: prefer non-gate hosts with low load per core)')
     .requiredOption('--model <word>', 'terra · luna · glm · glm-flash · grok · agy · claude (graphs/policies/hand-spawn.yaml models)')
     .option('--runtime <body>', 'eln · codex · claude · agy (default: the model\'s runtime — terra · luna run on eln; the codex CLI only with --runtime codex)')
     .option('--account <account>', 'codex: team · third · default · auto (lowest live pace first) · claude: default or a named home', undefined)
@@ -14,14 +14,15 @@ export function registerHandSpawnCommands(hand: Command): void {
     .option('--hq <ssh>', 'the HQ ssh name the wrapper falls back to (default: the resource registry HQ)')
     .option('--dry-run', 'probe and preflight only — print the plan, open nothing')
     .option('--json')
-    .action(async (o: { host: string; model: string; runtime?: string; account?: string; name?: string; claimWait?: string; hq?: string; dryRun?: boolean; json?: boolean }) => {
+    .action(async (o: { host?: string; model: string; runtime?: string; account?: string; name?: string; claimWait?: string; hq?: string; dryRun?: boolean; json?: boolean }) => {
       const live = await import('./live.js');
       try {
         const claimWaitMin = o.claimWait === undefined ? undefined : Number(o.claimWait);
         if (claimWaitMin !== undefined && (!Number.isFinite(claimWaitMin) || claimWaitMin < 0)) throw new Error('--claim-wait must be minutes ≥ 0');
-        const r = await live.spawnLive({ host: o.host, model: o.model, ...(o.runtime ? { runtime: o.runtime } : {}), ...(o.account ? { account: o.account } : {}), ...(o.name ? { name: o.name } : {}),
+        const r = await live.spawnLive({ host: o.host ?? '', model: o.model, ...(o.runtime ? { runtime: o.runtime } : {}), ...(o.account ? { account: o.account } : {}), ...(o.name ? { name: o.name } : {}),
           ...(o.dryRun ? { dryRun: true } : {}), ...(claimWaitMin !== undefined ? { claimWaitMin } : {}), ...(o.hq ? { hq: o.hq } : {}) });
         if (o.json) process.stdout.write(`${JSON.stringify(r)}\n`);
+        else if (r.outcome === 'refused') process.stdout.write(r.line + '\n');
         else {
           for (const x of r.refusals) process.stdout.write(`✗ ${x}\n`);
           for (const x of r.notes) process.stdout.write(`· ${x}\n`);

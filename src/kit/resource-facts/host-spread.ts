@@ -12,6 +12,7 @@
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { parse } from 'yaml';
+import { opsValuesSig, withOpsValuesText } from '../ops-values/reader.js';
 import { effectiveInstanceRoot } from '../../instance/resolve.js';
 import type { HostRole } from './types.js';
 
@@ -49,14 +50,15 @@ export function parseHostSpreadPolicy(text: string): SpreadPolicy {
   };
 }
 
-let policyMemo: { path: string; mtimeMs: number; policy: SpreadPolicy } | null = null;
+let policyMemo: { path: string; mtimeMs: number; ops: string; policy: SpreadPolicy } | null = null;
 
 export function liveHostSpreadPolicy(path = hostSpreadPolicyPath()): SpreadPolicy {
   try {
-    const mtimeMs = statSync(path).mtimeMs;
-    if (policyMemo && policyMemo.path === path && policyMemo.mtimeMs === mtimeMs) return policyMemo.policy;
-    const policy = parseHostSpreadPolicy(readFileSync(path, 'utf8'));
-    policyMemo = { path, mtimeMs, policy };
+    const mtimeMs = statSync(path).mtimeMs; const ops = opsValuesSig();
+    if (policyMemo && policyMemo.path === path && policyMemo.mtimeMs === mtimeMs && policyMemo.ops === ops) return policyMemo.policy;
+    // CAPACITY-OPS-VALUES: spread.cores_per_slot · local_headroom_max · hard_load_max carry the ledger overlay
+    const policy = parseHostSpreadPolicy(withOpsValuesText('pregate-host-spread.yaml', readFileSync(path, 'utf8')));
+    policyMemo = { path, mtimeMs, ops, policy };
     return policy;
   } catch {
     // Fallback only if the policy YAML is unreadable in an isolated bundle.

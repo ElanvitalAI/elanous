@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-HAND-PLACEMENT-LIVE-LOAD-ROLE-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-20 GOAL-HAND-PLACEMENT-LIVE-LOAD-ROLE-PROOF (this PR)",
+      "reason": "Hand placement preserves gate capacity and proposes relocation on sustained CPU pressure."
+    }
+  }
+}

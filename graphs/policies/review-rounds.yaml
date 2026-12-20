@@ -10,7 +10,7 @@
 # Q: which course does an r1 FAIL take, and who decides the direction by round 3?
 # A: on the PR's first FAIL the door picks ONE course from the facts below (first rule in `order` that holds) and records it once per PR
 #    (ledger row `review-triage-course`). From round `direction_by` a round with no recorded direction is marked `direction-required`
-#    (ledger row ⊕ one mail to the PR's writer seat). Course `prerequisite` also writes a BRD proposal row and puts the hold label on the PR.
+#    (ledger row ⊕ one mail to REVIEW-LOOP). Course `prerequisite` also writes a BRD proposal row and puts the hold label on the PR.
 # 세 얼굴: 관측 = review row field `reviewRounds` ⊕ ledger rows (`ledger` below) ⊕ the hand's printed block /
 #          판단 근거 = this file ⊕ the r1 evaluation (review-r1-eval.yaml) ⊕ PR merge state ⊕ board cell / predecessor status /
 #          수복과 인계 = each course's prescription row (actor · door · due · verify) · direction → `eln self review-direction`.
@@ -48,12 +48,16 @@ rounds:
   # A round at or past this number needs a recorded direction (continue / another course). The round cap itself is
   # review-r1-eval.yaml round_cap (not repeated here).
   direction_by: 3
+  mostly_closed: 0.8
+  stall_after: 2
 
 # Direction choices for `eln self review-direction <pr> <choice> --reason <text>` — continue (up to the round cap) or a course.
 direction_choices: [continue, re-pregate, smart-merge, fleet-repair, core-edge-split, close, prerequisite]
 
 notify:
-  # The PR's writer seat (kit/writer-seat) gets the direction-required mail · no seat resolved → this address.
+  direction_to: REVIEW-LOOP
+  stalled_to: RUN-DOCTOR
+  candidate_to: OP
   fallback_to: TC
   from: review-rounds
 

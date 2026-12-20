@@ -13,6 +13,10 @@
 // - Every run leaves one reaction row (path · model calls · ms) for the reaction bench (RTCU-SCENARIO-REACTION-BENCH).
 // Consumes the computer-use capability from outside; no new executor. Execution modes other than dry-run open only behind
 // RTCU-NATIVE-SCREEN-LEDGER. A typed value that reads as a secret is never stored. No shadow mode.
+import { proposeRecipeApi, type RecipeApiCard } from '../../decide/recipe.js';
+import type { WindowsRecipeRuntime } from '../../cli/doctor-onboarding.js';
+import type { NativeHostOptions } from './computer-use-host-native.js';
+import type { GateInputBackend } from '../../../apps/desktop/src/computer-use-engine.js';
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -65,6 +69,8 @@ export type RecipePlanner = (request: { goal: string; target_app: string; irreve
 
 export type RecipePath = 'model' | 'recipe' | 'replan';
 export interface ReactionRow {
+  readonly runId?: string;
+  readonly method?: string;
   readonly scenario: string;
   readonly key: string;
   readonly attempt: number;
@@ -84,6 +90,7 @@ export interface RecipeStore {
 }
 
 export interface RecipeRunResult {
+  readonly promotion?: RecipeApiCard;
   readonly outcome: 'done' | 'failed' | 'rejected' | 'needs-human';
   readonly path?: RecipePath;
   readonly reason: string;
@@ -298,6 +305,7 @@ async function record(lines: readonly string[], driver: RecipeDriver, target_app
     steps.push(step);
   }
   const end = await driver.observe();
+  if (end.app !== target_app) return { ok: false, reason: 'Final screen is outside the target app' };
   if (!steps.length) return { ok: false, reason: 'empty plan' };
   return { ok: true, steps, done: { title: end.title }, storable };
 }
@@ -325,7 +333,47 @@ async function replay(recipe: Recipe, driver: RecipeDriver, out: string[], seen:
   return end.title === recipe.done.title ? { ok: true } : { ok: false, at: recipe.steps.length, why: 'final check differs' };
 }
 
+interface WindowsReplay {
+  runId: string;
+  host: Omit<NativeHostOptions, 'backend'>;
+  runtime: WindowsRecipeRuntime;
+  allowedApps: readonly string[];
+  approve(card: RecipeApiCard): Promise<boolean>;
+  signal: AbortSignal;
+}
+
+async function replayWindows(card: RecipeApiCard, win: WindowsReplay, request: Parameters<typeof runWithRecipe>[0], attempt: number, graphId: string) {
+  const { screenLedgerPolicy } = await import('../../../apps/desktop/src/computer-use-ledger.js');
+  if (!win.allowedApps.includes(card.app) || screenLedgerPolicy.blockedApps.some(name => name.toLowerCase() === card.app.trim().toLowerCase())
+    || screenLedgerPolicy.maskName.test(card.button)) return 'rejected';
+  if (await win.approve(card) !== true) return 'needs-human';
+  const { doctorRecipeFunction } = await import('../../cli/doctor-onboarding.js');
+  const { createNativeComputerUseHost } = await import('./computer-use-host-native.js');
+  const { attachComputerUseSupervisor } = await import('./computer-use-supervisor.js');
+  const supervisor = attachComputerUseSupervisor({ runId: card.runId, graphId, nodeId: card.recipeId,
+    targetApp: card.app, goal: request.goal, irreversible: request.irreversible ?? [] }, win.host.supervisor);
+  const signal = AbortSignal.any([win.signal, supervisor.deadline]);
+  const line = 'click ' + card.button;
+  let outcome: 'failed' | 'done' = 'failed';
+  try {
+    const verdict = supervisor.preflight() ?? supervisor.command({ line: 'confirm ' + line }) ?? supervisor.command({ line });
+    if (verdict || signal.aborted) return 'failed';
+    const backend: GateInputBackend = { platform: 'win32', async apply(cmd, run, target) {
+      if (cmd.targetApp !== card.app || cmd.line !== line) return { applied: false, started: false };
+      return doctorRecipeFunction(card, win.runtime, run, target);
+    } };
+    const host = createNativeComputerUseHost({ ...win.host, backend });
+    const session = await host.bind({ ...request, data: { mode: 'drive' } }, signal);
+    try {
+      const reply = await session.execute({ cmd_id: card.runId + '-' + attempt, line }, signal) as { status?: string };
+      if (reply.status === 'applied') outcome = 'done';
+    } finally { await session.close(); }
+    return outcome;
+  } finally { supervisor.close(outcome); }
+}
+
 export interface RecipeRunDeps {
+  readonly windows?: WindowsReplay;
   readonly store: RecipeStore;
   readonly driver: RecipeDriver;
   readonly planner: RecipePlanner;
@@ -343,7 +391,8 @@ export async function runWithRecipe(request: { goal: string; target_app: string;
     || (await deps.confirm?.(step)) === true;
   const lines: string[] = [];
   const base = { lines, modelCalls: 0, recipeSaved: false };
-  if (deps.driver.mode !== 'dry-run') return { ...base, outcome: 'rejected', reason: 'execution modes open after RTCU-NATIVE-SCREEN-LEDGER' };
+  const drive = deps.driver.mode === 'drive' && deps.windows;
+  if (!drive && deps.driver.mode !== 'dry-run') return { ...base, outcome: 'rejected', reason: 'execution modes open after RTCU-NATIVE-SCREEN-LEDGER' };
   const { goal, target_app } = request;
   if (!text(goal) || !text(target_app)) return { ...base, outcome: 'rejected', reason: 'goal or target app invalid' };
   const started = deps.now();
@@ -352,12 +401,26 @@ export async function runWithRecipe(request: { goal: string; target_app: string;
   let modelCalls = 0;
   let mismatch: { at: number; why: string } | undefined;
   let kept: readonly RecipeStep[] = [];
+  const card = deps.windows && saved && saved.key === key ? proposeRecipeApi(saved, deps.windows.runId) : undefined;
+  const attempt = deps.store.reactions().filter(row => row.key === key).length + 1;
   const finish = (r: Omit<RecipeRunResult, 'lines' | 'modelCalls'>): RecipeRunResult => {
-    const result = { ...r, lines, modelCalls, ...(mismatch ? { mismatch } : {}) };
-    deps.store.appendReaction({ scenario: deps.scenario, key, attempt: deps.store.reactions().filter(row => row.key === key).length + 1,
+    const promotion = deps.windows && r.recipe && !drive && r.outcome === 'done'
+      ? proposeRecipeApi(r.recipe, deps.windows.runId) : undefined;
+    const result = { ...r, ...(promotion && { promotion }), lines, modelCalls, ...(mismatch ? { mismatch } : {}) };
+    deps.store.appendReaction({ scenario: deps.scenario, key, attempt,
+      ...(deps.windows && { runId: deps.windows.runId }), ...(drive && r.outcome === 'done' && { method: card?.method }),
       path: r.path ?? 'model', modelCalls, ms: deps.now() - started, revision: r.recipe?.revision ?? saved?.revision ?? 0, outcome: r.outcome });
     return result;
   };
+  if (drive) {
+    let outcome: RecipeRunResult['outcome'] = 'rejected';
+    if (card) {
+      try { outcome = await replayWindows(card, drive, request, attempt, deps.scenario); }
+      catch { outcome = 'failed'; }
+    }
+    return finish({ outcome, path: 'recipe', recipeSaved: false,
+      reason: outcome === 'done' ? 'API replay confirmed by UIA' : 'API replay stopped. Review the recipe and screen ledger.' });
+  }
   const seen: ScreenView[] = [];
   if (saved) {
     const run = await replay(saved, deps.driver, lines, seen, gate);

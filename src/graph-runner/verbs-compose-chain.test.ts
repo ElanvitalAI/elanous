@@ -33,7 +33,9 @@ function setupComposeSimWorld(root: string, opts: { verifyOutcome?: 'pass' | 'fa
   const gateOutcome = opts.verifyOutcome ?? 'pass';
   writeFileSync(
     join(unitsDir, 'recipes.yaml'),
-    `research:
+    `approve-lesson:
+  approval: Share this lesson?
+research:
   command: 'printf ''{"outcome":"done","result":{"facts":["fact-1"],"sources":["https://example.invalid/doc"]},"evidence":{"method":"sim-research"}}\\n'''
 verify-envelope:
   command: 'printf ''{"outcome":"gate","worktree":"/tmp/sim","changed-files":["src/a.ts"],"diff":"+a","review-intent":"sim","must-fix":[],"gate-log":""}\\n'''

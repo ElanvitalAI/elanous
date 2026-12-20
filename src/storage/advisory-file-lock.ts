@@ -22,7 +22,7 @@ function flock(fd: number, op: number): number {
   return flockCall(fd, op);
 }
 
-export function tryAdvisoryFileLock(path: string): (() => void) | null {
+export function tryAdvisoryFileLock(path: string): ((() => void) & { fd: number }) | null {
   mkdirSync(dirname(path), { recursive: true });
   const fd = openSync(path, 'a', 0o600);
   try {
@@ -32,5 +32,5 @@ export function tryAdvisoryFileLock(path: string): (() => void) | null {
     throw error;
   }
   let released = false;
-  return () => { if (!released) { released = true; closeSync(fd); } };
+  return Object.assign(() => { if (!released) { released = true; closeSync(fd); } }, { fd });
 }

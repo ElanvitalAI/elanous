@@ -95,6 +95,7 @@ test('runSelfReviewCliCommand isolates external reviewer boundary and verifies c
       return res;
     };
     h.deps.git = (args) => {
+      if (args[0] === 'ls-remote') return { status: 0, stdout: `${HEAD_B}\trefs/heads/feature/review\n`, stderr: '' };
       if (args.includes('rev-parse')) return { status: 0, stdout: '', stderr: '' };
       if (args.includes('diff') && args.includes(HEAD_A) && args.includes(HEAD_B)) {
         return { status: 0, stdout: currentHeadDiff, stderr: '' };

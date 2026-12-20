@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-YELLOW-WITH-MERGED-PR-TRIAGE-PROOF": { "expect": "green", "reason": "A merged-PR cell refused only for its landed-head review waits on the judge lane; hand-answerable refusals stay hand work.", "greenSince": "YELLOW-WITH-MERGED-PR-TRIAGE" }
+  }
+}

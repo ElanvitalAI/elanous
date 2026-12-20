@@ -21,7 +21,7 @@ function fakeHost() {
   const vendorDir = join(home, '.local', 'bin'); mkdirSync(vendorDir, { recursive: true });
   // held = the brew cask copy macOS Gatekeeper holds: the process never gets past _dyld_start, so --version never answers
   writeFileSync(join(brew, 'agy'), '#!/bin/sh\nexec sleep 30\n'); chmodSync(join(brew, 'agy'), 0o755);
-  writeFileSync(join(vendorDir, 'agy'), '#!/bin/sh\necho "agy 1.5.25"\n'); chmodSync(join(vendorDir, 'agy'), 0o755);
+  writeFileSync(join(vendorDir, 'agy'), '#!/bin/sh\nread -r unexpected && exit 1\necho "agy 1.5.25"\n'); chmodSync(join(vendorDir, 'agy'), 0o755);
   return { home, held: join(brew, 'agy'), vendor: join(vendorDir, 'agy') };
 }
 
@@ -59,6 +59,8 @@ describe('AGY-TAB-BIN-RESOLVER', () => {
     try {
       const f = runProbe(h.home, `~/.local/bin/agy ${h.held}`);
       expect(f?.agy?.path).toBe(h.vendor);
+      expect(f?.cliVersion).toBe('agy 1.5.25');
+      expect(f?.versionAfterEof).toBe(true);
       expect(f?.agy?.held).toEqual([]);
     } finally { rmSync(h.home, { recursive: true, force: true }); }
   });

@@ -7,7 +7,7 @@ import { dirname, join, resolve } from 'node:path';
 import { parse, stringify } from 'yaml';
 import { elanousStateRoot } from '../../autopilot/state-paths.js';
 import { logDiagnostic } from '../../mss/logging/diagnostic-sink.js';
-import { applyOverlay, cacheChecksum, parseOpsRegistry, type OpsCache, type OpsRegistry, type OpsValueRow } from './index.js';
+import { applyOverlay, cacheChecksum, parseOpsRegistry, rowLive, type OpsCache, type OpsRegistry, type OpsValueRow } from './index.js';
 import { opsLedgerPath, OpsValueStore } from './store.js';
 
 export const repoRoot = (): string => resolve(import.meta.dir, '../../..');
@@ -85,8 +85,10 @@ export function resolveOpsValues(stateRoot = elanousStateRoot()): Resolved {
 }
 
 /** A cheap signature of the live values for a reader's own cache key (pack · mix memo). */
-export function opsValuesSig(stateRoot = elanousStateRoot()): string {
-  try { const r = resolveOpsValues(stateRoot); return `ops@${r.rev}`; } catch { return 'ops@?'; }
+export function opsValuesSig(stateRoot = elanousStateRoot(), now = Date.now()): string {
+  // CAPACITY-OPS-VALUES r1 C1: an `--until` expiry changes what applies without a new rev — the live set is part of the signature
+  // (a memoised reader re-reads the moment a value expires, in the same long-running process).
+  try { const r = resolveOpsValues(stateRoot); return `ops@${r.rev}#${r.rows.filter(row => rowLive(row, now)).map(row => row.key).join(',')}`; } catch { return 'ops@?'; }
 }
 
 const recorded = new Map<string, number>();
@@ -123,4 +125,16 @@ export function withOpsValues(file: string, doc: unknown, opts: { stateRoot?: st
   recordReader(stateRoot, file, r.rev, out.applied.length);
   if (opts.requiredKey && out.notes.some(note => note.startsWith(opts.requiredKey!))) return undefined;
   return out.doc;
+}
+
+/**
+ * CAPACITY-OPS-VALUES: the text form of withOpsValues for readers whose strict parser takes YAML text — the text unchanged when no
+ * ledger value of `file` applies (same object back), else the overlaid document re-serialised. Never throws (a broken text is
+ * returned as is · its own parser reports it).
+ */
+export function withOpsValuesText(file: string, text: string, opts: { stateRoot?: string } = {}): string {
+  let doc: unknown;
+  try { doc = parse(text); } catch { return text; }
+  const out = withOpsValues(file, doc, opts);
+  return out === doc ? text : stringify(out);
 }

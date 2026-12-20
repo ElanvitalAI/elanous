@@ -348,6 +348,8 @@ describe('JUDGE-DOOR-BEFORE-FRESH-1: door pre-check & non-target behavior parity
     }
     // All non-timing fields remain compared against the pre-door baseline.
     expect({ ...failed, budget }).toEqual({
+  "shards": { demand: 1, k: 1, perShard: expect.any(Number), kMax: expect.any(Number),
+    workers: [{ index: 0, claimed: 1, busy: 0, lost: 0, signed: 0 }] },
   "level": "live",
   "at": "2026-12-09T01:00:00.000Z",
   "signed": [],

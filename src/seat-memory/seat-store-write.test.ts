@@ -14,11 +14,12 @@ const temp = (): string => { const d = mkdtempSync(join(tmpdir(), 'seat-store-wr
 afterAll(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true }); });
 
 describe('seatWriteAuthority', () => {
-  test('own seat · CLAUDE-OP → OP pass; another seat, CLAUDE-OP → TC, no caller refused', () => {
+  test('only the two CEO proxies can cross seats', () => {
     expect(seatWriteAuthority({ target: 'tc', caller: 'TC' })).toEqual({ ok: true, seat: 'TC', via: 'own' });
     expect(seatWriteAuthority({ target: 'OP', caller: 'claude-op' })).toEqual({ ok: true, seat: 'OP', via: 'proxy' });
-    expect(seatWriteAuthority({ target: 'OP', caller: 'TC' })).toEqual({ ok: false, line: 'memory: TC may not write the OP seat store (own seat only · CLAUDE-OP may also write OP)' });
-    expect(seatWriteAuthority({ target: 'TC', caller: 'CLAUDE-OP' }).ok).toBe(false);
+    expect(seatWriteAuthority({ target: 'OP', caller: 'TC' })).toEqual({ ok: false, line: 'memory: TC may not write the OP seat store (own seat only)' });
+    expect(seatWriteAuthority({ target: 'TC', caller: 'OP' }).ok).toBe(false);
+    expect(seatWriteAuthority({ target: 'TC', caller: 'DIRECTOR' })).toEqual({ ok: true, seat: 'TC', via: 'proxy' });
     expect(seatWriteAuthority({ target: 'OP', caller: null }).ok).toBe(false);
   });
   test('path parts, the common layer and bad ids are refused', () => {
@@ -115,6 +116,15 @@ describe('Terra r1 — strict source · strict --from · sync-proxy through the 
     finally { (process as { exit: unknown }).exit = origExit; }
     return { exit };
   }
+  test('GOAL-DIRECTOR-MEMORY-SEED-COORDINATORS-PROOF: proxy seeds carry the caller and event', async () => {
+    expect((await cli('add', 'project', 'seed', 'Review deployment', '--seat', 'TC', '--from', 'CLAUDE-OP', '--source', 'decision:42')).exit).toBeNull();
+    expect(listSeatMemories(seatMemoryDir('TC'))[0]).toMatchObject({ name: 'seed', source: 'CLAUDE-OP', triage: { source: 'decision:42' } });
+    expect((await cli('sync-proxy', '--seat', 'DSP', '--from', 'DIRECTOR', '--body', 'Review routing', '--source', 'story:17')).exit).toBeNull();
+    expect(listSeatMemories(seatMemoryDir('DSP'))[0]).toMatchObject({ source: 'DIRECTOR', triage: { source: 'story:17' } });
+    expect((await cli('add', 'project', 'denied', 'Foreign write', '--seat', 'GUARDIAN', '--from', 'TC')).exit).toBe(1);
+    expect(existsSync(join(seatMemoryDir('GUARDIAN'), 'denied.md'))).toBe(false);
+    expect((await cli('sync-proxy', '--seat', 'TC', '--from', 'TC', '--body', 'Denied')).exit).toBe(1);
+  });
   test('a source with a trailing newline is refused', () => {
     expect(saveSeatMemory({ name: 'n3', description: 'd', type: 'project', body: 'b', source: 'OP\n' }, temp(), 'OP').ok).toBe(false);
   });
@@ -136,4 +146,13 @@ describe('Terra r1 — strict source · strict --from · sync-proxy through the 
     process.env.ELANOUS_TRACK = 'TC';
     expect((await cli('sync-proxy', '--body', 'summary')).exit).toBe(1);
   });
+});
+
+test('a proxy summary for a lower-case seat lands in the normalized seat store (DIRECTOR-MEMORY-SEED r1 core)', () => {
+  const base = mkdtempSync(join(tmpdir(), 'proxy-seat-norm-'));
+  try {
+    const r = syncProxySession({ seat: 'tc', caller: 'DIRECTOR', body: 'seed', now: new Date(2026, 11, 21, 2, 0), base });
+    expect(r.ok).toBe(true);
+    expect(existsSync(seatMemoryDir('TC', base))).toBe(true);
+  } finally { rmSync(base, { recursive: true, force: true }); }
 });

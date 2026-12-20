@@ -121,41 +121,41 @@ describe('KNOB', () => {
   const base = { elan: 'TRAIN-MANAGER', knob: 'train.max_cars', clamp: [1, 8] as [number, number], reason: 'rx-1', revert_if: 'lands_per_hour <= 12' };
 
   test('the write door clamps the new value', () => {
-    const r = knobChange({ ...base, from: 6, to: 20, verify_at: at(60).toISOString() }, [], T0);
+    const r = knobChange({ ...base, from: 6, to: 20, verify_at: at(60).toISOString() }, [], T0, P.knob.freezeTtlMin);
     expect(r.expected).toBe('lands_per_hour > 12');
     expect([r.to, r.clamped, r.status]).toEqual([8, true, 'applied']);
   });
   test('verify_at: revert_if false → kept · true → reverted (value back) · before verify_at nothing', () => {
-    const r = knobChange({ ...base, from: 4, to: 6, verify_at: at(60).toISOString() }, [], T0);
+    const r = knobChange({ ...base, from: 4, to: 6, verify_at: at(60).toISOString() }, [], T0, P.knob.freezeTtlMin);
     expect(sweepKnobs([r], at(30), reads({ lands_per_hour: 10 }), P, () => 'OP').rows).toEqual([]);
     expect(sweepKnobs([r], at(60), reads({ lands_per_hour: 18 }), P, () => 'OP').rows.map(x => x.status)).toEqual(['kept']);
     const rev = sweepKnobs([r], at(60), reads({ lands_per_hour: 12 }), P, () => 'OP');
     expect([rev.rows.map(x => x.status), rev.reverts, rev.escalations]).toEqual([['reverted'], [{ elan: 'TRAIN-MANAGER', knob: 'train.max_cars', to: 4 }], []]);
   });
   test('unmeasured at verify_at is no effect → reverted', () => {
-    const r = knobChange({ ...base, from: 4, to: 6, verify_at: at(60).toISOString() }, [], T0);
+    const r = knobChange({ ...base, from: 4, to: 6, verify_at: at(60).toISOString() }, [], T0, P.knob.freezeTtlMin);
     const s = sweepKnobs([r], at(61), reads({}), P, () => 'OP');
     expect([s.rows[0]?.status, s.rows[0]?.why]).toEqual(['reverted', 'lands_per_hour unmeasured at verify_at (unknown is no effect)']);
   });
   test('two no-effect changes in a row freeze the knob, escalate to the parent, and refuse the next write', () => {
     const file = knobPath(root(), 'TRAIN-MANAGER', P);
     const low = reads({ lands_per_hour: 10 });
-    const c1 = knobChange({ ...base, from: 4, to: 6, verify_at: at(60).toISOString() }, readKnobs(file), T0); appendKnob(file, [c1]);
+    const c1 = knobChange({ ...base, from: 4, to: 6, verify_at: at(60).toISOString() }, readKnobs(file), T0, P.knob.freezeTtlMin); appendKnob(file, [c1]);
     const s1 = sweepKnobs(readKnobs(file), at(60), low, P, () => 'OP'); appendKnob(file, s1.rows);
     expect(s1.escalations).toEqual([]);
-    const c2 = knobChange({ ...base, from: 4, to: 8, verify_at: at(120).toISOString() }, readKnobs(file), at(61)); appendKnob(file, [c2]);
+    const c2 = knobChange({ ...base, from: 4, to: 8, verify_at: at(120).toISOString() }, readKnobs(file), at(61), P.knob.freezeTtlMin); appendKnob(file, [c2]);
     const s2 = sweepKnobs(readKnobs(file), at(120), low, P, e => (e === 'TRAIN-MANAGER' ? 'OP' : 'DIRECTOR')); appendKnob(file, s2.rows);
     expect(s2.rows.map(x => x.status)).toEqual(['reverted', 'frozen']);
     expect(s2.escalations.map(x => [x.actor, x.door, x.symptom.startsWith('knob train.max_cars frozen: 2 changes with no effect (4→6 · 4→8)')])).toEqual([['OP', 'knob.unfreeze-or-restructure', true]]);
-    expect(() => knobChange({ ...base, from: 4, to: 5, verify_at: at(200).toISOString() }, readKnobs(file), at(130))).toThrow('is frozen');
+    expect(() => knobChange({ ...base, from: 4, to: 5, verify_at: at(200).toISOString() }, readKnobs(file), at(130), P.knob.freezeTtlMin)).toThrow('is frozen');
   });
   test('a kept change between two reverts does not freeze', () => {
     const low = reads({ lands_per_hour: 10 }); const hi = reads({ lands_per_hour: 20 });
-    let ledger = [knobChange({ ...base, from: 4, to: 6, verify_at: at(60).toISOString() }, [], T0)];
+    let ledger = [knobChange({ ...base, from: 4, to: 6, verify_at: at(60).toISOString() }, [], T0, P.knob.freezeTtlMin)];
     ledger = [...ledger, ...sweepKnobs(ledger, at(60), low, P, () => 'OP').rows];
-    ledger = [...ledger, knobChange({ ...base, from: 4, to: 5, verify_at: at(120).toISOString() }, ledger, at(61))];
+    ledger = [...ledger, knobChange({ ...base, from: 4, to: 5, verify_at: at(120).toISOString() }, ledger, at(61), P.knob.freezeTtlMin)];
     ledger = [...ledger, ...sweepKnobs(ledger, at(120), hi, P, () => 'OP').rows];
-    ledger = [...ledger, knobChange({ ...base, from: 5, to: 7, verify_at: at(180).toISOString() }, ledger, at(121))];
+    ledger = [...ledger, knobChange({ ...base, from: 5, to: 7, verify_at: at(180).toISOString() }, ledger, at(121), P.knob.freezeTtlMin)];
     const s = sweepKnobs(ledger, at(180), low, P, () => 'OP');
     expect([s.rows.map(x => x.status), s.escalations.length]).toEqual([['reverted'], 0]);
   });

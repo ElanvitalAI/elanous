@@ -7,7 +7,8 @@
 //          수복과 인계 = a refused / failed turn goes back to the capsule as a reason, the capsule falls back to its OpenRouter brain;
 //          a capsule that vanished (spot preempted) has its parked turn ended after tool_result_wait_sec.
 import { appendFileSync, mkdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { draining, recordFact, relayBuild } from './resident.js';
+import { dirname, join } from 'node:path';
 import { debug } from '../../debug/log.js';
 import { makeMissionShipper } from './mission-shipping.js';
 import { RelayAdmission } from './admission.js';
@@ -56,6 +57,12 @@ export async function startBrainRelay(o: ServeOptions = {}): Promise<{ url: stri
   // eslint-disable-next-line prefer-const
   let admission: RelayAdmission | undefined;
   admission = new RelayAdmission(policy(), {
+    reportQuota(payer, until) {
+      try {
+        const mix = require('../../kit/resource-facts/llm-mix.js') as typeof import('../../kit/resource-facts/llm-mix.js');
+        mix.recordRelayQuota(payer, until);
+      } catch { debug.log('brain.relay', 'quota-write-failed', { payer, until }, { level: 'warn' }); }
+    },
     payerFactor: (payer) => {
       try {
         // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -78,7 +85,11 @@ export async function startBrainRelay(o: ServeOptions = {}): Promise<{ url: stri
   };
   const { endAcpParkedForSession } = await import('../acp-llm/provider.js');
   const peers = new WeakMap<Request, string | null>();
+  const dir = dirname(relayAuditPath());
+  const start = { ...relayBuild(), pid: process.pid, startedAt: new Date().toISOString() };
+  let pending = 0;
   const handler = makeBrainRelayHandler({
+    start, draining: () => draining(dir),
     policy, admission, token: () => token,
     tailnetPeer: (r) => peers.get(r) ?? null,
     refOf: (backend) => {
@@ -103,17 +114,32 @@ export async function startBrainRelay(o: ServeOptions = {}): Promise<{ url: stri
     port, hostname: bind, idleTimeout: 0,
     fetch(req, srv) {
       const addr = srv.requestIP(req)?.address ?? null;
-      peers.set(req, tailnetAddress(addr, o.allowLoopback === true));
-      return handler.handle(req);
+      const peer = tailnetAddress(addr, o.allowLoopback === true);
+      // Only this host can probe its own listener. Remote status still requires the bearer.
+      if (peer === bind && req.method === 'GET' && new URL(req.url).pathname === '/v1/brain/relay/health') {
+        return Response.json({ pid: start.pid, startedAt: start.startedAt, busy: pending > 0 || admission!.snapshot().some(s => s.running || s.queued) });
+      }
+      peers.set(req, peer);
+      pending++;
+      return handler.handle(req).finally(() => { pending--; });
     },
   });
   // the URL spot capsules are given: --advertise, else this host's tailnet address (`tailscale ip -4`) and the port
   const advertise = o.advertise !== undefined ? o.advertise : (tailnetAddress(bind) ? `http://${bind}:${server.port}` : null);
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const facts = require('./serve-facts.js') as typeof import('./serve-facts.js');
-  if (advertise) facts.writeRelayUrl(advertise);
+  if (advertise) {
+    recordFact(dir, { event: 'started', ...start });
+    facts.writeRelayUrl(advertise, facts.relayUrlFile(), start.pid, start);
+  }
   debug.log('brain.relay', 'listening', { port: server.port, hostname: bind, backends: policy().order }, { level: 'info' });
-  return { url: advertise ?? `http://${bind}:${server.port}`, stop: () => { if (advertise) facts.clearRelayUrl(); server.stop(true); }, policy };
+  const { recordRelayMinute, MINUTE_MS } = await import('./capacity.js');
+  const timer = setInterval(() => {
+    try { recordRelayMinute(admission!, policy()); }
+    catch (e) { debug.log('brain.relay', 'capacity-write-failed', { error: String(e) }, { level: 'warn' }); }
+  }, MINUTE_MS);
+  timer.unref();
+  return { url: advertise ?? `http://${bind}:${server.port}`, stop: () => { clearInterval(timer); if (advertise) facts.clearRelayUrl(); server.stop(true); }, policy };
 }
 
 function tailnetIp(): string | null {

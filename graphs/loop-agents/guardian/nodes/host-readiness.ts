@@ -12,7 +12,7 @@ import { join } from 'node:path';
 import { effectiveInstanceRoot } from '../../../../src/instance/resolve.js';
 import { elanousCliArgv } from '../../../../src/instance/cli-bin.js';
 import { liveReadinessGate, loadReadinessPolicy } from '../../../../src/kit/host-readiness/index.js';
-import { liveSsh, liveWriteRows, sweepReadiness, type SweepDeps, type SweepReport } from '../../../../src/kit/host-readiness/live.js';
+import { originTipEpoch, liveSsh, liveWriteRows, sweepReadiness, sweepTargets, type SweepDeps, type SweepReport } from '../../../../src/kit/host-readiness/live.js';
 import { autopsyStep } from './organs.js';
 
 const GRAPH = 'host-readiness';
@@ -30,7 +30,20 @@ export async function sweepStep(root: string, deps: Partial<SweepDeps> & { notif
     appendFileSync(join(dir(root), 'sweep.jsonl'), `${JSON.stringify({ at: new Date().toISOString(), error: why })}\n`);
     return { outcome: 'error', error: why, written: 0 };
   }
+  // Reserve a different first wave before any ssh. Even a hard timeout or an unreachable
+  // prefix cannot keep the same tail waiting forever. A missing cursor starts at the head.
+  const targets = sweepTargets(hosts);
+  if (targets.length > policy.sweep.concurrency) {
+    mkdirSync(dir(root), { recursive: true });
+    const cursor = join(dir(root), 'next-host');
+    let next = '';
+    try { next = readFileSync(cursor, 'utf8'); } catch { /* first pass */ }
+    const start = Math.max(0, targets.findIndex(h => h.host === next));
+    hosts = [...targets.slice(start), ...targets.slice(0, start)];
+    writeFileSync(cursor, hosts[policy.sweep.concurrency]!.host);
+  }
   const rep: SweepReport = await sweepReadiness({
+    tipEpoch: deps.tipEpoch === undefined ? originTipEpoch(policy) : deps.tipEpoch,
     policy, done: deps.done !== undefined ? deps.done : liveReadinessGate().done,
     hosts,
     ssh: deps.ssh ?? liveSsh, now: deps.now ?? (() => new Date()),

@@ -3,7 +3,7 @@
 // the probes, the engine verdicts, the config CAS (a real JSON file under a fake lock), the clock. Literal expectations.
 //   REPLAY 12-17 20:52 (the retired wrapper's last sheet): mbp RED · aws1 RED · remote1 GREEN · minim5 RED with a pool of remote1 alone
 //          → no change (only remote1 is in the pool and it is green)
-//   EDGES  a RED member → :0 (cap remembered · only ever added) · GREEN at 0 → a restore PROPOSAL card, never an automatic restore
+//   EDGES  a RED member → :0 (cap remembered · only ever added) · GREEN without writer evidence → proposal only
 //          (#47623 r1d scope cut) · unmeasured → untouched · every member RED → the local member stays live · no local member → no write ·
 //          a CAS mismatch → refused, nothing written · lever-undo = CAS back with the remembered caps untouched
 import { describe, expect, test } from 'bun:test';
@@ -127,7 +127,7 @@ describe('the act door (shipped authority · shared runner)', () => {
       expect(u.read()).toBe(before);
     } finally { rmSync(u.dir, { recursive: true, force: true }); }
   });
-  test('interruption immediately after CAS leaves a durable cap for the next GREEN proposal', () => {
+  test('an unattributed CAS leaves only a GREEN proposal after restart', () => {
     const green = { local: true, remote1: false };
     const u = universe(`${LOCAL},${MSB1}`, green);
     try {
@@ -165,7 +165,7 @@ describe('the act door (shipped authority · shared runner)', () => {
       expect(u.state().memory).toEqual({ 'pool-minim5@minim5': 4 });            // never touched by an undo (only ever added)
     } finally { rmSync(u.dir, { recursive: true, force: true }); }
   });
-  test('scope cut: GREEN at 0 → ONE restore-proposal card (not repeated), never a write · the card again after the member is live then out again', () => {
+  test('without writer evidence: GREEN at 0 → ONE restore-proposal card (not repeated), never a write · the card again after the member is live then out again', () => {
     // 출처: #47623 — 이 PR 이 정한 값 그대로(착지 자동 수리 · NUMGUARD)
     const u = universe(`${MSB1},pool-minim5@minim5:0#k3d-elanous-registry:5050`, { remote1: true, minim5: true });
     try {
@@ -176,7 +176,7 @@ describe('the act door (shipped authority · shared runner)', () => {
       }
       // 출처: #47623 — 이 PR 이 정한 값 그대로(착지 자동 수리 · NUMGUARD)
       expect(u.read()).toBe(`${MSB1},pool-minim5@minim5:0#k3d-elanous-registry:5050`); // the operator's / gate's 0 stands
-      expect(u.cards).toEqual([expect.stringContaining('[GUARDIAN · Pod 풀 복구 제안] minim5 GREEN at :0 — restore to :4 by hand')]);
+      expect(u.cards).toEqual([expect.stringContaining('[GUARDIAN · Pod pool recovery proposal] minim5 GREEN at :0 — restore to :4 by hand')]);
       expect(u.state().memory).toEqual({ 'pool-minim5@minim5': 4 });
     } finally { rmSync(u.dir, { recursive: true, force: true }); }
   });
@@ -189,7 +189,7 @@ describe('the act door (shipped authority · shared runner)', () => {
       const r = pullGuardianLever({ stateRoot: u.dir, id: 'harness-pod-pool-gate', lever, now: T0, why: 'tick' });
       expect(r).toMatchObject({ ok: false, why: expect.stringContaining('not the expected') });
       expect(u.read()).toBe('by-another-writer');
-      expect(u.state().memory).toEqual({ 'pool-minim5@minim5': 4 });       // remembered caps only grow (harmless: no auto-restore)
+      expect(u.state().memory).toEqual({ 'pool-minim5@minim5': 4 });       // remembered caps only grow (proposal only)
     } finally { rmSync(u.dir, { recursive: true, force: true }); }
   });
   test('the undo after another write → refused (CAS) · the other value kept', () => {
@@ -232,7 +232,7 @@ describe('the act door (shipped authority · shared runner)', () => {
       expect(u.state().memory).toEqual({ 'pool-minim5@minim5': 4 });
     } finally { rmSync(u.dir, { recursive: true, force: true }); }
   });
-  test('r1d ①: an operator writes the same :0 the gate meant to write → nothing revives it later (no auto-restore at all)', () => {
+  test('r1d ①: an operator writes the same :0 the gate meant to write → nothing revives it later (no writer evidence)', () => {
     const u = universe(`${MSB1},${MINIM5}`, { remote1: true, minim5: false });
     try {
       const cas = u.ports.casSpec;

@@ -9,7 +9,7 @@
 //    ledger line or a policy edit takes effect within the cache TTL — no code change, no restart.
 
 /** What a host may be used for. A purpose (route.ts) maps onto one role. */
-export const HOST_ROLES = ['test', 'gate', 'review', 'hand', 'burst'] as const;
+export const HOST_ROLES = ['test', 'gate', 'review', 'hand', 'burst', 'test-shard'] as const;
 export type HostRole = typeof HOST_ROLES[number];
 
 /** Health as the registry declares it. Only `healthy` (and `unknown`) hosts are routed. */
@@ -33,7 +33,10 @@ export interface HostFact {
   readonly diskFreeMb?: number | null;
   /** The guardian's last 1-min load for the host (world registry meta.load1) and when it measured it (meta.factsAt) · absent = unmeasured. */
   readonly load1?: number | null;
+  readonly factsAt?: string;
   readonly loadAt?: string | null;
+  /** Rejected load samples, including the actor id even when another actor supplied a usable reading. */
+  readonly loadIssues?: readonly string[];
   /** The guardian's last free-RAM reading for the host (meta.memAvailGb · GB) · absent = unmeasured. */
   readonly memAvailGb?: number | null;
   /** Why the health is what it is (ledger reason / policy note). */

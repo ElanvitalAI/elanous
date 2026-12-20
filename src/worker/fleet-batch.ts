@@ -38,6 +38,7 @@ import { batchSlots, type BatchHost, type BatchSlots, type FleetBatchPolicy } fr
 import { debug } from '../debug/log.js';
 import { measureGoalTimeout } from '../kit/fleet-conductor/execution-yield.js';
 import { GOAL_TIMEOUT_STOP } from './capsule-salvage-push.js';
+import { liveSpotHost, spotNoHarvestLine } from '../kit/resource-facts/spot-host.js';
 import { workerFleetPolicyPath, type FleetGraphCollect, type WorkerFleet } from './fleet.js';
 import { elanWorkdirRefusalLine, validateElanWorkdirContract, type ElanWorkdirContract, type ElanWorkdirPolicy } from './workdir-contract.js';
 
@@ -117,6 +118,9 @@ export interface BatchGoal extends BatchBrainEvidence {
   readonly indivisible?: boolean;
   /** FLEET-BATCH-GOAL-DELIVERABLE: the completion kind (task-hand COMPLETION_KINDS) — picks the work graph a non-code body walks. */
   readonly completion?: string;
+  /** CHILD-HARNESS-VERB-UNITS: one catalog verb (graphs/units/verbs/verbs.yaml · alias ok) the plain body walks as its whole work —
+   *  research · make (document) · verify · execute … — instead of a completion composition. */
+  readonly verb?: string;
   /** CAPSULE-CHILD-BRAIN-LEASE: the preferred brain (contract name or model ref) — the supply ladder still decides. */
   readonly brain?: string;
   /** LAUNCH-ON-LIVE-SUPPLY: the brain receipt's seed env (ELANOUS_LLM_MODEL · ELANOUS_LLM_PROVIDER) and its id — the capsule's
@@ -138,10 +142,12 @@ export interface BatchBodyKinds {
   readonly deliverableCompletion: Readonly<Record<string, string>>;
   /** child-harness deliverable_runtime kind → true when its body is plain (done = envelope, no checkout) · false = code. */
   readonly deliverables: Readonly<Record<string, boolean>>;
+  /** CHILD-HARNESS-VERB-UNITS: the verb names (⊕ aliases) of the shipped verb catalog — absent = this batch runs no verb goal. */
+  readonly verbs?: readonly string[];
 }
 
 export type BatchGoalBody =
-  | { readonly ok: true; readonly code: boolean; readonly params: Readonly<{ deliverable?: string; completion?: string }> }
+  | { readonly ok: true; readonly code: boolean; readonly params: Readonly<{ deliverable?: string; completion?: string; verb?: string }> }
   | { readonly ok: false; readonly refused: string };
 
 /**
@@ -150,11 +156,22 @@ export type BatchGoalBody =
  * deliverable runs the same work-graph runtime — the completion picks the graph). Unknown kinds and a code/plain contradiction
  * are refused, never guessed.
  */
-export function resolveBatchGoalBody(goal: Pick<BatchGoal, 'deliverable' | 'completion'>, kinds: BatchBodyKinds | null | undefined): BatchGoalBody {
+export function resolveBatchGoalBody(goal: Pick<BatchGoal, 'deliverable' | 'completion' | 'verb'>, kinds: BatchBodyKinds | null | undefined): BatchGoalBody {
   const deliverable = goal.deliverable?.trim() || null;
   const completion = goal.completion?.trim() || null;
-  if (!deliverable && !completion) return { ok: true, code: true, params: {} };
+  const verb = goal.verb?.trim().toLowerCase() || null;
+  if (!deliverable && !completion && !verb) return { ok: true, code: true, params: {} };
   if (!kinds) return { ok: false, refused: 'this batch knows no deliverable/completion kinds — a goal naming one is never run as code' };
+  // CHILD-HARNESS-VERB-UNITS: a verb goal is a plain body walking that one unit — never with a completion, never a code body
+  if (verb) {
+    if (!kinds.verbs?.includes(verb)) return { ok: false, refused: `unknown verb ${verb} (known: ${(kinds.verbs ?? []).join(' · ') || 'none'})` };
+    if (completion) return { ok: false, refused: `verb ${verb} and completion ${completion} both named — a body walks one graph` };
+    if (deliverable && !Object.hasOwn(kinds.deliverables, deliverable)) return { ok: false, refused: `unknown deliverable ${deliverable} (known: ${Object.keys(kinds.deliverables).join(' · ')})` };
+    if (deliverable && !kinds.deliverables[deliverable]) return { ok: false, refused: `verb ${verb} runs a plain body — deliverable ${deliverable} is a code body` };
+    const chosen = deliverable ?? Object.keys(kinds.deliverables).find((k) => kinds.deliverables[k]);
+    if (!chosen) return { ok: false, refused: `verb ${verb} needs a plain body but no deliverable kind runs one` };
+    return { ok: true, code: false, params: { deliverable: chosen, verb } };
+  }
   if (completion && !kinds.completions.includes(completion)) return { ok: false, refused: `unknown completion ${completion} (known: ${kinds.completions.join(' · ')})` };
   if (deliverable && !Object.hasOwn(kinds.deliverables, deliverable)) return { ok: false, refused: `unknown deliverable ${deliverable} (known: ${Object.keys(kinds.deliverables).join(' · ')})` };
   const completionIsCode = completion ? kinds.codeCompletions.includes(completion) : null;
@@ -174,9 +191,10 @@ export function resolveBatchGoalBody(goal: Pick<BatchGoal, 'deliverable' | 'comp
 
 /** The live kinds: task-hand COMPLETION_KINDS ⊕ graphs/contracts/hetero-body.yaml ⊕ worker-fleet.yaml child-harness engine. */
 export async function loadBatchBodyKinds(): Promise<BatchBodyKinds> {
-  const [{ COMPLETION_KINDS }, { loadHeteroBodyContract }, { loadChildHarnessEngineSettings, bodyNeedsCheckout }] = await Promise.all([
-    import('../task-agent/task-hand.js'), import('../kit/hetero-body/contract.js'), import('./child-harness-graph.js'),
+  const [{ COMPLETION_KINDS }, { loadHeteroBodyContract }, { loadChildHarnessEngineSettings, bodyNeedsCheckout }, { shippedVerbCatalog }] = await Promise.all([
+    import('../task-agent/task-hand.js'), import('../kit/hetero-body/contract.js'), import('./child-harness-graph.js'), import('../graph-runner/verb-catalog.js'),
   ]);
+  const verbs = shippedVerbCatalog().catalog?.verbs.flatMap((v) => [v.verb, ...v.aliases]) ?? [];
   const contract = loadHeteroBodyContract();
   const settings = loadChildHarnessEngineSettings(workerFleetPolicyPath());
   return {
@@ -184,6 +202,7 @@ export async function loadBatchBodyKinds(): Promise<BatchBodyKinds> {
     codeCompletions: [...contract.workGraph.codeCompletions],
     deliverableCompletion: { ...contract.workGraph.deliverableCompletion },
     deliverables: Object.fromEntries(Object.keys(settings.deliverableRuntime).map((k) => [k, !bodyNeedsCheckout(settings, k)])),
+    verbs,
   };
 }
 
@@ -383,6 +402,11 @@ export interface RunFleetBatchInput {
   readonly bodyKinds?: BatchBodyKinds | null;
   /** FLEET-BATCH-POOL-GATE — the pool payer gate of the batch's brain (agy:* → agy). Absent: no payer gate (as before). */
   readonly accountGate?: BatchAccountGate | null;
+  /** SPOT-DIRECT-BATCH-NO-HARVEST — is a host a spot (default: resource facts `preemptible` ⊕ the `spot-` name). A code goal whose
+   *  capsule would run on one is refused before launch: HQ must own publication of its branch. */
+  readonly spotHost?: (host: string) => boolean;
+  /** Local worker leg of an HQ ship dispatch. */
+  readonly dispatchedForHarvest?: boolean;
 }
 
 // Only checkout diagnostics are intended for the envelope. Transport errors stay generic.
@@ -393,6 +417,7 @@ export class BatchCheckoutError extends Error {}
  * uncertain outcome and may be retried only after the attempt lease expires.
  */
 export interface BatchRemoteDispatch {
+  readonly harvestAtHq?: boolean;
   readonly leaseMs: number;
   notReadyReason?(host: string): string | undefined;
   ready(host: string, signal?: AbortSignal): Promise<boolean>;
@@ -478,7 +503,7 @@ export async function runFleetBatch(input: RunFleetBatchInput): Promise<BatchRes
   if (input.dryRun) {
     const env = ids.map((id) => {
       const body = resolveBatchGoalBody(byId.get(id)!, input.bodyKinds);
-      return body.ok ? { ...base(id), state: 'planned' as const, summary: `dry run — nothing spawned${body.code ? '' : ` · ${body.params.deliverable} body · completion ${body.params.completion ?? '(default)'}`}` }
+      return body.ok ? { ...base(id), state: 'planned' as const, summary: `dry run — nothing spawned${body.code ? '' : ` · ${body.params.deliverable} body · ${body.params.verb ? `verb ${body.params.verb}` : `completion ${body.params.completion ?? '(default)'}`}`}` }
         : { ...base(id), state: 'refused' as const, summary: body.refused };
     });
     return { plan, envelopes: env.map(coded), maxConcurrent: 0, worktreesLeft: 0, summary: batchSummaryLine(plan, env, 0, 0) };
@@ -509,6 +534,7 @@ export async function runFleetBatch(input: RunFleetBatchInput): Promise<BatchRes
   let running = 0;
   let maxConcurrent = 0;
   const unavailable = new Set<string>();
+  const spotHost = input.spotHost ?? liveSpotHost();
 
   const runRemote = async (id: string, cellReq: BatchCellRequest | null): Promise<BatchEnvelope> => {
     const remote = input.remote!;
@@ -516,9 +542,13 @@ export async function runFleetBatch(input: RunFleetBatchInput): Promise<BatchRes
     const notes: string[] = [];
     const finish = (state: EnvelopeState, detail: string): BatchEnvelope =>
       ({ ...base(id), state, summary: [...notes, detail].join(' · ') });
+    const goalBody = resolveBatchGoalBody(byId.get(id)!, input.bodyKinds);
+    const code = goalBody.ok && goalBody.code;
     for (const { host, idle, active } of targets) {
       if (input.signal?.aborted) break;
       if (idle < 1 || unavailable.has(host)) continue;
+      // SPOT-DIRECT-BATCH-NO-HARVEST: only a dispatch that returns the branch to HQ can use a spot.
+      if (code && !remote.harvestAtHq && spotHost(host)) { notes.push(spotNoHarvestLine(host)); continue; }
       const ready = await remote.ready(host, input.signal).catch((error: unknown) =>
         error instanceof BatchCheckoutError ? error.message : false);
       if (ready !== true) {
@@ -572,6 +602,13 @@ export async function runFleetBatch(input: RunFleetBatchInput): Promise<BatchRes
     }
     const body = resolveBatchGoalBody(g, input.bodyKinds);
     if (!body.ok) return { ...base(id), state: 'refused', summary: body.refused };
+    // SPOT-DIRECT-BATCH-NO-HARVEST: a code capsule that would run here (or on the placed host) on a spot is refused before launch
+    const localHost = leasedDispatch ? null : plan.placement.mode === 'placed' ? plan.placement.host : input.host.hostname;
+    const harvested = plan.placement.mode === 'local' && input.dispatchedForHarvest;
+    if (body.code && !harvested && localHost && spotHost(localHost)) {
+      input.onProgress?.(`[refused] ${id} · ${spotNoHarvestLine(localHost)}`);
+      return { ...base(id), state: 'refused', summary: spotNoHarvestLine(localHost) };
+    }
     const cellId = g.cellId?.trim();
     const execute = leasedDispatch ? runRemote : runCapsule;
     if (!cellId) return execute(id, null);

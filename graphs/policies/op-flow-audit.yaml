@@ -1,0 +1,46 @@
+# OP-ELAN-IDLE-HAND-AUDIT (0.4.22 P0 · 대표 12-21 01:5x «조율자가 알아서 스스로 진행하게 · OP 책임은 OP 엘란») — the OP organ's
+# flow audit, run on every CEO tick beside the one-heal pick (src/kit/op-mandate/flow-audit.ts · no literal in code).
+# S: 12-20 22:00–01:00 KST lands 12→3/h · ~25 idle hands · 18 DSP claims unanswered · the DSP fix #48653 and the canary fix #48666
+#    sat merged 40 min+ and not installed — the OP organ neither saw nor acted (its tick picks one heal; the KPI symptom ranked last).
+# A: three violations, each a sustained streak on this organ's own ledger → one order to the owner (deduped per streak) · the idle
+#    streak climbs to TC and runs OP's stand-in assign door once · a high-leverage merge missing from the HQ install → TC ⊕ rail.now.
+apiVersion: elanous/op-flow-audit@1
+ledger: elan/organs/op/flow-audit.jsonl
+from: OP
+due_min: 30
+# a gap between two ledger rows longer than this breaks a streak (a dead OP tick never counts as «still red»)
+max_gap_min: 40
+# order door (argv for the installed eln) · placeholders {from} {to} {due_min} {done} {body}
+order_argv: ['msg', 'post', '--from', '{from}', '--to', '{to}', '--kind', 'request', '--intent', 'request', '--needs-ack', '--deadline', '+{due_min}m', '--done', '{done}', '--body', '[OP 엘란 · 흐름 감사 · 오더] {body}']
+lands:
+  floor: 20            # the target in force = max(floor, phase ledger land target)
+  sustain_min: 60
+  owner: TC            # flow A (land) = TC
+  refusal_top: 3       # the landing auditor's top refusal classes ride on the order
+  order: '착지 {value}/h < 목표 {target}/h 가 {since_min}분 지속 — 거절 상위 {top} · 1위 사유 수리 주인 지정·기한'
+  done: 'lands_per_hour >= {target}'
+idle:
+  max: 5               # idle hands over this = a violation
+  sustain_min: 20
+  owner: DSP
+  order: '쉬는 손 {value}(> {max}) {since_min}분 — {seats} · 배정 문(hint → claim-for → work next) 점검·배정'
+  escalate_min: 30
+  escalate_owner: TC
+  escalate_order: 'DSP 배정 {since_min}분 미해소 · 쉬는 손 {value} — 공급(로스터)·배정 문 결함 수리 · OP 엘란 대행 배정 1회 실행'
+  done: 'idle_hands <= {max}'
+  claim_hold_min: 20   # a seat with a claimed / wip row on the DSP claim ledger (steward/work-next.jsonl) inside this is not idle
+  fallback: { door: op-fallback-assign, max_hands: 8, reason: op-elan-fallback }
+install:
+  lag_min: 20
+  window_h: 6
+  owner: TC            # rail install A = TC
+  order: '고승수 머지 {sha}({class}) 착지 {since_min}분째 본부 설치본에 없음 — 레일 설치 · rail.now 발사함 · «{subject}»'
+  done: 'installed build contains {sha}'
+  door: op-rail-now
+  # class = a merge touching `paths` (or whose subject matches `subject`) · counted only while one of `red_on` is red now
+  classes:
+    dispatch:        { paths: '^(src/loop-agent/bodies/hand-steward\.ts|src/kit/(dispatch|work-pull)/|graphs/policies/(dispatch|tick-spawn)\.yaml|graphs/loop-agents/dsp/)', subject: '\bDSP\b', red_on: [idle, lands] }
+    rail:            { paths: '^(graphs/ops/rail\.yaml|src/cli/rail-|src/kit/rail)', subject: '\bRAIL\b', red_on: [lands, idle] }
+    canary:          { paths: 'canary', subject: 'CANARY', red_on: [lands, idle] }
+    gate:            { paths: '^(src/kit/(gate-desk|pregate-runtime|stage-capacity|capacity-door)/|graphs/policies/gate-desk)', subject: '\bGATE\b', red_on: [lands] }
+    review-capacity: { paths: '^(src/kit/(review-loop|review-mix|review-host-caps)/|graphs/policies/review-)', subject: 'REVIEW-(LOOP|CAP)', red_on: [lands] }

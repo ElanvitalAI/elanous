@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-PR-TRIAGE-FLEET-REPO-PATH-PROOF, module: src/ux-sim/sim-world/fleet/pr-triage-fleet-organ.ts }

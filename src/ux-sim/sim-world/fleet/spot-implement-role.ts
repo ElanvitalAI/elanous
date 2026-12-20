@@ -44,6 +44,8 @@ export async function runSpotImplementScene(universe: string): Promise<SpotImple
   const leases: string[] = [];
   let batchReply: string | null = null;
   const w = spotWorld(universe, {
+    stageSlots: () => ({ stages: { impl: { queueDepth: 0 } } }),
+    relayRoom: async () => ({ slots: 9 }), // Three requested workers at three slots each.
     quotaAvailable: () => 8, // one cloud slot per tick so the second host starts after the first earns proof
     // the relay token lease is refused here on purpose: it is best effort, so the hand role must still be given (HQ-ACP-RELAY)
     lease: async (host, ids) => { leases.push(`${host}:${ids.join(',')}`); return ids.includes('brain-relay') ? { ok: false, detail: 'sim: relay lease refused' } : { ok: true, detail: 'sim lease' }; },
@@ -70,7 +72,7 @@ export async function runSpotImplementScene(universe: string): Promise<SpotImple
       readBatch: (host) => (host === 'spot-aws-sim-1' ? batchReply : null),
       pregateStart: () => ({ ok: true, detail: 'sim' }), pregatePoll: () => null, prView: () => null, prReady: () => true, mail: () => false,
       capacityAskRead: () => null,
-      capacityAskWrite: (a) => { asks.push(a.extra); const p = spotAskPath(w.root); mkdirSync(join(w.root, 'kpi-capacity'), { recursive: true }); writeFileSync(p, JSON.stringify({ at: NOW.toISOString(), ...a, by: 'DSP' })); return true; },
+      capacityAskWrite: (a) => { asks.push(a.extra); const p = spotAskPath(w.root); mkdirSync(join(w.root, 'kpi-capacity'), { recursive: true }); writeFileSync(p, JSON.stringify({ at: NOW.toISOString(), ...a, stage: 'impl', by: 'DSP' })); return true; },
     });
     const d: ConductorDeps = { now: NOW, dir: cdir, runId: 'sim', policy, ports: ports(() => ['hand-a', 'hand-b', 'hand-c']) };
     await nodeRead(d);

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-48337-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-20 POST-LAND-CORE-48337",
+      "reason": "Through the real next-TUI wakeup, a one-shot whose parked turn was declined stays on the seat file and re-arms, survives a restart while parked, and is spent exactly once when the loop takes the turn; a passive TUI never restores or rewrites the seat's wakeups.json."
+    }
+  }
+}

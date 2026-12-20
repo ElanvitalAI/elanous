@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MISSION-DESCENDANT-PID-RECORD-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-20",
+      "reason": "Descendant starts persist the current process identity and preserve registry ancestry."
+    },
+    "supervisors/GOAL-REPAIR-48674-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-20",
+      "reason": "Reused workers drop stale PIDs, failed spawns refuse and fleet missions inherit their registered parent."
+    }
+  }
+}

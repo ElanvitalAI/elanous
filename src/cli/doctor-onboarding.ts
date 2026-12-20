@@ -16,6 +16,7 @@ import { homedir, tmpdir } from 'node:os';
 import nodePath, { join, win32 } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parse as parseYaml } from 'yaml';
+import { resolvePosixShell } from '../platform/default-shell.js';
 import { buildTools } from '../platform/win-rust.js';
 import { windowsPython, pythonFixLine } from '../platform/windows-uv.js';
 import { SHELL_PATH_AT_START } from '../shell-path.js';
@@ -488,7 +489,15 @@ function toolRow(t: OnboardingToolSpec, deps: OnboardingDeps, side: OnboardingSi
   const p = deps.platform;
   const which = t.command ? deps.run(p === 'win32' ? 'where' : 'sh', p === 'win32' ? [t.command] : ['-c', `command -v ${t.command}`]) : null;
   const onPathAt = which && which.code === 0 ? which.stdout.split(/\r?\n/)[0]!.trim() || null : null;
-  const known = (pick(t.paths, p) ?? []).map((x) => expandPath(x, deps)).find((x): x is string => !!x && deps.exists(x)) ?? null;
+  // MinGit supplies git.exe, and System32 can supply a WSL launcher. Neither proves Git Bash.
+  const bash = p === 'win32' && t.id === 'git-bash' ? resolvePosixShell({
+    platform: p, env: deps.env, existsSync: deps.exists,
+    gitExecPath: () => {
+      const result = deps.run('git', ['--exec-path']);
+      return result?.code === 0 ? result.stdout.trim() : undefined;
+    },
+  }) : undefined;
+  const known = bash?.found ? bash.path : (pick(t.paths, p) ?? []).map((x) => expandPath(x, deps)).find((x): x is string => !!x && deps.exists(x)) ?? null;
   const shell = p === 'win32' && t.id === 'powershell-7' ? doctorShell(deps, onPathAt ?? undefined) : undefined;
   const path = shell ? (shell.version ? shell.file : null) : onPathAt ?? known;
   const appx = p === 'win32' && t.id === 'codex-desktop' ? codexAppxVersion(deps) : null;
@@ -1139,4 +1148,58 @@ export function windowsModeRequest(options: { onboarding?: boolean; classroom?: 
   if (options.native) return 'native';
   if (options.wsl && !options.onboarding && !options.classroom) return 'wsl';
   return undefined;
+}
+
+// The installed Windows runtime supplies the trusted module path and signer, never the recipe.
+export interface WindowsRecipeRuntime {
+  modulePath: string;
+  signer: string;
+  probe?: Pick<OnboardingDeps, 'env' | 'run'>;
+}
+
+import type { RecipeApiCard } from '../decide/recipe.js';
+// The fields this function reads from the desktop engine's TargetBinding (apps/desktop/src/computer-use-engine.ts) — kept
+// structural, not imported: the PWA static build type-checks src/ without apps/desktop, and that import broke the 0.4.22 prepare.
+type TargetBinding = { app: string; pid: number; startedAt: string; frontmost: boolean };
+import { recheckUia } from '../graph-runner/capability-providers/computer-use-action-outcome.js';
+
+export function doctorRecipeFunction(card: RecipeApiCard, runtime: WindowsRecipeRuntime, signal: AbortSignal, binding?: TargetBinding) {
+  const refused = { applied: false, started: false, reason: 'Windows API target or signature refused' };
+  const { signer, modulePath } = runtime;
+  if (!binding?.frontmost || binding.app !== card.app || !win32.isAbsolute(modulePath)
+    || win32.basename(modulePath) !== 'UIAutomationClient.dll' || !/^[a-f0-9]{40}$/i.test(signer)) return refused;
+  const { env, run } = runtime.probe ?? liveOnboardingDeps();
+  const deps = { run, env: { ...env, ELN_UIA_DLL: modulePath, ELN_UIA_PIN: signer,
+    ELN_UIA_TARGET: JSON.stringify({ ...card, pid: binding.pid, started: binding.startedAt }) } };
+  const shell = doctorShell(deps);
+  if (!shell.version?.startsWith('7.')) return refused;
+  const probe = (body: string) => runPowerShellProbe(deps, ['-NoProfile', '-NonInteractive', '-Command', body], shell.file);
+  const verify = `
+    $ErrorActionPreference = 'Stop'
+    $sig = Get-AuthenticodeSignature -LiteralPath $env:ELN_UIA_DLL
+    if ($sig.Status -ne 'Valid') { exit 1 }
+    $pin = $sig.SignerCertificate.Thumbprint`;
+  const signature = probe(verify + '\n$pin');
+  if (signature?.code !== 0 || signature.stdout.trim().toUpperCase() !== signer.toUpperCase() || signal.aborted) return refused;
+  // Revalidate under a read lock in the process loading the assembly. No command text from the recipe.
+  const result = probe(`
+    $lock = [IO.File]::OpenRead($env:ELN_UIA_DLL)
+    if (!$lock) { exit 1 }
+    ${verify}
+    if ($pin -ne $env:ELN_UIA_PIN) { exit 1 }
+    Add-Type -LiteralPath $env:ELN_UIA_DLL
+    $t = ConvertFrom-Json $env:ELN_UIA_TARGET
+    $p = Get-Process -Id $t.pid
+    if ($p.ProcessName -cne $t.app -or $p.StartTime.ToUniversalTime().ToString('o') -ne $t.started) { exit 1 }
+    $window = [System.Windows.Automation.AutomationElement]::FromHandle($p.MainWindowHandle)
+    if ($window.Current.Name -cne $t.before -or $window.Current.ProcessId -ne $t.pid) { exit 1 }
+    $condition = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty,$t.button)
+    $buttons = $window.FindAll([System.Windows.Automation.TreeScope]::Descendants,$condition)
+    if ($buttons.Count -ne 1) { exit 1 }
+    $b = $buttons[0].Current
+    if ($b.ProcessId -ne $t.pid -or $b.IsPassword -or !$b.IsEnabled -or $b.IsOffscreen -or
+      $b.ControlType -ne [System.Windows.Automation.ControlType]::Button) { exit 1 }
+    $buttons[0].GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+    $window.Current.Name | ConvertTo-Json -Compress`);
+  return recheckUia(result?.code === 0, result?.code === 0 ? JSON.parse(result.stdout) : null, card.after);
 }

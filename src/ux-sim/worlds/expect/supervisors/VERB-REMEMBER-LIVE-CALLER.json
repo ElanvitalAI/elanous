@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"supervisors/VERB-REMEMBER-LIVE-CALLER":{"expect":"green","greenSince":"2026-12-20","reason":"CLI writes, human approval and keyed recall use separate real graph runs in isolated SQLite."}}}

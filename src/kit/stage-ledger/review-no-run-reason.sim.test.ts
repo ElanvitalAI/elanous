@@ -1,6 +1,7 @@
 // REVIEW-NO-RUN-REASON-REQUIRED (0.4.12 P0): every reviewed:false result (door output · ledger row · train dispatch line ·
 // loop settle) carries a non-empty failureReason; refusal kinds map to one (delta-diff-over-budget -> run --full);
 // a schema check refuses any reviewed:false row without a non-empty failureReason.
+import { fixtureSource } from '../../agent-substrate/self-review-cli-test-fixture.js';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -78,7 +79,7 @@ function makeCliDeps(head: string, opts: {
   const prViewPayload = JSON.stringify({
     title: 'Synthetic review PR',
     body: 'Synthetic body',
-    headRefOid: head,
+    headRefOid: head, isCrossRepository: false, ...fixtureSource,
     headRefName: 'feat/synthetic',
     baseRefName: 'main',
     baseRefOid: '0'.repeat(40),
@@ -105,6 +106,7 @@ function makeCliDeps(head: string, opts: {
       return { status: 0, stdout: '', stderr: '' };
     },
     git(args) {
+      if (args[0] === 'ls-remote') return { status: 0, stdout: `${head}\trefs/heads/feat/synthetic\n`, stderr: '' };
       const revParseIdx = args.indexOf('rev-parse');
       if (revParseIdx >= 0) {
         const ref = args[revParseIdx + 2] ?? '';
@@ -246,7 +248,8 @@ describe('REVIEW-NO-RUN-REASON-REQUIRED', () => {
     expect(placementRefusal).toBe('review-placement-unavailable');
 
     const policy = loadReviewStagePolicy().policy!;
-    const io: ReviewIo = { store: fileReviewLedgerStore(stateRoot), policy, pidAlive: () => true };
+    // The CLI can already have recorded refusals. Exercise the train's first request on a fresh ledger.
+    const io: ReviewIo = { store: fileReviewLedgerStore(join(stateRoot, 'train')), policy, pidAlive: () => true };
 
     const cases: Array<{ pr: number; head: string; reason: string; expectedToken: string; refused?: string }> = [
       { pr: 43741, head: H2, reason: failureReasonFromLog(selfReviewJsonLine([waiverRow]))!, expectedToken: 'waiver-needed', refused: 'waiver-needed' },

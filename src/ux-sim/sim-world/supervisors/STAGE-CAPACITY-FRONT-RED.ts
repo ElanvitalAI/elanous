@@ -37,7 +37,7 @@ const fail = (reason: string, diff: unknown): SimWorldScenarioOutcome => ({ ok: 
 const IDLE = ['HAND-01', 'HAND-02', 'HAND-03', 'HAND-04', 'HAND-05', 'HAND-06', 'HAND-07', 'HAND-08', 'HAND-09'];
 const BASE: DoctorBase = { idleWithWork: 9, idleWithWorkSeats: IDLE, pregateWaiting: 0, pregateRoom: 4, landsPerHour: 7, trainQueue: 3 };
 
-interface Shape { claimable: number | null; submitsLastHour: number; greensLastHour: number; reviewsLastHour: number; working: number; idle: number; history?: number; reviewPending?: number; askNoRequest?: number; extraReview?: Record<string, unknown>[] }
+interface Shape { pregateRunning?: number; claimable: number | null; submitsLastHour: number; greensLastHour: number; reviewsLastHour: number; working: number; idle: number; history?: number; reviewPending?: number; askNoRequest?: number; extraReview?: Record<string, unknown>[] }
 const TODAY: Shape = { claimable: 0, submitsLastHour: 0, greensLastHour: 2, reviewsLastHour: 4, working: 3, idle: 9 };
 
 function jsonl(path: string, rows: readonly Record<string, unknown>[]) { mkdirSync(join(path, '..'), { recursive: true }); writeFileSync(path, rows.map(r => JSON.stringify(r)).join('\n') + '\n'); }
@@ -54,6 +54,8 @@ function universe(ctx: SimWorldScenarioContext, name: string, s: Shape): string 
   for (let i = 0; i < s.greensLastHour; i++) desk.push({ at: iso(-55 + i * (50 / Math.max(1, s.greensLastHour))), ev: 'done', kind: 'pregate-light', rc: 0, key: `g${i}` });
   desk.sort((a, b) => String(a.at).localeCompare(String(b.at)));
   jsonl(join(root, 'gate-desk', 'events.jsonl'), desk);
+  if (s.pregateRunning !== undefined) writeFileSync(join(root, 'gate-desk', 'last-scale.json'),
+    JSON.stringify({ at: iso(-1), lanes: [{ lane: 'pregate', running: s.pregateRunning }] }));
   const review: Record<string, unknown>[] = [{ at: iso(-400), meta: { state: 'requested' } }];
   for (let i = 0; i < 125; i++) review.push({ at: iso(-358 + i * 2.4), meta: { state: 'result', reviewed: true, reviewer: 'grok', verdict: i % 9 < 5 ? 'pass' : 'fail' } });
   for (let i = 0; i < 4; i++) review.push({ at: iso(-40 + i * 5), meta: { state: 'assigned', reviewer: 'terra' } });
@@ -88,7 +90,7 @@ function doctorPick(table: StageTable | undefined) {
 function stages(ctx: SimWorldScenarioContext): SimWorldScenarioOutcome | null {
   const today = stageCapacityTick(universe(ctx, 'today', TODAY), T0, 30, BASE);
   const line = today.stages.map(s => `${s.id}:${s.value}/${s.target}${s.red ? '!' : ''}`).join(' ');
-  if (today.verdict.front !== 'supply' || line !== 'supply:0/24! hands:3/20 impl:0/77.7 pregate:2/55.5 review:5/55.5 train:11/32 land:7/30')
+  if (today.verdict.front !== 'supply' || line !== `supply:0/24! hands:3/20 impl:0/77.7 pregate:2/55.5 review:5/55.5 judge:null/${today.stages.find(s => s.id === 'judge')!.target} train:11/32 land:7/30 rail-install:null/1`)
     return fail('TODAY: supply front (claimable 0 · 9 idle hands waiting) · later stages below target but not piled (starved)', { line, verdict: today.verdict, rates: today.rates });
   if (today.owner !== liaisonOwner('TC 기술 파이프라인 조율') || today.stages[0]!.owner !== liaisonOwner('공급')) return fail('TODAY: owner TC · stage owners from liaison-map', today);
   const breached = today.organs.filter(o => o.breached).map(o => `${o.actor}.${o.kpi}`);
@@ -104,18 +106,22 @@ function stages(ctx: SimWorldScenarioContext): SimWorldScenarioOutcome | null {
   if (pick?.cause_key !== 'stage-capacity:impl' || pick.owner !== liaisonOwner('구현-공급') || pick.stage !== 'impl') return fail('IMPL: the doctor names impl → its owner (not the merge-conflict share)', pick);
   const old = doctorPick(undefined);
   if (old?.stage !== 'land') return fail('IMPL: without the table the same facts pick land (the 12-18 answer)', old);
-  const review = stageCapacityTick(universe(ctx, 'review', { ...TODAY, claimable: 400, submitsLastHour: 80, greensLastHour: 60, working: 30, idle: 1, history: 600, reviewPending: 40 }), T0, 30, { ...BASE, idleWithWork: 0 });
+  const review = stageCapacityTick(universe(ctx, 'review', { ...TODAY, claimable: 400, submitsLastHour: 80, greensLastHour: 60, working: 30, idle: 1, history: 600, reviewPending: 40, pregateRunning: 2 }), T0, 30, { ...BASE, idleWithWork: 0 });
   if (review.verdict.front !== 'review' || review.stages.find(s => s.id === 'review')!.owner !== liaisonOwner('리뷰')) return fail('REVIEW: front = review → REVIEW-LOOP', review.verdict);
   // hole ⑧ (12-18 overlap test with TC-FLOW-CAPACITY-SIM): S2 · S4 shapes — claimable below the back-solved number but all hands busy;
   // the jam is downstream with its queue piled → that stage is the front red, never supply (the starved stages behind it are not red)
-  const s2 = stageCapacityTick(universe(ctx, 's2-review', { ...TODAY, claimable: 30, working: 38, idle: 0, history: 600, submitsLastHour: 80, greensLastHour: 60, reviewPending: 40 }), T0, 30, { ...BASE, idleWithWork: 0 });
-  if (s2.verdict.front !== 'review' || !s2.stages.find(x => x.id === 'train')?.starved) return fail('S2: review queue piled (40 GREEN waiting) → front review · train starved', { verdict: s2.verdict, line: s2.stages.map(x => `${x.id}:${x.value}/${x.target}[${x.queue}/${x.queueNeed}]${x.red ? '!' : x.starved ? '~' : ''}`).join(' ') });
+  const piled = { ...TODAY, claimable: 30, working: 38, idle: 0, history: 600, submitsLastHour: 80, greensLastHour: 60, reviewPending: 40 };
+  const missing = stageCapacityTick(universe(ctx, 's2-missing', piled), T0, 30, { ...BASE, idleWithWork: 0 });
+  if (missing.verdict.state !== 'held' || missing.stages.find(x => x.id === 'pregate')?.red !== null || !missing.stages.find(x => x.id === 'review')?.red)
+    return fail('S2: review piled but pregate running unknown → held', missing.verdict);
+  const s2 = stageCapacityTick(universe(ctx, 's2-review', { ...piled, pregateRunning: 2 }), T0, 30, { ...BASE, idleWithWork: 0 });
+  if (s2.stages.find(x => x.id === 'pregate')?.running !== 2 || s2.verdict.front !== 'review' || !s2.stages.find(x => x.id === 'train')?.starved) return fail('S2: review queue piled (40 GREEN waiting) → front review · train starved', { verdict: s2.verdict, line: s2.stages.map(x => `${x.id}:${x.value}/${x.target}[${x.queue}/${x.queueNeed}]${x.red ? '!' : x.starved ? '~' : ''}`).join(' ') });
   const s4 = stageCapacityTick(universe(ctx, 's4-pregate', { ...TODAY, claimable: 30, working: 38, idle: 0, history: 600, submitsLastHour: 80, greensLastHour: 6 }), T0, 30, { ...BASE, idleWithWork: 0, pregateWaiting: 30, pregateRoom: 0 });
   const s4pregate = s4.stages.find(x => x.id === 'pregate');
   if (s4.verdict.front !== 'pregate' || !(s4pregate?.queueAgeMin! >= 30) || !s4.requests.some(q => q.stage === 'pregate' && q.kind === 'resource'))
     return fail('S4: pregate 30 waiting (oldest ≥ 30 min) · room 0 → front pregate ⊕ resource request', { verdict: s4.verdict, pregate: s4pregate, requests: s4.requests });
   // r1n Ⓑ: no below stage has a piled queue (claimable 0 · 2 hands, both busy · empty queues) → the front-most below stage = supply
-  const fb = stageCapacityTick(universe(ctx, 'fallback', { ...TODAY, claimable: 0, working: 2, idle: 0, history: 600 }), T0, 30, { ...BASE, idleWithWork: 0, trainQueue: 0 });
+  const fb = stageCapacityTick(universe(ctx, 'fallback', { ...TODAY, pregateRunning: 0, claimable: 0, working: 2, idle: 0, history: 600 }), T0, 30, { ...BASE, idleWithWork: 0, trainQueue: 0 });
   if (fb.verdict.front !== 'supply' || !fb.verdict.line.includes('가장 앞 미달') || !fb.stages.find(x => x.id === 'supply')?.red)
     return fail('FALLBACK: nothing piled → the front-most below stage (supply) is the front red', { verdict: fb.verdict, stages: fb.stages.map(x => `${x.id}:${x.value}/${x.target}[${x.queue}/${x.queueNeed}]`) });
   if (doctorPick(fb)?.cause_key !== 'stage-capacity:supply') return fail('FALLBACK: the doctor prescribes supply to its owner', doctorPick(fb));
@@ -153,7 +159,7 @@ function act(ctx: SimWorldScenarioContext): SimWorldScenarioOutcome | null {
   const tm = selfBreachTick({ stateRoot: root, actor: 'TRAIN-MANAGER', now, flow: stageFlowRead(root, 'TRAIN-MANAGER', 'train_throughput', now),
     levers: { 'land-order-pin': tmLever, 'land-repair-lane': tmLever, 'land-stack-rebind': tmLever } });
   if (tmPulls || tm.pulled.length || tm.escalated || tm.flow?.value !== null) return fail('ACT: TRAIN-MANAGER suppressed behind the hands front — no pull', tm);
-  const rroot = universe(ctx, 'act-review', { ...TODAY, claimable: 400, submitsLastHour: 80, greensLastHour: 60, working: 30, idle: 1, history: 600, reviewPending: 40, askNoRequest: 47568 });
+  const rroot = universe(ctx, 'act-review', { ...TODAY, claimable: 400, submitsLastHour: 80, greensLastHour: 60, working: 30, idle: 1, history: 600, reviewPending: 40, pregateRunning: 2, askNoRequest: 47568 });
   if (stageCapacityTick(rroot, T0, 30, { ...BASE, idleWithWork: 0 }).verdict.front !== 'review') return fail('ACT: review front', null);
   // REVIEW-LOOP (대표 12-18 13:5x): the oldest queued review ask = #47568 (asked by the train 355 min ago · no request row · missing 1) → the
   // door re-fires it with another reviewer: its held key (same_head_run_max 3) gets one more run · its last reviewer (gemini-acp) out

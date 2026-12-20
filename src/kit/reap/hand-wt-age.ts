@@ -9,24 +9,27 @@
 // Q: how does a host keep its hand trees young, and stop taking work while its disk is still full?
 // A: one host pass (this kit · `eln hand workspace gc --worktrees`): the numbers are graphs/policies/macrophage-hygiene.yaml
 //    `hand_wt_age:` (age · pressure mode · caches · hold). The guardian's macrophage sub runs it on every host each spawn
-//    (detached on the host · the next spawn harvests the receipt) and writes a fact per host into its world row
+//    (detached unless held · held hosts answer after cleanup) and writes a fact per host into its world row
 //    (`meta.diskGc` · `meta.diskHold`); a held host is `reserved` (src/guardian-agent/hosts.ts) until it recovers.
 //
 // 세 얼굴: 관측 = the receipt (<instance>/loops/hand-wt-age.json · freed bytes · free after · removed · salvaged · kept with why)
 //          ⊕ the host's world row (`eln world` · kit resource-facts) / 판단 근거 = hand_wt_age (YAML) — age, pressure, caches,
 //          hold and release are values there / 수복과 인계 = the pass removes (a dirty tree's patch first) · the hold takes the
 //          host out of routing and puts it back · a host still held past the guardian's case SLA → the L0 (detector hand-disk).
+import { missionIndex, missionProtection, reapMissionWorktrees } from './mission-worktrees.js';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, statfsSync, statSync, symlinkSync, writeFileSync, writeSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { DEFAULT_MACROPHAGE_HYGIENE_POLICY_PATH, defaultResolveBusyPaths, matchesBusyEntry } from './hygiene.js';
+import { prodInstanceRoot } from '../../instance/resolve.js';
 
 const MIB = 1024 * 1024;   // not-policy: byte unit
 const MS_PER_HOUR = 60 * 60 * 1000;
 
 export interface HandWtAgePolicy {
+  readonly missionIdleHours: number;
   readonly maxAgeDays: number;
   readonly mtimeScanDepth: number;
   readonly mtimeSkipDirs: readonly string[];
@@ -57,6 +60,7 @@ export function parseHandWtAgePolicy(yamlText: string): HandWtAgePolicy {
   for (const c of caches) if (!c.startsWith('~/') || c.length <= 2 || c.split('/').includes('..')) fail(`pressure.caches entry ${JSON.stringify(c)} must be a folder under ~/`);
   const salvageDir = typeof raw.salvage_dir === 'string' && /^[A-Za-z0-9_.-]+$/.test(raw.salvage_dir) ? raw.salvage_dir : fail('salvage_dir must be one folder name');
   const policy: HandWtAgePolicy = {
+    missionIdleHours: Math.max(1, pos(raw.mission_idle_hours, 'mission_idle_hours')),
     maxAgeDays: pos(raw.max_age_days, 'max_age_days'),
     mtimeScanDepth: pos(raw.mtime_scan_depth, 'mtime_scan_depth'),
     mtimeSkipDirs: strs(raw.mtime_skip_dirs, 'mtime_skip_dirs'),
@@ -177,7 +181,7 @@ export interface HandWtAgeDeps {
 export const liveHandWtAgeDeps: HandWtAgeDeps = {
   now: () => new Date(),
   freeMb: (p) => { try { const s = statfsSync(p); return Math.floor((Number(s.bavail) * Number(s.bsize)) / MIB); } catch { return null; } },
-  busyPaths: () => defaultResolveBusyPaths(),
+  busyPaths: () => defaultResolveBusyPaths(true),
   git: (args, cwd) => {
     try { return { status: 0, stdout: execFileSync('git', [...args], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 1024 * MIB }) }; }
     catch (e) { const x = e as { status?: number | null; stdout?: string }; return { status: typeof x.status === 'number' ? x.status : 1, stdout: x.stdout ?? '' }; }
@@ -310,6 +314,7 @@ export interface RunHandWtAgeInput {
   readonly apply: boolean;
   readonly policy?: HandWtAgePolicy;
   readonly homeDir?: string;
+  readonly stateRoot?: string;
 }
 
 /** One host pass. Dry run (apply false) plans and reports only. Busy paths that cannot be read refuse the removal (fail-closed). */
@@ -317,7 +322,9 @@ export function runHandWtAge(input: RunHandWtAgeInput, deps: HandWtAgeDeps = liv
   const p = input.policy ?? loadHandWtAgePolicy();
   const now = deps.now(); const at = now.toISOString();
   const root = resolve(input.root);
-  const freeMbBefore = existsSync(root) ? deps.freeMb(root) : null;
+  const home = input.homeDir ?? homedir();
+  const disk = (input.stateRoot || input.homeDir) && !existsSync(root) ? home : root;
+  const freeMbBefore = deps.freeMb(disk);
   const mode = handWtMode(freeMbBefore, p);
   const cutoffMs = handWtCutoffMs(now.getTime(), mode, p);
   const trees = listHandTrees(root, p);
@@ -353,11 +360,14 @@ export function runHandWtAge(input: RunHandWtAgeInput, deps: HandWtAgeDeps = liv
     }
     if (removeTree(v.path, root, deps)) removed.push(v.path); else bump('remove-failed');
   }
+  const fleet = cachePathUnderHome(p.pressure.fleetBatchRoot, home);
+  const records = fleet && existsSync(fleet) ? missionIndex(input.stateRoot ?? prodInstanceRoot(home)) : null;
+  if (fleet && (input.stateRoot || input.homeDir)) reapMissionWorktrees({
+    fleet, records, apply: input.apply,
+    cutoff: now.getTime() - p.missionIdleHours * MS_PER_HOUR, cap: p.maxRemovePerRun,
+    busy, deps, removed, keep: bump,
+  });
   if (mode === 'pressure') {
-    const home = input.homeDir ?? homedir();
-    // Fleet-conductor keeps batch checkouts under ~/fleet-work/fc-*, not under the hand root.
-    // Keep the small batch receipts outside the checkout before reclaiming a finished batch.
-    const fleet = cachePathUnderHome(p.pressure.fleetBatchRoot, home);
     /** a finished mission capsule (its launcher pid gone): the receipts are kept, a clean tree/ worktree is removed by git, then the
      *  folder · a dirty or unreadable tree, a live pid, a busy path or a recent change keeps it (never removed unsaved). */
     const reapMissionCapsule = (batch: string, name: string): void => {
@@ -374,9 +384,10 @@ export function runHandWtAge(input: RunHandWtAgeInput, deps: HandWtAgeDeps = liv
       // a tree/ folder that is not a checkout git can read (no .git · or git fails) is kept — its files cannot be proven saved
       if (existsSync(tree) && !hasTree) { bump('fleet-tree-unreadable'); return; }
       if (hasTree) {
-        const st = deps.git(['--no-optional-locks', 'status', '--porcelain'], tree);
-        if (st.status !== 0) { bump(isOrphanTree(tree) ? 'fleet-tree-orphan' : 'fleet-tree-unreadable'); return; }
-        if (st.stdout.trim()) { bump('fleet-checkout-dirty'); return; }
+        try {
+          const why = missionProtection(tree, records, deps);
+          if (why) { bump(why === 'fleet-tree-unreadable' && isOrphanTree(tree) ? 'fleet-tree-orphan' : why); return; }
+        } catch { bump('fleet-tree-unreadable'); return; }
       }
       const keep = ['receipt.json', 'result.md', 'prompt.txt', 'launch.log'].filter((f) => statSync(join(batch, f), { throwIfNoEntry: false })?.isFile());
       try {
@@ -433,7 +444,7 @@ export function runHandWtAge(input: RunHandWtAgeInput, deps: HandWtAgeDeps = liv
       if (!input.apply || deps.removeDir(abs)) caches.push(abs);
     }
   }
-  const freeMbAfter = existsSync(root) ? deps.freeMb(root) : null;
+  const freeMbAfter = deps.freeMb(disk);
   const freedBytes = input.apply && freeMbBefore !== null && freeMbAfter !== null ? Math.max(0, freeMbAfter - freeMbBefore) * MIB : 0;
   return { ...base, freeMbAfter, freedBytes, removed, salvaged, kept, caches };
 }
@@ -515,7 +526,8 @@ export function handDiskRow(host: string, answer: HandWtAgeAnswer | { error: str
       facts: { freeMbNow: null, freeMbAfter: null, freedBytes: 0, removed: 0, salvaged: 0, mode: null, lastAt: null, started: false, why: answer.error.slice(0, 160) } };
   }
   const last = answer.last && answer.last.apply ? answer.last : null;
-  const free = answer.freeMbNow ?? last?.freeMbAfter ?? null;
+  // A historical detached receipt cannot release an existing hold on an unknown reading.
+  const free = answer.freeMbNow ?? (prevHold ? null : last?.freeMbAfter ?? null);
   const step = diskHoldStep(prevHold, free, last !== null, p, at);
   const mode = free === null ? null : handWtMode(free, p);
   const status: HandDiskStatus = step.change === 'released' ? 'released' : step.hold ? 'held' : free === null ? 'unknown' : mode === 'pressure' ? 'pressure' : 'ok';
@@ -539,24 +551,28 @@ export function diskHoldOf(meta: Readonly<Record<string, unknown>> | undefined):
 
 // ── live: one host's answer (this host = a child of this CLI · another host = one ssh to its installed eln) ──────────────
 
-/** Ask one host for its last pass and start the next one there. Never throws (an error is the answer). */
-export function askHostHandWtAge(host: string, local: boolean, p: HandWtAgePolicy = loadHandWtAgePolicy()): HandWtAgeAnswer | { error: string } {
+/** Held hosts answer with this pass. Other hosts start the next pass detached. Never throws (an error is the answer). */
+export function askHostHandWtAge(host: string, local: boolean, p: HandWtAgePolicy = loadHandWtAgePolicy(), held = false,
+  run?: (args: readonly string[]) => { status: number; stdout: string; stderr?: string; error?: Error }): HandWtAgeAnswer | { error: string } {
   const { declaredHqHost } = require('../../hq/declaration.js') as typeof import('../../hq/declaration.js');
   const hqHost = declaredHqHost();
-  const args = ['hand', 'workspace', 'gc', '--worktrees', '--last', '--detach', '--json',
+  const args = ['hand', 'workspace', 'gc', '--worktrees', ...(held ? ['--apply'] : ['--last', '--detach']), '--json',
     ...(hqHost && /^[a-z0-9][a-z0-9.-]*$/iu.test(hqHost) ? ['--hq-host', hqHost] : [])];
-  const r = local
+  const r = run ? run(args) : local
     ? spawnSync(process.execPath, [process.argv[1]!, ...args], { encoding: 'utf8', timeout: p.hostTimeoutSec * 1000 })
     : spawnSync('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', host, `~/.local/share/elanous/bin/eln ${args.join(' ')}`], { encoding: 'utf8', timeout: p.hostTimeoutSec * 1000 });
   if (r.status !== 0) return { error: (String(r.stderr ?? '') || String(r.stdout ?? '') || r.error?.message || `exit ${r.status}`).trim().split('\n').pop()?.slice(0, 160) ?? 'failed' };
   try {
-    const a = JSON.parse(String(r.stdout ?? '').trim().split('\n').pop() ?? '') as HandWtAgeAnswer;
+    const a = JSON.parse(String(r.stdout ?? '').trim().split('\n').pop() ?? '') as HandWtAgeAnswer | HandWtAgeReceipt;
+    if (held && a?.schema === 'hand-wt-age-receipt/1' && a.apply) {
+      return { schema: 'hand-wt-age-answer/1', root: a.root, last: a, freeMbNow: a.freeMbAfter, running: false, started: true };
+    }
     return a?.schema === 'hand-wt-age-answer/1' ? a : { error: 'answer unreadable (older install?)' };
   } catch { return { error: 'answer unreadable (older install?)' }; }
 }
 
 /** The macrophage's `hand-wt-age` step (guardian · every spawn): ask every host for its last pass (and start the next one there,
- *  detached), fold the hold its world row carries, and write the fact back into the row (`meta.diskGc` ⊕ `meta.diskHold` — a
+ *  detached unless held), fold the hold its world row carries, and write the fact back into the row (`meta.diskGc` ⊕ `meta.diskHold` — a
  *  newly held host is `reserved` at once; the guardian's host-facts write keeps it so while the hold stands). Rows for the sub's
  *  `hand-disk` check · null = no policy / no ledger (unknown, never «ok»). `ask` is injectable (sims answer without ssh). */
 export function sweepHandDisk(hosts: readonly string[], o: {
@@ -564,7 +580,7 @@ export function sweepHandDisk(hosts: readonly string[], o: {
   /** the world row of a host (`host:<h>` · `vm:<h>` — the guardian's own naming) */
   readonly actorOf: (host: string) => { id: string; kind: 'host' | 'vm' };
   readonly now?: Date; readonly path?: string;
-  readonly ask?: (host: string, local: boolean) => HandWtAgeAnswer | { error: string };
+  readonly ask?: (host: string, local: boolean, held: boolean) => HandWtAgeAnswer | { error: string };
 }): HandDiskRow[] | null {
   const rl = require('../../resource-ledger/resource-ledger.js') as typeof import('../../resource-ledger/resource-ledger.js');
   const { foldWorld } = require('../../resource-ledger/world-registry.js') as typeof import('../../resource-ledger/world-registry.js');
@@ -572,15 +588,25 @@ export function sweepHandDisk(hosts: readonly string[], o: {
   let policy: HandWtAgePolicy; try { policy = loadHandWtAgePolicy(); } catch { return null; }
   let actors: ReadonlyArray<{ id: string; meta: Readonly<Record<string, unknown>> }>;
   try { actors = foldWorld(rl.readResourceLedger(path), now).actors; } catch { return null; }
-  const ask = o.ask ?? ((h: string, l: boolean) => askHostHandWtAge(h, l, policy));
+  const ask = o.ask ?? ((h, l, held) => askHostHandWtAge(h, l, policy, held));
   const at = now.toISOString();
   const rows = hosts.map((host) => {
     const a = o.actorOf(host);
-    return { a, row: handDiskRow(host, ask(host, o.isLocal(host)), diskHoldOf(actors.find(x => x.id === a.id)?.meta), policy, at) };
+    const meta = actors.find(x => x.id === a.id)?.meta;
+    const hold = diskHoldOf(meta);
+    const row = handDiskRow(host, ask(host, o.isLocal(host), !!hold), hold, policy, at);
+    const phase = (meta?.maintenance as { phase?: string } | undefined)?.phase;
+    const maintaining = phase === 'draining' || phase === 'maintenance';
+    const reserve = row.change === 'held' && !maintaining && meta?.health !== 'reserved';
+    const release = row.change === 'released' && meta?.health === 'reserved'
+      && String(meta.healthNote).startsWith('disk pressure') && !maintaining;
+    return { a, row, reserve, release };
   });
-  const events: import('../../resource-ledger/world-ledger-events.js').WorldActorEvent[] = rows.map(({ a, row }) => ({ event: 'world-actor' as const, at, by: 'loop:guardian/macrophage',
+  const events: import('../../resource-ledger/world-ledger-events.js').WorldActorEvent[] = rows.map(({ a, row, reserve, release }) => ({ event: 'world-actor' as const, at, by: 'loop:guardian/macrophage',
     actor: { id: a.id, kind: a.kind, mode: 'owner' as const, registered: true, host: row.host,
-      meta: { ...handDiskMeta(row, at), ...(row.change === 'held' ? { health: 'reserved', healthNote: `disk pressure — ${row.hold?.why ?? ''}`.slice(0, 160) } : {}) } } }));
+      meta: { ...handDiskMeta(row, at),
+        ...(release ? { health: 'healthy', healthNote: null, diskFreeMb: row.facts.freeMbNow } : {}),
+        ...(reserve ? { health: 'reserved', healthNote: `disk pressure — ${row.hold?.why ?? ''}`.slice(0, 160) } : {}) } } }));
   try { rl.recordWorldEvents(events, path); } catch { /* the rows still reach the check · the write is tried again next spawn */ }
   return rows.map(r => r.row);
 }

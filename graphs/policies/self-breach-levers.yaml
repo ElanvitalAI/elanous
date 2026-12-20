@@ -41,6 +41,7 @@ actors:
     levers:
       - { lever: landed-review-core-request, authority: judge-review-core-request, settle_min: 30 }
       - { lever: judge-scene-request, authority: judge-scene-request, settle_min: 30 }
+      - { lever: judge-scene-author, authority: judge-scene-author, settle_min: 5 }
       - { lever: judge-evidence-rerequest, authority: judge-rerequest, settle_min: 30 }
       - { lever: judge-defect-bundle, authority: judge-defect-bundle, settle_min: 60 }
     escalate: [TC]   # ORG-SUPPLY-UNDER-TC (지시 12-18): a flow breach ends at TC (the ledger's V9 tail OP · DIRECTOR stays the last resort)

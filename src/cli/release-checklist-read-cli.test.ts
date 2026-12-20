@@ -558,6 +558,13 @@ test('GATE-DESK-LAUNCH-ZERO: a non-seat HQ (gcp1) whose running tree is an insta
   expect(local.dispatched).toEqual([]);
 });
 
+test('a selected judge body runs E4 even when HQ has a test checkout', () => {
+  const fake = evidenceRunFake({ status: SUCCESS_RC, host: 'checkout', registry: [], dispatch: fakeTestHost(SUCCESS_RC, [], 'body') });
+  runChecklistEvidence('0.3.31', runCell.id, { ...fake.deps, preferHost: 'body', localTreeRunsTests: () => true });
+  expect(fake.executed).toEqual([]);
+  expect(fake.dispatched.map(d => d.host)).toEqual(['body']);
+});
+
 test('evidence run dispatch skips an unreachable registered host and runs on the next', () => {
   const hostLogs: Record<string, unknown>[] = [];
   const ran = fakeTestHost(SUCCESS_RC, hostLogs, 'mbp');

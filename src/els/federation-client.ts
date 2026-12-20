@@ -60,7 +60,7 @@ export function federation(registry?: HostRegistry, stateRoot = elanousStateRoot
  * their L0 seat's) — state (alive · stalled · never · off) · last tick age · unread · the open view tab. Read from the agent.yaml
  * tree ⊕ each agent home ⊕ the mail ledger (read-only) by the CLI: the els server keeps no loop state (els stays light).
  */
-export async function loopRowsForListing(listing: { panes?: unknown[]; workspaces?: unknown[] }): Promise<{ loops: unknown[]; organs?: unknown[] } | { loopsError: string }> {
+export async function loopRowsForListing(listing: { panes?: unknown[]; workspaces?: unknown[] }, tail?: typeof import('../loop-agent/v3/organ-view.js').readJsonlTail): Promise<{ loops: unknown[]; organs?: unknown[] } | { loopsError: string }> {
   try {
     const lv = await import('../loop-agent/v3/loop-view.js');
     const { cardsRoot } = await import('../loop-agent/card.js');
@@ -80,7 +80,7 @@ export async function loopRowsForListing(listing: { panes?: unknown[]; workspace
     try {
       const ov = await import('../loop-agent/v3/organ-view.js');
       const { resolve } = await import('node:path');
-      organs = ov.organElsRows({ repo: resolve(import.meta.dir, '../..'), stateRoot: effectiveInstanceRoot(), now: new Date(), decls: ov.loadOrganViewPolicy(),
+      organs = ov.organElsRows({ tail, repo: resolve(import.meta.dir, '../..'), stateRoot: effectiveInstanceRoot(), now: new Date(), decls: ov.loadOrganViewPolicy(),
         listing: listing as Parameters<typeof ov.organElsRows>[0]['listing'] });
     } catch { /* «모름»: no organ rows */ }
     return { loops, organs };

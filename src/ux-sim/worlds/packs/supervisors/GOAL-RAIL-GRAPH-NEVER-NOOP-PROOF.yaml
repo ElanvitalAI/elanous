@@ -1,0 +1,7 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-RAIL-GRAPH-NEVER-NOOP-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-RAIL-GRAPH-NEVER-NOOP-PROOF.ts
+  - id: RAIL-GRAPH-TRIGGER-CONDITION-STALE
+    module: src/ux-sim/sim-world/supervisors/GOAL-RAIL-GRAPH-NEVER-NOOP-PROOF.ts

@@ -102,6 +102,7 @@ afterEach(() => {
       return result;
     };
     h.deps.git = (args) => {
+      if (args[0] === 'ls-remote') return { status: 0, stdout: `${HEAD_B}\trefs/heads/feature/review\n`, stderr: '' };
       const command = args.join(' ');
       if (command === `rev-list --first-parent ${HEAD_B}`) return { status: 0, stdout: `${HEAD_B}\n${HEAD_NORMAL}\n`, stderr: '' };
       if (command === `rev-list --first-parent --reverse --merges ${HEAD_NORMAL}..${HEAD_B}`) return { status: 0, stdout: `${HEAD_B}\n`, stderr: '' };
@@ -190,6 +191,7 @@ afterEach(() => {
       return result;
     };
     h.deps.git = (args) => {
+      if (args[0] === 'ls-remote') return { status: 0, stdout: `${HEAD_B}\trefs/heads/feature/review\n`, stderr: '' };
       const r = spawnSync('git', ['-C', repo, ...args], { encoding: 'utf8' });
       return { status: r.status, stdout: r.stdout, stderr: r.stderr };
     };
@@ -271,6 +273,7 @@ afterEach(() => {
       return result;
     };
     h.deps.git = (args) => {
+      if (args[0] === 'ls-remote') return { status: 0, stdout: `${HEAD_B}\trefs/heads/feature/review\n`, stderr: '' };
       const r = spawnSync('git', ['-C', repo, ...args], { encoding: 'utf8' });
       return { status: r.status, stdout: r.stdout, stderr: r.stderr };
     };
@@ -348,6 +351,7 @@ afterEach(() => {
       return result;
     };
     h.deps.git = (args) => {
+      if (args[0] === 'ls-remote') return { status: 0, stdout: `${HEAD_B}\trefs/heads/feature/review\n`, stderr: '' };
       const r = spawnSync('git', ['-C', repo, ...args], { encoding: 'utf8' });
       return { status: r.status, stdout: r.stdout, stderr: r.stderr };
     };
@@ -420,6 +424,7 @@ afterEach(() => {
       return result;
     };
     h.deps.git = (args) => {
+      if (args[0] === 'ls-remote') return { status: 0, stdout: `${HEAD_B}\trefs/heads/feature/review\n`, stderr: '' };
       const r = spawnSync('git', ['-C', repo, ...args], { encoding: 'utf8' });
       return { status: r.status, stdout: r.stdout, stderr: r.stderr };
     };
@@ -495,6 +500,7 @@ afterEach(() => {
       return result;
     };
     h.deps.git = (args) => {
+      if (args[0] === 'ls-remote') return { status: 0, stdout: `${HEAD_B}\trefs/heads/feature/review\n`, stderr: '' };
       if (args[0] === 'show' && args.includes('--remerge-diff')) return { status: 1, stdout: '', stderr: 'remerge unavailable' };
       const r = spawnSync('git', ['-C', repo, ...args], { encoding: 'utf8' });
       return { status: r.status, stdout: r.stdout, stderr: r.stderr };

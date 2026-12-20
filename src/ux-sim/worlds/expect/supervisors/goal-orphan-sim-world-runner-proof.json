@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"supervisors/GOAL-REPAIR-48530-PROOF":{"expect":"green","greenSince":"2026-12-20","reason":"Runner lifetime is bounded and orphaned runners are reclaimable"}}}

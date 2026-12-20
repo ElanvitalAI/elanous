@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "mail/JUDGE-SIGN-ORDER-REASON-CODE": {
+      "expect": "green",
+      "greenSince": "2026-12-20 JUDGE-SIGN-ORDER-REASON-CODE",
+      "reason": "Repeated judge sign refusals open one upstream cell and return coded receipts (code:no-scene) without reply mail; a repeated order is deduped at send, a new head is not, and a done or green cell answers its order as already done."
+    }
+  }
+}

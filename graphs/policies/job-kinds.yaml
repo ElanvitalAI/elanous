@@ -9,6 +9,27 @@
 version: 1
 schema: 1
 kinds:
+  pr-repair:
+    dedupe: [pr, head]
+    lane: pregate
+    slots: 1
+    timeout_min: 5
+    priority: 3
+    min_share: 1
+    retry_after_min: 30
+    max_attempts: 2
+    cancel_stale_head: true
+    infra_requeue: true
+  review-repair:
+    min_share: 1
+    dedupe: [pr, head]
+    lane: ta-launch
+    slots: 1
+    timeout_min: 5
+    priority: 2
+    retry_after_min: 60
+    max_attempts: 1
+    cancel_stale_head: true
   pregate-light:               # GATE-DESK-PREGATE-LIGHT-KIND: light pregate on a remote isolated checkout (allows merged PR heads; writes PREGATE-GREEN/<pr>-<head12>-<host>/receipt.json)
     dedupe: [pr, head]         # same PR at the same head = the same job (a new head opens a new one)
     roster_priority: true     # open MUST, then P0, then ranked cells. Earlier future cut and roster order break ties.
@@ -161,6 +182,7 @@ desk:
   zero_success_owner_domain: pregate  # liaison-map R&R accountable owner of the dispatch door
   runner_loss_window_min: 30   # runner-loss burst lookback and host hold duration
   runner_loss_hold_count: 3   # distinct runner deaths to quarantine a pregate host
+  judge_body_retries: 1       # One replacement body per interrupted judge job.
   infra_requeue_max: 2         # GATE-DESK-INFRA-REQUEUE (12-07 11:35 KST · pregate-wait 15 PRs · median 135 min): a failed «infra …» / lost
                                # «runner pid … gone» job (nothing measured) goes back to the queue by the desk, another host first
                                # (params.avoid_hosts), this many times per job — it never counts against max_attempts. Source: 2 =
@@ -181,7 +203,8 @@ desk:
 # the newest SIGNED resource plan (RES-PLANNER → GUARDIAN · knob GATE-DESK scale_slots_max) and graphs/policies/res-budget.yaml,
 # leases hosts through the lease graph and writes the room row. Ledger = {stateRoot}/gate-desk/capacity.jsonl (append-only).
 capacity:
-  target_wait_min:             # a kind's queue should drain inside this (need = ceil(Σ queued × est × slots / target) − room − running)
+  target_wait_min:             # a kind's queue should drain inside this (need = ceil(Σ outstanding slot-minutes / remaining window) − free room)
+    pr-repair: 10
     pregate-light: 10
     pr-facts: 10
     land-facts: 5
@@ -190,6 +213,7 @@ capacity:
     phase-dryrun: 20
     offload-run: 5
   est_default_min:             # a kind's run minutes before it has done history (then: p50 of the last est_window runs)
+    pr-repair: 1
     pregate-light: 5
     pr-facts: 1
     land-facts: 1

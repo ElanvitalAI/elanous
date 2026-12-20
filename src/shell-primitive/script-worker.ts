@@ -126,9 +126,10 @@ export function startScriptWorker(opts: StartScriptWorkerOpts): ScriptWorkerHand
   };
 
   // Register in Nexus WorkerRegistryStore (kind='script') when supplied.
+  let generation: number | undefined;
   if (opts.registry) {
     if (!opts.registry.getHost(host)) opts.registry.upsertHost({ name: host });
-    opts.registry.registerWorker({
+    generation = opts.registry.registerWorker({
       id: workerId,
       kind: 'script',
       command: [opts.command, ...args].join(' '),
@@ -137,7 +138,7 @@ export function startScriptWorker(opts: StartScriptWorkerOpts): ScriptWorkerHand
       ...(opts.owner ? { owner: opts.owner } : {}),
       paneId,
       eventId: `spawn:${workerId}`,
-    });
+    }).generation;
   }
 
   let child: ChildProcess;
@@ -160,6 +161,11 @@ export function startScriptWorker(opts: StartScriptWorkerOpts): ScriptWorkerHand
     throw err;
   }
 
+  // A registry write failure must not orphan the already spawned process.
+  if (child.pid && generation !== undefined) {
+    try { opts.registry?.recordWorkerPid(workerId, generation, child.pid); }
+    catch (error) { emitEvent({ kind: 'state', state: 'working', message: `PID registration failed: ${String(error)}` }); }
+  }
   emitEvent({ kind: 'state', state: 'working', message: title });
   recordTurnLife('script-spawned', `pid=${child.pid ?? 'none'}`);
 

@@ -1,13 +1,14 @@
 // REVIEW-MIX-GROK-WHEN-BOTH-BLOCKED (12-13 · terra r1–r4 must-fix): only the EXTERNAL stores are synthetic — the grok quota store
 // (usage-store verdict · account-facts rows · account cap) and the guardian's phase ledger (resource-facts/llm-subscription-phase.json
 // in the test state root, read by the real phase judge ⊕ hold). Nothing is injected into the decision: the live decision loads
-// roles.yaml ⊕ review.yaml itself (loadReviewMixPolicy → llmPackView → currentSubscriptionPhase), applies the 70 % review cap
+// roles.yaml ⊕ review.yaml itself (loadReviewMixPolicy → llmPackView → currentSubscriptionPhase), applies the shipped grok cap
 // itself, and the placement scene runs the batch entry placeSelfReview with the decision reviewBrainRequest builds from the shipped
 // pack and the live port livePlacementDeps(...).reviewerBlocked — so a broken policy load, cap or callback wiring fails here.
 import { afterAll, beforeEach, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
+import { parse as parseYaml } from 'yaml';
 import { elanousStateRoot } from '../../autopilot/state-paths.js';
 import { reviewBrainRequest, type PlacedReviewBrain } from '../../agent-substrate/review-brain-placement.js';
 import { livePlacementDeps, loadReviewPlacementPolicy, placeSelfReview, type PlacementRunDeps } from '../../agent-substrate/review-placement.js';
@@ -19,6 +20,9 @@ import { capOf } from '../resource-facts/index.js';
 import { loadReviewMixPolicy } from './index.js';
 import { grokReviewUsable, liveReviewDecision, resetReviewSignalsMemo, type GrokQuotaIo } from './live.js';
 import { pinFixedReviewColumn } from './fixed-column.fixture.js';
+// MAIN-RED-INDEX-RESOURCE-AND-GROK-CAP: the grok cap is one shipped value (graphs/policies/llm/accounts.yaml providers.grok.weekly_cap_percent
+// · OPS-VALUE-DIVERGENT-COPIES 12-18 merged the old review copy 70 into it) — read here, never copied as a literal.
+const SHIPPED_GROK_CAP = (parseYaml(readFileSync(join(import.meta.dir, '../../../graphs/policies/llm/accounts.yaml'), 'utf8')) as { providers: { grok: { weekly_cap_percent: number } } }).providers.grok.weekly_cap_percent;
 // REVIEW-SUPPLY-ADAPTIVE: these scenes test the decision logic over the fixed 12-13 column (kit/review-mix/fixed-column.fixture).
 const restoreFixedReviewColumn = pinFixedReviewColumn();
 afterAll(restoreFixedReviewColumn);
@@ -37,7 +41,7 @@ beforeEach(() => { resetPhaseMemo(); resetReviewSignalsMemo(); });
 
 /** The grok quota store (the only reviewer-side store faked): `used` = the account-facts weekly %, null = no row (unmeasured). */
 const store = (used: number | null, cached: 'usable' | 'exhausted' | 'unknown' = 'usable'): GrokQuotaIo => ({
-  cached: () => cached, accountCapPercent: () => 80,
+  cached: () => cached, accountCapPercent: () => SHIPPED_GROK_CAP,
   rows: () => used === null ? [] : [{ provider: 'grok', usedPercent: used, status: 'ok' }],
 });
 /** The guardian's phase ledger, held «now» — the real judge keeps it (min_hold_min) and the pack view follows it. */
@@ -59,45 +63,45 @@ const decide = (pr: number, quota: GrokQuotaIo, authorFamilies?: readonly string
   return d;
 };
 
-test('policy load: the live pack view carries the 70 % review cap · subscription column = terra 50 : agy 50 ⇢ grok (CLAUDE-OFF-PAID-CREDITS 12-13)', () => {
+test('policy load: the live pack view carries the shipped grok cap · subscription column = terra 50 : agy 50 ⇢ grok (CLAUDE-OFF-PAID-CREDITS 12-13)', () => {
   pinPhase('subscription');
   const p = loadReviewMixPolicy();
-  expect(p.grokCapPercent).toBe(70);
+  expect(p.grokCapPercent).toBe(SHIPPED_GROK_CAP);
   expect([p.mix.terra, p.mix['claude-acp'], p.mix['gemini-acp'], p.mix.grok ?? 0]).toEqual([50, 0, 50, 0]);
   expect(p.whenBlocked).toEqual(['grok']);
   pinPhase('no-subscription');
   const n = loadReviewMixPolicy();
-  expect(n.grokCapPercent).toBe(70);
+  expect(n.grokCapPercent).toBe(SHIPPED_GROK_CAP);
   expect([n.mix['claude-acp'], n.mix['gemini-acp'], n.mix.grok ?? 0]).toEqual([0, 100, 0]);
 });
 
-test('subscription phase · live decision: odd PR → agy slot (agy out here → terra) · even PR → terra · signed-in Claude is never picked · both out → grok under 70 % only', () => {
+test('subscription phase · live decision: odd PR → agy slot (agy out here → terra) · even PR → terra · signed-in Claude is never picked · both out → grok under the cap only', () => {
   pinPhase('subscription');
   // CLAUDE-OFF-PAID-CREDITS (대표 12-13 14:0x): claude-acp weight 0 — a signed-in Claude never reviews; the agy slot (out in this world) → terra
-  expect(decide(46007, store(69), undefined, { claude: true }).reviewer).toBe('terra');
-  expect(decide(46007, store(69), undefined, { claude: true }).reviewer).toBe('terra');   // the same PR's re-review keeps its reviewer
-  expect(decide(46006, store(69), undefined, { claude: true }).reviewer).toBe('terra');
-  expect(decide(46007, store(69)).reviewer).toBe('terra');
-  // terra (codex L3) and Claude ACP out, agy out → grok under the cap · 70 % / unmeasured / exhausted → none (waiver path)
-  expect(decide(46006, store(69), undefined, { codex: 'L3' }).reviewer).toBe('grok');
-  for (const q of [store(70), store(null), store(75, 'usable'), store(10, 'exhausted')]) {
+  expect(decide(46007, store(SHIPPED_GROK_CAP - 1), undefined, { claude: true }).reviewer).toBe('terra');
+  expect(decide(46007, store(SHIPPED_GROK_CAP - 1), undefined, { claude: true }).reviewer).toBe('terra');   // the same PR's re-review keeps its reviewer
+  expect(decide(46006, store(SHIPPED_GROK_CAP - 1), undefined, { claude: true }).reviewer).toBe('terra');
+  expect(decide(46007, store(SHIPPED_GROK_CAP - 1)).reviewer).toBe('terra');
+  // terra (codex L3) and Claude ACP out, agy out → grok under the cap · at the cap / unmeasured / exhausted → none (waiver path)
+  expect(decide(46006, store(SHIPPED_GROK_CAP - 1), undefined, { codex: 'L3' }).reviewer).toBe('grok');
+  for (const q of [store(SHIPPED_GROK_CAP), store(null), store(SHIPPED_GROK_CAP + 5, 'usable'), store(10, 'exhausted')]) {
     const d = decide(46006, q, undefined, { codex: 'L3' });
     expect(d.reviewer).toBeNull();
     expect(d.blocked.grok).toContain('grok usage');
   }
   // a codex-authored PR on the terra slot → agy is out here → grok (independence: terra = codex) — never claude-acp
-  expect(decide(46006, store(69), ['codex'], { claude: true }).reviewer).toBe('grok');
+  expect(decide(46006, store(SHIPPED_GROK_CAP - 1), ['codex'], { claude: true }).reviewer).toBe('grok');
 });
 
-test('no-subscription phase · live decision: Claude ACP and agy both out → grok under 70 % · none at 70 %', () => {
+test('no-subscription phase · live decision: Claude ACP and agy both out → grok under the cap · none at the cap', () => {
   pinPhase('no-subscription');
   for (const pr of [46006, 46007]) {
-    expect(decide(pr, store(69)).reviewer).toBe('grok');
-    expect(decide(pr, store(70)).reviewer).toBeNull();
+    expect(decide(pr, store(SHIPPED_GROK_CAP - 1)).reviewer).toBe('grok');
+    expect(decide(pr, store(SHIPPED_GROK_CAP)).reviewer).toBeNull();
   }
 });
 
-test('placement entry placeSelfReview: a named grok runs at 69 % · moves to the mix at 70 % / unmeasured (live reviewerBlocked port)', async () => {
+test('placement entry placeSelfReview: a named grok runs under the cap · moves to the mix at the cap / unmeasured (live reviewerBlocked port)', async () => {
   pinPhase('subscription');                                          // explicit — never the previous scene's phase
   const policy = loadReviewPlacementPolicy();
   const ok = (host: string, reviewer: string): BrainChoice => ({ ok: true, role: 'review', host, id: `${reviewer}-default`, provider: reviewer,
@@ -122,9 +126,9 @@ test('placement entry placeSelfReview: a named grok runs at 69 % · moves to the
     console.log(`[scene] placement ran ${ran.join(' → ')} · ${events.join(' | ')}`);
     return { rc, ran, events };
   };
-  const under = await place(store(69));
+  const under = await place(store(SHIPPED_GROK_CAP - 1));
   expect(under).toMatchObject({ rc: 0, ran: ['grok'] });
-  for (const q of [store(70), store(null, 'unknown')]) {
+  for (const q of [store(SHIPPED_GROK_CAP), store(null, 'unknown')]) {
     const over = await place(q);
     expect(over.rc).toBe(0);
     expect(over.ran).toEqual(['gemini-acp']);                    // the mix's own slot for the odd PR (agy · CLAUDE-OFF-PAID-CREDITS)

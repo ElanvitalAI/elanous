@@ -1,5 +1,15 @@
-# Shared by isolated trigger passes and detached graph runners across all lanes.
+# Ordinary think budget shared by isolated passes and detached runners. Reflex uses trigger-registry.yaml reflex_lane.max.
+# Floor plus one slot per waiting think loop, limited by the idle fraction of the expansion range.
 max_children: 6
+max_children_ceiling: 24
+# Independent stage owners keep think timeouts and downstream gates.
+stage_shares:
+  # Capacity-critical ticks share reserved spawn capacity, independent of ordinary thinking ticks.
+  capacity_critical: { graphs: [guardian-spot-workers], max_children: 1 }
+  council: { graphs: [capacity-council, pipeline-council], max_children: 1, missed_windows: 2, card_to: OP }
+  judge: { graphs: [judge-butler], max_children: 1 }
+  review: { graphs: [review-loop-agent], max_children: 1 }
+  dsp: { graphs: [dsp-agent], max_children: 1 }
 idle_cpu_percent: 15
 idle_window_sec: 300
 sample_sec: 30

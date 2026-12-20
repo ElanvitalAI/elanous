@@ -247,6 +247,11 @@ async function prompt(id: unknown, params: { sessionId: string; prompt: Array<Re
     if (allowed) text(sid, 'RAN THE TOOL');
     return end(id); // agy: a refused tool ends the turn with no text
   }
+  if (body.includes('MARK:quota-reply')) {
+    text(sid, '⚠ Third-party quota reached. Please switch to Gemini models or upgrade your subscription ');
+    text(sid, 'to increase your limits. Resets in 2h57m');
+    return end(id);
+  }
   if (body.includes('MARK:quota')) return fail(id, -32603, 'RESOURCE_EXHAUSTED: You have exhausted your capacity on this model. Your quota will reset after 30s.');
   if (body.includes('MARK:claude-limit')) {
     upd(sid, { sessionUpdate: 'usage_update', used: 2636, size: 1000000, _meta: { '_claude/rateLimit': { status: 'rejected', resetsAt: 1796781600, rateLimitType: 'seven_day', utilization: 1 } } });

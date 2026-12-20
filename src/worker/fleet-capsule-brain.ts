@@ -7,7 +7,11 @@ export const RELAY_PIN_NAMES = ['ELANOUS_BRAIN_RELAY_URL', 'ELANOUS_BRAIN_RELAY_
 
 // The brain receipt carries the subscription route in the model ref. Use the
 // router's installation probe without loading backend policy on ordinary CLI boots.
-export function hasLiveCapsuleBrain(env: NodeJS.ProcessEnv): boolean {
+export function hasLiveCapsuleBrain(env: NodeJS.ProcessEnv, home?: string): boolean {
+  if (env.ELANOUS_LLM_PROVIDER === 'grok' && env.ELANOUS_LLM_MODEL?.trim()) {
+    const { peekGrokCredential } = require('../grok/credential.js') as typeof import('../grok/credential.js');
+    return peekGrokCredential({ home, model: env.ELANOUS_LLM_MODEL })?.kind === 'subscription';
+  }
   if (env.ELANOUS_REMOTE_CODEX_ACCESS_ONLY === '1') return true;
   const { parseAcpModelRef, acpBackendInstalled, ACP_LLM_BACKENDS } =
     require('../llm/acp-llm/backends.js') as typeof import('../llm/acp-llm/backends.js');

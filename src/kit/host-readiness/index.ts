@@ -15,7 +15,7 @@ import { join, resolve } from 'node:path';
 import { parse } from 'yaml';
 import { onboardKindOf, parseOnboardDone, type OnboardDone, type OnboardKind } from '../onboard-done/index.js';
 
-export const READINESS_CHECKS = ['tailnet', 'bun', 'node', 'git', 'repo', 'node_modules', 'disk', 'memory', 'clock'] as const;
+export const READINESS_CHECKS = ['tailnet', 'bun', 'node', 'git', 'repo', 'repo_fresh', 'node_modules', 'disk', 'memory', 'clock'] as const;
 export type ReadinessCheckId = typeof READINESS_CHECKS[number] | 'ssh';
 export type ReadinessVerdict = 'ready' | 'not-ready';
 
@@ -24,6 +24,7 @@ export interface ReadinessPolicy {
   readonly sweep: { readonly recoveryDebounceS: number; readonly concurrency: number; readonly probeTimeoutS: number; readonly pathPrefix: string };
   readonly required: ReadonlySet<ReadinessCheckId>;
   readonly nodeMinMajor: number;
+  readonly maxRepoLagH: number;
   readonly repoPaths: readonly string[];
   readonly native: readonly string[];
   readonly minFreeGb: number;
@@ -77,6 +78,8 @@ export function parseReadinessPolicy(text: string): { policy: ReadinessPolicy | 
       concurrency: Math.max(1, Math.floor(num(sw.concurrency, 'sweep.concurrency', errors, 1))), probeTimeoutS: num(sw.probe_timeout_s, 'sweep.probe_timeout_s', errors, 1), pathPrefix },
     required,
     nodeMinMajor: num(ck('node').min_major, 'checks.node.min_major', errors, 1),
+    maxRepoLagH: required.has('repo_fresh')
+      ? Math.min(8760, Math.max(1, num(ck('repo_fresh').max_lag_h, 'checks.repo_fresh.max_lag_h', errors, -Infinity))) : Infinity,
     repoPaths, native,
     minFreeGb: num(ck('disk').min_free_gb, 'checks.disk.min_free_gb', errors),
     minTotalGb: num(ck('memory').min_total_gb, 'checks.memory.min_total_gb', errors),
@@ -89,10 +92,16 @@ export function parseReadinessPolicy(text: string): { policy: ReadinessPolicy | 
 /** The node major a `vNN.x.y` answer names · null = none. Pure. */
 export const nodeMajor = (v: string | undefined): number | null => { const m = /^v?(\d+)\./u.exec((v ?? '').trim()); return m ? Number(m[1]) : null; };
 
+/** Select the first checkout on the remote host. Paths are validated by parseReadinessPolicy. */
+export function checkoutScript(repoPaths: readonly string[]): string {
+  if (!repoPaths.length || repoPaths.some(path => !WORD.test(path) || path.includes('..'))) throw new Error('Invalid checkout paths');
+  const dirs = repoPaths.map(d => `"$HOME/${d}"`).join(' ');
+  return `R=; for d in ${dirs}; do if [ -e "$d/.git" ]; then R="$d"; break; fi; done`;
+}
+
 /** The probe — ONE ssh command run by the host's own shell (zsh on macOS · bash on Linux), with the pregate PATH prefix. Every line
  *  `key=value`. Only policy words are spliced in (parseReadinessPolicy refused anything else). Pure. */
 export function probeScript(p: ReadinessPolicy): string {
-  const dirs = p.repoPaths.map(d => `"$HOME/${d}"`).join(' ');
   // SPOT-IMAGE-NODE-PTY-MISSING: one node per module — a fail names the modules that did not load (native=fail:a,b)
   const native = p.native.map(m => `(cd "$M" && node -e "require('${m}');" >/dev/null 2>&1) || X="$X,${m}"`).join('; ');
   return [
@@ -102,8 +111,9 @@ export function probeScript(p: ReadinessPolicy): string {
     'echo "node=$(node --version 2>/dev/null | head -1)"',
     'echo "git=$(git --version 2>/dev/null | head -1)"',
     'if command -v tailscale >/dev/null 2>&1; then tailscale status >/dev/null 2>&1 && echo tailnet=ok || echo tailnet=down; elif [ -x /Applications/Tailscale.app/Contents/MacOS/Tailscale ]; then /Applications/Tailscale.app/Contents/MacOS/Tailscale status >/dev/null 2>&1 && echo tailnet=ok || echo tailnet=down; else echo tailnet=absent; fi',
-    `R=; for d in ${dirs}; do if [ -z "$R" ] && [ -e "$d/.git" ]; then R="$d"; fi; done; echo "repo=$R"`,
+    `${checkoutScript(p.repoPaths)}; echo "repo=$R"`,
     // node_modules are judged in the SAME checkout the work runs in (the first one found) — never borrowed from another directory
+    'if [ -n "$R" ]; then echo "head_epoch=$(git -C "$R" show -s --format=%ct HEAD 2>/dev/null)"; fi',
     'M=; if [ -n "$R" ] && [ -d "$R/node_modules" ]; then M="$R"; fi; echo "modules=$M"',
     `if [ -n "$M" ] && command -v node >/dev/null 2>&1; then X=; ${native || ':'}; if [ -z "$X" ]; then echo native=ok; else echo "native=fail:\${X#,}"; fi; else echo native=skip; fi`,
     'echo "disk_free_kb=$(df -Pk "$HOME" 2>/dev/null | awk \'NR==2 {print $4}\')"',
@@ -124,11 +134,13 @@ export interface CheckResult { readonly id: ReadinessCheckId; readonly ok: boole
 
 /** Pure: judge one probe. `answered` = the ssh probe ran (a transport failure is the liveness pulse's, not a readiness verdict).
  *  `skewS` = |remote epoch − the HQ's clock at the probe midpoint| · null = unmeasured. */
-export function judgeReadiness(probe: Record<string, string>, p: ReadinessPolicy, skewS: number | null): { verdict: 'ready' | 'not-ready'; checks: CheckResult[]; failed: string[] } {
+export function judgeReadiness(probe: Record<string, string>, p: ReadinessPolicy, skewS: number | null, tipEpoch: number | null = null): { verdict: 'ready' | 'not-ready'; checks: CheckResult[]; failed: string[] } {
   const r = (id: ReadinessCheckId, ok: boolean, value: string): CheckResult => ({ id, ok, value, required: p.required.has(id) });
   const kb = (k: string): number | null => { const v = Number(probe[k]); return probe[k] !== undefined && probe[k] !== '' && Number.isFinite(v) ? v : null; };
   const major = nodeMajor(probe.node);
   const free = kb('disk_free_kb'); const mem = kb('mem_total_kb');
+  const head = kb('head_epoch');
+  const lag = tipEpoch && head && head > 0 ? Math.max(0, tipEpoch - head) / 3600 : null;
   const checks: CheckResult[] = [
     r('ssh', probe.epoch !== undefined, probe.epoch !== undefined ? 'answered' : 'no probe answer'),
     r('tailnet', probe.tailnet === 'ok', probe.tailnet || 'unmeasured'),
@@ -136,6 +148,11 @@ export function judgeReadiness(probe: Record<string, string>, p: ReadinessPolicy
     r('node', major !== null && major >= p.nodeMinMajor, probe.node ? `${probe.node} (min ${p.nodeMinMajor})` : 'missing'),
     r('git', !!probe.git, probe.git || 'missing'),
     r('repo', !!probe.repo, probe.repo || `none of ${p.repoPaths.join(' · ')}`),
+    ...(!p.required.has('repo') || !probe.repo ? [] : [
+      tipEpoch === null ? { ...r('repo_fresh', false, 'unmeasured — HQ origin/main tip unavailable'), required: false }
+        : r('repo_fresh', lag !== null && lag <= p.maxRepoLagH,
+          lag === null ? 'checkout HEAD unavailable' : `${lag.toFixed(1)} h behind origin/main (max ${p.maxRepoLagH} h)`),
+    ]),
     r('node_modules', probe.native === 'ok' || (!p.native.length && !!probe.modules), probe.modules ? `${probe.modules} native ${probe.native ?? '?'}` : 'no node_modules'),
     r('disk', free !== null && free / 1048576 >= p.minFreeGb, free !== null ? `${Math.round(free / 1048576)} GB free (min ${p.minFreeGb})` : 'unmeasured'),
     r('memory', mem !== null && mem / 1048576 >= p.minTotalGb, mem !== null ? `${Math.round(mem / 1048576)} GB (min ${p.minTotalGb})` : 'unmeasured'),
@@ -161,6 +178,9 @@ export interface ReadinessHostFact {
 export function readinessCurrent(f: Pick<ReadinessHostFact, 'readiness' | 'registryHealthAt' | 'registryHealthRevision'>): ReadinessRow | undefined {
   const r = f.readiness;
   if (!r) return undefined;
+  // A long onboarding pass may stamp both transitions with its start time.
+  if (r.probeHealthRevision !== undefined && f.registryHealthRevision !== undefined
+    && r.probeHealthRevision !== f.registryHealthRevision) return undefined;
   const changed = f.registryHealthAt ? Date.parse(f.registryHealthAt) : NaN;
   if (!Number.isFinite(changed)) return r;
   const measured = Date.parse(r.at);

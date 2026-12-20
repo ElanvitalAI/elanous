@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-HQ-RELAY-SESSIONS-OPS-VALUE-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21 HQ-RELAY-SESSIONS-OPS-VALUE",
+      "reason": "Sustained refusals with payer headroom admit an extra turn through the ledger. Cap holds and idle restores YAML."
+    }
+  }
+}

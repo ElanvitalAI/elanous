@@ -1,0 +1,48 @@
+apiVersion: elanous/loop-agent@3
+authority: supervisor
+mode: resident
+manifest:
+  name: fleet-lead
+  version: 1.0.0
+  description: Own fleet recovery and throughput through harvest.
+  requires: { executor: loop-agent@3, kits: [kpi], node_kinds: [loop-agent.finish, gate], facts: [] }
+  provides: { agent: fleet-lead, kpis: &metrics [fleet_goals_done_per_hour, bulk_hold_hours, canary_pass_ratio, fleet_fail_ratio, repair_chain_stall_min], nodes: [] }
+identity: { id: fleet-lead, address: FLEET-LEAD, rank: supervisor, soul: soul.md }
+rights: { profile: coordinator }
+supervisor: { liaison: up }
+goal: Restore verified fleet supply after repairs.
+done_when: [The installed revision passes every probe and work flows through harvest]
+never_auto: [Waive review, Override a failed probe]
+policies:
+  heartbeat_every_min: 10
+  done_per_hour: $targets.lands_per_hour
+  stall_min: 60
+  lease_min: 45
+kpis:
+  - { name: fleet_goals_done_per_hour, tier: primary, from: { file: last-tick.json, path: fleet_goals_done_per_hour }, at_least: $policies.done_per_hour, unit: goals/h }
+  - { name: bulk_hold_hours, from: { file: last-tick.json, path: bulk_hold_hours }, at_most: 1, unit: h }
+  - { name: canary_pass_ratio, from: { file: last-tick.json, path: canary_pass_ratio }, at_least: 1, unit: ratio }
+  - { name: fleet_fail_ratio, from: { file: last-tick.json, path: fleet_fail_ratio }, at_most: 0.5, unit: ratio }
+  - { name: repair_chain_stall_min, from: { file: last-tick.json, path: repair_chain_stall_min }, at_most: $policies.stall_min, unit: min }
+supervises:
+  - { graph: fleet-conductor, kpis: *metrics }
+body:
+  entry_node: finish
+  terminal_nodes: [done, failed]
+  nodes:
+    - { node_id: finish, kind: loop-agent.finish, max_visits: 1 }
+    - { node_id: done, kind: gate }
+    - { node_id: failed, kind: gate }
+  edges:
+    - { from: finish, on: outcome, map: { ok: done, error: failed, fail: failed } }
+levels: { start: live, values: [live, off] }
+wake:
+  registered_as: fleet-conductor
+  owner: FLEET-LEAD
+  trigger: { cron: '3-59/10 * * * *' }
+soul:
+  purpose: Restore fleet supply.
+  values: [Verified installations, Complete probes]
+  do_not: [Bypass a hold]
+  voice: Name the blocker, owner and elapsed time.
+  serves: [TC]

@@ -1,3 +1,4 @@
+import { healthyRailHandlers } from '../../../kit/ops-work/rail-fixture.js';
 // SIM-WORLD supervisors · OPS-SCRIPTS-TO-GRAPHS (#41316 · 대표 12-01 13:4x «시뮬 우주에서 seed 1~5 · 두 엔진으로 검증»). The REAL
 // graphs/ops/{rail,direct-land,codex-mirror}.yaml run through the real graph runner and the real generic node (kit/ops-work/step ·
 // runOpsStep) — only the node's shell port is a fake world (no install · no merge · no ssh ever runs). The census scene drives the
@@ -60,7 +61,7 @@ interface Universe { root: string; actor: string; incidents: Array<{ key: string
 
 /** Runner deps: runBash executes the ONE generic node in-process against the fake shell. */
 function deps(u: Universe, w: World) {
-  return { root: u.root, runBash: async (_body: string, opts: { env?: NodeJS.ProcessEnv }) => {
+  return { root: u.root, inProcessHandlers: healthyRailHandlers, runBash: async (_body: string, opts: { env?: NodeJS.ProcessEnv }) => {
     const env: NodeJS.ProcessEnv = { ...process.env, ...opts.env, ELANOUS_ACTOR: u.actor };
     const { ctx, doc } = readStepContext(env);
     u.onNode?.(ctx.nodeId);
@@ -116,7 +117,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       const pol = policy();
       for (const seed of seeds(ctx)) {
         const u = universe(ctx, 'arg', seed); const host = HOSTS[(seed + 1) % HOSTS.length]!;
-        const failing = ['install', 'update-all', 'els-restart'][seed % 3]!;
+        const failing = ['install', 'fetch', 'els-restart'][seed % 3]!;
         const w = world({ [failing]: [{ rc: 1, stderr: `${host}: transient\n` }] });
         const first = await runGraph(GRAPH('rail'), { quiet: true, deps: deps(u, w) });
         if (first.status !== 'failed' || !same(u.incidents, [{ key: `rail-failed:${first.runId}`, owner: 'RELEASE-ROCKET' }])) return fail('rail-first', `seed ${seed}: ${first.status} ${JSON.stringify(u.incidents)}`);
@@ -223,12 +224,12 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         const known = registeredPaths(listOpsWork(REPO), pol, { seatState: ss, home });
         const at = (m: number) => new Date(Date.parse('2026-12-01T05:00:00Z') + (seed * 60 + m) * 60_000);
         const tick = (cron: string, registered: Set<string>, m: number) => {
-          const { sightings, unread } = collectSightings({ crontab: () => cron, launchd: () => [`{"ProgramArguments":["/bin/zsh","${ss}/OP/tools/codex-mirror-loop.sh"]}`], processes: () => `zsh ${ss}/OP/tools/op-direct-land-v2.sh ${41300 + seed}\n` }, pol, home);
+          const { sightings, unread } = collectSightings({ crontab: () => cron, launchd: () => [`{"ProgramArguments":["/bin/zsh","${ss}/OP/tools/grok-mirror-once.sh"]}`], processes: () => `zsh ${ss}/OP/tools/op-waiver.sh ${41300 + seed}\n` }, pol, home);
           return censusTick({ sightings, unread, registered, policy: pol, openKeys: () => readIncidents(io).filter(i => i.state !== 'resolved').map(i => i.key),
             raise: (f, detail) => raise(io, { key: f.key, owner: pol.census.incident.owner, severity: pol.census.incident.severity, detail, by: 'graph:ops-script-census' }, at(m)).outcome,
             resolve: (key, why) => { resolveIncident(io, key, { by: 'graph:ops-script-census', why }, at(m)); } });
         };
-        const clean = `30 7-23/2 * * * hq-fence release-run 'zsh ${ss}/OP/tools/rail-regular-2h.sh'\n*/2 * * * * eln loop trigger tick --if-stale 100`;
+        const clean = `*/2 * * * * eln loop trigger tick --if-stale 100`;
         const t0 = tick(clean, known, 0);
         if (t0.findings.length || mails.length || lines.length) return fail('false-alarm', `seed ${seed}: ${JSON.stringify(t0.findings.map(f => f.path))}`);
         // land-pulse-loop.sh is registered now (graphs/triggers/land-graph.yaml replaces) — the «unregistered» pick must stay unregistered

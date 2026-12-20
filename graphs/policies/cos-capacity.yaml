@@ -84,6 +84,7 @@ doctor:
     # minutes since the last train.landed row while cars wait — red preempts every upstream stage (main still first) · P0 mail.
     # Source of 40: liaison-map «착지 40분 정지가 관계자 누구에게도 안 감» (the stop line the R&R map was written against).
     train_stall_min: { stage: land, max: 40, liaison: 착지, cause: train-stall, preempt: true, mail_priority: 1, action: 'Train stall (P0) — cars wait but nothing landed: read train.jsonl tail (serve-stall · parked · upgrade handoff), drain-restart the serve via the #43688 door (no kickstart) and land the queue' }
+    review_production_zero: { stage: test, max: 0, liaison: pregate, cause: pregate-supply-depleted, preempt: true, action: 'Review production and pregate GREEN intake are both zero. Inspect pregate dispatch and queue progress, restore GREEN supply and verify review output.' }
     green_outside_queue: { stage: land, max: 10, liaison: 착지, cause: train-green-backlog, preempt: true, action: 'Inspect GREEN intake skips and holds in train.jsonl, restore boarding of eligible PRs and verify with eln land train status' }
     host_load_per_cpu: { stage: resources, max: 1, liaison: 자원-부하, action: Reduce overloaded host pressure and defer delegation }
   review: { waiting_max: 0, tick_gap_min: 10, backoff_sec: 600 }
@@ -133,13 +134,14 @@ doctor:
     # ORG-SUPPLY-UNDER-TC (지시 12-18 13:3x «병목 의사 = TC 의 눈 · 사다리 = 단계 주인(하위 조율자) → TC(지렛대 발사) → OP 는 crown·예산·
     # 조직 사안일 때만»): 12-18 실측 rung 4 «previous_owner COS → new_owner OP» 로 land-ratchet 58h · merge-conflict 59h 가 OP 에 주차.
     # The TC rung fires the stage lever FIRST (tc_levers → one TC Rx row to the stage's sub-coordinator · rx-levers.yaml · its shared
-    # tick door pulls it) and then mails TC. An exhausted ladder asks the cause's primary_kpi owner and TC — OP only for op_causes.
+    # tick door pulls it) and sends the order to the door owner. Exhaustion sends one final order per case.
     # BD-LADDER-EXHAUSTED-ESCALATES: one request for the life of the case · the owner's own action row (one JSON line {at, cause,
     # action} in <state>/<action_ledger>) closes the case.
     exhausted_request_owner: TC
+    no_door_owner: OP
     action_ledger: loop-agents/bottleneck-doctor/actions.jsonl
     tc_owner: TC
-    # stage → the sub-coordinator ⊕ the rx-levers.yaml cause its lever answers (a stage absent here = the TC mail only).
+    # stage → the sub-coordinator ⊕ the rx-levers.yaml cause its lever answers (a stage absent here = a structural alert).
     # #47893 r1u m1: the lever is keyed by (stage, cause_key) — `causes:` names the doctor cause keys (checks metric · risk-phase
     # bottleneck id) whose lever differs from the stage default; a cause not listed falls back to the stage default.
     tc_levers:

@@ -186,3 +186,101 @@ test('slow classification commits a prefix and resumes older mail across ticks',
     expect(store.explicitAck('JUD-B', ids.at(-1)!)).toBeNull();
   } finally { store.close(); }
 });
+
+function aliasPassFixture(address = 'GUARDIAN') {
+  const stateRoot = join(root, `u${++n}`);
+  const now = new Date('2026-12-19T09:00:00Z');
+  let posted = now;
+  const open = (forward = false) => new MsgStore(join(stateRoot, 'mail.db'), {
+    now: () => posted, addressBook: forward ? 'live' : null, readers: null, cosDoor: null, batonDir: null, incidentStateRoot: null,
+  });
+  const pass = (store: MsgStore, disposeMode: 'always' | 'off', aliases: string[] = []) =>
+    withTickBudget(budget('mail', { mail: 10 }, { clock: () => 0 }), () => runOwnInboxPass({
+      stateRoot, address, store, now, aliases, disposeMode, l0: 'OP', max: 1, receptor: false,
+      voice: async () => ({ reply: 'Checked capacity.', folded: false, refs: [] }),
+    }));
+  const ask = (store: MsgStore, to: string, from = 'OP') => store.post({
+    from, to, kind: 'request', intent: 'request', body: 'Check capacity?',
+  }, { dedupe: false }).id;
+  return { open, pass, ask, age: (hours: number) => { posted = new Date(now.getTime() - hours * HOUR); } };
+}
+
+for (const mode of ['always', 'off'] as const) {
+  test(`registry-only overdue requests reach ${mode === 'always' ? 'disposition' : 'fold'} once`, async () => {
+    const f = aliasPassFixture();
+    const store = f.open();
+    try {
+      f.age(7);
+      const ids = ['RES-INFRA', 'WATCHERS-CHECK'].map(to => f.ask(store, to));
+      const result = await f.pass(store, mode);
+      expect(result.answered).toBe(0);
+      expect(mode === 'always' ? result.disposition?.unableReplies : result.fold.notes.length).toBe(2);
+      await f.pass(store, mode);
+      for (const id of ids) {
+        const to = store.getMessage(id)!.to;
+        expect(store.listReplies(id).map(r => r.body)).toEqual([expect.stringContaining(`via alias ${to} · [GUARDIAN · 못 함]`)]);
+        expect(store.explicitAck(to, id)).toBe('acked');
+      }
+    } finally { store.close(); }
+  });
+
+  test(`retained REL evidence survives a full pass with disposition ${mode}`, async () => {
+    const f = aliasPassFixture('RELEASE-ROCKET');
+    const store = f.open();
+    try {
+      f.age(7);
+      const messageId = store.post({ from: 'OP', to: 'REL', kind: 'coord', intent: 'info', body: 'Release proof' }).id;
+      const before = store.listReceipts({ messageId });
+      f.age(0);
+      const ask = f.ask(store, 'REL');
+      await f.pass(store, mode, ['REL']);
+      expect(store.listReplies(ask)).toHaveLength(1);
+      expect(store.explicitAck('REL', ask)).toBe('acked');
+      expect(store.listReceipts({ messageId })).toEqual(before);
+      expect(store.explicitAck('REL', messageId)).toBeNull();
+      expect(store.listReplies(messageId)).toHaveLength(0);
+    } finally { store.close(); }
+  });
+}
+
+test('restart repairs the original alias receipt without a second reply', async () => {
+  const f = aliasPassFixture();
+  let store = f.open();
+  try {
+    const id = f.ask(store, 'RES-INFRA');
+    const record = store.recordReceipt.bind(store);
+    store.recordReceipt = input => {
+      if (input.messageId === id && input.state === 'seen') throw new Error('seen unavailable');
+      return record(input);
+    };
+    await f.pass(store, 'off');
+    expect(store.listReplies(id)).toHaveLength(1);
+    expect(store.explicitAck('RES-INFRA', id)).toBeNull();
+    store.close();
+    store = f.open(true);
+    expect((await f.pass(store, 'off')).fold.answered).toBe(1);
+    expect(store.listReplies(id)).toHaveLength(1);
+    expect(store.explicitAck('RES-INFRA', id)).toBe('acked');
+    expect(store.explicitAck('GUARDIAN', id)).toBeNull();
+  } finally { store.close(); }
+});
+
+test('one bundle per tick drains direct, historical and forwarded routes separately', async () => {
+  const f = aliasPassFixture();
+  let store = f.open();
+  try {
+    const direct = f.ask(store, 'GUARDIAN', 'UX');
+    const old = f.ask(store, 'RES-INFRA', 'UX');
+    store.close();
+    store = f.open(true);
+    const routed = f.ask(store, 'RES', 'UX');
+    expect(store.getMessage(routed)?.to).toBe('GUARDIAN');
+    for (const count of [1, 1, 1, 0]) expect((await f.pass(store, 'off')).answered).toBe(count);
+    for (const [id, alias] of [[direct, ''], [old, 'RES-INFRA'], [routed, 'RES']] as const) {
+      const replies = store.listReplies(id);
+      expect(replies).toHaveLength(1);
+      expect(replies[0]!.body.startsWith(alias ? `via alias ${alias} · ` : 'Checked capacity.')).toBe(true);
+      expect(store.explicitAck(store.getMessage(id)!.to, id)).toBe('acked');
+    }
+  } finally { store.close(); }
+});

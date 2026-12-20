@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-MAIN-RED-WIN-PATH-SEP-ASSERT-PROOF
+    module: src/ux-sim/sim-world/supervisors/main-red-win-path-sep-assert.ts

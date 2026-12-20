@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-REVIEW-RESULT-LATE-OVERWRITE-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-REVIEW-RESULT-LATE-OVERWRITE-PROOF.ts

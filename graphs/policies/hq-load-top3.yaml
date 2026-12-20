@@ -1,0 +1,5 @@
+# HQ-LOAD-TOP3-REPEAT — test-universe judgment knobs.
+# A repair passes when cpu or load15 is at or under `limit`. The ledger keeps `top` causes.
+version: 1
+limit: 18
+top: 3

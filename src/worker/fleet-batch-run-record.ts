@@ -55,6 +55,7 @@ export function withRemoteBatchRunRecord(remote: BatchRemoteDispatch, opts: Flee
     }
   };
   return {
+    harvestAtHq: remote.harvestAtHq,
     leaseMs: remote.leaseMs,
     ready: (host, signal) => remote.ready(host, signal),
     async run(host, goal, signal, renewClaim) {

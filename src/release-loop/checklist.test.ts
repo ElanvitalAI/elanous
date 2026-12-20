@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, spyOn, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { parse, stringify } from 'yaml';
 import { Database } from 'bun:sqlite';
 import { Command } from 'commander';
@@ -19,6 +19,11 @@ import * as features from './feature-store.js';
 import type { GoalContract } from '../kit/goal-contract/index.js';
 import { MsgStore } from '../msg/msg-store.js';
 import { rolloverAtCutBoard } from './cut-rollover.js';
+
+// These fixtures choose their own seat; do not inherit the invoking hand's authority.
+let inheritedTrack: string | undefined;
+beforeEach(() => { inheritedTrack = process.env.ELANOUS_TRACK; delete process.env.ELANOUS_TRACK; });
+afterEach(() => { if (inheritedTrack === undefined) delete process.env.ELANOUS_TRACK; else process.env.ELANOUS_TRACK = inheritedTrack; });
 
 const roots: string[] = [];
 function root(): string { const dir = mkdtempSync(join(tmpdir(), 'release-checklist-')); roots.push(dir); setElanousConfigDir(dir); return dir; }
@@ -474,7 +479,7 @@ describe('release checklist ledger', () => {
     const board = listChecklist('9.9.9');
     const item = board.items.find((row) => row.id === 'AMEND')!;
     expect(item.doneProof).toEqual(nextProof);
-    expect(item.contract?.core.map((row) => row.id)).toEqual(['C1', 'C2']);
+    expect((item.contract satisfies GoalContract | undefined)?.core.map((row) => row.id)).toEqual(['C1', 'C2']);
     expect(item.status).toBe('yellow');
     const proofRow = board.history.filter((row) => row.id === 'AMEND' && row.field === 'doneProof').at(-1)!;
     const contractRow = board.history.filter((row) => row.id === 'AMEND' && row.field === 'contract').at(-1)!;

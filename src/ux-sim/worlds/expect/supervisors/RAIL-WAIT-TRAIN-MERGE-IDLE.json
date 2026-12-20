@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RAIL-WAIT-TRAIN-MERGE-IDLE": {
+      "expect": "green",
+      "greenSince": "RAIL-WAIT-TRAIN-MERGE-IDLE",
+      "reason": "Upgrade release waits for the in-flight merge step; merges are mutually exclusive; a bound-cut merge requeues at the head on the same receipt; the OP composition hold stops only new trains (separate from traffic-hold.sh)."
+    }
+  }
+}

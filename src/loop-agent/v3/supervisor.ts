@@ -2,7 +2,9 @@
 // The agent.yaml is the definition: its policies override every number of the v2 card and are in force for the tick
 // (`pv()` in the body), its body graph is the order of the tick steps, its supervisor is an org duty. No agent.yaml → the
 // v2 card as before. A refused agent.yaml posts one deduped L0 card; DSP refusals and unsupported subgraph calls also stop the tick.
-import { existsSync, readFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { tickTimeoutMs } from '../../kit/tick-clock/index.js';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { goalYamlParity } from './card-gen.js';
 import type { AgentCard } from '../card.js';
@@ -171,7 +173,44 @@ export async function supervisorTick(card: AgentCard, body: AgentBody, ports: Ag
       ports.elanOrgans([def.soul?.purpose ?? '', ...(def.soul?.serves ?? []).map(x => `섬기는 이: ${x}`), `목표: ${tickCard.goal}`].filter(Boolean).join('\n')))
     : body;
   const watchBody = def.workers ? createWorkerWatchBody(elanBody, def.workers, workerWatch ?? liveWorkerWatchDeps(tickCard, ports, (await import('../live.js')).liveStateRoot())) : elanBody;
-  const report = await tickAgent(tickCard, watchBody, ports, now, { ...(def.graph ? { graph: def.graph } : {}), ...(policies ? { policies } : {}), ...(def.smart ? { smart: def.smart } : {}), ...(nodeRunners ? { nodeRunners } : {}), ...(def.v2 ? { v2: def.v2 } : {}) });
+  // One caller only. A late completion must not overwrite the deadline's unmet verdict.
+  const enabled = (policies ?? tickCard.policies)?.verb_watch === 1 && process.env.ELANOUS_VERB_WATCH_OFF !== '1'
+    && levelOf(tickCard, ports.memory).level !== 'shadow';
+  const limit = tickTimeoutMs(((policies ?? tickCard.policies)?.tick_budget_sec ?? tickCard.heartbeatEveryMin * 60) * 1000); // not-policy: seconds to ms
+  let watched: Promise<NonNullable<TickReport['verbWatch']>> | undefined;
+  const observe = (finished: boolean) => watched ??= watchTick(card.id, now, finished, ports.verbWatchRoot)
+    .catch(error => ({ ok: false as const, error: String(error) }));
+  const timer = enabled ? setTimeout(() => observe(false), limit) : undefined;
+  let report: TickReport;
+  try {
+    report = await tickAgent(tickCard, watchBody, ports, now, { ...(def.graph ? { graph: def.graph } : {}), ...(policies ? { policies } : {}), ...(def.smart ? { smart: def.smart } : {}), ...(nodeRunners ? { nodeRunners } : {}), ...(def.v2 ? { v2: def.v2 } : {}) });
+  } finally {
+    clearTimeout(timer);
+  }
   phase?.finish();
+  if (enabled) report.verbWatch = await observe(!report.error && report.failed.length === 0);
   return { def, report };
+}
+
+async function watchTick(cardId: string, now: Date, finished: boolean, root?: string) {
+  const stateRoot = root ?? (await import('../live.js')).liveStateRoot();
+  const graph = join(import.meta.dir, '../../../graphs/work/supervisor-tick-watch.yaml');
+  const { runGraph } = await import('../../graph-runner/runner.js');
+  const home = join(stateRoot, 'loop-agents', cardId);
+  const marker = join(home, `supervisor-tick-${randomUUID()}.marker`);
+  if (finished) {
+    mkdirSync(home, { recursive: true });
+    writeFileSync(marker, now.toISOString());
+  }
+  try {
+    const state = await runGraph(graph, {
+      deps: { root: stateRoot },
+      input: { ask: `file-exists:${marker}`, context: {}, prior: { cardId, at: now.toISOString(), stalled: !finished } },
+    });
+    const call = state.unitCalls?.[0];
+    if (call?.unit !== 'verb-watch' || !call.childRunId) throw new Error(`Missing verb-watch run for ${state.runId}`);
+    return { ok: true as const, met: call.exit === 'done', outcome: call.exit, runId: call.childRunId, graphId: call.unit };
+  } finally {
+    if (finished) rmSync(marker, { force: true });
+  }
 }

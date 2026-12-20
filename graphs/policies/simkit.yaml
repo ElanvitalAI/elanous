@@ -39,6 +39,10 @@ run:
   # JOB-OVERRUN-REAPER — the same cap for one sandboxed PACK process (kernel runPackInSandbox · SIM_WORLD_PACK_KILL_MS must equal it ·
   # kernel-wall-cap.test.ts pins the pair). The overrun reaper measures sim-runner jobs against this from outside the process.
   pack_kill_ms: 900000
+  # Independent watchdog interval and proof timing, in milliseconds.
+  orphan_watch_ms: 500
+  orphan_proof_start_ms: 1500
+  orphan_proof_wait_ms: 8000
 
 # `eln sim ab <pack> --a <ref> --b <ref>` — one receipt that compares two branches / configs on the same scenes and seeds.
 # Metric events: a scene may record `simkit.metric` events (recorder.event('simkit.metric', { completed, hints, costUsd, calls, … }));

@@ -42,6 +42,7 @@ aliases:
   claude-acp:    { route: claude-acp }
   gemini-acp:    { route: gemini-acp }
   agy-claude:    { route: agy-claude-acp }   # REVIEW-AGY-CLAUDE (대표 12-17 02:2x) — the agy login's Claude group
+  agy-neon:      { route: gemini-neon-acp } # OP-SEAT-BRAIN-CHAIN — agy neon medium on the subscription (catalog gemini-neon-acp)
   claude-hand:   { route: claude-acp, runtime: claude-hand }
   agy:           { route: gemini-acp, runtime: agy-hand }
 
@@ -49,10 +50,19 @@ aliases:
 # · fallback (after the order). voice_grade = a loop tier: its columns come from uses.yaml loop-voice.grades.<g> (a
 # subscription_only step only in the subscription column) — one chain, never copied here.
 tiers:
-  top:                 # 최상 — eln OP (대표 18:1x «최상이면 codex sol») · the one actor allowed codex credits when codex is out
+  # OP-SEAT-BRAIN-CHAIN (대표 12-19 06:5x «eln OP 두뇌 = claude opus(effort medium) 주축 → 구독 여유가 빠지면 agy neon → codex sol»): the eln
+  # OP SEAT's brain (roles row `use: op-seat` · uses.yaml op-seat primary roles). The subscription order is an OPERATING VALUE — the
+  # ledger key `llm/roles.yaml#tiers.top.subscription.order` (graphs/policies/ops-values.yaml · `eln ops-value set` · range = the
+  # subscription routes named there) · omitted members stay out. A step is out when its payer's used share ≥ pace_out_at
+  # (also a ledger key) — the next step takes the seat (kit/resource-facts/llm-pack-lint opSeatBrainPick = the policy judgement ·
+  # OP turn boundary → seat model desired) · a credit step is judged by credits, not the window. effort = the reasoning
+  # effort the seat runs its brain at (the seat's llm.reasoningLevel). Was: [sol] only (대표 12-01 18:1x) — superseded 12-19.
+  top:                 # 최상 — eln OP seat · the one actor allowed codex credits when codex is out (sol-credits last)
     grade: 최상
-    subscription:    { order: [sol] }
-    no-subscription: { order: [sol-credits] }
+    effort: medium
+    pace_out_at: 0.95
+    subscription:    { order: [claude-acp, agy-neon, sol] }
+    no-subscription: { order: [claude-acp, agy-neon], fallback: [sol-credits] }
   seat:                # 상 — coordinator seats (대표 18:1x «조율자 자리는 terra» · 17:5x «TC, UX, MK → neon» when codex is out)
     grade: 상
     subscription:    { order: [terra] }
@@ -155,8 +165,8 @@ roles:
   - { match: { address: [OP, DIRECTOR, COS, GUARDIAN, TC] }, tier: brain-apex }   # DIRECTOR = the OP seat (SEAT-RENAME-DIRECTOR CEO 12-19)
   - { match: { address: [UX, MK, JUD, TC-ADV] }, tier: seat }
   # FED-AUDITOR · BOTTLENECK-DOCTOR (OP organ sensing members · judgement over the stage board) had no tier (lint «no tier»).
-  - { match: { address: [TRAIN-MANAGER, JUDGE-BUTLER, DSP, RUN-DOCTOR, BRD, RELEASE-ROCKET, FED-AUDITOR, BOTTLENECK-DOCTOR, TRIGGER-STEWARD] }, tier: brain-high }
-  - { match: { address: REVIEW-LOOP }, tier: loop-super }
+  - { match: { address: [TRAIN-MANAGER, JUDGE-BUTLER, DSP, RUN-DOCTOR, BRD, RELEASE-ROCKET, FED-AUDITOR, BOTTLENECK-DOCTOR, TRIGGER-STEWARD, PR-LEAD, LAND-LEAD, FLEET-LEAD] }, tier: brain-high }   # *-LEAD = the stage-lead labels (same tier as TRAIN-MANAGER · DSP)
+  - { match: { address: [REVIEW-LOOP, REVIEW-LEAD] }, tier: loop-super }   # REVIEW-LEAD = REVIEW-LOOP's lead label
   # GATE-DESK (LOOP-AGENT-V4-FANOUT · the guardian room's intake desk) — demand arithmetic ⊕ hysteresis ⊕ request rows, no judgement
   # (the guardian executes) → base loop.
   - { match: { address: [RAIL-CANARY, ADMIN, MEMORY-STEWARD, GATE-DESK, STOCK-OPS] }, tier: brain-base }
@@ -165,3 +175,5 @@ roles:
   - { match: { use: hand-easy }, tier: hand-easy }
   - { match: { use: review }, tier: review }
   - { match: { use: author }, tier: author }
+  # OP-SEAT-BRAIN-CHAIN: the eln OP seat's automatic brain (uses.yaml op-seat) walks tiers.top, not the apex grade.
+  - { match: { use: op-seat }, tier: top }

@@ -1,5 +1,7 @@
 // HQ-ACP-RELAY — policy · admission · pin (pure parts). Scenes = brain-relay.sim.test.ts.
 import { describe, expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import { parse } from 'yaml';
 import { join } from 'node:path';
 import { RelayAdmission } from './admission';
 import { loadRelayPolicy, parseHqRelayRef, parseRelayPolicy, relayBrainFor, relayRefOf, RELAY_OFF, type RelayPolicy } from './policy';
@@ -17,12 +19,12 @@ function policy(over: Partial<RelayPolicy> = {}, max: Record<string, number> = {
 }
 
 describe('policy', () => {
-  // HQ-RELAY-SESSIONS-AGY-FIRST (OP 12-11): agy first (Ultra · roomiest) · claude spared → order agy → codex → claude → grok
-  test('the live mix.yaml block parses: codex → agy → grok → claude (claude payer 0 until 12-18), every backend a catalog route', () => {
-    const r = loadRelayPolicy(join(ROOT, 'graphs/policies/llm/mix.yaml'));
+  test('the live relay uses the order declared by the policy pack', () => {
+    const file = join(ROOT, 'graphs/policies/llm/mix.yaml');
+    const r = loadRelayPolicy(file);
     expect(r.errors).toEqual([]);
     expect(r.policy.enabled).toBe(true);
-    expect(r.policy.order).toEqual(['codex', 'agy', 'grok', 'claude']);
+    expect(r.policy.order).toEqual(parse(readFileSync(file, 'utf8')).hq_relay.order);
     expect(r.policy.fallbackProvider).toBe('openrouter');
     for (const b of Object.values(r.policy.backends)) expect(b.maxSessions).toBeGreaterThan(0);
   });

@@ -8,6 +8,7 @@ import { dirname, join, resolve } from 'node:path';
 import { parse } from 'yaml';
 import { elanousStateRoot } from '../../autopilot/state-paths.js';
 import { eligibility, PURPOSE_ROLE, isRoutePurpose, resourceFacts } from '../resource-facts/index.js';
+import { withOpsValues } from '../ops-values/reader.js';
 import { applyStageSlotsOverrides, validateStageSlotsOverride, type StageSlotsOverride } from './knob.js';
 import { fastWindowOf, parseFastPolicy, readFastState, type FastPolicy, type FastWindow } from './fast.js';
 import { authorSlotsFrom, carriedSignalOf, queueAgeMinutes, implSlotsFrom, landSlotsFrom, parseStageSlotsPolicy, releaseSlotsFrom, reviewSignalOf, reviewSlotsFrom, stageSignals, stageSlotsOrBound, stageSlotsTick, type ActiveTick, type LaneHost, type ReviewInput, type Stage, type StageDemand, type StageSilence, type StageSlotsPolicy, type StageSlotsSnapshot, type ThroughputGap } from './index.js';
@@ -18,8 +19,9 @@ const guardianDir = (stateRoot = elanousStateRoot()): string => join(stateRoot, 
 export const stageSlotsSnapshotPath = (stateRoot?: string): string => join(guardianDir(stateRoot), 'stage-slots.json');
 export const stageSignalsPath = (stateRoot?: string): string => join(guardianDir(stateRoot), 'stage-signals.jsonl');
 
-export function liveStageSlotsPolicy(path = stageSlotsPolicyPath()): StageSlotsPolicy {
-  return parseStageSlotsPolicy(parse(readFileSync(path, 'utf8')));
+/** CAPACITY-OPS-VALUES: the YAML with the ledger overlay (`eln ops-value set stage-slots.yaml#stages.land.wait_per_slot_up …`). */
+export function liveStageSlotsPolicy(path = stageSlotsPolicyPath(), opts: { stateRoot?: string } = {}): StageSlotsPolicy {
+  return parseStageSlotsPolicy(withOpsValues('stage-slots.yaml', parse(readFileSync(path, 'utf8')), opts));
 }
 
 /** LAND-SLOTS-NO-FIXED-BOUNDS: the land lane's per-host room is measured under the guardian's scale_headroom
@@ -108,16 +110,22 @@ export function recordStageSignal(row: Record<string, unknown>, opts: { path?: s
 
 /** TEST-RUN-DESK-TICK-TIMEOUT: active host-slot leases per host, folded once per frozen ledger snapshot (the desk asks for every
  *  lane each pass · the shared reader hands back the same frozen array until the ledger grows). Read-only for callers. */
-const activeSlotMemo = new WeakMap<readonly unknown[], ReadonlyMap<string, number>>();
-export function activeHostSlots<E>(events: readonly E[], records: (events: readonly E[]) => ReadonlyArray<{ kind: string; state: string; host: string }>): ReadonlyMap<string, number> {
+const activeSlotMemo = new WeakMap<readonly unknown[], { at: number; until: number; active: ReadonlyMap<string, number> }>();
+export function activeHostSlots<E>(events: readonly E[], records: (events: readonly E[]) => ReadonlyArray<{ kind: string; state: string; host: string; expiresAt?: string }>, now = Date.now()): ReadonlyMap<string, number> {
   // GATE-DESK-TICK-SUBTHREAD-TIMEOUT: memo first (only immutable arrays are stored) · Object.isFrozen walks a whole JSC array, so the
   // immutability check runs on a miss only and asks the shared reader's snapshot set first (O(1))
   const hit = activeSlotMemo.get(events);
-  if (hit) return hit;
+  if (hit && now >= hit.at && now < hit.until) return hit.active;
   const frozen = (require('../../resource-ledger/resource-ledger.js') as typeof import('../../resource-ledger/resource-ledger.js')).isLedgerSnapshot(events); // r2: only an immutable snapshot is memoized — a mutable array refolds
   const active = new Map<string, number>();
-  for (const l of records(events)) if (l.kind === 'host' && l.state === 'active') active.set(l.host, (active.get(l.host) ?? 0) + 1);
-  if (frozen) activeSlotMemo.set(events, active);
+  let until = Infinity;
+  for (const l of records(events)) if (l.kind === 'host' && l.state === 'active') {
+    const expiry = Date.parse(l.expiresAt ?? '');
+    if (expiry <= now) continue;
+    if (Number.isFinite(expiry)) until = Math.min(until, expiry);
+    active.set(l.host, (active.get(l.host) ?? 0) + 1);
+  }
+  if (frozen) activeSlotMemo.set(events, { at: now, until, active });
   return active;
 }
 
@@ -126,25 +134,28 @@ export function activeHostSlots<E>(events: readonly E[], records: (events: reado
 export function liveLaneHosts(purpose: string, now = Date.now(), loadMaxAgeMin = 15): LaneHost[] {
   if (!isRoutePurpose(purpose)) throw new Error(`stage-slots policy: remote_lane.route_purpose ${purpose} is not a route purpose`);
   const facts = readOnce('resource-facts', () => resourceFacts());
+  const { capOf, activeOf } = liveHostSlots(now);
+  return facts.hosts.filter((f) => f.roles.includes(PURPOSE_ROLE[purpose])).map((f) => {
+    const e = eligibility(f, purpose);
+    const at = f.loadAt ? Date.parse(f.loadAt) : NaN;
+    const fresh = typeof f.load1 === 'number' && Number.isFinite(at) && now - at <= loadMaxAgeMin * 60_000;
+    return { host: f.host, ok: e.ok, why: e.why, capacity: capOf(f.host), active: activeOf(f.host), ...(f.ncpu ? { ncpu: f.ncpu } : {}), ...(fresh ? { load1: f.load1! } : {}) };
+  });
+}
+
+export function liveHostSlots(now: number) {
   let capOf = (_h: string): number | null => null;
   let activeOf = (_h: string): number => 0;
   try {
     const r = require('../../resource-ledger/resource-ledger.js') as typeof import('../../resource-ledger/resource-ledger.js');
     // GATE-DESK-ROOM-PHASE-SLOW: only the slot rows (lease.* ⊕ slot-capacity-policy) — from the room view's byte offset, not the whole ledger
     const rv = require('../../resource-ledger/room-view.js') as typeof import('../../resource-ledger/room-view.js');
-    const events = readOnce('resource-ledger-slots', () => rv.readRoomLedgerView(r.resourceLedgerPath()).slotEvents);
-    const active = activeHostSlots(events, r.slotLeaseRecords);
+    const events = readOnce('resource-ledger-slots', () => rv.readRoomLedgerView(process.env.RESOURCE_FACTS_LEDGER || r.resourceLedgerPath()).slotEvents);
+    const active = activeHostSlots(events, r.slotLeaseRecords, now);
     capOf = (h) => r.latestSlotCapacityPolicy(events, 'host', h)?.capacity ?? null;
     activeOf = (h) => active.get(h) ?? 0;
   } catch { /* no RES ledger: slots_per_host alone bounds each host */ }
-  return facts.hosts.filter((f) => f.roles.includes(PURPOSE_ROLE[purpose])).map((f) => {
-    const e = eligibility(f, purpose);
-    const at = f.loadAt ? Date.parse(f.loadAt) : NaN;
-    const fresh = typeof f.load1 === 'number' && Number.isFinite(at) && now - at <= loadMaxAgeMin * 60_000;
-    // LAND-LANE-ROOM-BY-CAPACITY: the core count stays known when the load is stale (an unmeasured host then gives a share of its
-    // capacity · remote_lane.unmeasured_cpu_share) — only the load must be fresh.
-    return { host: f.host, ok: e.ok, why: e.why, capacity: capOf(f.host), active: activeOf(f.host), ...(f.ncpu ? { ncpu: f.ncpu } : {}), ...(fresh ? { load1: f.load1! } : {}) };
-  });
+  return { capOf, activeOf };
 }
 
 /** Share (0–1) of the land graph lane's hourly GraphQL budget left · null = no lane / no governor (never blocks). */
@@ -418,7 +429,10 @@ export function measureStageSlots(opts: { now?: number; stateRoot?: string; revi
     demand: liveStageDemand(policy, opts.stateRoot ?? elanousStateRoot(), now) });
   const dropped = [...(r.lane?.dropped ?? []), ...(r.testLane?.dropped ?? []), ...(r.implLane?.dropped ?? [])];
   const open = [...new Set([...(r.lane?.open ?? []), ...(r.testLane?.open ?? []), ...(r.implLane?.open ?? [])].map((o) => o.host))];
-  return { snapshot: r.snapshot, dropped, open, policy };
+  const { liveJudgeDemand } = require('../gate-desk/judge-fleet.js') as typeof import('../gate-desk/judge-fleet.js');
+  const judge = liveJudgeDemand(opts.stateRoot ?? elanousStateRoot(), now);
+  const snapshot = judge ? { ...r.snapshot, stages: { ...r.snapshot.stages, judge } } : r.snapshot;
+  return { snapshot, dropped, open, policy };
 }
 
 /** GUARDIAN-DEMAND-AWARE: the demand ledgers read every tick (never mail) — the gate desk's scale row

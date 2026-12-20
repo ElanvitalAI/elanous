@@ -1,3 +1,6 @@
+import { spawn } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { parse } from 'yaml';
 import { setTestStateRoot } from '../src/nexus/paths.js';
 import { executeWorldScenario, loadWorld } from '../src/ux-sim/world.js';
 
@@ -10,6 +13,58 @@ if (process.env.ELANOUS_SIM_WORLD_OS_SANDBOXED !== '1' || !root || (!kernelReque
   console.error('sim-world-runner requires state root, world id, and scenario path');
   process.exit(2);
 }
+
+// The watch is a separate process: an in-process timer cannot interrupt a CPU-bound scene.
+// Observe reparenting as well as parent liveness, including an abruptly SIGKILLed parent.
+const policy = parse(readFileSync(new URL('../graphs/policies/simkit.yaml', import.meta.url), 'utf8')).run;
+const wallMs = kernelRequest ? policy.pack_kill_ms : policy.scene_kill_ms;
+const intervalMs = policy.orphan_watch_ms;
+if (![wallMs, intervalMs].every(n => Number.isSafeInteger(n) && n > 0)) throw new Error('invalid sim runner lifetime policy');
+// The launcher may already have died before Bun loaded this module. A Linux
+// sandbox (bwrap --die-with-parent) can interpose a monitor in the ancestry.
+const launcherPid = Number(process.env.ELANOUS_SIM_WORLD_PARENT_PID);
+const parentPid = process.ppid;
+if (!Number.isSafeInteger(launcherPid) || launcherPid <= 1) process.exit(2);
+let ancestor = parentPid;
+while (ancestor !== launcherPid) {
+  if (process.platform !== 'linux' || ancestor <= 1 || !Number.isSafeInteger(ancestor)) process.exit(2);
+  try {
+    const stat = readFileSync(`/proc/${ancestor}/stat`, 'utf8');
+    ancestor = Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[1]);
+  } catch { process.exit(2); }
+}
+const watchdog = spawn(process.execPath, ['-e', `
+  const [runner, parent, wall, interval] = process.argv.slice(1).map(Number);
+  const fs = require('node:fs');
+  const cp = require('node:child_process');
+  const deadline = performance.now() + wall;
+  const timer = setInterval(() => {
+    try { process.kill(runner, 0); }
+    catch (error) {
+      if (error.code === 'ESRCH') return clearInterval(timer);
+    }
+    let stop = performance.now() >= deadline;
+    if (!stop) try {
+      let ppid;
+      if (process.platform === 'linux') {
+        const stat = fs.readFileSync('/proc/' + runner + '/stat', 'utf8');
+        ppid = Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[1]);
+      } else {
+        ppid = Number(cp.execFileSync('ps', ['-o', 'ppid=', '-p', String(runner)], {
+          encoding: 'utf8', timeout: Math.max(1, Math.min(interval, Math.ceil(deadline - performance.now()))), killSignal: 'SIGKILL',
+        }).trim());
+      }
+      stop = ppid !== parent;
+    } catch { /* Retry transient errors on the next tick. */ }
+    stop ||= performance.now() >= deadline;
+    if (stop) {
+      try { process.kill(runner, 'SIGKILL'); clearInterval(timer); }
+      catch (error) { if (error.code === 'ESRCH') clearInterval(timer); }
+    }
+  }, interval);
+`, String(process.pid), String(parentPid), String(wallMs), String(intervalMs)], { stdio: 'ignore' });
+watchdog.unref();
+process.once('exit', () => { try { watchdog.kill(); } catch { /* already exited */ } });
 
 setTestStateRoot(root);
 try {

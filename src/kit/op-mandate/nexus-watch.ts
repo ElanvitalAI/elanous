@@ -16,6 +16,7 @@
 //          수복과 인계 = the nexus door (restart) → the Director mail (fallback) — never a human card.
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { opKnobs } from '../op-decide/knobs.js';
 import { loadMandate, nexusWatch, type Mandate } from './index.js';
 
 export interface OpWatchState { readonly staleSince: string | null; readonly restarts: number; readonly lastRestartAt: string | null; readonly fallbackAt: string | null }
@@ -83,7 +84,7 @@ export const opWatchDir = (stateRoot: string): string => join(stateRoot, 'elan',
 
 export async function sweepOpRevival(o: { stateRoot: string; spawn(command: string): Promise<{ code: number; error?: string }>; now?: Date }): Promise<OpWatchResult> {
   let m: Mandate;
-  try { m = loadMandate(); } catch (e) { return { status: 'unknown', line: `op-mandate unreadable — ${e instanceof Error ? e.message : String(e)}` }; }
+  try { m = loadMandate(undefined, opKnobs(o.stateRoot)); } catch (e) { return { status: 'unknown', line: `op-mandate unreadable — ${e instanceof Error ? e.message : String(e)}` }; }
   const now = o.now ?? new Date();
   const dir = opWatchDir(o.stateRoot);
   const statePath = join(dir, 'nexus-watch.json');

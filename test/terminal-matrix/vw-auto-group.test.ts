@@ -94,7 +94,7 @@ describe('VW auto-group (per-VW broadcast membership)', () => {
     matrix.move(b.id, { kind: 'vw', windowId: '7', slotId: 's2' });
     matrix.move(c.id, { kind: 'vw', windowId: '9', slotId: 's1' }); // different window
     const r = bus.broadcastBytes('_vw:7', 'git pull\r');
-    expect(r.delivered.sort()).toEqual([a.id, b.id].sort());
+    expect([...r.delivered].sort()).toEqual([a.id, b.id].sort());
     expect(r.delivered).not.toContain(c.id);
   });
 

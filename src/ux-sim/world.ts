@@ -2239,7 +2239,7 @@ function linuxOsSandbox(testRoot: string, cwd: string): SimSandboxCommand | null
 
   const bwrap = executableOnPath('bwrap');
   if (bwrap) {
-    const rootView = ['--unshare-net', '--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc'];
+    const rootView = ['--die-with-parent', '--unshare-net', '--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc'];
     const probe = childProcess.spawnSync(bwrap, [...rootView, '--chdir', cwd, process.execPath, '-e', 'process.exit(0)'], probeOptions);
     if (!probe.error && probe.status === 0) {
       return { command: bwrap, args: [...rootView, '--bind', testRoot, testRoot, '--chdir', cwd, process.execPath], isolation: 'os' };
@@ -2356,11 +2356,12 @@ function invokeSandboxedWorldRunner(
   const runner = resolve(import.meta.dir, '../../scripts/sim-world-runner.ts');
   const sandbox = sandboxedRunnerCommand(testRoot, cwd);
   const command = sandbox.command;
-  const args = [...sandbox.args, runner];
+  const args = [...sandbox.args, runner, `--sim-launcher-pid=${process.pid}`];
   const killMs = scenarioKillMs();
   const child = childProcess.spawnSync(command, args, {
     cwd, encoding: 'utf8', timeout: killMs, killSignal: 'SIGKILL',
-    env: { ...process.env, ...(sandbox.env ?? {}), ELANOUS_SIM_WORLD_STATE_ROOT: testRoot, ELANOUS_SIM_WORLD_ID: world.id,
+    env: { ...process.env, ...(sandbox.env ?? {}), ELANOUS_SIM_WORLD_PARENT_PID: String(process.pid),
+      ELANOUS_SIM_WORLD_STATE_ROOT: testRoot, ELANOUS_SIM_WORLD_ID: world.id,
       ELANOUS_SIM_WORLD_SCENARIO: resolve(scenarioFile), ELANOUS_SIM_WORLD_OS_SANDBOXED: '1',
       ELANOUS_SIM_WORLD_NETWORK_PROBE: networkProbe ? '1' : '0',
       ...(targetEnv ? {

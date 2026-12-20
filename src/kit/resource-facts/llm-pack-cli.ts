@@ -38,7 +38,10 @@ export async function runLlmPackShow(o: { json?: boolean; now?: Date } = {}): Pr
   const roles = rolesInput();
   const lint = [...lintLlmPack(raw, { ...(disp.input ? { dispatch: disp.input } : {}), ...(r ? { routes: r } : {}), ...roles }), ...mixLint(raw, dir)];
   const phase = raw.roles ? currentSubscriptionPhase(raw) : null;
-  if (o.json) { console.log(JSON.stringify({ dir, revision: llmPackRevision(raw), lint, phase, pack: raw, mixWeights: disp.mix })); return lint.length === 0; }
+  const { latestHandSupply, supplyLine } = await import('./active-pool-dynamic.js');
+  const handSupply = latestHandSupply();
+  if (!o.json) console.log(supplyLine(handSupply));
+  if (o.json) { console.log(JSON.stringify({ handSupply, dir, revision: llmPackRevision(raw), lint, phase, pack: raw, mixWeights: disp.mix })); return lint.length === 0; }
   for (const line of llmPolicyShowLines(raw, { dir, lint, mixWeights: disp.mix, nowMs: (o.now ?? new Date()).getTime(), ...(r ? { routes: r } : {}), phase, actors: roles.actors ?? [] })) console.log(line);
   for (const line of mixLines((o.now ?? new Date()).getTime())) console.log(line);
   return lint.length === 0;

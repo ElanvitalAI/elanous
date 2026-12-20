@@ -56,6 +56,7 @@ export async function runDeltaMergeFixture(root: string, options: {
         ? ok(JSON.stringify({ ...JSON.parse(response.stdout), headRefOid: HEAD_B })) : response;
     };
     h.deps.git = args => {
+      if (args[0] === 'ls-remote') return ok(`${HEAD_B}\trefs/heads/feature/review\n`);
       if (args[0] === 'rev-list' && args.includes('--merges')) return ok(options.merge ? HEAD_B : '');
       if (args[0] === 'rev-list' && args.includes('--parents')) return ok(`${HEAD_B} ${parent} ${HEAD_D}`);
       if (args[0] === 'rev-list' && args.includes('--first-parent')) return ok([HEAD_B, ...new Set([parent, HEAD_NORMAL])].join('\n'));

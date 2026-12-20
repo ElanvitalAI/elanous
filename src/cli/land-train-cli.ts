@@ -2,12 +2,12 @@
 //   eln land train plan <pr…>   the trains the queue would form (cars · p · deferred) — reads only
 //   eln land train run <pr…>    build ⊕ ONE combined check ⊕ back-to-back lands (single writer) · red → riskiest-first isolation
 // Queue order = the order given (landing order). Ledger = <stateRoot>/land-graph/train.jsonl.
-import { appendFileSync, closeSync, existsSync, fstatSync, openSync, readFileSync, readSync, realpathSync } from 'node:fs';
+import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync } from 'node:fs';
 import { graphLandingClaims, readLedger, withClaimLock } from '../land-graph/land-graph.js';
 import type { LandTrainPolicy } from '../land-graph/train/plan.js';
 import type { ServeDeps, fileQueueStore } from '../land-graph/train/queue.js';
 import type { GreenGitHub, LivePaths } from '../land-graph/train/live.js';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { HOUR_MS } from '../kit/kpi/index.js';
 import type { Command } from 'commander';
 import { prsOf, registerLandTrainPlanCommand } from './land-train-cli-commands.js';
@@ -48,12 +48,15 @@ export async function serveLandTrain(policy: LandTrainPolicy, paths: LivePaths,
   github?: GreenGitHub,
   env = process.env,
 ) {
+  const slots = await import('../kit/stage-slots/live.js');
   const { createGreenIntake, watchGreenReceipts } = await import('../land-graph/train/green-intake.js');
-  const { liveGreenSource } = await import('../land-graph/train/live.js');
+  const { liveGreenSource, trainPolicyReader } = await import('../land-graph/train/live.js');
   const { serveQueue, lastIntakeHolds, recordedDrillTakeovers, landTrainQueuePath } = await import('../land-graph/train/queue.js');
   // LAND-REVIEW-FAIL-BLOCKS-AT-MERGE C2: the recorded drops beside the queue (`eln land train drop`) — the intake never re-adds that PR@head.
   const { queueDropFile, queueDropReader } = await import('../land-graph/train/queue-drop.js');
-  const dropped = queueDropReader(queueDropFile(landTrainQueuePath(paths.stateRoot, env)));
+  const { boardingVerdicts } = await import('../land-graph/train/boarding-verdict.js');
+  const queueFile = landTrainQueuePath(paths.stateRoot, env);
+  const dropped = queueDropReader(queueDropFile(queueFile));
   const now = deps.now ?? Date.now;
   const source = liveGreenSource(paths, github, env, policy.check.timeoutSec * 1000);
   // TRAIN-STALE-PR-EVICT (graphs/policies/land-train.yaml intake.stale_evict): old PRs refused for one cause N× leave the queue → BRD.
@@ -79,7 +82,16 @@ export async function serveLandTrain(policy: LandTrainPolicy, paths: LivePaths,
   let lastSweep = -Infinity;
   let wake: (() => void) | undefined;
   return serveQueue({
+    currentPolicy: trainPolicyReader(paths.stateRoot),
     ...deps,
+    publishDemand(waiting, oldestWaitMinutes, at) {
+      const cap = slots.liveLandSlots({ stateRoot: paths.stateRoot, now: at })?.cap ?? slots.liveStageSlotsPolicy().stages.land!.start;
+      if (!slots.recordStageSignal({ at: new Date(at).toISOString(), stage: 'land', source: 'train', waiting, cap,
+        done: 0, refused: {}, oldestWaitMinutes }, { path: slots.stageSignalsPath(paths.stateRoot) })) {
+        deps.ledger({ event: 'train.demand-write-error', waiting });
+      }
+    },
+    boardingVerdicts: boardingVerdicts(paths.ledgerFile, queueFile),
     previousDrillTakeovers: deps.previousDrillTakeovers ?? (() => recordedDrillTakeovers(
       existsSync(paths.ledgerFile) ? readFileSync(paths.ledgerFile, 'utf8') : '',
     )),
@@ -120,6 +132,19 @@ export async function serveLandTrain(policy: LandTrainPolicy, paths: LivePaths,
   }, policy).finally(() => watcher?.close());
 }
 
+export function latestTrainLeverage(tail: string): { pr: number; score: number; reasons: string[] }[] {
+  for (const line of tail.trim().split('\n').reverse()) {
+    try {
+      const row = JSON.parse(line);
+      if (row.event === 'train.take' && Array.isArray(row.leverage)) return row.leverage;
+      if (row.event === 'train.green-departure' && Number.isFinite(row.score)) {
+        return [{ pr: row.pr, score: row.score, reasons: row.reasons }];
+      }
+    } catch { /* partial ledger line */ }
+  }
+  return [];
+}
+
 export function registerLandTrainCommand(land: Command, statusIo: {
   paths?: () => LivePaths;
   github?: GreenGitHub;
@@ -134,7 +159,11 @@ export function registerLandTrainCommand(land: Command, statusIo: {
       try {
         const { readGreenOutsideQueue } = await import('../land-graph/train/green-status.js');
         const count = await readGreenOutsideQueue(statusIo);
-        (statusIo.print ?? console.log)(o.json ? JSON.stringify({ greenOutsideQueue: count }) : `GREEN PRs outside the queue: ${count}`);
+        const paths = statusIo.paths?.() ?? (await import('../land-graph/train/live.js')).livePaths();
+        const leverage = latestTrainLeverage(readLedgerTail(paths.ledgerFile));
+        const summary = leverage.map(r => `#${r.pr} leverage ${r.score} (${r.reasons.join(', ') || 'no signals'})`);
+        (statusIo.print ?? console.log)(o.json ? JSON.stringify({ greenOutsideQueue: count, leverage })
+          : [`GREEN PRs outside the queue: ${count}`, ...summary].join('\n'));
       } catch (e) { console.error(`land train status: ${String(e)}`); process.exitCode = 1; }
     });
   // LAND-REVIEW-FAIL-BLOCKS-AT-MERGE C2: the one door to take a PR@head off the lane with a reason the green intake honors.
@@ -159,6 +188,52 @@ export function registerLandTrainCommand(land: Command, statusIo: {
             ...(res.kept.length ? [`  kept (another head): ${res.kept.join(' ')}`] : [])].join('\n'));
       } catch (e) { console.error(`land train drop: ${e instanceof Error ? e.message : String(e)}`); process.exitCode = 1; }
     });
+  // RAIL-WAIT-TRAIN-MERGE-IDLE: the OP composition hold — the one door (never edit the file by hand · never traffic-hold.sh).
+  const hold = train.command('hold').description('OP composition hold — stops only NEW trains boarding (in-flight trains · lands · the upgrade release run on) · <queue>.composition-hold.json · not traffic-hold.sh');
+  const holdCtx = async () => {
+    const live = await import('../land-graph/train/live.js');
+    const { landTrainQueuePath } = await import('../land-graph/train/queue.js');
+    const { compositionHoldPath } = await import('../land-graph/train/composition-hold.js');
+    const paths = statusIo.paths?.() ?? live.livePaths();
+    return { paths, file: compositionHoldPath(landTrainQueuePath(paths.stateRoot, statusIo.env)), now: statusIo.now?.() ?? Date.now(), print: statusIo.print ?? console.log };
+  };
+  hold.command('set').requiredOption('--reason <text>', 'why (shown in status and the ledger)').requiredOption('--minutes <n>', 'how long, 1..1440 — a hold always ends')
+    .option('--by <seat>', 'who holds', process.env.ELANOUS_TRACK ?? 'OP').option('--json')
+    .action(async (o: { reason: string; minutes: string; by: string; json?: boolean }) => {
+      try {
+        const { file, print, paths } = await holdCtx();
+        const { setCompositionHold } = await import('../land-graph/train/composition-hold.js');
+        mkdirSync(dirname(paths.ledgerFile), { recursive: true });
+        // Serialize publication with liveClaimTake's final hold read, train.take and dequeue.
+        const set = withClaimLock(paths.stateRoot, () =>
+          setCompositionHold(file, { reason: o.reason, minutes: Number(o.minutes), by: o.by }, statusIo.now?.() ?? Date.now()));
+        if (!set) throw new Error('claim lock busy, retry hold set');
+        appendFileSync(paths.ledgerFile, `${JSON.stringify({ at: set.at, event: 'train.composition-hold-set', by: set.by, reason: set.reason, until: set.until })}\n`);
+        print(o.json ? JSON.stringify({ file, ...set }) : `composition hold set by ${set.by} until ${set.until} · ${set.reason}\n  file: ${file}\n  stops NEW trains only · the serve reads it at its next pick (≤ idle_sec)`);
+      } catch (e) { console.error(`land train hold set: ${e instanceof Error ? e.message : String(e)}`); process.exitCode = 1; }
+    });
+  hold.command('rm').option('--by <seat>', 'who lifts', process.env.ELANOUS_TRACK ?? 'OP').option('--json').action(async (o: { by: string; json?: boolean }) => {
+    try {
+      const { file, now, print, paths } = await holdCtx();
+      const { clearCompositionHold } = await import('../land-graph/train/composition-hold.js');
+      const removed = clearCompositionHold(file);
+      if (removed) mkdirSync(dirname(paths.ledgerFile), { recursive: true });
+      if (removed) appendFileSync(paths.ledgerFile, `${JSON.stringify({ at: new Date(now).toISOString(), event: 'train.composition-hold-rm', by: o.by })}\n`);
+      print(o.json ? JSON.stringify({ file, removed }) : removed ? `composition hold removed by ${o.by} · boarding resumes at the next pick\n  file: ${file}` : `no composition hold file · nothing removed\n  file: ${file}`);
+    } catch (e) { console.error(`land train hold rm: ${e instanceof Error ? e.message : String(e)}`); process.exitCode = 1; }
+  });
+  hold.command('status').option('--json').action(async (o: { json?: boolean }) => {
+    try {
+      const { file, now, print } = await holdCtx();
+      const { readCompositionHold } = await import('../land-graph/train/composition-hold.js');
+      let state: Record<string, unknown>;
+      try {
+        const h = readCompositionHold(file, now);
+        state = h ? { state: 'held', ...h } : { state: 'none' };
+      } catch (e) { state = { state: 'INVALID', error: String(e instanceof Error ? e.message : e) }; process.exitCode = 1; }
+      print(o.json ? JSON.stringify({ file, ...state }) : state.state === 'held' ? `HELD until ${state.until} by ${state.by ?? '?'} · ${state.reason}\n  file: ${file}` : state.state === 'none' ? `no composition hold (boarding open)\n  file: ${file}` : `INVALID hold file — boarding stopped; fix with \`hold rm\` then \`hold set\`\n  ${state.error}`);
+    } catch (e) { console.error(`land train hold status: ${e instanceof Error ? e.message : String(e)}`); process.exitCode = 1; }
+  });
   train.command('serve').option('--json').description('serve the lane queue file (LAND_TRAIN_QUEUE · `PR|note` lines · its flock) — up to intake.workers trains in flight with disjoint files · sent-back cars go back to the queue head')
     .action(async () => {
       try {
@@ -188,6 +263,7 @@ export function registerLandTrainCommand(land: Command, statusIo: {
         const managed = process.env.ELANOUS_LAND_TRAIN_WORKER === '1' && !!process.send;
         delete process.env.ELANOUS_LAND_TRAIN_WORKER;
         const { superviseTrainServe, trainWorker } = await import('../land-graph/train/upgrade-handoff.js');
+        const { readCompositionHold: compositionHoldFile, compositionHoldPath: compositionHoldPathOf } = await import('../land-graph/train/composition-hold.js');
         if (!managed) {
           process.exitCode = await superviseTrainServe({
             lock: `${file}.serve.lk`,
@@ -224,6 +300,7 @@ export function registerLandTrainCommand(land: Command, statusIo: {
           queue,
           mainRatchet: ports.mainRatchet,
           claimTake: liveClaimTake(paths.stateRoot),
+          workers: () => live.trainWorkers(policy.intake.workers, paths.stateRoot),
           departureLease: trainDepartureLease,
           stacks: (reservedPrs) => {
             const read = () => stackStore.read().filter(pair => !reservedPrs.has(pair.child) && !reservedPrs.has(pair.base));
@@ -242,11 +319,12 @@ export function registerLandTrainCommand(land: Command, statusIo: {
           // ELAN-HSC-POOL: the pool plan decides first (elan.stem.plan) · the cold child runs until ELAN-HSC-EXEC-PATH (no live cell source yet)
           repair: stemRepair(live.liveRepair(policy.check.timeoutSec * 1000), { body: policy.intake.repairBody, policy: () => loadStemPolicy(),
             cells: () => [], execPath: false, ledger: (e) => ports.ledger(e), now: () => Date.now() }),
-          runTrain: (cars, hooks) => runLandTrain(cars, ports, policy, hooks),
+          runTrain: (cars, hooks) => runLandTrain(cars, ports, hooks?.pickPolicy ?? policy, hooks),
           rememberDrillCase: ports.rememberLesson,
           ledger: (e) => ports.ledger(e),
           breaker: ns.breaker, card: ns.card, loopOwner: ns.loopOwner,
           handoff,
+          compositionHold: () => compositionHoldFile(compositionHoldPathOf(file)),
           upgrade: handoff ? { pending: () => handoff.pending(upgrade.pending()), restart: handoff.retired } : upgrade,
         });
         // A managed worker exits after its own work and parked-car requeues settle.
@@ -278,7 +356,13 @@ export function registerLandTrainCommand(land: Command, statusIo: {
         const { runLandTrain } = await import('../land-graph/train/body.js');
         const live = await import('../land-graph/train/live.js');
         const policy = parseLandTrainPolicy(live.loadLandTrainPolicyFile());
-        const paths = live.livePaths();
+        const { paths, file } = await holdCtx();
+        const { readCompositionHold } = await import('../land-graph/train/composition-hold.js');
+        const checkBoarding = () => {
+          const held = readCompositionHold(file, statusIo.now?.() ?? Date.now());
+          if (held) throw new Error(`composition held until ${held.until} · ${held.reason}`);
+        };
+        checkBoarding();
         const { cars, skipped } = await live.resolveCars(prsOf(args), paths);
         for (const s of skipped) console.error(`LAND_TRAIN skip #${s.pr} · ${s.why}`);
         const ports = live.livePorts(policy, paths);
@@ -287,6 +371,7 @@ export function registerLandTrainCommand(land: Command, statusIo: {
         const eligible = cars.filter(c => (pin === undefined || pin === c.pr) && ports.mainRatchet.allows(c.pr));
         for (const c of cars) if (!eligible.includes(c)) skipped.push({ pr: c.pr, why: 'main ratchet red: waiting for repair', transient: true });
         liveClaimTake(paths.stateRoot)(eligible, accepted => {
+          checkBoarding(); // Resolution and ratchet checks may have awaited a new hold.
           boarded = accepted;
           if (accepted.length) ports.ledger({ event: 'train.take', prs: accepted.map(c => c.pr) });
         });

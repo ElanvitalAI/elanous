@@ -8,6 +8,20 @@
 # TC-ACT-DOORS (내부 문서 `TC-SUPER-ELAN` §4.4 · crown 12-17 03:0x): an act door (L2 · reversible) = door ⊕ per_hour_max ⊕
 #   undo (written before the act · kit/elan-organ/act-doors) ⊕ a machine verify (probe / KPI predicate) — loadActDoors refuses less.
 organs:
+  run-doctor:
+    decisions:
+      run-retry-other-host: { mode: act, owner: RUN-DOCTOR, door: 'gate desk submit', per_hour_floor: 1, per_hour_ceiling: 40, undo: 'cancel queued attempt', verify: 'stalled_items_over_10m <= 0' }
+      run-relaunch: { mode: act, owner: RUN-DOCTOR, door: 'trigger registry retry', per_hour_floor: 1, per_hour_ceiling: 40, undo: 'cancel trigger fire', verify: 'stalled_items_over_10m <= 0' }
+      run-cancel-stale: { mode: act, owner: RUN-DOCTOR, door: 'gate desk cancel expired attempt', per_hour_floor: 1, per_hour_ceiling: 40, undo: 'resubmit cancelled job', verify: 'stalled_items_over_10m <= 0' }
+      run-reassign: { mode: act, owner: RUN-DOCTOR, door: 'DSP reassignment', per_hour_floor: 1, per_hour_ceiling: 40, undo: 'withdraw reassignment', verify: 'stalled_items_over_10m <= 0' }
+      run-escalate: { mode: act, owner: RUN-DOCTOR, door: 'BRD GUARDIAN DSP routing', per_hour_floor: 1, per_hour_ceiling: 40, undo: 'withdraw handoff', verify: 'stalled_items_over_10m <= 0' }
+  fleet-lead:
+    decisions:
+      fleet-canary-run: { mode: act, owner: FLEET-LEAD, door: 'rail canary <verified request>', per_hour_floor: 2, per_hour_ceiling: 6, undo: 'hold bulk', verify: 'canary_pass_ratio = 1' }
+      fleet-bulk-open: { mode: act, owner: FLEET-LEAD, door: 'canary ledger open', per_hour_floor: 6, per_hour_ceiling: 12, undo: 'hold bulk', verify: 'bulk_hold_hours = 0' }
+      fleet-bulk-hold: { mode: act, owner: FLEET-LEAD, door: 'canary ledger hold', per_hour_floor: 6, per_hour_ceiling: 12, undo: 'open after verified probes', verify: 'dispatch refused' }
+      fleet-chain-push: { mode: act, owner: FLEET-LEAD, door: 'TRAIN-MANAGER priority or rail.now', per_hour_floor: 2, per_hour_ceiling: 6, undo: 'withdraw priority request', verify: 'repair_chain_stall_min drops' }
+      fleet-escalate: { mode: act, owner: FLEET-LEAD, door: 'OP incident card', per_hour_floor: 1, per_hour_ceiling: 3, undo: 'resolve card', verify: 'repair_chain_stall_min drops' }
   tc:
     decisions:
       assign:        { mode: prescribe, owner: DSP, door: 'eln work next --seat TC', per_hour_max: 30, undo: 'eln release checklist unassign <cell>', verify: 'oldest_cell_wait_min / seat_cells_waiting back under target' }
@@ -15,21 +29,28 @@ organs:
       hand-restart:  { mode: prescribe, owner: RUN-DOCTOR, door: 'trigger registry re-fire of hand-tab-health (same-session restart of unhealthy hand tabs · rx-levers hand-tab-restart)', per_hour_max: 4, undo: 'a re-fire request — the restart graph keeps its own episode ledger', verify: 'stalled_hands <= 0' }
       relaunch:      { mode: prescribe, owner: RUN-DOCTOR, door: 'eln mission relaunch · a silent loop: trigger registry re-fire (rx-levers relaunch)', per_hour_max: 10, undo: 'cancel the relaunch', verify: 'progress signal within 30 min' }
       brain-swap:    { mode: guardian, owner: GUARDIAN, door: 'guardian brain route', per_hour_max: 4, undo: 'restore the route', verify: 'guardian Rx ledger' }
+      # Per hour = open FAIL heads × per_fail, bounded by the floor and per_hour_max.
+      review-direction: { mode: act, owner: REVIEW-LOOP, door: 'eln self review-direction', floor: 8, per_fail: 2, per_hour_max: 120, undo: 'supersede direction', verify: 'direction_required == 0' }
+      review-repair-request: { mode: act, owner: REVIEW-LOOP, door: 'eln job submit --kind review-repair', floor: 2, per_fail: 1, per_hour_max: 30, undo: 'cancel desk job', verify: 'open_must == 0' }
+      review-course-prescribe: { mode: act, owner: REVIEW-LOOP, door: 'Send course prescription', floor: 3, per_fail: 1, per_hour_max: 40, undo: 'withdraw prescription', verify: 'pending_rx == 0' }
+      review-split-prescribe: { mode: act, owner: REVIEW-LOOP, door: 'BRD split or recell Rx', floor: 2, per_fail: 1, per_hour_max: 40, undo: 'withdraw prescription', verify: 'pending_rx == 0' }
+      review-waiver-candidate: { mode: act, owner: REVIEW-LOOP, door: 'OP candidate only', floor: 1, per_fail: 1, per_hour_max: 12, undo: 'withdraw candidate', verify: 'pending_candidates == 0' }
       reviewer-swap: { mode: prescribe, owner: REVIEW-LOOP, door: 'review-loop reviewer · overload exclusion of the failing reviewer (rx-levers reviewer-swap)', per_hour_max: 10, undo: 'original reviewer', verify: 'verdict on the same head' }
       # TC-RX-SUB-READER: the butler's lever on a judge-queue-jam row — re-request receipt supply for the evidence-lane cells of its own
       # last queue (one mail to DSP · oldest first) · undo = none needed (a request mail) · verify = the TC row's own KPI
-      judge-rerequest: { mode: prescribe, owner: JUDGE-BUTLER, door: 'judge-butler evidence re-request (rx-levers judge-evidence-rerequest)', per_hour_max: 6, undo: 'a request mail — nothing to undo', verify: 'judge_queue_median_wait back under 240' }
+      judge-rerequest: { mode: prescribe, owner: JUDGE-BUTLER, door: 'judge-butler evidence re-request (rx-levers judge-evidence-rerequest)', per_hour_floor: 6, per_hour_ceiling: 60, undo: 'a request mail — nothing to undo', verify: 'judge_queue_median_wait back under 240' }
       # TRAIN-MANAGER-ACT-BODY (대표 12-17 15:5x «트레인 몸»): TRAIN-MANAGER's own act door on its own lands/h breach — a runtime lane pin
       # (kit/lane-pins · TTL pin_ttl_min · pins_active_max) puts waiting cars ahead of a slot hog / a churn-refused car first · undo = the
       # runtime pins before the pull (the self-breach undo file) · never a base≠main · draft · held PR ahead (self-levers-train.ts)
       land-order-pin: { mode: act, owner: TRAIN-MANAGER, door: 'runtime lane pin (kit/lane-pins putRuntimePin · self-breach land-order-pin)', per_hour_max: 4, undo: 'put back the runtime pins of the undo file (or releaseRuntimePin <file>) — TTL releases it anyway', verify: 'lands_per_hour >= the target in force (self-breach settle_min)' }
       # JUDGE-BUTLER-ACT-BODY (대표 12-17 15:5x «판정 몸»): the butler's own act doors on its own greens/h breach — each a request to the
       # supply owner (nothing to undo · the undo file lists what was asked) · verify = greens/h against the target in force
-      # Source: judge-rerequest above, same evidence queue. The sign tick has a wall budget but no hourly sign cap.
-      judge-sign: { mode: act, owner: JUDGE-BUTLER, door: 'judge-butler runTick → trySign → checklist setItemIfSnapshot', per_hour_max: 6, undo: 'restore yellow through checklist set with veto evidence', verify: 'read back green on the requested cell or a coded rejected receipt' }
-      judge-review-core-request: { mode: act, owner: JUDGE-BUTLER, door: 'review ledger requestReview via judge scope core (REVIEW-LOOP serves it · self-breach landed-review-core-request)', per_hour_max: 4, undo: 'a review request — nothing to undo (the undo file lists the heads asked)', verify: 'greens_per_hour >= the target in force (self-breach settle_min)' }
-      judge-scene-request: { mode: act, owner: JUDGE-BUTLER, door: 'gate desk sim-scene job on the PR head (by JUDGE-BUTLER · self-breach judge-scene-request)', per_hour_max: 4, undo: 'eln job cancel <key> (the self-breach row lists the jobs)', verify: 'greens_per_hour >= the target in force (self-breach settle_min)' }
-      judge-defect-bundle: { mode: act, owner: JUDGE-BUTLER, door: 'one Rx row to TC for one shared block cause (tc organ ledger · self-breach judge-defect-bundle)', per_hour_max: 2, undo: 'close the tc:judge-defect row (failed · reason)', verify: 'greens_per_hour >= the target in force (self-breach settle_min)' }
+      # JUDGE-DOORS-ELASTIC-CAPS: former limits guard minimum service. Ceilings bound bursts per rolling hour.
+      judge-sign: { mode: act, owner: JUDGE-BUTLER, door: 'judge-butler runTick → trySign → checklist setItemIfSnapshot', per_hour_floor: 6, per_hour_ceiling: 500, undo: 'restore yellow through checklist set with veto evidence', verify: 'greens_per_hour >= target after green readback or coded rejection' }
+      judge-review-core-request: { mode: act, owner: JUDGE-BUTLER, door: 'review ledger requestReview via judge scope core (REVIEW-LOOP serves it · self-breach landed-review-core-request)', per_hour_floor: 4, per_hour_ceiling: 60, undo: 'a review request — nothing to undo (the undo file lists the heads asked)', verify: 'greens_per_hour >= the target in force (self-breach settle_min)' }
+      judge-scene-request: { mode: act, owner: JUDGE-BUTLER, door: 'gate desk sim-scene job on the PR head (by JUDGE-BUTLER · self-breach judge-scene-request)', per_hour_floor: 4, per_hour_ceiling: 60, undo: 'eln job cancel <key> (the self-breach row lists the jobs)', verify: 'greens_per_hour >= the target in force (self-breach settle_min)' }
+      judge-scene-author: { mode: act, owner: JUDGE-BUTLER, door: 'Register one scene implementation on the current board', per_hour_floor: 4, per_hour_ceiling: 60, undo: 'Block the recorded follow-up ID on its board', verify: 'greens_per_hour >= target after contract scene registration' }
+      judge-defect-bundle: { mode: act, owner: JUDGE-BUTLER, door: 'one Rx row to TC for one shared block cause (tc organ ledger · self-breach judge-defect-bundle)', per_hour_floor: 2, per_hour_ceiling: 6, undo: 'close the tc:judge-defect row (failed · reason)', verify: 'greens_per_hour >= the target in force (self-breach settle_min)' }
       # ORG-SUPPLY-UNDER-TC (지시 12-18 13:2x): the supply organs' levers on a TC row (rx-levers.yaml BRD · DSP)
       # brd-ready-refill: predecessors that LANDED are cleared (rx-levers brd-ready-refill) · the old list = elan/rx-levers/undo/brd-ready-refill-*.json
       brd-ready-refill: { mode: prescribe, owner: BRD, door: 'eln release checklist set <cell> --version <v> --no-predecessor', per_hour_max: 2, undo: 'eln release checklist set <cell> --version <v> --predecessor <predecessors>', verify: 'ready_binding <= 0' }
@@ -42,6 +63,7 @@ organs:
       land-stack-rebind: { mode: act, owner: TRAIN-MANAGER, door: 'smart-merge rebuild (parentHeads = base head) ⊕ gh pr edit --base main (cli/land-graph-cli stackRebindDoors)', per_hour_max: 2, undo: 'gh pr edit <pr> --base <old base> for each rebound PR of the undo file (the rebuilt head is a fast-forward of the old head — nothing to un-push)', verify: 'lands_per_hour >= the target in force (self-breach settle_min) ⊕ the rebound PRs next land verdict is not waits-on-base' }
       # A1 — TC-MAIL cells filed from a machine sender's mail close to the incident lane (MACHINE-MAIL-NOT-CELL) · 100/h drains the
       # 12-17 backlog (0.4.16 3,172 · 0.4.17 84) in a day and a half without one bulk write · undo = the reopen list file
+      rail-now:      { mode: act, owner: TC, door: 'eln loop trigger emit rail.now', per_hour_max: 1, undo: 'Request only. Hold the rail before dispatch if needed.', verify: 'kpi:ops_install_lag_min<=0' }
       mail-drain:    { mode: act, owner: TC, door: 'eln release checklist set <cell> --status done', per_hour_max: 100, undo: 'eln release checklist set <cell> --status yellow (undo file list)', verify: 'kpi:tc_mail_cells_yellow<=20' }
       # A6 — a named dead / duplicate cell closes with its reason
       close:         { mode: act, owner: TC, door: 'eln release checklist set <cell> --status done', per_hour_max: 20, undo: 'eln release checklist set <cell> --status yellow (undo file list)', verify: 'probe:door-ran:close#<cell>' }
@@ -69,3 +91,11 @@ organs:
       # (graphs/policies/host-liveness.yaml host_heal_act · kit/host-liveness/host-heal-act.ts) — never reboot · kill · OS update
       host-tailnet-reup: { mode: act, owner: GUARDIAN, door: 'ssh over the second path (ledger lanAddress · probe-proved private LAN IP) → host_doctor_tailnet_route.reconnect (tailscale down ⊕ up)', per_hour_max: 4, undo: 'over LAN: tailscale up for reup, or delete only the CGNAT route added by darwin_route on its discovered interface', verify: 'probe:host-health:<host>=ready' }
       host-route-away: { mode: act, owner: GUARDIAN, door: 'res/route.json — new work routed off the down host (the pulse route-away port)', per_hour_max: 4, undo: 'the route row goes stale in 15 min · the next pulse route overwrites it', verify: 'probe:host-health:<host>=ready' }
+  # OP-ELAN-IDLE-HAND-AUDIT (대표 12-21 01:5x «OP 책임은 OP 엘란»): the OP organ's own stand-in doors (graphs/policies/op-flow-audit.yaml ·
+  # kit/op-mandate/flow-audit.ts) — the idle-hand streak past escalate_min runs DSP's own claim-for door once (wake ledger ⊕ `eln work
+  # next` — roster order · cells with an open PR or a live lease are skipped by that door) · a high-leverage merge missing from the HQ
+  # install emits rail.now once per merge
+  op:
+    decisions:
+      op-fallback-assign: { mode: act, owner: OP, door: 'claim-for door (kit/work-pull/claim-for-live claimForHandLive · by OP · reason op-elan-fallback)', per_hour_max: 8, undo: 'eln release checklist unassign <cell> for each claim of the undo file (the claim lease also lapses by itself)', verify: 'idle_hands <= 5' }
+      op-rail-now: { mode: act, owner: OP, door: 'eln loop trigger emit rail.now --data actor=OP expected_sha=<merge>', per_hour_max: 2, undo: 'a request event — nothing to undo (the undo file names the merge asked for)', verify: 'probe:rail-ledger:next-install-at-main' }

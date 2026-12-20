@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-GUARDIAN-TAILNET-STATUS-ENOBUFS-HOLD-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-20 GUARDIAN-TAILNET-STATUS-ENOBUFS-HOLD",
+      "reason": "Local probe failures preserve network state while unreachable hosts open one incident."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/GOAL-WIN-SHELL-MIGRATE-POSTLAND-FU-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-19 WIN-SHELL-MIGRATE-POSTLAND-FU",
+      "reason": "Doctor refuses unverified Windows shells before spawning. Git Bash runs the command once and els keeps its interactive shell defaults."
+    }
+  }
+}

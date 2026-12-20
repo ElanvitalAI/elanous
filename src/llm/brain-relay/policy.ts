@@ -23,6 +23,7 @@ export interface RelayBackend {
 }
 
 export interface RelayPolicy {
+  readonly capacity?: { windowMin: number; step: number; minFactor: number };
   readonly enabled: boolean;
   /** the order a spot capsule asks backends in (the first enabled one is its brain; the next one is tried when that is refused) */
   readonly order: readonly string[];
@@ -108,7 +109,15 @@ export function parseRelayPolicy(doc: unknown, file = 'mix.yaml'): { policy: Rel
     }
   }
   const fallbackProvider = typeof raw.fallback_provider === 'string' && raw.fallback_provider.trim() ? raw.fallback_provider.trim() : RELAY_OFF.fallbackProvider;
+  const c = raw.capacity;
+  let capacity: RelayPolicy['capacity'];
+  if (isObj(c) && typeof c.window_min === 'number' && Number.isInteger(c.window_min) && c.window_min > 0
+    && typeof c.step === 'number' && Number.isInteger(c.step) && c.step > 0
+    && typeof c.min_factor === 'number' && Number.isFinite(c.min_factor) && c.min_factor > 0) {
+    capacity = { windowMin: c.window_min, step: c.step, minFactor: c.min_factor };
+  } else if (c !== undefined) errors.push(`${file} hq_relay.capacity: positive integer window_min and step, positive min_factor required`);
   const policy: RelayPolicy = {
+    capacity,
     enabled: raw.enabled !== false,
     order: order.filter(id => backends[id]),
     backends,
@@ -127,19 +136,22 @@ export function parseRelayPolicy(doc: unknown, file = 'mix.yaml'): { policy: Rel
 }
 
 /** The relay policy from a mix.yaml path (never throws · unreadable = off with the reason). */
-export function loadRelayPolicy(path: string): { policy: RelayPolicy; errors: string[] } {
+export function loadRelayPolicy(path: string, overlay?: { stateRoot?: string; now?: Date }): { policy: RelayPolicy; errors: string[] } {
   try {
     const doc = parseDocument(readFileSync(path, 'utf8'), { uniqueKeys: true });
     if (doc.errors.length) return { policy: RELAY_OFF, errors: [`${path}: ${doc.errors.map(e => e.message).join('; ').slice(0, 200)}`] };
-    return parseRelayPolicy(doc.toJS(), path);
+    const raw = doc.toJS();
+    if (!overlay) return parseRelayPolicy(raw, path);
+    const { withOpsValues } = require('../../kit/ops-values/reader.js') as typeof import('../../kit/ops-values/reader.js');
+    return parseRelayPolicy(withOpsValues('llm/mix.yaml', raw, overlay), path);
   } catch (e) { return { policy: RELAY_OFF, errors: [`${path}: ${String(e).slice(0, 160)}`] }; }
 }
 
 /** The relay policy of the live LLM pack (graphs/policies/llm/mix.yaml or the installed pack). */
-export function liveRelayPolicy(): { policy: RelayPolicy; errors: string[] } {
+export function liveRelayPolicy(stateRoot?: string, now?: Date): { policy: RelayPolicy; errors: string[] } {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const { llmMixPath } = require('../../kit/resource-facts/llm-mix.js') as typeof import('../../kit/resource-facts/llm-mix.js');
-  return loadRelayPolicy(llmMixPath());
+  return loadRelayPolicy(llmMixPath(), { stateRoot, now });
 }
 
 /** Route → the model ref the HQ turn runs (an ACP route = `<cli>:<model id>` · any other = the model id). Pure over a route row. */

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/GOAL-RTCU-RECIPE-TAIL-ALIGN-FU-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-20",
+      "reason": "GOAL-RTCU-RECIPE-TAIL-ALIGN-FU-PROOF: the desktop recipe replay keeps the repeated Next for explicit recipe:tail ids, accepts a recipe:restate prefix only after a full-prefix hit comparison, and executes zero steps on untagged/duplicate/completed/mixed/wrong-prefix ids."
+    }
+  }
+}

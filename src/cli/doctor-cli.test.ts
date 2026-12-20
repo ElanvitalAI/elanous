@@ -16,6 +16,7 @@ import { elanousStateRoot } from '../autopilot/state-paths.js';
 import { recordRunExit } from '../harness/harness-incidents.js';
 import type { UserConfig } from '../user-config/types.js';
 import { recommendBackendTier } from '../nexus/apps/backend-tier.js';
+import { nodeInstallResultLine, runNodeInstall } from './doctor-node-lts.js';
 
 const example = [
   'ENV_ONLY=',
@@ -3353,4 +3354,14 @@ test('self-runtime accepts pinned Bun off PATH and still detects a missing runti
     expect(report.requiredMissing).toEqual(expectedExit ? ['bun'] : []);
     expect(exit).toBe(expectedExit);
   }
+});
+
+test('doctor displays the Git Bash recovery message when an install cannot start', async () => {
+  const command = 'node --version';
+  const result = await runNodeInstall(command, {
+    platform: 'win32', env: { PATH: '', ELANOUS_LANG: 'en' },
+    existsSync: () => false, gitExecPath: () => undefined,
+    spawn: () => { throw new Error('unexpected install'); },
+  });
+  expect(nodeInstallResultLine(command, result)).toBe('needs-sh: Git Bash from Git for Windows is required.');
 });

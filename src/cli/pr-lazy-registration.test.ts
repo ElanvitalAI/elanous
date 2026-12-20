@@ -1,10 +1,15 @@
 import { spawnSync } from 'node:child_process';
 import { resolve } from 'node:path';
-import { describe, expect, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { Command } from 'commander';
 import { registerPrCommands } from './pr-cli.js';
 import { program } from '../index.js';
 import { simCli } from '../ux-sim/in-process-cli.js';
+
+// These fixtures choose their own seat; do not inherit the invoking hand's authority.
+let inheritedTrack: string | undefined;
+beforeEach(() => { inheritedTrack = process.env.ELANOUS_TRACK; delete process.env.ELANOUS_TRACK; });
+afterEach(() => { if (inheritedTrack === undefined) delete process.env.ELANOUS_TRACK; else process.env.ELANOUS_TRACK = inheritedTrack; });
 
 const cwd = resolve(import.meta.dir, '../..');
 const index = resolve(cwd, 'src/index.ts');

@@ -14,15 +14,15 @@ export function registerOpsValueCommands(program: Command): void {
 
   ov.command('set <key> <value>').description('Set a registered key (e.g. burst-actuators.yaml#hand_pool.max_hands 40) · out of range / deferred → refused (audit row)')
     .requiredOption('--by <seat>', 'who writes (ops-values.yaml writers)').requiredOption('--why <text>', 'CEO line or the reason')
-    .option('--until <t>', '22:00 · 2h · 90m · ISO — after it the YAML default applies again').option('--json')
-    .action(async (key: string, value: string, o: { by: string; why: string; until?: string; json?: boolean }) => {
+    .option('--until <t>', '22:00 · 2h · 90m · ISO — after it the YAML default applies again').option('--ref <id>', 'crown / decision id this write follows (else taken from --why)').option('--json')
+    .action(async (key: string, value: string, o: { by: string; why: string; until?: string; ref?: string; json?: boolean }) => {
       try {
         let untilMs: number | null = null;
         if (o.until !== undefined) {
           untilMs = (await import('../kit/op-phase/index.js')).parseUntil(o.until, new Date());
           if (untilMs === null) { fail(`--until ${o.until} — 22:00 · 2h · 90m · ISO`, 2); return; }
         }
-        const r = await (await k()).setOpsValue({ key, value, by: o.by, why: o.why, untilMs });
+        const r = await (await k()).setOpsValue({ key, value, by: o.by, why: o.why, untilMs, ref: o.ref ?? null });
         if (o.json) console.log(JSON.stringify(r));
         if (!r.ok) { if (!o.json) fail(r.error, 3); else process.exitCode = 3; return; }
         if (!o.json) console.log(`ops-value ${key} = ${fmt(r.value)} (rev ${r.rev} · was ${fmt(r.prev ?? r.yamlDefault)}${r.prev === null ? ' (YAML)' : ''}${untilMs ? ` · until ${new Date(untilMs).toISOString()}` : ''}) · readers see it on their next read`);
@@ -30,10 +30,10 @@ export function registerOpsValueCommands(program: Command): void {
     });
 
   ov.command('unset <key>').description('Drop the ledger value (back to the YAML default)')
-    .requiredOption('--by <seat>', 'who writes').requiredOption('--why <text>', 'the reason').option('--json')
-    .action(async (key: string, o: { by: string; why: string; json?: boolean }) => {
+    .requiredOption('--by <seat>', 'who writes').requiredOption('--why <text>', 'the reason').option('--ref <id>', 'crown / decision id this write follows (else taken from --why)').option('--json')
+    .action(async (key: string, o: { by: string; why: string; ref?: string; json?: boolean }) => {
       try {
-        const r = await (await k()).unsetOpsValue(key, o.by, o.why);
+        const r = await (await k()).unsetOpsValue(key, o.by, o.why, {}, o.ref ?? null);
         if (o.json) console.log(JSON.stringify(r));
         if (!r.ok) { if (!o.json) fail(r.error, 3); else process.exitCode = 3; return; }
         if (!o.json) console.log(`ops-value ${key} → YAML default (rev ${r.rev} · was ${fmt(r.prev)})`);
@@ -43,7 +43,9 @@ export function registerOpsValueCommands(program: Command): void {
   ov.command('show').description('Every registered value: YAML default · ledger · effective · source ⊕ ledger rev · snapshot check · reader revs per host').option('--json')
     .action(async (o: { json?: boolean }) => {
       try {
-        const s = (await k()).showRows();
+        const { latestHandSupply, supplyLine } = await import('../kit/resource-facts/active-pool-dynamic.js');
+        const s = { ...(await k()).showRows(), handSupply: latestHandSupply() };
+        if (!o.json) console.log(supplyLine(s.handSupply));
         if (o.json) { console.log(JSON.stringify(s)); return; }
         const L = [`운영값 (graphs/policies/ops-values.yaml · 원장 rev ${s.resolved.rev} · 출처 ${s.resolved.source} · 스냅숏 ${s.snapshot})`];
         if (s.error) L.push(`⚠ registry: ${s.error}`);
@@ -67,7 +69,7 @@ export function registerOpsValueCommands(program: Command): void {
         s?.close();
         if (o.json) { console.log(JSON.stringify(rows)); return; }
         if (!rows.length) { console.log('ops-value: no ledger rows yet'); return; }
-        for (const r of rows) console.log(`#${r.seq} ${r.at} ${r.type.padEnd(8)} ${r.key} ${fmt(r.prev)} → ${fmt(r.value)} · ${r.by} «${r.why.slice(0, 80)}»${r.until ? ` ~${r.until}` : ''}${r.error ? ` ✗ ${r.error}` : ''}`);
+        for (const r of rows) console.log(`#${r.seq} ${r.at} ${r.type.padEnd(8)} ${r.key} ${fmt(r.before ?? r.prev)} → ${fmt(r.type === 'unset' ? r.after : r.value)} · ${r.by} «${r.why.slice(0, 80)}»${r.ref ? ` [${r.ref}]` : ''}${r.until ? ` ~${r.until}` : ''}${r.error ? ` ✗ ${r.error}` : ''}`);
       } catch (e) { fail(e); }
     });
 

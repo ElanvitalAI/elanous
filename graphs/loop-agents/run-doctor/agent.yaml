@@ -66,6 +66,11 @@ card:
     - restart-hand
     - provider-repair
     - release-lease
+    - run-retry-other-host
+    - run-relaunch
+    - run-cancel-stale
+    - run-reassign
+    - run-escalate
   wake_events:
     - RED pregate 생김(PREGATE-RED 새 폴더)
     - 런 실패(run-ledger stop·run-status failed)
@@ -192,6 +197,11 @@ actions:   # v3 plan (LOOP-AGENT-V3-SMART-2): the card rights as plan choices ·
   - { id: restart-hand, channel: self, target: self, serves: [stalled_hands_over_10m, hands_stalled_min, stall_to_resolve_p50], cost: $policies.cost_act, fallback: deadline-card }      # hand-tab-health same-session door
   - { id: provider-repair, channel: self, target: self, serves: [stalled_hands_over_10m, hands_stalled_min, stall_to_resolve_p50], cost: $policies.cost_act, fallback: deadline-card }   # resume line → brain-switch proposal (GUARDIAN)
   - { id: release-lease, channel: self, target: self, serves: [stalled_hands_over_10m, hands_stalled_min, hands_idle_with_work], cost: $policies.cost_act, fallback: deadline-card }       # kit/hand-release ritual ⊕ DSP card
+  - { id: run-retry-other-host, channel: self, target: self, serves: [re_success_ratio], cost: $policies.cost_act }
+  - { id: run-relaunch, channel: self, target: self, serves: [re_success_ratio], cost: $policies.cost_act }
+  - { id: run-cancel-stale, channel: self, target: self, serves: [re_success_ratio], cost: $policies.cost_act }
+  - { id: run-reassign, channel: self, target: self, serves: [re_success_ratio], cost: $policies.cost_act }
+  - { id: run-escalate, channel: self, target: self, serves: [re_success_ratio], cost: $policies.cost_act }
 voice:   # tier ③ — one LLM turn only when spoken to (role router · coordinator) · facts-only fold over budget
   channel: loop:run-doctor
   speak_on: [kpi-breach, kpi-recovered, subject-lost]

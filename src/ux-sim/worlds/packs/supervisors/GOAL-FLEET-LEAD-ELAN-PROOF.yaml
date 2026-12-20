@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-FLEET-LEAD-ELAN-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-FLEET-LEAD-ELAN-PROOF.ts }

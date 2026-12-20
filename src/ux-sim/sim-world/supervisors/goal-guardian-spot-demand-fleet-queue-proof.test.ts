@@ -1,10 +1,12 @@
 import { expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { capacityAskOf } from '../../../kit/fleet-conductor/index.js';
+import { spotAskPath } from '../../../res-graphs/kpi-capacity.js';
 import { loadFleetConductorPolicy, nodeHarvest, nodePlace, nodeRead, readLedger, type ConductorDeps, type GoalRow } from '../../../kit/fleet-conductor/graph-nodes.js';
 import { repairDepth } from '../../../kit/fleet-conductor/spot-proof.js';
-import { nodeFacts, readHandProof } from '../../../res-graphs/spot-workers.js';
+import { nodeFacts, readHandProof, type StageSlots } from '../../../res-graphs/spot-workers.js';
 import { spotWorld } from '../fleet/guardian-spot-workers.js';
 
 const policy = loadFleetConductorPolicy();
@@ -15,12 +17,19 @@ const row = (id: string, kind: string, at: string): GoalRow => ({
 });
 
 test('supervisors/GOAL-GUARDIAN-SPOT-DEMAND-FLEET-QUEUE-PROOF · idle pregate, 20 repairs → warm, prove once, promote', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'repair-spot-'));
+  const root = mkdtempSync(join(tmpdir(), 'repair-spot-'));
+  const dir = join(root, 'seat', 'conductor');
+  mkdirSync(dir, { recursive: true });
   let output: string | null = null;
+  let stale = false;
+  let slots = 1;
   const hands = (): string[] => Object.keys(w.registry).filter(h => (w.registry[h]!.roles as string[]).includes('hand'));
   const w = spotWorld(dir, {
-    conductorDir: dir, launchHosts: hands, lease: async () => ({ ok: true, detail: 'leased' }),
-    readBatch: () => output, stageSlots: () => ({ stages: { land: { localRoom: 1, cap: 1, queueDepth: 0, kpi: { waitPerSlot: 0 } } } }), // source: R-TST16 · GUARDIAN-SPOT-DEMAND-FLEET-QUEUE idle lane fixture
+    relayRoom: async () => ({ slots }), conductorDir: dir, launchHosts: hands, lease: async () => ({ ok: true, detail: 'leased' }),
+    readBatch: () => output,
+    stageSlots: (): StageSlots => stale
+      ? { at: new Date(0).toISOString(), stages: { ratchet: { queueDepth: 30 } } }
+      : ({ stages: { land: { localRoom: 1, cap: 1, queueDepth: 0, kpi: { waitPerSlot: 0 } } } }), // source: R-TST16 · GUARDIAN-SPOT-DEMAND-FLEET-QUEUE idle lane fixture
   });
   try {
     w.setPressure(false);
@@ -32,8 +41,23 @@ test('supervisors/GOAL-GUARDIAN-SPOT-DEMAND-FLEET-QUEUE-PROOF · idle pregate, 2
       ledger.goals[g.id] = g;
     }
     save();
+    stale = true;
+    slots = 0;
+    await nodeFacts(w.deps());
+    const plan = () => JSON.parse(readFileSync(join(w.root, 'spot-workers/facts.json'), 'utf8')).demand.plan;
+    expect(plan()).toMatchObject([{ stage: 'impl', forecast: 20, servable: 0, workers: 0 }]);
+    slots = 20;
+    await nodeFacts(w.deps());
+    expect(plan()).toMatchObject([{ stage: 'impl', forecast: 20, servable: 20, workers: 1 }]);
+    stale = false;
+    // r2 M3: DSP writes an impl ask while all 20 repairs still await proof.
+    mkdirSync(join(w.root, 'kpi-capacity'), { recursive: true });
+    const ask = capacityAskOf({ deficit: 1, freeHosts: 0, waiting: 20, hostSlots: [] }, policy, w.now);
+    expect(ask).not.toBeNull();
+    writeFileSync(spotAskPath(w.root), JSON.stringify({ at, ...ask, stage: 'impl', by: 'DSP' }));
     await w.walk('guardian-spot-workers');
     expect(Object.keys(w.registry)).toHaveLength(1);
+    expect(plan()).toMatchObject([{ stage: 'impl', workers: 1 }]);
     const host = Object.keys(w.registry)[0]!;
     expect(hands()).toEqual([]);
     expect(w.events().filter(e => e.kind === 'hand-proof-request')).toMatchObject([{ host, repairs: 20 }]);
@@ -71,7 +95,7 @@ test('supervisors/GOAL-GUARDIAN-SPOT-DEMAND-FLEET-QUEUE-PROOF · idle pregate, 2
     expect(w.events().filter(e => e.kind === 'hand-proof-request')).toHaveLength(1);
     expect(nodePlace({ ...d, now: w.now }).outcome).toBe('placed');
     expect(launches.at(-1)).toEqual([host, 'SECOND']);
-  } finally { w.restoreEnv(); rmSync(dir, { recursive: true, force: true }); }
+  } finally { w.restoreEnv(); rmSync(root, { recursive: true, force: true }); }
 });
 
 test('outstanding red rows and queued goals count once per PR, settled work does not count', () => {
@@ -87,7 +111,8 @@ test('lease refusal preserves demand and a mismatched capsule cannot confer hand
   const dir = mkdtempSync(join(tmpdir(), 'repair-proof-refused-'));
   let leased = false;
   const w = spotWorld(dir, {
-    conductorDir: dir, lease: async () => ({ ok: leased, detail: 'lease' }),
+    stageSlots: () => ({ stages: { impl: { queueDepth: 0 } } }),
+    relayRoom: async () => ({ slots: 1 }), conductorDir: dir, lease: async () => ({ ok: leased, detail: 'lease' }),
     readBatch: () => JSON.stringify({ plan: { slots: { slots: 1 } }, envelopes: [
       { id: 'UNRELATED', state: 'done', summary: 'CHILD_RESULT UNRELATED pr=42 head=aaaaaaaaaaaa' },
     ] }),

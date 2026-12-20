@@ -13,6 +13,7 @@
 //          수복과 인계 = DEC file → promotion graph (dry-run until the live start signal) · a returning old HQ stays fenced (lease
 //                      generation) and gets an R_RETURN proposal for OP, never an automatic return.
 // No shadow mode: the ladder decides for real every tick; only the promotion execution reads promotion.dry_run.
+import { spawnTailnetStatus } from '../kit/tailnet-status.js';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync, appendFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -337,7 +338,7 @@ export function liveObserver(p: DrLadderPolicy, o: { standby: string; leasePath?
     const at = Math.floor((o.now ?? (() => Date.now() / 1000))());
     let suffix = ''; let tailnet = false;
     try {
-      const s = JSON.parse(run(bin, ['status', '--json']).stdout || '{}') as { BackendState?: string; MagicDNSSuffix?: string };
+      const s = JSON.parse(spawnTailnetStatus({ binary: bin, timeout: (t + 5) * 1000 }).stdout || '{}') as { BackendState?: string; MagicDNSSuffix?: string };
       tailnet = s.BackendState === 'Running'; suffix = s.MagicDNSSuffix ?? '';
     } catch { tailnet = false; }
     let lease: LeaseFile = {};

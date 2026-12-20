@@ -27,7 +27,7 @@ import { addHold, expireDue, isSecurityHold, liftHold, readHolds } from '../hold
 import { appendOnce, loadFederationLadder, openHands } from '../msg/hand-raise-ladder.js';
 import { defaultMsgStorePath, openMsgStore, type MsgStore } from '../msg/msg-store.js';
 import { tickChecklist } from '../kit/judge-queue/checklist.js';
-import { addItem, judgeCellInput, setItemIfSnapshot, type ChecklistItem } from '../release-loop/checklist.js';
+import { addItem, judgeCellInput, listChecklist, setItemIfSnapshot, type ChecklistItem } from '../release-loop/checklist.js';
 import { evidencePrRefs, HQ_REPO_DIR, readGreenTriageSources } from '../release-loop/green-triage.js';
 import { installedBuildSha, readLiveBlocks } from '../fed-observe/sources-live.js';
 import type { ButlerPorts, ButlerView, HandIn } from './body.js';
@@ -120,7 +120,9 @@ export function liveContext(now: Date = new Date(), opts: LiveContextOpts = {}):
     return false;
   };
   let collecting = false;
+  const pending = new Set<number>();
   const envelope = createPrFactsPort({
+    pending: pr => pending.add(pr),
     home: butlerHome(stateRoot),
     inputs: () => {
       const main = resolveRepoRefSha(HQ_REPO_DIR, 'refs/remotes/origin/main');
@@ -131,6 +133,7 @@ export function liveContext(now: Date = new Date(), opts: LiveContextOpts = {}):
     prefetchMax: GREEN_RULES.prMetaFetchPerTick,
     overlap: prFactsOverlap,
     log: (outcome, row) => {
+      if (outcome === 'hit') pending.delete(row.pr);
       if (collecting) opts.observe?.('pr-facts', { outcome, row });
       try { (require('../debug/log.js') as typeof import('../debug/log.js')).debug.log('judge-butler.pr-facts', outcome, row); }
       catch { /* observation only */ }
@@ -165,6 +168,7 @@ export function liveContext(now: Date = new Date(), opts: LiveContextOpts = {}):
     },
     // SIM-SCENES-OWN-DIFF: the PR-own change lines of the landed head (the one delta definition · HQ repo)
     ownChange: (pr, head) => {
+      if (pending.has(pr)) return null;
       const g = collectGit;
       if (g(['cat-file', '-e', `${head}^{commit}`]).status !== 0) g(['fetch', '-q', 'origin', `pull/${pr}/head`]);
       const d = prDelta(g, head);
@@ -184,6 +188,7 @@ export function liveContext(now: Date = new Date(), opts: LiveContextOpts = {}):
     // RECEIPT-VALIDITY (judge-standards.yaml receipt_validity · 대표 12-01): «head 가 달라도 델타로 유효» — the refusal names the delta
     // gate (own files' focused only) instead of a full re-gate. A valid delta here is already a reused receipt (land graph reuseByPatchId).
     receiptDelta: (pr, oldHead, head) => {
+      if (pending.has(pr)) return null;
       const g = collectGit;
       if (g(['cat-file', '-e', `${head}^{commit}`]).status !== 0) g(['fetch', '-q', 'origin', `pull/${pr}/head`]);
       return receiptDeltaVerdict({ receiptHead: oldHead, head, ...receiptDeltaFacts(g, oldHead, head) });
@@ -240,8 +245,13 @@ export function liveContext(now: Date = new Date(), opts: LiveContextOpts = {}):
     signOrders: signOrders(store, BUTLER_SEAT),
     memory, merged: new Set(triage.merged.keys()),
     sign: checklist.sign,
+    recoverCell(id) {
+      const item = listChecklist(version).items.find(row => row.id === id);
+      return item ? judgeCellInput(item) : null;
+    },
     // fresh receipt / focused / security read right before signing (head ⊕ files come from the merged-PR cache — immutable)
     freshFacts,
+    pendingFacts: pr => pending.has(pr),
     readCell: checklist.reader(i => {
       refreshLeases();
       const c = cellInput(i);
@@ -330,7 +340,15 @@ export function liveContext(now: Date = new Date(), opts: LiveContextOpts = {}):
     // signing reads them). The old in-tick ports (runEvidence · runSimScene) are gone from the live wiring.
     desk: (() => {
       const gd = require('../kit/gate-desk/index.js') as typeof import('../kit/gate-desk/index.js');
+      let available: string[] | undefined;
       return {
+        transportScenes: () => deskStore.list().filter(j => j.by === BUTLER_SEAT && j.kind === 'sim-scene' && gd.sceneTransportPending(j, deskKinds())),
+        sceneBodies: () => {
+          try {
+            const { liveJudgeFleet } = require('../kit/gate-desk/judge-fleet.js') as typeof import('../kit/gate-desk/judge-fleet.js');
+            return available ??= liveJudgeFleet(stateRoot, now.getTime()).bodies.map(h => h.host);
+          } catch { return undefined; }
+        },
         submit: (kind: 'e4-evidence' | 'sim-scene' | 'pregate-light', params: Readonly<Record<string, string>>) => {
           const r = gd.submit(deskStore, deskKinds(), { kind, by: BUTLER_SEAT, params }, Date.now());
           return { key: r.job.key, status: r.job.status, reused: r.reused, requeued: r.requeued, attempt: r.job.attempt };

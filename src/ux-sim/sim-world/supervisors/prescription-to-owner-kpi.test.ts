@@ -18,6 +18,6 @@ describe('PRESCRIPTION-TO-OWNER-KPI sim-world', () => {
       temps.push(runDir);
       const out = await runSimWorldPackInProcess({ world: 'supervisors', packRoot: PACK_ROOT, only: 'PRESCRIPTION-TO-OWNER-KPI', seed, engine: 'both', expectFile: SHARD_EXPECT, expectBaseFile: null, runDir });
       expect(out.rows.map(r => `${r.engine}:${r.actual}:${r.verdict}${r.verdict === 'pass' ? '' : ` ${JSON.stringify(r)}`}`)).toEqual(['legacy:pass:pass', 'graph:pass:pass']);
-    });
+    }, 30_000); // Pregate #48472 measured 10–12 s per seed across both engines.
   }
 });

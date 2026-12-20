@@ -3,6 +3,7 @@
  * Every call is `gcloud …` with an argv array (no shell), JSON out, a timeout, and «describe first» so it is idempotent.
  * The only value that is ever sent is the tailnet join key, and it travels on stdin of the IAP ssh — never argv, metadata or logs.
  */
+import { isStatusJson, spawnTailnetStatus } from '../kit/tailnet-status.js';
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -27,7 +28,9 @@ const SECRET_ROLES = [SECRET_ROLE, 'roles/secretmanager.viewer'];
 const OWNER_LABEL = 'guardian-service';
 
 export const tailscaleRunner: GcloudRunner = (args, opts = {}) => {
-  const r = spawnSync('tailscale', [...args], { encoding: 'utf8', timeout: opts.timeoutMs ?? 20_000 }); // 출처: local tailscale status ≤ 20 s
+  const r = isStatusJson(args)
+    ? spawnTailnetStatus({ timeout: opts.timeoutMs ?? 20_000 })
+    : spawnSync('tailscale', [...args], { encoding: 'utf8', timeout: opts.timeoutMs ?? 20_000 }); // 출처: local tailscale status ≤ 20 s
   return { status: r.status, stdout: String(r.stdout ?? ''), stderr: String(r.stderr ?? r.error?.message ?? '') };
 };
 

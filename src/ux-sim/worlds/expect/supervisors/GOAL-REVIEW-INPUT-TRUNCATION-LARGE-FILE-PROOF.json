@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-REVIEW-INPUT-TRUNCATION-LARGE-FILE-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-20 GOAL-REVIEW-INPUT-TRUNCATION-LARGE-FILE-PROOF",
+      "reason": "A changed function survives both source splitting and bounded file excerpts."
+    }
+  }
+}

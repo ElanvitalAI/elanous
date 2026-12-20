@@ -18,7 +18,7 @@ export const DSP_HANDLERS = [
   'assign', 'claim-for', 'unclaim', 'unassign', 'release-unhealthy-lease',
   'requeue-stalled-hand', 'recover-stalled-hand', 'recover-stopped-hand', 'spawn-hand',
 ] as const;
-export const REVIEW_HANDLERS = ['review', 'settle', 'over-cap-note', 'slot-reclaim', 'waiver-card'] as const;
+export const REVIEW_HANDLERS = ['review', 'settle', 'over-cap-note', 'slot-reclaim', 'waiver-card', 'review-direction'] as const;
 export type HandlerTable<T extends readonly string[]> = Record<T[number], AgentBody['actions'][string]>;
 
 export function registeredBodyActions(id: string, entryKind: string): readonly string[] {

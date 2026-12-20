@@ -112,7 +112,7 @@ import {
   type KgsPackNodeContext,
 } from './kgs-pack-binding.js';
 import { classifyJsonOutput } from './classify-json-output.js';
-import { requireInProcessHandler, type InProcessHandlerRegistry, type InProcessHandlerResult } from './in-process-registry.js';
+import { requireInProcessHandler, type EffectRecovery, type InProcessHandlerRegistry, type InProcessHandlerResult } from './in-process-registry.js';
 import { capabilityNameFromRecipe, dispatchGraphCapability, dispatchGraphContract, graphContractValueMatches } from './capabilities.js';
 import { prepareGraphPreconditions } from './graph-precondition.js';
 import { CAP_REQUIREMENT, capChangeAllowed, capRefusalReason, graphRunCap, nodeEffectiveCap } from './cap-inherit.js';
@@ -1631,7 +1631,7 @@ export async function runGraph(path: string, options: GraphRunOptions & { shellD
       ...(units.size > 0 ? { unitPins } : {}),
       ...(graphExtensionLedger ? { graphExtensionLedger } : {}),
       graphPath: resolve(path), ...(variant?.ok ? { variant: { overlayId: variant.overlay.overlayId, ...options.variant! } } : {}),
-      ...(graph.nodes.some(node => node.memory) ? { memoryIdentity: options.deps!.memoryIdentity } : {}),
+      ...(options.deps?.memoryIdentity ? { memoryIdentity: options.deps.memoryIdentity } : {}),
       ...(options.input === undefined ? {} : { input: options.input }),
       ...(options.unitContext?.entryNodeId === undefined ? {} : { entryNodeId: options.unitContext.entryNodeId }),
       ...(options.budgetUsd === undefined ? {} : { usdBudget: { budgetUsd: options.budgetUsd, measuredUsd: 0, measuredNodes: 0, unmeasuredNodes: [] } }),
@@ -1684,7 +1684,7 @@ export async function runGraph(path: string, options: GraphRunOptions & { shellD
     }
   }
   if (options.resumeRunId && state.status === 'cancelled') throw new Error(`cancelled graph run cannot be resumed: ${graphId}/${runId}`);
-  if (options.resumeRunId && graph.nodes.some(node => node.memory) &&
+  if (options.resumeRunId && (state.memoryIdentity || options.deps?.memoryIdentity) &&
       (!state.memoryIdentity || state.memoryIdentity.memberId !== options.deps?.memoryIdentity?.memberId ||
         state.memoryIdentity.universe !== options.deps?.memoryIdentity?.universe ||
         state.memoryIdentity.provenance !== options.deps?.memoryIdentity?.provenance))
@@ -1807,6 +1807,13 @@ export async function runGraph(path: string, options: GraphRunOptions & { shellD
     assertSignedPwaBranchWaiver(state, root, true);
     signedPwaFanOut = true;
   }
+  // Reopen the same visit before persisting a resume boundary, including plain pause/resume.
+  const restoreStoppedEffect = (record: GraphRunState['nodes'][number] | undefined) => {
+    if (record?.error !== STOPPED_NODE_ERROR || !record.effectRecovery || !record.executionId) return false;
+    state.currentNode = { nodeId: record.nodeId, executionId: record.executionId,
+      startedAt: record.startedAt ?? new Date().toISOString(), effectRecovery: record.effectRecovery };
+    return true;
+  };
   if (options.fromNodeId) {
     const budgetResume = options.releaseBudgetExceededResume;
     if (budgetResume && (graphId !== 'release-loop' || !budgetResume.reason.trim() || state.status !== 'budget-exceeded'))
@@ -1980,6 +1987,7 @@ export async function runGraph(path: string, options: GraphRunOptions & { shellD
       ? interrupted.launchKey : undefined;
     state.path = state.path.slice(0, from);
     state.nodes = state.nodes.slice(0, from);
+    if (restoreStoppedEffect(interrupted)) state.path.push(options.fromNodeId);
     if (interruptedLaunchKey && interrupted?.executionId) {
       state.currentNode = { nodeId: interrupted.nodeId, executionId: interrupted.executionId, startedAt: interrupted.startedAt ?? new Date().toISOString(),
         launchKey: interruptedLaunchKey };
@@ -2125,6 +2133,7 @@ export async function runGraph(path: string, options: GraphRunOptions & { shellD
     }
     const previousStatus = state.status;
     if (previousStatus === 'paused') {
+      if (state.nodes.length === state.path.length && restoreStoppedEffect(state.nodes.at(-1))) state.nodes.pop();
       state.status = 'running';
       delete state.pausedAt;
       delete state.reason;
@@ -2871,7 +2880,7 @@ export async function runGraph(path: string, options: GraphRunOptions & { shellD
   }
   let activeLifecycleNode: { nodeId: string; visit: number } | undefined;
   // Only the first iteration can be the visit interrupted by process death.
-  let initialResumeIteration = options.resumeRunId !== undefined && !options.fromNodeId;
+  let initialResumeIteration = options.resumeRunId !== undefined && (!options.fromNodeId || !!state.currentNode?.effectRecovery);
   try {
   if (!options.resumeRunId && graph.loop?.stopWhen) {
     const input = state.input && typeof state.input === 'object' && !Array.isArray(state.input)
@@ -3024,7 +3033,9 @@ export async function runGraph(path: string, options: GraphRunOptions & { shellD
     // Handler (port) path: the item id comes from the writes the handler node recorded, matched by the declared key.
     const approvalInput = (node.input ?? {}) as Record<string, unknown>;
     const portWrites = (lastJsonObject(memoryApprovalSource?.output)?.portMemory as { writes?: Array<{ key?: unknown; id?: unknown }> } | undefined)?.writes ?? [];
-    const portItemId = portSourceNode ? portWrites.find(write => write.key === approvalInput.memoryKey)?.id : undefined;
+    const approvalKey = typeof approvalInput.memoryKey === 'string' && approvalInput.memoryKey.startsWith('$input.')
+      ? resolveUnitInputBinding(approvalInput.memoryKey, {}, state.input) : approvalInput.memoryKey;
+    const portItemId = portSourceNode ? portWrites.find(write => write.key === approvalKey)?.id : undefined;
     const memoryApprovalItemId = typeof portItemId === 'string' ? portItemId
       : typeof memoryApprovalOutput?.item?.id === 'string' ? memoryApprovalOutput.item.id : undefined;
     const memoryApprovalTarget = approvalInput.memoryTarget === 'template' || approvalInput.memoryTarget === 'global' ? approvalInput.memoryTarget : undefined;
@@ -3086,7 +3097,10 @@ export async function runGraph(path: string, options: GraphRunOptions & { shellD
         ? state.currentNode.launchKey : undefined)
         ?? graphLaunchKey({ runId, nodeId: current, attempt: executionId, inputSha256: nodeCompletionInputSha256 })
       : undefined;
+    // Preserve the barrier through another crash during recovery, until the node receipt replaces it.
+    const recovery = resumingInterrupted && state.currentNode?.nodeId === current ? state.currentNode.effectRecovery : undefined;
     if (!resumingCompleted) state.currentNode = { nodeId: current, executionId, startedAt: nodeStartedAt,
+      ...(recovery ? { effectRecovery: recovery } : {}),
       ...(unitLaunchKey === undefined ? {} : { launchKey: unitLaunchKey }) };
     await emitVisitLifecycle('start', current, visit);
     if (!options.quiet) console.error(`[graph] ${current} start (0.00s)`);
@@ -3339,7 +3353,13 @@ export async function runGraph(path: string, options: GraphRunOptions & { shellD
         };
         const portMemory = memoryBinding && inProcessHandler
           ? await readNodeMemory(memoryBinding, graphId, runId) : undefined;
-        const handlerContext = { graphId, runId, nodeId: current, input: state.input ?? null,
+        const handlerContext = { graphId, runId, stateRoot: root, nodeId: current, input: state.input ?? null,
+          beforeEffect: (plan: EffectRecovery) => {
+            if (!state.currentNode || state.currentNode.executionId !== executionId || state.currentNode.effectRecovery)
+              throw new Error('Cannot dispatch effect outside a fresh node visit');
+            state.currentNode.effectRecovery = plan;
+            persist();
+          },
           ...(portMemory ? { memory: portMemory } : {}),
           ...(nodeKgsPackContext ? { kgsPacks: nodeKgsPackContext } : {}),
           reportProgress: (progress: GraphNodeProgress) => nodeProgress?.report(progress) ?? Promise.resolve(),
@@ -3516,6 +3536,7 @@ export async function runGraph(path: string, options: GraphRunOptions & { shellD
               } : undefined, fileBrowserProfileBooks(root))
             : capabilityName
               ? await dispatchGraphCapability(capabilityName, handlerContext, options.deps?.capabilityProviders)
+              : recovery ? { ...recovery, ok: true, outcome: 'needs-human' }
               : await inProcessHandler!(handlerContext); } finally { progress.stop(); if (liveNodeProgress.get(progressNodeId) === progress) liveNodeProgress.delete(progressNodeId); } })());
           if (!result || typeof result.ok !== 'boolean' || typeof result.outcome !== 'string' || !result.outcome.trim())
             throw new Error(`invalid in-process handler result: ${current}`);
@@ -3578,6 +3599,15 @@ export async function runGraph(path: string, options: GraphRunOptions & { shellD
           reportedNodeOutcome = 'needs-human';
           output = JSON.stringify({ outcome: 'needs-human', error, card: connectorCard(cause.connector) });
         } else output = JSON.stringify({ outcome: 'fail', error });
+      }
+      // Checkpoint the redacted receipt outside the handler catch. A failed write must
+      // leave the pre-dispatch barrier intact, not turn into a failed node receipt.
+      if (!recovery && state.currentNode?.effectRecovery && ok && reportedNodeOutcome === 'done') {
+        const plan = state.currentNode.effectRecovery;
+        const receipt = lastJsonObject(output);
+        state.currentNode.effectRecovery = { ...plan, result: receipt?.result ?? plan.result,
+          evidence: { ...plan.evidence, ...(receipt?.evidence as Record<string, unknown>) } };
+        persist();
       }
       debug.log('graph.run', 'handler-result', { graphId, runId, nodeId: current, recipe: node.recipe, ok,
         outcome: lastJsonObject(output)?.outcome ?? null, ...(error ? { error } : {}) });
@@ -4163,7 +4193,10 @@ export async function runGraph(path: string, options: GraphRunOptions & { shellD
         const existingChild = unitLaunchKey === undefined ? undefined : readGraphRunIfPresent(unit.template.graphId, childRunId, root);
         if (existingChild) debug.log('graph.launch', 'deduped', { graphId: unit.template.graphId, runId: childRunId, parentRunId: runId,
           nodeId: current, status: existingChild.status });
-        const child = existingChild ?? await runGraph(unit.path, { runId: childRunId, input: inputs, dryRun: false,
+        const recoverChild = existingChild?.status === 'running' && existingChild.currentNode?.effectRecovery;
+        const child = existingChild && !recoverChild ? existingChild : await runGraph(unit.path, {
+          ...(recoverChild ? { resumeRunId: childRunId, resumeGraphId: unit.template.graphId }
+            : { runId: childRunId, input: inputs, dryRun: false }),
           ...(unit.source === undefined ? {} : { graphSource: unit.source }),
           ...(baseEventBus === undefined ? {} : { eventBus: baseEventBus }),
           ...(options.signal ? { signal: options.signal } : {}),
@@ -5361,6 +5394,7 @@ export function manageGraphRun(graphId: string, runId: string, action: 'stop' | 
       state.nodes.push({ nodeId: state.path.at(-1)!, ...(current?.executionId ? { executionId: current.executionId } : {}),
         // K5 field parity: an interrupted unit visit keeps its launch key so `--from` re-attaches the same child.
         ...(current?.launchKey && current.nodeId === state.path.at(-1) ? { launchKey: current.launchKey } : {}),
+        ...(current?.effectRecovery && current.nodeId === state.path.at(-1) ? { effectRecovery: current.effectRecovery } : {}),
         ok: false, exit: null, executed: false, error: STOPPED_NODE_ERROR,
         // The stop instant is always the node end; a start (and so seconds) exists only when the ledger named the running
         // node — a run begun by a runner before GRAPH-NODE-TIMES did not, and a guessed start would be a false time.

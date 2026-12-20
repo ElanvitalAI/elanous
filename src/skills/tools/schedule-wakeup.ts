@@ -266,6 +266,11 @@ export interface WakeupSchedulerDeps {
   /** SESSION-OWNED-TRIGGERS: store wakeups as `owner: session:<id>` rows in `graph-trigger-registry.db` and reap on dispose. */
   registryDb?: Database;
   sessionId?: string;
+  /** POST-LAND-CORE-48337 ① — the door's `opened` only parks a turn; the input loop may still decline it (a person typed, the
+   *  door withdrew it). Given, a one-shot stays scheduled (in memory and on file) until this answers true (the loop took that
+   *  turn) and is re-armed on false — `done` is called once, synchronously when already known (taken · never parked).
+   *  Absent = the old rule (dropped at `opened`). */
+  confirmStarted?: (turnId: string, done: (started: boolean) => void) => void;
 }
 
 export type ScheduleWakeupRequest = {
@@ -632,12 +637,41 @@ export function createWakeupScheduler(deps: WakeupSchedulerDeps): WakeupSchedule
         id, turnId: result.turnId, reason: entry.reason, retried: entry.retried, repeat: !!entry.repeatMs,
         delaySec: Math.max(0, Math.round((t - entry.dueAt) / 1000)), // 늦게 깬 시간(지연 초) — 첫 예정부터 실제 발화까지(OP #88346)
       });
-      // A lone one-shot keeps its `fired` line as the delivery record; a digest adds one `delivered` line with its count.
-      if (!entry.repeatMs && deliveredItems.length > 1) {
-        for (const c of companions) removeQuiet(c.id);
-        log('tui.wakeup', 'delivered', { via: 'turn', turnId: result.turnId, count: deliveredItems.length, entries: 1 + companions.length, ids: deliveredItems.map(i => i.id) });
+      const turnId = result.turnId;
+      const settle = (): void => {
+        // A lone one-shot keeps its `fired` line as the delivery record; a digest adds one `delivered` line with its count.
+        if (!entry.repeatMs && deliveredItems.length > 1) {
+          for (const c of companions) removeQuiet(c.id);
+          log('tui.wakeup', 'delivered', { via: 'turn', turnId, count: deliveredItems.length, entries: 1 + companions.length, ids: deliveredItems.map(i => i.id) });
+        }
+        advance(entry, t);
+      };
+      // POST-LAND-CORE-48337 ① — `opened` parked the turn; a one-shot is spent only once the input loop really took it.
+      // Until then it stays (and stays on file — a restart restores it) · not taken (declined · withdrawn) → re-armed.
+      if (!entry.repeatMs && deps.confirmStarted) {
+        const rearm = (why: string): void => {
+          if (entries.get(id) !== entry) return; // cancelled or replaced meanwhile
+          entry.fireCount = Math.max(0, entry.fireCount - 1);
+          delete entry.lastTurnId;
+          if (lastFiredByCause.get(wakeCauseKey(entry.reason))?.id === id) lastFiredByCause.delete(wakeCauseKey(entry.reason));
+          log('tui.wakeup', 'rearmed', { id, turnId, why });
+          queuedForTurnEnd.set(id, false);
+          const handle = timers.get(id);
+          if (handle !== undefined) clearTimer(handle);
+          timers.set(id, setTimer(() => fire(id), WAKEUP_RETRY_DELAY_MS));
+        };
+        let answered = false;
+        try {
+          deps.confirmStarted(turnId, (started) => {
+            if (answered) return;
+            answered = true;
+            if (entries.get(id) !== entry) return;
+            if (started) settle(); else rearm('turn-not-taken');
+          });
+        } catch (error) { if (!answered) { answered = true; rearm(`confirm-failed:${String(error)}`); } }
+        return;
       }
-      advance(entry, t);
+      settle();
       return;
     }
     log('tui.wakeup', 'rejected', {

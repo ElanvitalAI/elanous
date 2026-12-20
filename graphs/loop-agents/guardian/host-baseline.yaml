@@ -74,7 +74,7 @@ items:
     # HQ state (--hq: an agent installed under another --state-dir reads «no» → install --hq replaces it)
     sense: { run: { argv: [~/.local/share/elanous/bin/elanous, brain, relay, resident, --hq], count: 'resident=yes' } }
     expect: { equals: 1 }
-    fix: { run: { argv: [~/.local/share/elanous/bin/elanous, brain, relay, install, --hq], revert: [~/.local/share/elanous/bin/elanous, brain, relay, uninstall] } }
+    fix: { run: { argv: [~/.local/share/elanous/bin/elanous, brain, relay, install, --hq, --drain], revert: [~/.local/share/elanous/bin/elanous, brain, relay, uninstall] } }
   # ── els 서버 ──
   - id: els-server-installed
     on: remote

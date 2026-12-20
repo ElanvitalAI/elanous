@@ -4,8 +4,8 @@
 // go through writeUserConfigPatch (which round-trips: load → patch → write).
 // File is created lazily on first write — boot tolerates missing file.
 
-import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
+import fs, { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
 import {
   USER_CONFIG_VERSION,
   type UserConfig,
@@ -60,6 +60,50 @@ export function readUserConfig(options?: { strict?: boolean }): UserConfig {
 export function writeUserConfig(cfg: UserConfig): void {
   const path = userConfigPath();
   mkdirSync(dirname(path), { recursive: true });
+  withFileLockSync(path + '.lock', () => {
+    const current = loadUserConfig(path);
+    persist(path, { ...cfg, stateGeneration: nextGeneration(current), wslBaseline: current.wslBaseline });
+  });
+}
+
+function nextGeneration(cfg: UserConfig): number {
+  const current = cfg.stateGeneration;
+  if (typeof current !== 'number' || !Number.isSafeInteger(current) || current < 0) return 1;
+  if (current === Number.MAX_SAFE_INTEGER) throw new Error('State generation exhausted');
+  return current + 1;
+}
+
+/** Use the store's own root, including explicit device and isolated project roots. */
+export function publishStateChange(root: string, target: string, publish: () => void): void {
+  const path = join(root, basename(userConfigPath()));
+  withFileLockSync(path + '.lock', () => {
+    const cfg = loadUserConfig(path, true);
+    cfg.stateGeneration = nextGeneration(cfg);
+    // Both record writers publish atomically. Keep the previous inode until
+    // the config commits, while the writer and config locks are still held.
+    const backup = target + '.rollback-' + process.pid;
+    let previous = false;
+    try {
+      fs.linkSync(target, backup);
+      previous = true;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
+    let published = false;
+    try {
+      persist(path, cfg, () => { publish(); published = true; });
+    } catch (error) {
+      if (published) {
+        if (previous) fs.renameSync(backup, target);
+        else rmSync(target, { force: true });
+      } else if (previous) rmSync(backup);
+      throw error;
+    }
+    if (previous) rmSync(backup);
+  });
+}
+
+function persist(path: string, cfg: UserConfig, publish?: () => void): void {
   const text = JSON.stringify(cfg, null, 2);
   // OPS-CONFIG-OVERWRITE-GUARD — readUserConfig falls back to `{version, global, tabs}` on a version mismatch or a
   // parse error; writing that back would wipe llm/onboarding. The guard refuses it on the ops config.
@@ -67,8 +111,16 @@ export function writeUserConfig(cfg: UserConfig): void {
   // Atomic (tmp → rename): an in-place write let a concurrent reader see a truncated file, parse-fail to defaults,
   // and save those defaults back — the shape of the 253-byte wipe.
   const tmp = `${path}.tmp-${process.pid}`;
-  writeFileSync(tmp, text, { mode: 0o600 });
-  renameSync(tmp, path);
+  // Stage the guarded config before publishing a seat or project. A rejected
+  // config must not leave a new record behind, nor a failed record advance it.
+  try {
+    writeFileSync(tmp, text, { mode: 0o600 });
+    publish?.();
+    fs.renameSync(tmp, path);
+  } catch (error) {
+    rmSync(tmp, { force: true });
+    throw error;
+  }
   try { chmodSync(path, 0o600); } catch { /* best-effort */ }
 }
 
@@ -82,11 +134,35 @@ export function writeUserConfig(cfg: UserConfig): void {
  *  lose each other's updates. Lock path is shared with Path A's
  *  saveUserConfig so the two writers serialize against each other. */
 export function patchUserConfig(mutate: (cfg: UserConfig) => void | false): UserConfig {
+  return updateConfig(mutate, false);
+}
+
+/** A completed transfer establishes the same baseline on both sides, including legacy absence. */
+export function importWindowsConfig(settings: UserConfig, expectedGeneration: number, vault: string): UserConfig {
+  return updateConfig(cfg => {
+    const global = { ...cfg.global, ...settings.global };
+    const tabs = { ...cfg.tabs, ...settings.tabs };
+    // Compare under the same lock as product writes. Only our own seat
+    // publications count toward the expected generation.
+    const concurrent = (cfg.stateGeneration ?? 0) !== expectedGeneration;
+    Object.assign(cfg, settings, { global, tabs,
+      stateGeneration: concurrent ? cfg.stateGeneration : settings.stateGeneration,
+      wslBaseline: { generation: settings.stateGeneration, vault, concurrent },
+    });
+  }, true);
+}
+
+function updateConfig(mutate: (cfg: UserConfig) => void | false, importing: boolean): UserConfig {
   const path = userConfigPath();
+  mkdirSync(dirname(path), { recursive: true });
   return withFileLockSync(path + '.lock', () => {
     // A read failure must never turn into an overwrite with read-only defaults.
     const cfg = loadUserConfig(path);
-    if (mutate(cfg) !== false) writeUserConfig(cfg);
+    const next = importing ? undefined : nextGeneration(cfg);
+    if (mutate(cfg) !== false) {
+      if (!importing) cfg.stateGeneration = next;
+      persist(path, cfg);
+    }
     return cfg;
   });
 }

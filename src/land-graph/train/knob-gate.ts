@@ -11,7 +11,7 @@
 //    refusals.window_min (the same «창» the refusal supervisor reads); the freeze count = elan-ledger.yaml.
 // 세 얼굴: 관측 = <stateRoot>/elan/train-manager/knobs.jsonl ⊕ the run ledger `train.knob` lines / 판단 근거 = the row's revert_if on
 //   the situation's own signal rate / 수복과 인계 = frozen → the situation stops moving the knob · one Rx to OP (parent).
-import { knobChange, sweepKnobs, type ElanLedgerPolicy, type KnobRow, type RxRow } from '../../kit/elan-ledger/index.js';
+import { activeFreeze, knobChange, sweepKnobs, type ElanLedgerPolicy, type KnobRow, type RxRow } from '../../kit/elan-ledger/index.js';
 import type { Adjustment, LedgerSignals, SituationSignal, TrainSituations } from './adapt.js';
 
 const MIN_MS = 60_000; // not-policy: unit conversion
@@ -41,7 +41,7 @@ export function gateKnobs(o: {
   const read = (kpi: string): number | null => signalRate(o.signals, kpi as SituationSignal);
   const swept = sweepKnobs(o.ledger, o.now, read, o.policy, () => o.parent);
   const latest = new Map<string, KnobRow>();
-  // the newest row per knob of this elan (a frozen knob takes no new row after its freeze, so its newest row stays «frozen»)
+  const ttl = o.policy.knob.freezeTtlMin;
   for (const r of [...o.ledger, ...swept.rows]) if (r.elan === o.elan) latest.set(r.knob, r);
   const rows: KnobRow[] = [...swept.rows]; const dropped: string[] = [];
   for (const a of o.adjustments) {
@@ -49,7 +49,7 @@ export function gateKnobs(o: {
     const s = o.situations.situations.find(x => x.id === a.situation);
     if (!s) continue;
     const last = latest.get(a.knob);
-    if (last?.status === 'frozen') { if (!dropped.includes(s.id)) dropped.push(s.id); continue; }
+    if (last && activeFreeze([last], o.elan, a.knob, o.now, ttl)) { if (!dropped.includes(s.id)) dropped.push(s.id); continue; }
     if (last?.status === 'applied') continue;   // the same change is still waiting for its verify_at — not a new change
     const rate = signalRate(o.signals, s.signal);
     if (rate === null) continue;
@@ -59,7 +59,7 @@ export function gateKnobs(o: {
     const row = knobChange({ elan: o.elan, knob: a.knob, from: a.from, to: a.to, clamp: [lo, hi], reason: `${s.id}: ${s.reason}`,
       verify_at: new Date(o.now.getTime() + verifyMin * MIN_MS).toISOString(),
       // ELAN-V2: «기대 방향과 반대이면 되돌린다» — the situation's signal did not drop below what it was at the change
-      revert_if: `${s.signal} >= ${rate}` }, [...o.ledger, ...rows], o.now);
+      revert_if: `${s.signal} >= ${rate}` }, [...o.ledger, ...rows], o.now, ttl);
     rows.push(row); latest.set(a.knob, row);
   }
   return { rows, escalations: swept.escalations, dropped };

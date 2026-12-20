@@ -11,6 +11,8 @@
 //   never inferred as 0% or 100%.
 // - Renders for BOTH the situation board (situationLine / situationBlock) and hourly retro (formatAExecutionRetroSection).
 
+import { stageLabel } from '../../org/stage-label.js';
+
 const ONE_HOUR_MS = 3_600_000;
 const MINUTE_MS = 60_000;
 
@@ -477,14 +479,14 @@ export function formatAExecutionRetroSection(kpi: AExecutionKpiSummary): string 
     for (const row of kpi.byAccountable) {
       const rc = row.counts;
       const rRate = row.executionRatePct === null ? '—' : `${row.executionRatePct.toFixed(1)}%`;
-      lines.push(`  - ${row.accountable}: 이행률 ${rRate} (유효분모 ${rc.validDenominator} · 이행 ${rc.executed} · 미이행 ${rc.unexecuted} · 대기 ${rc.waiting} · 기한미도래 ${rc.pendingDeadline} · 중복 ${rc.duplicate} · 관측불명 ${rc.unobserved})`);
+      lines.push(`  - ${stageLabel(row.accountable)}: 이행률 ${rRate} (유효분모 ${rc.validDenominator} · 이행 ${rc.executed} · 미이행 ${rc.unexecuted} · 대기 ${rc.waiting} · 기한미도래 ${rc.pendingDeadline} · 중복 ${rc.duplicate} · 관측불명 ${rc.unobserved})`);
     }
   }
   lines.push(`- 미이행 구분: 단순 접수만 ${kpi.unexecutedSplit.receiptOnly} · 사건 부재 ${kpi.unexecutedSplit.eventAbsent} · 실패/거부 ${kpi.unexecutedSplit.failedOrRefused}`);
   if (kpi.unexecutedReasons.length) {
     lines.push('- 미이행 사유:');
     for (const r of kpi.unexecutedReasons) {
-      lines.push(`  - ${r.reason}: ${r.count}건 (${r.accountables.join(', ')} · 상관ID ${r.correlationIds.join(', ')})`);
+      lines.push(`  - ${r.reason}: ${r.count}건 (${r.accountables.map(id => stageLabel(id)).join(', ')} · 상관ID ${r.correlationIds.join(', ')})`);
     }
   } else {
     lines.push('- 미이행 사유: 없음');

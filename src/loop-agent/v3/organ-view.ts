@@ -130,7 +130,7 @@ export { readOrganMembers, type OrganMemberDecl } from './organ-members.js';
 
 // ── ledgers ──────────────────────────────────────────────────────────────────────────────────────────────────────────
 
-const TAIL_BYTES = 512 * 1024; // not-policy: read bound of one ledger tail
+export const TAIL_BYTES = 512 * 1024; // not-policy: read bound of one ledger tail
 /** The newest JSON rows of a .jsonl (null = no file / unreadable). */
 export function readJsonlTail(path: string, maxRows: number): Array<Record<string, unknown>> | null {
   let fd: number;
@@ -140,12 +140,16 @@ export function readJsonlTail(path: string, maxRows: number): Array<Record<strin
     const len = Math.min(size, TAIL_BYTES);
     const buf = Buffer.alloc(len);
     readSync(fd, buf, 0, len, size - len);
+    return parseOrganTail(buf, size, maxRows);
+  } catch { return null; } finally { closeSync(fd); }
+}
+
+export function parseOrganTail(buf: Buffer, size: number, maxRows: number) {
     const lines = buf.toString('utf8').split('\n');
-    if (len < size) lines.shift();
+    if (buf.length < size) lines.shift();
     const out: Array<Record<string, unknown>> = [];
     for (const l of lines.slice(-maxRows * 2)) { if (!l.trim()) continue; try { const v = JSON.parse(l) as unknown; if (v && typeof v === 'object') out.push(v as Record<string, unknown>); } catch { /* torn line */ } }
     return out.slice(-maxRows);
-  } catch { return null; } finally { closeSync(fd); }
 }
 const readJson = (p: string): Record<string, unknown> | null => { try { const v = JSON.parse(readFileSync(p, 'utf8')) as unknown; return v && typeof v === 'object' ? v as Record<string, unknown> : null; } catch { return null; } };
 /** A row's time as ISO (`at` ISO string or epoch ms) · null = none. */
@@ -245,6 +249,7 @@ export interface OrganViewSnapshot {
 }
 
 export interface CollectOrganInput {
+  tail?: typeof readJsonlTail;
   readonly repo: string; readonly stateRoot: string; readonly now: Date; readonly decl: OrganViewDecl;
   /** Unread mail to the addresses (null = the ledger is unreadable → «모름»). */
   readonly unread?: ((addresses: readonly string[]) => number | null) | null;
@@ -268,7 +273,7 @@ export function collectOrganView(i: CollectOrganInput): OrganViewSnapshot {
   const residentFresh = organ.freshMin ?? 30; // not-policy: the organ.yaml members_fresh_min is the number; 30 only when it names none
   const feeds = d.feeds.map(f => {
     const landed = existsSync(join(i.repo, f.landedBy));
-    const rows = f.log ? readJsonlTail(join(i.stateRoot, f.log), d.timelineRows) : null;
+    const rows = f.log ? (i.tail ?? readJsonlTail)(join(i.stateRoot, f.log), d.timelineRows) : null;
     return { feed: f, landed, rows: rows ?? [] };
   });
   const members: OrganMemberChip[] = [];
@@ -350,10 +355,10 @@ export interface OrganElsRow {
   readonly viewTab: string | null;
 }
 /** Every declared organ view as an `els ls` organs[] row (its view tab when one is open). */
-export function organElsRows(i: { repo: string; stateRoot: string; now: Date; decls: readonly OrganViewDecl[];
+export function organElsRows(i: { tail?: typeof readJsonlTail; repo: string; stateRoot: string; now: Date; decls: readonly OrganViewDecl[];
   listing: { readonly workspaces?: ReadonlyArray<{ readonly id?: string; readonly name?: string }>; readonly panes?: ReadonlyArray<{ readonly command?: readonly string[]; readonly state?: string; readonly address?: string; readonly tab?: string }> } }): OrganElsRow[] {
   return i.decls.map(d => {
-    const s = collectOrganView({ repo: i.repo, stateRoot: i.stateRoot, now: i.now, decl: d, git: () => null });
+    const s = collectOrganView({ repo: i.repo, stateRoot: i.stateRoot, now: i.now, decl: d, tail: i.tail, git: () => null });
     const ws = (i.listing.workspaces ?? []).find(w => w.name === d.space) ?? (i.listing.workspaces ?? []).find(w => w.id === d.space);
     const target = organViewTarget(d);
     const pane = (i.listing.panes ?? []).find(p => p.state !== 'exited' && (p.command ?? []).some((c, k, all) => c === 'view' && all[k - 1] === 'loop' && all[k + 1] === target));

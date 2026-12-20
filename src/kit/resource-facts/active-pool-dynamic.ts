@@ -100,6 +100,7 @@ export function writeActivePoolRecord(path: string, rec: ActivePoolRecord): bool
 /** DSP's read: the persisted live pool clamped to the current limits · no record → the limits · no limits → null (no gate). */
 export function activePoolFrom(limits: ActivePoolPolicy | null, rec: ActivePoolRecord | null): ActivePoolPolicy | null {
   if (!limits) return null;
+  if (limits.paced && !rec) return { ...limits, size: 0, models: {} };
   return rec ? clampToLimits(rec, limits) : limits;
 }
 
@@ -128,6 +129,10 @@ export function refreshActivePool(opts: {
   try {
     const limits = liveLimits(opts.dir);
     if (!limits) return { record: null, wrote: false, line: 'active pool: no limits (hands.yaml active_pool absent) — no gate' };
+    if (limits.paced) {
+      const record = latestHandSupply(opts.stateRoot);
+      return { record, wrote: false, line: supplyLine(record) };
+    }
     // the live fuel ports load only when the caller did not inject them (the sims do)
     const m = opts.usedShare && opts.cap !== undefined ? null : require('../../seat/model-by-difficulty.js') as typeof import('../../seat/model-by-difficulty.js');
     const computed = computeActivePool(limits, { usedShare: opts.usedShare ?? m!.liveUsedShare, cap: opts.cap ?? m!.accountCap(), liveHands: opts.liveHands });
@@ -142,3 +147,7 @@ export function refreshActivePool(opts: {
     return { record: null, wrote: false, line: `active pool: refresh failed — ${(e instanceof Error ? e.message : String(e)).slice(0, 120)}` };
   }
 }
+
+export const latestHandSupply = (root = liveStateRoot()) => readActivePoolRecord(activePoolStatePath(root));
+export const supplyLine = (r: ActivePoolRecord | null) => r
+  ? `Hand supply ${r.at} ${JSON.stringify(r.models)}\n  ${r.why.join('\n  ')}` : 'Hand supply pending convergence';

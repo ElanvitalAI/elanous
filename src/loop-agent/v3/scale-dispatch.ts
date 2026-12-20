@@ -95,6 +95,7 @@ export async function liveScaleDispatch(id: string, stateRoot: string, nowMs = D
       } catch { /* unreadable snapshot cannot authorize evidence runs */ }
     }
     const allowedEvidenceRuns = new Set(judgeIncoming?.filter(item => item.kind === 'e4-run').map(item => item.id));
+    let judgeHosts: string[] | undefined;
     const r = await scaleDispatchAndExecute({
       agent, registry, nowMs,
       scenes: {
@@ -147,6 +148,12 @@ export async function liveScaleDispatch(id: string, stateRoot: string, nowMs = D
       hosts: () => {
         try {
           const sl = require('../../kit/stage-slots/live.js') as typeof import('../../kit/stage-slots/live.js');
+          if (id === 'judge-butler') {
+            const { liveJudgeFleet } = require('../../kit/gate-desk/judge-fleet.js') as typeof import('../../kit/gate-desk/judge-fleet.js');
+            const { bodies } = liveJudgeFleet(stateRoot, nowMs);
+            judgeHosts = bodies.map(h => h.host);
+            return bodies.map(h => ({ name: h.host, healthy: true, freeSlots: Math.min(h.free, h.slotCap ?? h.free) }));
+          }
           const si = require('../../kit/stage-slots/index.js') as typeof import('../../kit/stage-slots/index.js');
           const g = require('../../guardian-agent/def.js') as typeof import('../../guardian-agent/def.js');
           const purpose = sl.liveStageSlotsPolicy().stages.land?.remoteLane?.routePurpose ?? 'tsc';
@@ -197,7 +204,7 @@ export async function liveScaleDispatch(id: string, stateRoot: string, nowMs = D
       ...r.status,
       ...(health ? { successRatio: health.successRatio, successWindow: health.window, failStreak: health.failStreak, ...(health.staleDropped !== undefined ? { staleDropped: health.staleDropped } : {}) } : {}),
       leased: r.leased,
-      hostsRegistered: r.hostsRegistered,
+      hostsRegistered: judgeHosts?.filter(name => registry.getHost(name)) ?? r.hostsRegistered,
       cards: r.cards,
       executed: r.executed.length,
       signed: r.signed,

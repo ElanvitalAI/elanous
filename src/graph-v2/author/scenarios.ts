@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { parse, stringify } from 'yaml';
 import { canonicalGraphJson } from '../../self-implement/graph-yaml.js';
 import { lowerGraphV2 } from '../lower.js';
-import { authorGraph, type AuthorInput, type AuthorResult } from './author.js';
+import { authorGraph, validateAuthorDraft, type AuthorInput, type AuthorResult } from './author.js';
 
 type Doc = { loop?: { trigger?: { events?: string[]; cron?: string } }; nodes: Array<Record<string, any>>; edges: Array<Record<string, any>> };
 export interface AuthorScenario {
@@ -127,4 +127,19 @@ export function scenarioTable(rows: readonly ScenarioRow[]): string {
   return ['| 시나리오 | 시드 | 검증 다섯 통과 | 모양 | 손실 0 |', '|---|---|---|---|---|',
     ...rows.map(row => `| ${row.id} | ${row.seeds} | ${row.fiveChecks}/${row.seeds} | ${row.shapeOk}/${row.seeds} | ${row.lossless === row.seeds ? '예' : `${row.lossless}/${row.seeds}`} |`),
     `| 합계 | ${total} | ${pass}/${total} (${Math.round(pass / Math.max(total, 1) * 100)}%) | | |`].join('\n');
+}
+
+/** Install the packaged S16 graph after it clears the authoring door's five checks. */
+export async function installMdOutputsTemplate(root?: string) {
+  const source = join(import.meta.dir, '../../../plugins/weave-md-outputs');
+  const manifest = JSON.parse(readFileSync(join(source, 'plugin.json'), 'utf8')) as {
+    extensions: { 'ai.elanous': { graphs: [string] } };
+  };
+  const [asset] = manifest.extensions['ai.elanous'].graphs;
+  const yaml = readFileSync(join(source, asset), 'utf8');
+  const validation = await validateAuthorDraft(yaml);
+  if (!validation.applicable) throw new Error(validation.reasons.join('; '));
+  const { installPlugin } = await import('../../plugins/install/plugin-install.js');
+  const installation = await installPlugin(source, { root, yes: true });
+  return { graphPath: join(installation.path, asset), checks: validation.checks };
 }

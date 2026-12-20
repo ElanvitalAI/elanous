@@ -229,12 +229,20 @@ describe('RUN-DOCTOR-FULL-ELAN — 12-03 real cases end to end', () => {
     expect(calls[0]).not.toContain('safe-approve stall:HAND-02');
   });
 
+  scene('S-tabs', 'a surplus hand tab breaches the doctor contract', async () => {
+    const h = harness();
+    h.w.views = [{ seat: 'HAND-01', address: 'w/t/p', duplicateTabs: 1 }];
+    await h.tick(0);
+    expect(h.w.accounts.some(a => a.kpi === 'duplicate_hand_tabs' && a.verdict === 'missing-organ')).toBe(true);
+  });
+
   scene('S9', 'hand views unreadable → no «?» KPI silently: one unknown-source row per hand KPI', async () => {
     const h = harness();
     h.w.views = null as unknown as HandView[];
     await h.tick(0);
     expect(h.w.accounts.map(a => `${a.kpi}:${a.verdict}`).sort()).toEqual([
-      'hands_idle_with_work:unknown-source', 'hands_stalled_min:unknown-source', 'stall_to_resolve_p50:unknown-source', 'stalled_hands_over_10m:unknown-source',
+      'duplicate_hand_tabs:unknown-source',
+      'hands_idle_with_work:unknown-source', 'hands_stalled_min:unknown-source', 're_success_ratio:unknown-source', 'stall_to_resolve_p50:unknown-source', 'stalled_hands_over_10m:unknown-source',
     ]);
   });
 

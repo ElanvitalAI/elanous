@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"supervisors/GOAL-HAND-TAB-SINGLETON-PROOF":{"expect":"green","greenSince":"2026-12-20 HAND-TAB-SINGLETON","reason":"A held hand refuses a duplicate, drains idle tabs, follows handoff and reports surplus tabs."}}}

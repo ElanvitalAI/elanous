@@ -35,6 +35,7 @@ export interface LandDecidePolicy {
   excludeRoles: string[];
   p0Pattern: RegExp;
   priorityMode: 'p0-first';
+  leverage?: ReturnType<typeof parseLeverage>;
   failRetries: number;
   budgetScope: 'distribute-and-collect';
 }
@@ -76,7 +77,7 @@ export interface LandTrainPolicy {
    *  in-lock recheck · its loop nodes' max_visits must exceed it — test-pinned). The caller-side switches arrive with B1/B2. */
   land?: { reguardMax: number };
   /** Queue intake (`eln land train serve`): trains in flight at once (disjoint files) · PRs read per pick · idle wait. */
-  intake: { workers: number; window: number; idleSec: number; greenReadmitCap?: number; /** GREEN-ORPHAN-LOOKBACK: hours an orphan sweep reads back */ greenOrphanLookbackH?: number; /** GREEN-ORPHAN-LOOKBACK: out-of-window receipts read per sweep */ greenOrphanPerSweep?: number; /** a held car waits this long before it is tried again (same head) */ holdBackoffSec: number; /** transport holds in a row before a human card */ cardAfterHolds: number; /** parked needs-merge cars in the smart-merge graph at once */ repairWorkers: number; /** ELAN-HSC-POOL: the repair edge's body — stem (pool plan first) · cold */ repairBody: 'stem' | 'cold'; /** TRAIN-SERVE-STALL-WATCHDOG: no tick progress this long with no train in flight = a stuck await → requeue ⊕ exit 75 · absent/0 = off */ stallSec?: number; /** TRAIN-STALE-PR-EVICT: old PRs refused for the same cause N× leave the queue → BRD disposition · absent = off */ staleEvict?: StaleEvictPolicy; /** TRAIN-CAR-LEFT-FREES-FILES: a car with its outcome frees its files before its run ends · false/absent = run-end release */ releaseLeftCars?: boolean; /** TRAIN-BOARD-REVIEW-GATE-FIRST: a car whose head still needs a clearing review (admission lane 'review') never boards — it parks until the review clears · false/absent = it boards and the review races the bundle check */ boardReviewClearedOnly?: boolean; /** TRAIN-SERVE-LOOP-STARVE: where the serve resolves queue PRs — child = `land train resolve` process (the event loop stays free) · absent = inline */ resolve?: { mode: 'child' | 'inline'; timeoutSec: number } };
+  intake: { opPostLand?: boolean; workers: number; window: number; idleSec: number; greenReadmitCap?: number; /** GREEN-ORPHAN-LOOKBACK: hours an orphan sweep reads back */ greenOrphanLookbackH?: number; /** GREEN-ORPHAN-LOOKBACK: out-of-window receipts read per sweep */ greenOrphanPerSweep?: number; /** a held car waits this long before it is tried again (same head) */ holdBackoffSec: number; /** transport holds in a row before a human card */ cardAfterHolds: number; /** parked needs-merge cars in the smart-merge graph at once */ repairWorkers: number; /** ELAN-HSC-POOL: the repair edge's body — stem (pool plan first) · cold */ repairBody: 'stem' | 'cold'; /** TRAIN-SERVE-STALL-WATCHDOG: no tick progress this long with no train in flight = a stuck await → requeue ⊕ exit 75 · absent/0 = off */ stallSec?: number; /** TRAIN-STALE-PR-EVICT: old PRs refused for the same cause N× leave the queue → BRD disposition · absent = off */ staleEvict?: StaleEvictPolicy; /** TRAIN-CAR-LEFT-FREES-FILES: a car with its outcome frees its files before its run ends · false/absent = run-end release */ releaseLeftCars?: boolean; /** TRAIN-BOARD-REVIEW-GATE-FIRST: a car whose head still needs a clearing review (admission lane 'review') never boards — it parks until the review clears · false/absent = it boards and the review races the bundle check */ boardReviewClearedOnly?: boolean; /** TRAIN-SERVE-LOOP-STARVE: where the serve resolves queue PRs — child = `land train resolve` process (the event loop stays free) · absent = inline */ resolve?: { mode: 'child' | 'inline'; timeoutSec: number } };
   /** Car classes (adaptive train size): scene/test-only cars ride long trains without the isolation stage · hub cars ride alone. */
   classes: { scene: { maxCars: number; pattern: RegExp; skipIsolation: boolean; baseGreen: number; /** TRAIN-BATCH-COMPOSE: a scene-led train takes
    *  a normal car and becomes a normal train (normal cap · isolation on) instead of deferring it (`class`) · absent = false */ ridesWithNormal?: boolean };
@@ -134,6 +135,14 @@ function regexCi(v: unknown, at: string): RegExp {
   try { return new RegExp(v, 'iu'); } catch { throw new Error(`land-train policy: ${at} is not a valid regular expression`); }
 }
 
+function parseLeverage(raw: unknown) {
+  const d = raw as Record<string, unknown>;
+  const weight = (key: string) => Math.min(Number.MAX_SAFE_INTEGER, Math.max(0, need(d?.[key], 'leverage.' + key, -Infinity)));
+  return { unblock: weight('unblock'), capacity: weight('capacity'), must: weight('must'), hetero: weight('hetero'),
+    small: weight('small'), staleConflict: weight('stale_conflict'),
+    capacityPath: regexCi(d.capacity_path, 'leverage.capacity_path'), heteroCell: regexCi(d.hetero_cell, 'leverage.hetero_cell') };
+}
+
 function parseDecidePolicy(raw: unknown): LandDecidePolicy {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('land-train policy: decide must be a mapping');
   const d = raw as Record<string, unknown>;
@@ -153,6 +162,7 @@ function parseDecidePolicy(raw: unknown): LandDecidePolicy {
     excludeRoles: list(d.exclude_roles, 'decide.exclude_roles'),
     p0Pattern: regexCi(d.p0_pattern, 'decide.p0_pattern'),
     priorityMode,
+    ...(d.leverage === undefined ? {} : { leverage: parseLeverage(d.leverage) }),
     failRetries,
     budgetScope,
   };
@@ -220,7 +230,7 @@ export function parseLandTrainPolicy(source: string): LandTrainPolicy {
     isolate: { maxEjects: need(d.isolate?.max_ejects, 'isolate.max_ejects'),
       mode: d.isolate?.mode === undefined || d.isolate?.mode === 'split' ? 'split' : d.isolate?.mode === 'prefix' ? 'prefix' : (() => { throw new Error('land-train policy: isolate.mode must be prefix or split'); })(),
       prefixMinCars: d.isolate?.prefix_min_cars === undefined ? 3 : need(d.isolate?.prefix_min_cars, 'isolate.prefix_min_cars', 2) },
-    intake: { workers: need(d.intake?.workers, 'intake.workers', 1), window: need(d.intake?.window, 'intake.window', 1), idleSec: need(d.intake?.idle_sec, 'intake.idle_sec', 1),
+    intake: { opPostLand: d.intake?.op_post_land === true, workers: need(d.intake?.workers, 'intake.workers', 1), window: need(d.intake?.window, 'intake.window', 1), idleSec: need(d.intake?.idle_sec, 'intake.idle_sec', 1),
       holdBackoffSec: need(d.intake?.hold_backoff_sec, 'intake.hold_backoff_sec', 1), cardAfterHolds: need(d.intake?.card_after_holds, 'intake.card_after_holds', 1),
       ...(d.intake?.green_readmit_cap === undefined ? {} : { greenReadmitCap: need(d.intake.green_readmit_cap, 'intake.green_readmit_cap', 1) }),
       ...(d.intake?.green_orphan_lookback_h === undefined ? {} : { greenOrphanLookbackH: need(d.intake.green_orphan_lookback_h, 'intake.green_orphan_lookback_h', 1) }),
@@ -280,6 +290,7 @@ export type TrainBoardingEnvelope = { readonly fingerprint: string } & (
 );
 
 export interface Car {
+  leverage?: { score: number; reasons: string[]; p0: boolean };
   pr: number;
   head: string;
   /** Changed paths; null = unmeasured (rides alone). */
@@ -317,7 +328,7 @@ export const classMaxCars = (cls: CarClass, policy: LandTrainPolicy): number =>
 
 /** A train whose every car is scene-class skips the isolation stage of the combined check (it cannot collide in the registry). */
 export const trainSkipsIsolation = (cars: readonly Car[], policy: LandTrainPolicy): boolean =>
-  policy.classes.scene.skipIsolation && cars.length > 0 && cars.every((c) => carClass(c, policy) === 'scene');
+  policy.classes.scene.skipIsolation && cars.length > 0 && cars.every((c) => !c.receipt.startsWith('opwaiver-') && carClass(c, policy) === 'scene');
 
 /** Predicted probability that this car alone keeps a combined check green. */
 export function carRisk(car: Car, policy: LandTrainPolicy): number {
@@ -520,6 +531,9 @@ export function trainFlowKpi(rows: readonly Record<string, unknown>[], sinceMs: 
       const candidate = nextDone.get(pr);
       if (candidate && (!done || candidate.index < done.index)) done = candidate;
     }
+    // POST-LAND-CORE-48234 ②: this take owns the serve-done it paired with — an earlier take of the same PR (a re-departure
+    //   later in the ledger took the done) must not pair with it again, or a stale take outside the window reads as busy.
+    for (const pr of prs) nextDone.delete(pr);
     if (!done && time < sinceMs) continue;
     const start = Math.max(time, sinceMs);
     const end = Math.min(done?.time ?? nowMs, nowMs);

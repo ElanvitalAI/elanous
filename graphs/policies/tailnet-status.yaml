@@ -1,0 +1,2 @@
+# Retired peers remain in status output. Bound each synchronous read, including stderr.
+max_buffer_mib: 64

@@ -10,6 +10,7 @@ import type { UserConfig } from '../user-config/types.js';
 export interface SessionProviderSelection {
   readonly provider: UserConfig['llm']['provider'];
   readonly model?: string;
+  readonly reasoningLevel?: UserConfig['llm']['reasoningLevel'];
 }
 
 const selections = new Map<string, SessionProviderSelection>();
@@ -56,6 +57,7 @@ export async function configForSessionProviderTurn(
     ...merged,
     llm: {
       ...merged.llm,
+      ...(selection.reasoningLevel ? { reasoningLevel: selection.reasoningLevel } : {}),
       ...(changed ? { apiKey: credential?.apiKey, baseUrl: credential?.baseUrl } : {}),
     },
   };
@@ -78,7 +80,8 @@ export function sessionProviderChildEnv(selection: SessionProviderSelection | un
   if (!selection) return { env: {}, key: '' };
   const model = selection.model ?? PROVIDER_DEFAULT_MODEL[selection.provider];
   return {
-    env: { ELANOUS_LLM_PROVIDER: selection.provider, ...(model ? { ELANOUS_LLM_MODEL: model } : {}) },
-    key: `${selection.provider}/${model ?? ''}`,
+    env: { ELANOUS_LLM_PROVIDER: selection.provider, ...(model ? { ELANOUS_LLM_MODEL: model } : {}),
+      ...(selection.reasoningLevel ? { ELANOUS_ESCALATE_EFFORT: selection.reasoningLevel } : {}) },
+    key: `${selection.provider}/${model ?? ''}${selection.reasoningLevel ? '/' + selection.reasoningLevel : ''}`,
   };
 }

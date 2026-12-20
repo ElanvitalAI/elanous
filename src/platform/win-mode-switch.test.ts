@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import { simWorldScenarios as generationScenarios } from '../ux-sim/sim-world/desktop/win-wsl-state-generation-bump.js';
 import { runUpgrade, wslFixturePath } from '../ux-sim/sim-world/desktop/win-wsl-upgrade-path.js';
 import { getElanousConfigDir } from '../elanous-config-dir.js';
 import { adoptSeat, readSeats, seatsFile } from '../kit/compute-grant/client.js';
@@ -9,7 +11,7 @@ import { tmpdir } from 'node:os';
 import { join, win32 } from 'node:path';
 import { simWorldScenarios } from '../ux-sim/sim-world/desktop/win-wsl-keep-native-ready.js';
 import type { SimWorldScenarioContext } from '../ux-sim/sim-world/types.js';
-import { expect, test } from 'bun:test';
+import { expect, spyOn, test } from 'bun:test';
 import { Command } from 'commander';
 import { registerDoctorCommand } from '../cli/doctor-cli.js';
 import { windowsModeRequest } from '../cli/doctor-onboarding.js';
@@ -139,7 +141,12 @@ for (const scenario of ['decline', 'yes', 'windows', 'equal', 'generation', 'gen
         const seat = readSeats(seatsFile(root))[0]!;
         await adoptSeat({ ...seat, seat: 'previous' }, seatsFile(root));
         writeFileSync(file, JSON.stringify({ ...project, name: 'previous' }));
-        writeUserConfig({ ...(generations ? { stateGeneration: refuse ? 3 : 1 } : {}), version: 1, global: { tools: 'none' }, tabs: {} });
+        // Seed historical snapshots directly. Product writes always advance the disk generation.
+        const baseline = Number(readUserConfig().stateGeneration);
+        writeFileSync(join(root, 'config.json'), JSON.stringify({
+          ...(generations ? { stateGeneration: refuse ? baseline + 1 : baseline - 1 } : {}),
+          version: 1, global: { tools: 'none' }, tabs: {},
+        }));
         const future = new Date('2035-01-01T00:00:00Z');
         utimesSync(file, future, future);
         const backups = join(root, 'backups');
@@ -217,3 +224,85 @@ for (const reason of ['state-read', 'presence-unknown', 'kit-failed:user', 'nati
     expect(JSON.parse(output[0]!)).toEqual({ ok: false, status: 'failed', reason });
   });
 }
+
+test('product writes advance stateGeneration across WSL re-upgrades', async () => {
+  const universeRoot = mkdtempSync(join(tmpdir(), 'wsl-generation-'));
+  try {
+    expect(await generationScenarios[0]!.run({ universeRoot } as SimWorldScenarioContext)).toEqual({ ok: true });
+  } finally { rmSync(universeRoot, { recursive: true, force: true }); }
+});
+
+test('unreadable generation prevents publishing a seat or project into an isolated root', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'wsl-generation-'));
+  try {
+    const path = seatsFile(root);
+    const store = new ProjectStore(root);
+    const config = join(root, 'config.json');
+    writeFileSync(config, '{');
+    expect(() => store.create({ name: 'blocked' })).toThrow();
+    await expect(adoptSeat({ grant: 'blocked', seat: 'blocked', relay: '', from: '', token: '', jobs: [],
+      redeemedAt: '', until: '' }, path)).rejects.toThrow();
+    expect(store.list()).toEqual([]);
+    expect(existsSync(path)).toBe(false);
+    expect(readFileSync(config, 'utf8')).toBe('{');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+for (const change of ['both sides', 'vault only', 'during transfer']) {
+  test(`re-upgrade detects WSL changes · ${change}`, async () => {
+    const universeRoot = mkdtempSync(join(tmpdir(), 'wsl-divergence-'));
+    try {
+      await runUpgrade({ universeRoot } as SimWorldScenarioContext, undefined, async ({ execute, selectSide }) => {
+        const edit = () => writeUserConfig({ ...readUserConfig(), tabs: { local: {} } });
+        let injected = false;
+        const rename = fs.renameSync;
+        const spy = spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+          rename(from, to);
+          if (change === 'during transfer' && !injected && to === join(universeRoot, 'Linux', 'config.json')) {
+            injected = true;
+            queueMicrotask(edit);
+          }
+        });
+        try { expect(await execute('--wsl')).toBe(0); } finally { spy.mockRestore(); }
+        expect(await execute('--native')).toBe(0);
+        const windowsConfig = join(getElanousConfigDir(), 'config.json');
+        const original = readFileSync(windowsConfig);
+        if (change === 'both sides') writeUserConfig({ ...readUserConfig(), tabs: { native: {} } });
+        selectSide('wsl');
+        if (change === 'both sides') edit();
+        if (change === 'vault only') await createFileBackend().set('EXA_API_KEY', crypto.randomUUID());
+        if (change === 'during transfer') expect(injected).toBe(true);
+        selectSide('windows');
+        const questions: string[] = [];
+        const result = await execute('--wsl', q => { questions.push(q); return questions.length === 1; });
+        if (change === 'both sides') writeFileSync(windowsConfig, original);
+        expect(questions[1]).toMatch(/WSL.*newer/);
+        expect(result).toBe(1);
+      });
+    } finally { rmSync(universeRoot, { recursive: true, force: true }); }
+  });
+}
+
+test('config rename failure restores the previous seat and removes the new project', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'wsl-rollback-'));
+  const path = seatsFile(root);
+  const seat = { grant: 'grant', seat: 'before', relay: '', from: '', token: '', jobs: [], redeemedAt: '', until: '' };
+  const store = new ProjectStore(root);
+  const rename = fs.renameSync;
+  const config = join(root, 'config.json');
+  try {
+    await adoptSeat(seat, path);
+    const before = readFileSync(config);
+    const spy = spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+      if (to === config) throw new Error('config rename denied');
+      rename(from, to);
+    });
+    try {
+      await expect(adoptSeat({ ...seat, seat: 'after' }, path)).rejects.toThrow('config rename denied');
+      expect(() => store.create({ name: 'failed' })).toThrow('config rename denied');
+    } finally { spy.mockRestore(); }
+    expect(store.list()).toEqual([]);
+    expect(readSeats(path)).toEqual([seat]);
+    expect(readFileSync(config)).toEqual(before);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

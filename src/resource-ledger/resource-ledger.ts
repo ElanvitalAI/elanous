@@ -54,7 +54,7 @@ export interface GuardianHostLeaseRecord {
 }
 
 /** P2-4 lease kinds follow the RFC-guardian-resource-ledger §A2 registry (`host | gate-slot | pod-pool | other`). */
-export const SLOT_LEASE_KINDS = ['host', 'gate-slot', 'pod-pool', 'other'] as const;
+export const SLOT_LEASE_KINDS = ['host', 'gate-slot', 'train-slot', 'pod-pool', 'other'] as const;
 export type SlotLeaseKind = typeof SLOT_LEASE_KINDS[number];
 
 export const SLOT_LEASE_DENIED_REASON_CODES = [

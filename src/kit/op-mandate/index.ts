@@ -12,6 +12,8 @@
 //    down) → verify (the previous heal's symptom gone?). Only an irreversible symptom goes to the crown card.
 //
 // Three faces: observe = the tick row (observe · deviations) / judgement basis = facts ⊕ the mandate / repair & hand-off = heal ⊕ ladder.
+import { applyOpKnobs, type OpRanges } from '../op-decide/knobs.js';
+import type { KnobRow } from '../elan-ledger/index.js';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
@@ -24,7 +26,7 @@ export interface Symptom {
   readonly severity: number; readonly power: string; readonly owner: string; readonly order: string;
   readonly ladder: readonly string[]; readonly stand_in?: readonly string[]; readonly missing_organ?: boolean; readonly irreversible?: boolean;
 }
-export interface Mandate {
+export interface Mandate extends OpRanges {
   readonly accountable: string; readonly from: string; readonly order_due_min: number;
   /** OP-ELAN-DECIDES-FIRST: the ladder token for «OP decides itself» (graphs/policies/op-decide.yaml self) — never mailed */
   readonly self_decide?: string;
@@ -38,7 +40,7 @@ export interface Mandate {
   readonly hq_overload: HqOverloadPolicy;
   readonly stage_owners: Readonly<Record<string, string>>;
   readonly revival: {
-    readonly tick_every_min: number; readonly op_stale_min: number; readonly nexus_attempts: number; readonly nexus_door: readonly string[]; readonly op_trigger?: string; readonly fallback: string;
+    readonly readback_sec: number; readonly tick_every_min: number; readonly op_stale_min: number; readonly nexus_attempts: number; readonly nexus_door: readonly string[]; readonly op_trigger?: string; readonly fallback: string;
     readonly roll_call: readonly string[]; readonly agents: Readonly<Record<string, string>>; readonly revive_door: readonly string[];
     readonly revive_ladder?: readonly (readonly string[])[]; readonly triggers?: Readonly<Record<string, string>>;
   };
@@ -134,11 +136,12 @@ export function rankLoadCauses(p: HqOverloadPolicy, samples: readonly HqCauseSam
     .sort((a, b) => b.value / p.causes[b.cause]!.min - a.value / p.causes[a.cause]!.min).slice(0, p.top);
 }
 
-export function loadMandate(path = MANDATE_PATH): Mandate {
+export function loadMandate(path = MANDATE_PATH, rows: readonly KnobRow[] = []): Mandate {
   const m = parseYaml(readFileSync(path, 'utf8')) as Mandate;
   if (!m.accountable || !m.symptoms || !m.powers || !m.doors) throw new Error('op-mandate: accountable · powers · doors · symptoms required');
   for (const [id, s] of Object.entries(m.symptoms)) if (!m.powers[s.power]) throw new Error(`op-mandate: symptom ${id} names unknown power ${s.power}`);
   if (!m.hq_overload?.causes || !(m.hq_overload.load_per_cpu > 0) || !(m.hq_overload.top > 0)) throw new Error('op-mandate: hq_overload.load_per_cpu · top · causes required');
+  applyOpKnobs('op-mandate', m, rows);
   return m;
 }
 

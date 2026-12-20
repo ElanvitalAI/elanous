@@ -1,0 +1,28 @@
+graph_id: release-showcase
+version: 2
+entry_node: s1
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: s1, kind: agent, recipe: 'handler:showcase-features', max_visits: 1 }
+  - { node_id: s2, kind: agent, recipe: 'handler:showcase-script', max_visits: 1 }
+  - { node_id: s3, kind: agent, recipe: 'handler:showcase-scenes', max_visits: 1 }
+  - { node_id: s4, kind: agent, recipe: 'handler:showcase-cards', max_visits: 1 }
+  - { node_id: s5, kind: agent, recipe: 'handler:showcase-terminal', max_visits: 1 }
+  - { node_id: s6, kind: agent, recipe: 'handler:showcase-callouts', max_visits: 1 }
+  - { node_id: s7, kind: agent, recipe: 'handler:showcase-budget', max_visits: 1 }
+  - { node_id: s8, kind: agent, recipe: 'handler:showcase-audio', max_visits: 1 }
+  - { node_id: s9, kind: agent, recipe: 'handler:showcase-render', max_visits: 1 }
+  - { node_id: s10, kind: agent, recipe: 'handler:showcase-private-link', max_visits: 1 }
+  - { node_id: done, kind: judge, recipe: none, max_visits: 1 }
+  - { node_id: failed, kind: judge, recipe: none, max_visits: 1 }
+edges:
+  - { from: s1, on: outcome, map: { ok: s2, skip: done, fail: failed, error: failed } }
+  - { from: s2, on: outcome, map: { ok: s3, skip: done, fail: failed, error: failed } }
+  - { from: s3, on: outcome, map: { ok: s4, skip: done, fail: failed, error: failed } }
+  - { from: s4, on: outcome, map: { ok: s5, skip: done, fail: failed, error: failed } }
+  - { from: s5, on: outcome, map: { ok: s6, skip: done, fail: failed, error: failed } }
+  - { from: s6, on: outcome, map: { ok: s7, skip: done, fail: failed, error: failed } }
+  - { from: s7, on: outcome, map: { ok: s8, skip: done, fail: failed, error: failed } }
+  - { from: s8, on: outcome, map: { ok: s9, skip: done, fail: failed, error: failed } }
+  - { from: s9, on: outcome, map: { ok: s10, skip: done, fail: failed, error: failed } }
+  - { from: s10, on: outcome, map: { ok: done, skip: done, fail: failed, error: failed } }

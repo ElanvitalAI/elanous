@@ -1,0 +1,2 @@
+# RAIL-WAIT-TRAIN-MERGE-IDLE — OP composition hold bounds. A hold always ends: `hold set --minutes` is refused past this.
+max_minutes: 1440   # one day

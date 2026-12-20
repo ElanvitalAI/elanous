@@ -199,7 +199,7 @@ export async function runLiveOrganCli(id: string, unitsFile: string | undefined,
   } else {
     if (organ.spec.form.source !== 'land-ledger-refused') return fail(2, `organ ${id}: form.source ${organ.spec.form.source} has no unit former — pass --units <file>`);
     const { pregateGreenDir, findPregateReceipt } = await import('../../commitment/pregate-receipt-dir.js');
-    const { runGhCliWithResultAsync } = await import('../../git-fs/gh-cli.js');
+    const { repairPrReader } = await import('../../kit/elan-organ/repair-pr.js');
     const green = pregateGreenDir();
     const { loadRepairCellPolicy } = await import('../../land-graph/repair-cell.js');
     const { readBoardPointer } = await import('../../ops-dashboard/current-version.js');
@@ -246,15 +246,7 @@ export async function runLiveOrganCli(id: string, unitsFile: string | undefined,
       laneTouched: (since) => repairLaneTouched(stateRoot, since),
       tried: () => readTried(stateRoot, id),
       greenReceipt: (pr, head) => findPregateReceipt(green, pr, head),
-      pr: async (pr) => {
-        const fields = cells.get(`${prefix}${pr}`)?.claimedAt ? 'state,isDraft,headRefOid,commits' : 'state,isDraft,headRefOid';
-        const r = await runGhCliWithResultAsync(['pr', 'view', String(pr), ...(repo.slug ? ['-R', repo.slug] : []), '--json', fields]);
-        if (!r.ok) throw new Error(r.refused ?? r.stderr.toString('utf8').split('\n')[0]);
-        const { state, isDraft, headRefOid, commits } = JSON.parse(r.stdout.toString('utf8')) as {
-          state: string; isDraft: boolean; headRefOid: string; commits?: { oid: string; committedDate: string }[];
-        };
-        return { state, isDraft, headRefOid, headCommittedAt: commits?.find(commit => commit.oid === headRefOid)?.committedDate };
-      },
+      pr: repairPrReader(stateRoot, repo, pr => !!cells.get(`${prefix}${pr}`)?.claimedAt),
     });
     formed = { reason: f.reason, skipped: f.skipped, adopted: f.adopted };
     console.error(`${id}: ${f.form ? 'forms' : 'no run'} — ${f.reason}${f.skipped.length ? ` · skipped ${f.skipped.map(x => `#${x.pr} (${x.why})`).join(' · ')}` : ''}${f.adopted.length ? ` · ${f.adopted.map(x => `#${x.pr} (${x.why})`).join(' · ')}` : ''}`);

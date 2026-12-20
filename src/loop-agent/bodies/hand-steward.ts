@@ -59,7 +59,7 @@ import { censusHandViews, censusWorkingHands, formatWorkingHandsLine, handsUnkno
 
 export const AGENT_ID = 'dsp';
 /** fed-state tail read for the asking seats (12-16: ~1 MB ≈ 3 h of facts · the window is minutes). */
-const ASKING_TAIL_BYTES = 4 * 1024 * 1024;
+export const ASKING_TAIL_BYTES = 4 * 1024 * 1024;
 /** Same exclusion as op-next-action: umbrella/decision cells are never assigned. */
 const NOT_ASSIGNABLE = new Set(['umbrella', 'decision']);
 const PRIORITY_RANK: Record<string, number> = { P0: 0, P1: 1, P2: 2 };
@@ -83,7 +83,7 @@ export interface Hand {
    *  listed — not idle, not gone: counted apart («관측 못 함»). */
   readonly unobserved?: boolean;
 }
-export interface Cell { readonly id: string; readonly title: string; readonly status: string; readonly owner?: string; readonly priority?: string; readonly predecessors?: readonly string[]; readonly dispatchKind?: string; readonly paths: readonly string[];
+export interface Cell { readonly isMust?: boolean; readonly evidence?: string; readonly pullRank?: number; readonly id: string; readonly title: string; readonly status: string; readonly owner?: string; readonly priority?: string; readonly predecessors?: readonly string[]; readonly dispatchKind?: string; readonly paths: readonly string[];
   /** The owner is a coordinator (HQ or ladder depth 2) — the cell is on the board, same as `eln work next` (leaders route, hands work). */
   readonly coordinatorHeld?: boolean;
   /** green-triage lane (cell-wait.ts HandLane): judge = lane a (JUD signs · not hand work) · evidence = lane b. Absent = supply. */
@@ -91,6 +91,7 @@ export interface Cell { readonly id: string; readonly title: string; readonly st
   /** WORK-PULL-REACHES-ROSTER — place in the shared order (kit/work-pull comparePull: roster class → roster rank → priority ·
    *  0 = first). Absent = by priority. */
   readonly rank?: number;
+  readonly roster?: boolean;
   /** SEAT-AREA-GUARD-ALL-PATHS — every repo path the cell names (kit/seat-area cellAreaPaths over title ⊕ body ⊕ done-when),
    *  the same signal `eln seat assign` checks. Absent = only the labelled `paths`. */
   readonly areaPaths?: readonly string[];
@@ -144,7 +145,7 @@ export interface DspDeps {
   /** Plan audited owner releases from the same census used for dispatch. */
   staleOwners?(now: Date, version: string, census: WorkerCensus, marks: Record<string, string>, asking: ReadonlySet<string>): OwnerRelease[];
   /** The KPI file of working_hands_ratio (agent.yaml kpis · from working-hands.json). Absent = not written. */
-  writeWorkingHands?(row: { at: string; kpi: { working_hands_ratio: number | null }; facet: WorkingHandsKpi; line: string }): void;
+  writeWorkingHands?(row: { at: string; version: string; rosterReady: number | null; kpi: { working_hands_ratio: number | null }; facet: WorkingHandsKpi; line: string }): void;
   /** The KPI file of blocked_hands (agent.yaml kpis · from blocked-hands.json). Absent = not written. */
   writeStuck?(row: { at: string; kpi: { blocked_hands: number; unobserved: number }; line: string }): void;
   /** HANDS-ACTIVE-POOL-WIRE: `hands.yaml active_pool` policy reader (absent = pre-policy, all hands eligible). */
@@ -450,11 +451,13 @@ export function createBody(env: BodyEnv, deps: DspDeps = liveDeps(env.stateRoot,
           if (absent.length) facts.push(`Dead owners without leases: ${absent.length} cells`);
         } catch (error) { facts.push(`Owner release deferred: ${String(error).slice(0, 200)}`); }
       }
-      const working = censusSnap ? censusWorkingHands(censusSnap, ready.filter(x => !heldWhy(x)).length) : null;
+      const available = ready.filter(x => !heldWhy(x));
+      const working = censusSnap ? censusWorkingHands(censusSnap, available.length) : null;
       if (working) {
         const line = formatWorkingHandsLine(working);
         facts.push(line);
-        try { deps.writeWorkingHands?.({ at: ctx.now.toISOString(), kpi: { working_hands_ratio: working.ratio }, facet: working, line }); } catch { /* a reading, never a blocker */ }
+        const rosterReady = available.some(x => x.roster === undefined) ? null : available.filter(x => x.roster).length;
+        try { deps.writeWorkingHands?.({ at: ctx.now.toISOString(), version: board.version, rosterReady, kpi: { working_hands_ratio: working.ratio }, facet: working, line }); } catch { /* a reading, never a blocker */ }
       } else if (deps.readCensus) facts.push('일하는 손 비율 모름 — 워커 센서스를 읽지 못함');
       const subjects: Subject[] = [
         ...idleFree.map(h => ({ id: h.seat, kind: 'idle-hand', summary: `idle${h.since ? ` ${Math.round((nowMs - h.since) / 60_000)}분` : ''}`, ...(h.since ? { ageMin: (nowMs - h.since) / 60_000 } : {}) })),
@@ -695,7 +698,11 @@ export function createBody(env: BodyEnv, deps: DspDeps = liveDeps(env.stateRoot,
       if (backlog === 0 || lastEligible.length > 0) return null;
       return { key: 'hands-short', detail: `[${card.address} → ${card.supervisor}] 일꾼 부족 — 준비 ${backlog} 칸 · 쉬는 손 0 — 손 증원·깨움 요청 (빈 손은 칸을 묻지 않는다: 대기는 여전히 수요)` };
     },
-    onTickEnd(ctx) {
+    async onTickEnd(ctx) {
+      if (ctx.level === 'live') {
+        const { tickClaimFreeze } = await import('../../kit/work-pull/claim-freeze-release.js');
+        await tickClaimFreeze(env.stateRoot, ctx.now, (key, body) => deps.post(key, ctx.card.supervisor, body));
+      }
       // Keep cleanup off the dispatch budget and out of read-only observations. The mail key survives restarts.
       const pending = new Set(reapCandidates);
       for (const id of handedOff) if (!pending.has(id)) handedOff.delete(id);
@@ -1142,7 +1149,8 @@ export function liveDeps(stateRoot: string, card?: AgentCard, io: { readonly wor
           } catch { return new Map<string, number[]>(); }
         })();
         const cells = kept.filter(i => !requireDoneWhen || i.status !== 'yellow' || !needsSpec(i)).map(i => ({
-          ...(order.has(i.id) ? { rank: order.get(i.id)! } : {}),
+          ...(order.has(i.id) ? { rank: order.get(i.id)!, pullRank: order.get(i.id)!, roster: pp.rosterClass(i, live.policy, rosterRank) } : {}),
+          isMust: !!i.must, evidence: i.evidence?.split('\n', 1)[0],
           id: i.id, title: i.title, status: i.status, ...(i.owner ? { owner: i.owner } : {}), ...(i.priority ? { priority: i.priority } : {}),
           ...(i.owner && isCoordinator(i.owner) ? { coordinatorHeld: true } : {}), ...(lanes[i.id] ? { lane: lanes[i.id] } : {}),
           ...(openByCell.get(i.id)?.length ? { openPrs: openByCell.get(i.id)! } : {}),

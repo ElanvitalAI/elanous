@@ -12,7 +12,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const root = ctx.universeRoot;
     const stateRoot = join(root, 'state');
     mkdirSync(join(root, 'graphs/triggers'), { recursive: true });
-    const file = knobPath(stateRoot, 'GUARDIAN', loadElanLedgerPolicy());
+    const ledgerPolicy = loadElanLedgerPolicy();
+    const file = knobPath(stateRoot, 'GUARDIAN', ledgerPolicy);
     const policy = loadRunTimeoutPolicy();
     const db = openTriggerRegistry(stateRoot);
     let time = Date.parse('2026-12-18T00:00:00Z');
@@ -28,7 +29,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const set = (knob: string, from: number, to: number) => appendKnob(file, [knobChange({
       elan: 'GUARDIAN', knob, from, to, clamp: [-100, 10000], reason: 'Simulate a wider writer range',
       verify_at: '2026-12-19T00:00:00Z', revert_if: 'waiting > 0',
-    }, [], now())]);
+    }, [], now(), ledgerPolicy.knob.freezeTtlMin)]);
     const tick = async (graphId: string, register = true) => {
       const path = `graphs/triggers/${graphId}.yaml`;
       if (register) {

@@ -10,6 +10,8 @@
 version: 1
 door: '\b(?:curveFactorFor|curveAllows|livePayerCurve|curveOf|payerCurve|grokCurve|curvePolicy|splitByPace|liveMixWeights|livePacing)\b'
 sites:
+  - { file: src/kit/brain-supply/index.ts, fn: issueBrainReceipt, chooses: named Grok capsule and fallback rungs }
+  - { file: src/graph-runner/body-handler.ts, fn: graphSubagentDoor, chooses: graph subagent Grok override }
   - { file: src/kit/brain-door/door.ts, fn: windowOf, chooses: provider route (brain door) }
   - { file: src/kit/resource-facts/llm-pick.ts, fn: pickLlm, chooses: roles step / payer }
   - { file: src/kit/resource-facts/llm-pick.ts, fn: livePick, chooses: live wiring of the payer curve }

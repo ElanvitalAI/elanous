@@ -8,11 +8,11 @@ const nowMs = Date.parse(at) + 5 * 60_000;
 
 describe('owner contract from pipeline-check.yaml', () => {
   test('DSP holds the supply lines · a broken line is a contract-breach cause', () => {
-    const c = ownerContract(policy, { at, measures: { conductor_feature_queue: 7, idle_hosts: 4 } }, 'dsp', nowMs)!;
+    const c = ownerContract(policy, { at, measures: { conductor_feature_queue: 7, idle_hands: 0, idle_hosts: 4 } }, 'dsp', nowMs)!;
     const supply = policy.stages.find(s => s.stage === 'supply')!;
     expect(c.rows.map(r => r.kpi.name)).toEqual(supply.checks.map(x => `contract:supply.${x.measure}`));
     // PIPELINE-SUPPLY-REFILL-15: queue 7 is under the 대표 floor 15 — both lines broken
-    expect(c.rows.map(r => r.breached)).toEqual([true, true]);
+    expect(c.rows.map(r => r.breached)).toEqual([true, false, true]);
     expect(c.breaches).toHaveLength(2);
     expect(c.breaches.some(b => b.startsWith('contract-breach: 계약 위반 — supply 단계 idle_hosts 4'))).toBe(true);
   });

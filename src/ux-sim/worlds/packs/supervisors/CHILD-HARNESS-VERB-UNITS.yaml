@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: CHILD-HARNESS-VERB-UNITS
+    module: src/ux-sim/sim-world/supervisors/CHILD-HARNESS-VERB-UNITS.ts

@@ -156,7 +156,7 @@ test('terra-op-only: the shipped pack names terra only in op-seat · no hand tie
   for (const row of Object.values(tiers)) expect(row.includes('terra')).toBe(false);
   expect(col(p, 'review').fallback).toEqual([]);   // REVIEW-SUPPLY-ADAPTIVE: grok is a member of the split, not a fallback
   expect(uses(p)['op-seat']!.primary).toBe('roles');
-  expect((p.hands as { active_pool: { size: number; models: Record<string, number> } }).active_pool).toMatchObject({ size: 44, models: { terra: 28, luna: 12, 'glm-flash': 2, glm: 2, grok: 4 }, paid: 'off' });
+  expect((p.hands as { active_pool: { size: number; models: Record<string, number> } }).active_pool).toMatchObject({ size: 44, paced: true, models: {}, paid: 'off' });
 });
 
 test('terra-op-only lint: terra in a hand tier · a review fallback · a review mix weight · a voice route · the active pool → refused; op-seat keeps it', () => {
@@ -173,7 +173,7 @@ test('terra-op-only lint: terra in a hand tier · a review fallback · a review 
   // the loop voice is the one exception (대표 11:5x) — terra there is not refused
   p = clone(); uses(p)['loop-voice']!.fallback = ['route:terra-team'];
   expect(lintLlmPack(p).filter(e => e.includes('terra'))).toEqual([]);
-  p = clone(); (p.hands as { active_pool: { models: Record<string, number> } }).active_pool.models = { grok: 1, 'or-glm': 2 };
+  p = clone(); (p.hands.active_pool as Record<string, unknown>).paced = false; (p.hands as { active_pool: { models: Record<string, number> } }).active_pool.models = { grok: 1, 'or-glm': 2 };
   expect(lintLlmPack(p)).toContain('hands.yaml active_pool: model caps must cover size (size 44 · caps 3)');
   expect(lintLlmPack(clone())).toEqual([]);
 });

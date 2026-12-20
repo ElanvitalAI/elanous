@@ -746,9 +746,9 @@ export async function runMissionOutWorker(root: string, missionId: string, runAg
     }
     if (result.code !== 0) throw new Error(`agent exited with code ${String(result.code)}${result.stderr?.trim() ? `: ${result.stderr.trim()}` : ''}${bodiesExhausted ? '\nAll mission bodies failed to start; human intervention required.' : ''}`);
     if (!relay && (!existsSync(record.outputPath) || statSync(record.outputPath).size === 0)) throw new Error('결과 파일이 없어 미션을 실패 처리했습니다');
-    const latest = relay ? await store.beginShipment(missionId) : store.read(missionId);
+    const latest = relay && !relay.blocked ? await store.beginShipment(missionId) : store.read(missionId);
     if (!latest || latest.status !== 'running') return;
-    if (relay) {
+    if (relay && !relay.blocked) {
       appendMissionWorkerEvent(root, missionId, { kind: 'state', state: 'working', message: 'HQ shipment in progress' });
       await relay.publish();
     }
@@ -1441,7 +1441,12 @@ export function registerMissionOutCommand(program: Command, deps: {
 
   cmd.command('__ship-relay', { hidden: true }).action(async () => {
     const { shipRelayMissionOnHq } = await import('./hq-relay-mission.js');
-    out({ json: true }, await shipRelayMissionOnHq());
+    // RELAY-SHIP-STAGE-FAIL: the failed step (fetch · push · pr create) goes back to the relay as {"error"} — a thrown stack on
+    // stderr reached only a debug channel, so 12-21's five refusals carried no reason to the spot or the audit.
+    try { out({ json: true }, await shipRelayMissionOnHq()); } catch (e) {
+      out({ json: true }, { error: String((e as Error)?.message ?? e).split('\n')[0]!.slice(0, 400) });
+      process.exitCode = 1;
+    }
   });
 
   cmd.command('__worker <missionId>', { hidden: true }).action(async (missionId: string) => {

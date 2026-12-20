@@ -3,7 +3,6 @@ import { defaultMsgStorePath } from './msg-path.js';
 import { msgWakeSeam, stewardMailSeam } from './msg-store-seams.js';
 import type { MessageEnvelope, MessageOrigin, TaskResultArtifact, TaskResultEnvelope } from './msg-envelope.js';
 import { recordFact as recordFedFact } from '../fed-state/ledger.js';
-import { RENAMED_LOOP_AGENTS, V2_AGENT_SEATS } from '../loop-agent/seats.js';
 import { installDormantGuardianOutbox, enqueueDormantGuardian } from './dormant-guardian-outbox.js';
 import { Database } from 'bun:sqlite';
 import { recordProxyLesson } from './op-proxy-lesson.js';
@@ -52,7 +51,7 @@ import { readMailRoutePolicy } from '../kit/mail-route/policy.js';
 import { readHandRoutes } from '../kit/mail-route/hand-routes.js';
 import { defaultNeedsAck } from '../kit/mail-route/notice.js';
 import { ackRequiredSql, consumedByDeliverySql } from '../kit/mail-importance/consume.js';
-import { mailDoorOf, normalizeMailDoor } from '../kit/mail-door/index.js';
+import { mailDoorOf } from '../kit/mail-door/index.js';
 import { addressVerdict, DeadAddressError, FORWARDED_FROM_REF, readMailAddressBook, type MailAddressBook } from '../kit/mail-door/addresses.js';
 import type { CosDoorPolicy } from '../kit/mail-door/cos-door.js';
 import { READER_DIGEST_REF, readerDigestBody, readerVerdict, readReaderRegistry, REPLY_OWNER_REF, type ReaderRegistry, type ReaderVerdict } from '../kit/mail-door/readers.js';
@@ -209,215 +208,10 @@ export interface UnreadRecipient {
   count: number;
 }
 
-export const SEAT_ALIASES: Readonly<Record<string, string>> = {
-  S: 'OP', OP: 'OP', COO: 'OP',
-  T: 'MK', MK: 'MK', CMO: 'MK',
-  O: 'TC', TC: 'TC', CTO: 'TC',
-  F: 'UX', UX: 'UX', CXO: 'UX',
-};
-
-/** HAND-NAME-GENERAL — the registry's old-name → seat map (seat-registry.json `aliases`). Test seam: {@link setSeatAliasReader}. */
-let seatAliasReader: (() => ReadonlyMap<string, string>) | null = null;
-const liveSeatAliases = (): ReadonlyMap<string, string> => {
-  try {
-    const { resolveSeatStateRoot } = msgWakeSeam();
-    const reg = require('../loops/seat-registry.js') as typeof import('../loops/seat-registry.js');
-    return reg.registryAliasMap(reg.seatRegistryPath(resolveSeatStateRoot()));
-  } catch { return new Map(); }
-};
-/** Replace the registry alias reader (tests · sims); null = the live registry. */
-export function setSeatAliasReader(reader: (() => ReadonlyMap<string, string>) | null): void { seatAliasReader = reader; }
-
-/** Normalize historic role names and renamed seats (registry aliases) to the current seats; leave other valid seats usable. */
-export function canonicalSeatId(value: string): string {
-  if (typeof value !== 'string') throw new TypeError('seat must be a string');
-  const seat = value.trim().toUpperCase();
-  if (!/^[A-Z][A-Z0-9_-]{0,63}$/.test(seat)) throw new Error('invalid seat ID');
-  if (Object.hasOwn(SEAT_ALIASES, seat)) return SEAT_ALIASES[seat]!;
-  let renamed: string | undefined;
-  try { renamed = (seatAliasReader ?? liveSeatAliases)().get(seat); } catch { renamed = undefined; }
-  return renamed ?? seat;
-}
-
-/**
- * SEAT-INBOX-PROTOCOL §1b back-compat across the known range only. A sender naming a registered
- * seat (alias or canonical) is that seat's agent body; a HUMAN-family sender is a person; TA/TOOL
- * senders are tool authors. Anything else is unknown — never asserted as agent or system.
- */
-export function deriveMessageFromKind(sender: string): 'human' | 'agent' | 'tool' | null {
-  const seat = sender.trim().toUpperCase();
-  if (Object.hasOwn(SEAT_ALIASES, seat)) return 'agent';
-  if (seat === 'HUMAN' || seat.startsWith('HUMAN-') || seat === 'PERSON' || seat === 'USER') return 'human';
-  if (seat === 'TA' || seat.startsWith('TA-') || seat === 'TOOL' || seat.startsWith('TOOL-')) return 'tool';
-  return null;
-}
-
-/** Structural origin for a sender-derived row. Unknown names stay unknown (no invented kind). */
-function derivedOrigin(sender: string): MessageOrigin | undefined {
-  const kind = deriveMessageFromKind(sender);
-  if (kind === null) return undefined;
-  return { kind, seat: sender };
-}
-
-/** Normalize the public message address syntax while keeping seat IDs backward compatible. */
-/** Loop agents (LOOP-AGENT v2) that read their own mail: `loop:<id>` → seat id. */
-export const LOOP_AGENT_SEATS: Readonly<Record<string, string>> = { 'judge-butler': 'JUDGE-BUTLER', guardian: 'GUARDIAN' };
-
-export function canonicalMessageAddress(value: string): string {
-  if (typeof value !== 'string') throw new TypeError('message address must be a string');
-  const address = value.trim();
-  if (/^@coordinator$/i.test(address)) return '@coordinator';
-  if (/^seat:/i.test(address)) return canonicalSeatId(address.slice(address.indexOf(':') + 1));
-  // LOOP-AGENT v2 address (ELS-CHANNEL design · until the channel lands): `loop:judge-butler` → its mail seat `JUDGE-BUTLER`.
-  // Only loop agents with a voice are addressable; any other `loop:` name stays invalid.
-  const loopAgent = /^loop:([a-z][a-z0-9-]{0,62})$/i.exec(address);
-  if (loopAgent && Object.hasOwn(LOOP_AGENT_SEATS, loopAgent[1]!.toLowerCase())) return LOOP_AGENT_SEATS[loopAgent[1]!.toLowerCase()]!;
-  // SUPERVISOR-REVIVE-1127: the v2 supervisors on the generic shell (src/loop-agent/seats.ts).
-  if (loopAgent && Object.hasOwn(V2_AGENT_SEATS, loopAgent[1]!.toLowerCase())) return V2_AGENT_SEATS[loopAgent[1]!.toLowerCase()]!;
-  // DSP-RENAME: a renamed agent's old id (`loop:hand-steward` in old scripts) → the new agent's address
-  const renamed = loopAgent && Object.hasOwn(RENAMED_LOOP_AGENTS, loopAgent[1]!.toLowerCase()) ? RENAMED_LOOP_AGENTS[loopAgent[1]!.toLowerCase()]! : null;
-  if (renamed && Object.hasOwn(V2_AGENT_SEATS, renamed)) return V2_AGENT_SEATS[renamed]!;
-  if (/^group:/i.test(address)) {
-    const name = address.slice(address.indexOf(':') + 1).trim().toLowerCase();
-    if (!/^[a-z0-9][a-z0-9_-]{0,62}$/.test(name)) throw new Error('invalid group name');
-    return name === 'all' ? 'ALL' : `group:${name}`;
-  }
-  const session = /^session:([A-Za-z0-9_.-]{1,128})$/i.exec(address);
-  if (session) return `session:${session[1]}`;
-  const pane = /^pane:([A-Za-z0-9_.-]+:[A-Za-z0-9_.-]+)$/i.exec(address)
-    ?? /^([A-Za-z0-9_.-]+:p[0-9]+)$/i.exec(address);
-  if (pane) return `pane:${pane[1]}`;
-  const seatPane = /^([A-Za-z][A-Za-z0-9_-]{0,63})\/([A-Za-z0-9_.-]+)$/.exec(address);
-  if (seatPane) return `${canonicalSeatId(seatPane[1]! )}/${seatPane[2]}`;
-  return canonicalSeatId(address);
-}
-
-function canonicalGroupAddress(value: string): string {
-  const address = canonicalMessageAddress(/^group:/i.test(value.trim()) ? value : `group:${value}`);
-  if (!address.startsWith('group:')) throw new Error('group address must be group:<name>');
-  return address;
-}
-
-/** Check untrusted input before opening the DB or executing a write. */
-/** ELS-ORCH-TASK-ENVELOPE §1 — validate the result envelope (absent reads as absent; any other off-spec shape throws). */
-function validateTaskResult(input: unknown): TaskResultEnvelope | undefined {
-  if (input === undefined || input === null) return undefined;
-  if (typeof input !== 'object' || Array.isArray(input)) throw new Error('result must be an object');
-  const record = input as Record<string, unknown>;
-  if (record.state !== 'done' && record.state !== 'failed') throw new Error('result.state must be done or failed');
-  if (record.artifacts !== undefined && record.artifacts !== null) {
-    if (!Array.isArray(record.artifacts)) throw new Error('result.artifacts must be an array');
-    for (const item of record.artifacts) {
-      if (typeof item !== 'object' || item === null || Array.isArray(item)) throw new Error('result.artifacts entries must be objects');
-      const artifact = item as Record<string, unknown>;
-      if (typeof artifact.path !== 'string' || !artifact.path.trim()) throw new Error('result.artifacts entries need a nonempty path');
-      if (typeof artifact.sha !== 'string' || !artifact.sha.trim()) throw new Error('result.artifacts entries need a nonempty sha');
-    }
-  }
-  if (record.summary !== undefined && record.summary !== null && typeof record.summary !== 'string') throw new Error('result.summary must be a string');
-  return {
-    state: record.state,
-    ...(Array.isArray(record.artifacts) ? { artifacts: record.artifacts as TaskResultArtifact[] } : {}),
-    ...(typeof record.summary === 'string' ? { summary: record.summary } : {}),
-  };
-}
-
-export function validateMessageEnvelope(input: unknown): MessageEnvelope {
-  if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('message must be an object');
-  const record = input as Record<string, unknown>;
-  const fromAddress = canonicalMessageAddress(record.from as string);
-  // MSG-FILTERS-RELAX: a sub-seat (`MK/graphics`), pane or session address may send — the reply goes back to that same
-  // address. Only ALL and group:* stay refused: they name many readers, not one sender.
-  if (fromAddress.startsWith('group:') || fromAddress === '@coordinator') throw new Error('sender must be a seat');
-  const from = fromAddress;
-  const to = canonicalMessageAddress(record.to as string);
-  if (from === 'ALL') throw new Error('ALL cannot send messages');
-  if (from.startsWith('group:')) throw new Error('sender must be a seat');
-  if (typeof record.body !== 'string' || !record.body.trim()) throw new Error('message body must be nonempty');
-  // MSG-FILTERS-RELAX: any kind tag is accepted and stored (trimmed, lowercased); an empty tag is the same as none.
-  const kind = record.kind === undefined || record.kind === null ? undefined : String(record.kind).trim().toLowerCase() || undefined;
-  const replyTo = record.replyTo;
-  if (replyTo !== undefined && (typeof replyTo !== 'number' || !Number.isSafeInteger(replyTo) || replyTo < 1)) {
-    throw new Error('replyTo must be a positive integer message ID');
-  }
-  if (record.expiresAt !== undefined && (typeof record.expiresAt !== 'string' || !Number.isFinite(Date.parse(record.expiresAt)))) throw new Error('expiresAt must be an ISO timestamp');
-  if (record.priority !== undefined && (typeof record.priority !== 'number' || !Number.isFinite(record.priority))) throw new Error('priority must be a finite number');
-  if (record.supersedes !== undefined && (typeof record.supersedes !== 'number' || !Number.isSafeInteger(record.supersedes) || record.supersedes < 1)) throw new Error('supersedes must be a positive message ID');
-  if (record.provenance !== undefined && !validateProvenance(record.provenance)) throw new Error('invalid message provenance');
-  // MSG-FILTERS-RELAX: an unknown intent is not a refusal — the ledger column only holds the four canonical intents
-  // (schema CHECK), so it is stored as `info` and the caller's word is kept as an `intent:<word>` ref.
-  const rawIntent = record.intent === undefined || record.intent === null ? undefined : String(record.intent).trim().toLowerCase() || undefined;
-  const intent = rawIntent === undefined || ['request', 'decision', 'info', 'alert'].includes(rawIntent) ? rawIntent : 'info';
-  const rawVerb = record.verb === undefined || record.verb === null ? undefined : String(record.verb).trim().toLowerCase() || undefined;
-  if (rawVerb !== undefined && !isMsgVerb(rawVerb)) {
-    throw new Error(`verb must be one of ${MSG_VERBS.join(', ')}`);
-  }
-  const verb = rawVerb as MsgVerb | undefined;
-  // MSG-FILTERS-RELAX: a single ref or non-string refs are kept as strings; an empty list is the same as none.
-  const refs = [
-    ...(record.refs === undefined || record.refs === null ? []
-      : (Array.isArray(record.refs) ? record.refs : [record.refs]).map(item => String(item)).filter(item => item.trim() !== '')),
-    ...(rawIntent !== undefined && rawIntent !== intent ? [`intent:${rawIntent}`] : []),
-  ];
-  if (record.deadlineAt !== undefined && (typeof record.deadlineAt !== 'string' || !Number.isFinite(Date.parse(record.deadlineAt)))) throw new Error('deadlineAt must be an ISO timestamp');
-  if (record.needsAck !== undefined && typeof record.needsAck !== 'boolean') throw new Error('needsAck must be a boolean');
-  // MSG-FILTERS-RELAX: no length cap on the completion condition; an empty one is the same as none.
-  const doneWhen = typeof record.doneWhen === 'string' && record.doneWhen.trim() ? record.doneWhen.trim() : undefined;
-  const crownDirective = record.crownDirective === undefined || record.crownDirective === null ? undefined : String(record.crownDirective).trim() || undefined;
-  if (record.origin !== undefined && (typeof record.origin !== 'object' || record.origin === null || Array.isArray(record.origin)
-      || !['human', 'agent', 'system', 'tool'].includes((record.origin as { kind?: unknown }).kind as string))) throw new Error('origin.kind must be human, agent, system, or tool');
-  // ELS-ORCH-TASK-ENVELOPE §1 — correlation id: one nonempty whitespace-free token; blank is the same as absent.
-  const correlationId = record.correlationId === undefined || record.correlationId === null ? undefined : String(record.correlationId).trim() || undefined;
-  if (correlationId !== undefined && /\s/.test(correlationId)) throw new Error('correlationId must not contain whitespace');
-  const result = validateTaskResult(record.result);
-  // CROWN-GOAL-APPLY — one goal line; blank is the same as absent.
-  const goal = typeof record.goal === 'string' && record.goal.trim() ? record.goal.replace(/\s+/g, ' ').trim() : undefined;
-  const door = normalizeMailDoor(record.door);
-  if (record.goal !== undefined && record.goal !== null && typeof record.goal !== 'string') throw new Error('goal must be a string');
-  // MSG-FILTERS-RELAX: an unknown field is ignored (and logged), never a refused message.
-  const unknownFields = Object.keys(record).filter(key => !['from', 'to', 'body', 'kind', 'replyTo', 'expiresAt', 'priority', 'supersedes', 'provenance', 'intent', 'verb', 'refs', 'deadlineAt', 'doneWhen', 'needsAck', 'crownDirective', 'correlationId', 'result', 'origin', 'goal', 'door'].includes(key));
-  if (unknownFields.length > 0) {
-    try { debug.log('msg', 'msg.envelope.unknown-fields-ignored', { fields: unknownFields }, { level: 'warn' }); } catch { /* observability is fail-open */ }
-  }
-  return {
-    from, to, body: record.body,
-    ...(kind === undefined ? {} : { kind }),
-    ...(replyTo === undefined ? {} : { replyTo }),
-    ...(record.expiresAt === undefined ? {} : { expiresAt: normalizeExpiry(record.expiresAt as string) }),
-    ...(record.priority === undefined ? {} : { priority: record.priority as number }),
-    ...(record.supersedes === undefined ? {} : { supersedes: record.supersedes as number }),
-    ...(record.provenance === undefined ? {} : { provenance: Object.freeze({ ...(record.provenance as Provenance) }) }),
-    ...(intent === undefined ? {} : { intent: intent as MessageEnvelope['intent'] }),
-    ...(verb === undefined ? {} : { verb }),
-    ...(refs.length === 0 ? {} : { refs }),
-    ...(record.deadlineAt === undefined ? {} : { deadlineAt: record.deadlineAt as string }),
-    ...(doneWhen === undefined ? {} : { doneWhen }),
-    ...(record.needsAck === undefined ? {} : { needsAck: record.needsAck as boolean }),
-    ...(crownDirective === undefined ? {} : { crownDirective }),
-    ...(correlationId === undefined ? {} : { correlationId }),
-    ...(result === undefined ? {} : { result: Object.freeze({ ...result }) }),
-    ...(goal === undefined ? {} : { goal }),
-    ...(door === undefined ? {} : { door }),
-    ...(record.origin === undefined ? {} : { origin: normalizeMessageOrigin(record.origin as Record<string, unknown>, from) }),
-  };
-}
-
-function normalizeMessageOrigin(value: Record<string, unknown>, sender: string): MessageOrigin {
-  const kind = value.kind as MessageOrigin['kind'];
-  // MSG-FILTERS-RELAX: seat mail between one operator's seats is not a security boundary — a sender that differs from
-  // the real caller is stored, and origin.seat records that caller instead of refusing the message.
-  const seat = typeof value.seat === 'string' && value.seat.trim() ? value.seat.trim() : sender;
-  // An omitted seat carries the sender, so a reread does not differ.
-  // false is a real value (the public type allows it) and must survive a reread, not be dropped.
-  return { kind, seat,
-    ...(typeof value.delegatedByCrown === 'boolean' ? { delegatedByCrown: value.delegatedByCrown } : {}) };
-}
-
-function normalizeExpiry(value: string): string {
-  const normalized = new Date(value).toISOString();
-  if (!/^\d{4}-\d{2}-\d{2}T/.test(normalized)) throw new Error('expiresAt must be within years 0000 through 9999');
-  return normalized;
-}
+import { canonicalSeatId, canonicalMessageAddress, canonicalGroupAddress, derivedOrigin, deriveMessageFromKind } from './msg-address.js';
+export { SEAT_ALIASES, setSeatAliasReader, canonicalSeatId, deriveMessageFromKind, LOOP_AGENT_SEATS, canonicalMessageAddress } from './msg-address.js';
+import { validateMessageEnvelope, validateTaskResult } from './msg-validation.js';
+export { validateMessageEnvelope } from './msg-validation.js';
 
 function validCursor(cursor: number): number {
   if (!Number.isSafeInteger(cursor) || cursor < 0) throw new Error('cursor must be a nonnegative safe integer');

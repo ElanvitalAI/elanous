@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-RED-INDEX-RESOURCE-AND-GROK-CAP-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-20 MAIN-RED-INDEX-RESOURCE-AND-GROK-CAP",
+      "reason": "The grok review cap is one value: the review policy loads the shipped accounts.yaml weekly cap and the placement block admits grok one point under it and blocks it at the cap, over it and unmeasured."
+    }
+  }
+}

@@ -136,10 +136,14 @@ export function sceneAsks(queue: readonly EvidenceRow[], ledger: readonly Landed
 
 /** The largest same-cause group of evidence-lane cells (≥ BUNDLE_MIN) · pure. */
 export function defectBundle(queue: readonly EvidenceRow[]): { cause: string; cells: string[] } | null {
+  const top = defectGroups(queue)[0];
+  return top ? { cause: top[0], cells: [...top[1]].sort() } : null;
+}
+
+export function defectGroups(queue: readonly EvidenceRow[]) {
   const g = new Map<string, string[]>();
   for (const r of queue) if (r.lane === 'evidence') { const c = causeOf(r.why ?? ''); g.set(c, [...(g.get(c) ?? []), r.cell]); }
-  const top = [...g].sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0]))[0];
-  return top && top[1].length >= BUNDLE_MIN ? { cause: top[0], cells: [...top[1]].sort() } : null;
+  return [...g].filter(([, cells]) => cells.length >= BUNDLE_MIN).sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0]));
 }
 
 export interface JudgeLeverPorts {

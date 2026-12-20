@@ -1,0 +1,4 @@
+# HAND-IDLE-REFLEX-ASSIGN · hand-pool reflex clock
+window_min: 5
+max_assignments: 5
+dsp_silence_min: 15

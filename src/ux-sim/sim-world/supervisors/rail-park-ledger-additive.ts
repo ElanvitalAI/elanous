@@ -1,3 +1,4 @@
+import { healthyRailHandlers } from '../../../kit/ops-work/rail-fixture.js';
 // SIM-WORLD supervisors · RAIL-PARK-LEDGER-ADDITIVE (0.4.12 P1 · OP)
 // The real rail graph (graphs/ops/rail.yaml) runs in this scenario's universe on fake shell ports: no install, update-all or
 // els restart ever runs for real. Two worlds per seed:
@@ -40,7 +41,7 @@ async function runRail(w: ParkWorld): Promise<{ status: string; calls: string[];
       raise: () => 'opened', pidAlive: (pid) => pid === process.pid });
     return { stdout: `${JSON.stringify(r)}\n`, stderr: '', exitCode: 0 };
   };
-  const run = await runGraph(RAIL_GRAPH, { quiet: true, deps: { root: w.root, runBash } as never });
+  const run = await runGraph(RAIL_GRAPH, { quiet: true, deps: { root: w.root, inProcessHandlers: healthyRailHandlers, runBash } as never });
   const ledger = join(w.root, 'ops-graphs', 'rail.jsonl');
   const rows = existsSync(ledger) ? readFileSync(ledger, 'utf8').trim().split('\n').filter(Boolean).map(l => rec(JSON.parse(l))) : [];
   return { status: run.status, calls, rows };

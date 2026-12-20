@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/WORK-NEXT-STALE-PR-SNAPSHOT-CLAIMABLE-ZERO": {
+      "expect": "green",
+      "greenSince": "2026-12-20",
+      "reason": "Cell contract scene under the supervisors world: a stale snapshot remains claimable within the governor limit; old and unreadable snapshots fail closed."
+    }
+  }
+}

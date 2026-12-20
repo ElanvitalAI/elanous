@@ -112,7 +112,7 @@ export function liaisonLink(): (a: string) => { deputy: string | null; up: strin
 /** The creation time of a stage row: its id ends `@<ISO>` (the write time) — status changes never move it (r1 m4). */
 const createdAt = (id: string): number => Date.parse(id.slice(id.lastIndexOf('@') + 1));
 
-export function stageJamStep(o: { spec: OrganSpec; stateRoot: string; now: Date; rxFile: string; inputs: StageJamInputs;
+export function stageJamStep(o: { tablePublished?: boolean; spec: OrganSpec; stateRoot: string; now: Date; rxFile: string; inputs: StageJamInputs;
   ownerOf: (a: string) => { owner: string; why: string | null }; mail?: OrganMailPort; ledger: ElanLedgerPolicy;
   link?: (a: string) => { deputy: string | null; up: string | null } }): StageJamObservation {
   const { policy: p, facts, targets } = o.inputs;
@@ -162,6 +162,8 @@ export function stageJamStep(o: { spec: OrganSpec; stateRoot: string; now: Date;
     post(p.notifyTo, `[${self} 기관 · 폭주 정지] 단계 ${j.stage} 새 처방 시도 ${tries.length}회/시간 ≥ 상한 ${p.perStageHourMax}×${p.runawayFactor} — 이 틱 행동 0(이 시간 정지는 이 1틱 · 남은 시도는 상한) · 단계가 깜빡인다(측정원·문턱 확인) · TC-STAGE-JAM-PRESCRIBE`, `stage-jam:runaway:${o.spec.id}:${hour}`);
     return done({ owner: j.cause.owner, result: 'runaway', row: null, why: `${j.stage} attempts ${tries.length}/h ≥ ${runawayAt} — act 0 this tick` }, { flush: false });
   }
+  // Judge has no capacity-table stage. Keep that independent evidence door.
+  if (o.tablePublished && j.stage !== 'judge') return done({ owner: j.cause.owner, result: 'held', row: null, why: 'TC conductor owns stage orders' });
   // r1 m4: the caps count every row CREATED in the last hour (any status — a verified or handed-off row still spent the hour)
   const created = readRx(o.rxFile).filter(r => r.id.startsWith(`${o.spec.id}:stage-jam:`) && nowMs - createdAt(r.id) < HOUR_MS);
   const onStage = created.filter(r => r.id.startsWith(`${o.spec.id}:stage-jam:${j.stage}:`)).length;

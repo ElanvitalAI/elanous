@@ -14,6 +14,7 @@
 import type { EdgeAxis, EdgeReport, EdgeRow, PlayAssumptionSet, PlayStub } from '../../nexus/api/weave-play-wire.js';
 import { loadPlayGraph, playWeave, type PlayDetail } from './play.js';
 import { loadWeavePlayPolicy, type WeavePlayPolicy } from './policy.js';
+import type { ScreenRecording } from './screen-recording.js';
 
 export interface EdgeScenario {
   readonly id: string;
@@ -104,6 +105,8 @@ export async function runEdgeScenarios(input: {
   readonly policy?: WeavePlayPolicy; readonly batch?: string;
   /** IR graphs: the recipes sidecar (commands are stubbed by node in sim). */
   readonly recipes?: string;
+  /** COEVO-WEAVE-RECIPE-GRAPH: recorded screen brains for `computer-use.run@1` nodes — each edge Play replays them (dry-run · input 0). */
+  readonly screenRecordings?: readonly ScreenRecording[];
 }): Promise<EdgeReport> {
   const policy = input.policy ?? loadWeavePlayPolicy();
   const scenarios = generateEdgeScenarios(input.yaml, input.set, { count: input.count, seed: input.seed, policy });
@@ -112,7 +115,8 @@ export async function runEdgeScenarios(input: {
   const rows: EdgeRow[] = [];
   for (const [i, scenario] of scenarios.entries()) {
     const playId = `edge-${graphId}-${input.seed}-${batch}-${i + 1}`.replace(/[^A-Za-z0-9._-]/g, '-').slice(0, 128);
-    const out = await playWeave({ yaml: input.yaml, root: input.root, setOverride: scenario.set, playId, policy, by: 'edge-gen', ...(input.recipes !== undefined ? { recipes: input.recipes } : {}) });
+    const out = await playWeave({ yaml: input.yaml, root: input.root, setOverride: scenario.set, playId, policy, by: 'edge-gen', ...(input.recipes !== undefined ? { recipes: input.recipes } : {}),
+      ...(input.screenRecordings ? { screenRecordings: input.screenRecordings } : {}) });
     if (!out.ok) {
       rows.push({ id: scenario.id, seed: scenario.seed, axis: scenario.axis, target: scenario.target, status: 'failed',
         invariants: { settled: false, visitsWithinCap: true, effectsOnce: true }, pass: false, playId });
@@ -124,4 +128,12 @@ export async function runEdgeScenarios(input: {
   }
   const passed = rows.filter(r => r.pass).length;
   return { count: rows.length, seed: input.seed, passed, rate: rows.length ? passed / rows.length : 0, rows };
+}
+
+/** A ledger badge counts invariant passes, including safe stops at a confirmation. */
+export async function playLedgerEdges(yaml: string, root: string, screenRecordings: readonly ScreenRecording[]) {
+  const policy = loadWeavePlayPolicy();
+  const count = Math.min(policy.edges.axes.length, policy.edges.maxCount);
+  return runEdgeScenarios({ yaml, root, screenRecordings, policy, count,
+    seed: policy.sim.defaultSeed, set: { name: policy.sim.defaultSet } });
 }

@@ -1,0 +1,227 @@
+import { isPidAlive } from '../../process/pid-liveness.js';
+import { openSharedWorkerStore } from '../../nexus/worker-registry/agent-worker.js';
+import type { WorkerRegistryStore } from '../../nexus/worker-registry/store.js';
+import { registryProfile } from '../../worker/profile.js';
+import { loadStallDoorPolicy } from '../../worker/stall-door.js';
+import { hostname } from 'node:os';
+import type { Case } from '../case-ledger/index.js';
+import { actsPath, loadActDoors, readActs, runActDoor } from './act-doors.js';
+import { cancel, launchKey, submit, type DeskStore, type Job, type JobKinds } from '../gate-desk/index.js';
+import { liveDeskStore, loadJobKinds } from '../gate-desk/live.js';
+import { readOpenPrSnapshotFile } from '../gh-governor/open-pr-snapshot.js';
+import { security4Hits } from '../../judge-butler/done-when.js';
+import { capsuleRepoContext } from '../../loop-agent/v3/scale-dispatch-capsules.js';
+import type { ActionResult, BodyCtx, PlannedAction, Subject } from '../../loop-agent/runtime.js';
+import type { RedGate, RunDoctorDeps, Diagnosis } from '../../loop-agent/bodies/run-doctor.js';
+import type { HandStall } from '../hand-stall/index.js';
+import type { LoopFault } from '../../loop-agent/bodies/loop-exceptions.js';
+
+const organ = 'run-doctor';
+export const doctorDoors = new Set(['run-retry-other-host', 'run-relaunch', 'run-cancel-stale', 'run-reassign', 'run-escalate']);
+export interface DoctorDesk {
+  store: DeskStore;
+  kinds: JobKinds;
+  authority?: string;
+  workers?(): WorkerRegistryStore | null;
+  prs: readonly { number: number; headRefOid: string; files: readonly { path: string }[] }[];
+}
+export function doctorDesk(root: string): DoctorDesk {
+  const slug = capsuleRepoContext().env?.GH_REPO ?? null;
+  return { workers: openSharedWorkerStore, store: liveDeskStore(root), kinds: loadJobKinds(), prs: readOpenPrSnapshotFile(root, { slug })?.prs ?? [] };
+}
+
+interface Repair extends PlannedAction {
+  item: string;
+  signature: string;
+  at: number;
+  waiting?: () => boolean;
+  perform(): boolean;
+}
+
+// The desk owns process trees. A collector's pid disappearing says nothing about a detached body.
+function expired(j: Job, kinds: JobKinds, now: number) {
+  const timeout = kinds.kinds.get(j.kind)?.timeoutMin ?? j.timeoutMin;
+  return j.status === 'running' && !j.remoteRun && !!timeout && timeout > 0 &&
+    now - Math.max(Date.parse(j.startedAt ?? j.updatedAt), Date.parse(j.updatedAt)) > timeout * kinds.desk.overrunMultiplier * 60_000;
+}
+
+// Only ESRCH on the runner's own host proves exit. Keep the slot on launch, permission errors or unknown ownership.
+function runnerGone({ runner }: Job): boolean {
+  if (!runner?.pid || runner.pid < 1 || runner.host !== hostname()) return false;
+  try { process.kill(runner.pid, 0); return false; }
+  catch (err) { return (err as NodeJS.ErrnoException).code === 'ESRCH'; }
+}
+
+const terminal = new Set(['done', 'failed', 'cancelled', 'exited']);
+type Worker = ReturnType<WorkerRegistryStore['listWorkers']>[number];
+function silentMission(db: WorkerRegistryStore, rows: Worker[], mission: Worker, cutoff: number): number | { descendant: string } | null {
+  if (mission.actualState !== 'working' && mission.actualState !== 'stalled') return null;
+  const beat = db.lastActivity(mission.id, mission.createdAt);
+  if (!beat) return null;
+  const at = Math.max(Date.parse(beat), Date.parse(mission.updatedAt));
+  if (!(at < cutoff)) return null;
+  // Follow registry ancestry through exited intermediates, including double forks.
+  let protectedByActivity = false;
+  const family = new Set([mission.id]);
+  for (const id of family) for (const child of rows) {
+    if (child.parent !== id || family.has(child.id)) continue;
+    family.add(child.id);
+    if (terminal.has(child.actualState)) continue;
+    const pid = JSON.parse(child.capabilitiesJson ?? '{}')?.pid;
+    if (!Number.isSafeInteger(pid) || pid <= 0) return { descendant: child.id };
+    if ((child.host && child.host !== 'local' && child.host !== hostname()) || isPidAlive(pid)) protectedByActivity = true;
+    const latest = db.lastActivity(child.id, child.createdAt) ?? child.updatedAt;
+    if (!(Math.max(Date.parse(latest), Date.parse(child.updatedAt)) < cutoff)) protectedByActivity = true;
+  }
+  return protectedByActivity ? null : at;
+}
+
+export function repairQueue(root: string, deps: RunDoctorDeps) {
+  const pending = new Map<string, Repair>();
+  const used = new Map<string, number>();
+  let doors = new Map<string, ReturnType<typeof loadActDoors>[number]>();
+  function select(ctx: BodyCtx, subjects: readonly Subject[], rules: PlannedAction[], reds: ReadonlyMap<string, RedGate> | undefined,
+    diagnose: (g: RedGate) => Diagnosis, loops: ReadonlyMap<string, LoopFault>, stalls: ReadonlyMap<string, HandStall>, maxAge: number,
+    cases: readonly Case[], relaunch: (target: string) => boolean) {
+    pending.clear();
+    if (!deps.desk) return rules;
+    const { store, kinds, prs, authority, workers } = deps.desk();
+    const now = ctx.now.getTime();
+    const history = readActs(actsPath(root, organ)).filter(r => r.ok);
+    used.clear();
+    for (const r of history) if (now - Date.parse(r.at) <= 3_600_000) used.set(r.door, (used.get(r.door) ?? 0) + 1);
+    const done = new Map(history.map(r => [JSON.stringify([r.door, r.item, r.version]), Date.parse(r.at)]));
+    const add = (action: string, item: string, signature: string, at: number, perform: () => boolean, target = item, waiting?: () => boolean) => {
+      if (!Number.isFinite(at) || done.has(JSON.stringify([action, item, signature]))) return;
+      pending.set(target, { action, item, signature, at, target, why: signature, perform, waiting });
+    };
+    const route = (item: string, signature: string, at: number, owner: string, action = 'run-escalate') =>
+      add(action, item, signature, at, () => {
+        const post = deps.handStall?.post;
+        return !!post && post(JSON.stringify([action, item, signature]), owner, `[RUN-DOCTOR] ${action} ${item} — ${signature}`) !== false;
+      });
+    // A stop request can remain pending beyond the reporting window. Only a terminal generation closes it.
+    const marks = ctx.state.marks ??= {};
+    const open: Record<string, number> = JSON.parse(marks['doctor:open'] ?? '{}');
+    for (const job of store.list()) {
+      if (!expired(job, kinds, now) || !runnerGone(job)) continue;
+      add('run-cancel-stale', job.key, `expired:${job.attempt}`, Date.parse(job.updatedAt), () =>
+        cancel(store, job.key, now, undefined, { by: ctx.card.address, why: 'Expired job lease' },
+          cur => cur.attempt === job.attempt && expired(cur, kinds, now) && runnerGone(cur))?.cancellation?.by === ctx.card.address);
+    }
+    const observations: { item: string; descendant: string; reason: string }[] = [];
+    const registry = workers?.();
+    try {
+      const policy = registry && loadStallDoorPolicy();
+      if (registry && policy && workers) {
+        const cutoff = now - policy.reapAfterMin * 60_000;
+        const active = registry.listWorkers();
+        for (const row of active) {
+          if (registryProfile(row, null, now).body !== 'mission' || !policy.reapKinds.includes(row.kind)) continue;
+          const item = `mission:${row.id}:${row.generation}`;
+          if (terminal.has(row.actualState)) { delete open[item]; continue; }
+          const at = silentMission(registry, active, row, cutoff);
+          if (at === null) continue;
+          if (typeof at !== 'number') {
+            observations.push({ item, ...at, reason: 'descendant-pid-unknown' });
+            continue;
+          }
+          open[item] ??= at;
+          add('run-cancel-stale', item, `heartbeat:${at}`, at, () => {
+            const db = workers();
+            if (!db) return false;
+            try {
+              return !!db.enqueueRemoteStop(row.id, ctx.card.address, 'Mission heartbeat expired', cur =>
+                cur.generation === row.generation && cur.owner === row.owner && silentMission(db, db.listWorkers(), cur, cutoff) === at);
+            } finally { db.close(); }
+          });
+        }
+      }
+    } finally { registry?.close(); }
+    marks['doctor:open'] = JSON.stringify(open);
+    marks['doctor:observations'] = JSON.stringify(observations);
+    const retries = new Set(deps.retries().map(r => r.key));
+    const scheduled = new Set<string>();
+    const observed = new Map(subjects.map(s => [s.id, s]));
+    const handled = new Set<string>();
+    for (const [target, g] of [...(reds ?? [])].sort((a, b) => a[1].at - b[1].at)) {
+      if (!observed.has(target) || now - g.at > maxAge) continue;
+      const d = diagnose(g);
+      const item = `${g.pr ?? 'x'}-${g.head.slice(0, 12)}`;
+      const signature = d.cls.split('@')[0]!;
+      if (d.kind === 'unknown') { route(item, signature, g.at, 'BRD'); continue; }
+      if (d.kind !== 'infra') continue;
+      const key = JSON.stringify(['run-retry-other-host', item, signature]);
+      const prior = done.get(key);
+      // Only a RED newer than a successful retry proves recurrence.
+      if (prior !== undefined && g.at > prior) {
+        for (const [id, plan] of pending) if (plan.item === item) pending.delete(id);
+        route(item, signature, g.at, 'GUARDIAN');
+        continue;
+      }
+      if (prior !== undefined || retries.has(item) || scheduled.has(item)) continue;
+      scheduled.add(item);
+      const pr = prs.find(p => p.number === g.pr && g.head.length >= 12 && p.headRefOid.startsWith(g.head));
+      if (!pr?.files.length || security4Hits(pr.files.map(f => f.path)).length) {
+        route(item, signature, g.at, 'REVIEW-LEAD'); continue;
+      }
+      const previous = store.read(launchKey(kinds.kinds.get('pregate-light')!, { pr: String(pr.number), head: pr.headRefOid }));
+      if (!g.host || g.mode !== 'light' || /windows|win32/iu.test([g.host, g.failure, previous?.params.platform].join(' '))) {
+        route(item, signature, g.at, 'GUARDIAN'); continue;
+      }
+      add('run-retry-other-host', item, signature, g.at, () => {
+        if (deps.retries().some(r => r.key === item)) return false;
+        if (!deps.diagnoses().some(row => row.id === target)) {
+          deps.writeDiagnosis({ id: target, at: ctx.now.toISOString(), subject: `#${pr.number} ${g.head.slice(0, 12)} @${g.host} ${g.stage}`, ...d });
+        }
+        const params = { ...previous?.params, pr: String(pr.number), head: pr.headRefOid, failed_host: g.host,
+          avoid_hosts: g.host, exclude_hq: '1', infra_retry: `doctor-${item}` };
+        const result = submit(store, kinds, { kind: 'pregate-light', by: previous?.by ?? ctx.card.address, params }, now,
+          cur => cur.attempt !== previous?.attempt || cur.updatedAt !== previous?.updatedAt ? 'Job changed' : undefined);
+        if (result.reused) return false;
+        deps.recordRetry({ key: item, at: ctx.now.toISOString(), host: 'gate-desk' });
+        return true;
+      }, target, () => deps.inflight(g.head.slice(0, 12)));
+    }
+    for (const rule of rules) {
+      const f = loops.get(rule.target);
+      if (rule.action === 'retry-loop' && f) {
+        const sig = f.error || f.tail || f.node;
+        const c = cases.find(c => c.id === rule.target);
+        // A registry failure is one attempt. After escalation each deputy note starts the next interval.
+        const attempt = c?.state === 'escalated' ? ['deputy', c.history.length] : [f.at, f.runId, f.attempt];
+        if (!sig) route(rule.target, 'Unknown loop failure', f.at, 'GUARDIAN');
+        else add('run-relaunch', rule.target, JSON.stringify([sig, c?.detectedAt, ...attempt]), f.at, () => relaunch(rule.target));
+      }
+      const hand = stalls.get(rule.target);
+      if (rule.action === 'escalate-stall' && hand && hand.kind !== 'approval') {
+        handled.add(rule.target);
+        route(rule.target, `${hand.kind}:${hand.sinceMs}`, hand.sinceMs, 'DSP', 'run-reassign');
+      }
+    }
+    doors = new Map(loadActDoors(organ, authority).map(d => [d.id, d]));
+    const queue = [...pending.values()].sort((a, b) => a.at - b.at);
+    (ctx.state.marks ??= {})['doctor:queue'] = JSON.stringify(queue.map(({ action, target, signature, at }) => ({ action, target, signature, at })));
+    // Keep overflow in the checkpoint, without spending the tick re-reading a full ledger per capped plan.
+    const room = new Map([...doors].map(([id, door]) => [id, (door.ceiling ?? 0) - (used.get(id) ?? 0)]));
+    const admitted = queue.filter(p => {
+      const n = room.get(p.action) ?? 0;
+      room.set(p.action, n - 1);
+      return n > 0;
+    });
+    return [...admitted, ...rules.filter(r => r.action !== 'retry-other-host' && r.action !== 'retry-loop' && !handled.has(r.target) && !pending.has(r.target))];
+  }
+  function run(action: string, target: string, ctx: BodyCtx): ActionResult {
+    const p = pending.get(target);
+    const door = doors.get(action);
+    if (!p || p.action !== action || !door) return { ok: false, deferred: true, line: 'No matching authorized repair' };
+    if (p.waiting?.()) return { ok: false, deferred: true, line: 'Pregate still running for this head' };
+    const perHourMax = Math.min(door.ceiling ?? 0, Math.max(door.perHourMax, pending.size + (used.get(action) ?? 0)));
+    const result = runActDoor({ stateRoot: root, organ, door: { ...door, perHourMax }, now: ctx.now,
+      items: [{ id: p.item, version: p.signature, why: p.why }], port: { run: p.perform } });
+    const row = result.acted[0];
+    if (!row) return { ok: false, deferred: true, line: 'Repair queued for the next available slot' };
+    return { ok: row.ok, line: row.why, undo: row.undo, ref: row.item };
+  }
+  return { select, run };
+}

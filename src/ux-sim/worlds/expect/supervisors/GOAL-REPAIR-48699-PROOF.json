@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"supervisors/GOAL-REPAIR-48699-PROOF":{"expect":"green","greenSince":"2026-12-20","reason":"Unknown running stays unmeasured until restored. A board cannot replace landing ledgers."}}}

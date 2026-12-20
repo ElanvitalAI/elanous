@@ -29,10 +29,12 @@ levers:
   #     the same door relaunch uses) so the ready cells the idle hands did not take go to capsules (DSP «같은 칸 실패 2회 = 다른 몸»).
   #   RUN-DOCTOR keeps relaunch — now over BRD · DSP too (tc-stage-jam subcoords.watch) — a silent supply organ is restarted.
   BRD:
+    stage-supply: { lever: brd-ready-refill, authority: brd-ready-refill }
     ready-starved: { lever: brd-ready-refill, authority: brd-ready-refill }
     subcoord-idle: { lever: brd-ready-refill, authority: brd-ready-refill }
     subcoord-off-phase: { none: 'code defect — the TC-SUBTARGET-PHASE cell carries the fix (the sub reads the phase ledger)' }
   DSP:
+    stage-hands: { lever: dsp-reassign, authority: dsp-reassign }
     hands-idle-with-work: { lever: dsp-reassign, authority: dsp-reassign }
     subcoord-idle: { lever: dsp-reassign, authority: dsp-reassign }
     subcoord-off-phase: { none: 'code defect — the TC-SUBTARGET-PHASE cell carries the fix (the sub reads the phase ledger)' }

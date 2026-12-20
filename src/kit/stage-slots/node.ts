@@ -2,7 +2,8 @@
 // measure (land cap ⊕ remote lane ⊕ KPI) → write the guardian's snapshot ({stateRoot}/loop-agents/guardian/stage-slots.json =
 // the trigger's goal · the land graph reads it as its slot count and ratchet host order) → live stage: one incident per
 // dropped lane host ⊕ one incident per silent stage (STAGE-SLOTS-AUTO). Any other stage (a manual run): the snapshot only. Prints one outcome JSON line for the graph runner.
-import { existsSync, readFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { elanousStateRoot } from '../../autopilot/state-paths.js';
 import { expireFast } from './fast.js';
 import { stageWaitP50Map, type StageSlotsPolicy, type StageSlotsSnapshot } from './index.js';
@@ -50,6 +51,14 @@ export function stageSlotsNodeTick(stage: string): Record<string, unknown> {
     const m = stage === 'live' ? { ...measured, snapshot: step('knobGate', () => knobGate(measured.snapshot, measured.policy, signals)) } : measured;
     const actions = stage === 'live' ? step('incidents', () => [...signals, ...raiseLaneIncidents(m), ...raiseSilenceIncidents(m.snapshot)]) : [];
     const wrote = step('write', () => writeStageSlotsSnapshot({ ...m.snapshot, stage, actions }));
+    if (stage === 'live') {
+      try {
+        const dir = join(elanousStateRoot(), 'loop-agents', 'guardian');
+        mkdirSync(dir, { recursive: true });
+        const land = m.snapshot.stages.land as { queueDepth?: number; cap?: number } | undefined;
+        appendFileSync(join(dir, 'land-demand-cap.jsonl'), JSON.stringify({ at: m.snapshot.at, demand: land?.queueDepth ?? null, cap: land?.cap ?? null, wrote }) + '\n');
+      } catch (e) { actions.push(`land demand fact error: ${String(e).slice(0, 160)}`); }
+    }
     return { m, actions, wrote };
   });
   const { m, actions, wrote } = value;

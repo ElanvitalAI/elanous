@@ -36,7 +36,9 @@ mirror:
 schedule:
   time_zone: Asia/Seoul
   full_cron: '30 2 * * *'            # 02:30 full (OP 12-13 13:2x) — clear of the 04:00 release cut · 04:40 old daily · 05:10 golden bake
-  incr_cron: '20 0,8,12,16,20 * * *' # 5 incrementals per chain (04:20 is left out — the 04:40 full follows)
+  incr_cron: '20 6,10,14,18,22 * * *' # 5 incrementals per chain (04:20 is left out — the 04:40 full follows). Every gap —
+                                    # 02:30 full → 06:20 first incr (230) · 4-hourly · 22:20 last → 02:30 next full (250) — stays
+                                    # under incr_min 300 (HQ-BACKUP-INCR-SCHEDULE-RPO-GAP · 340+ min gaps removed)
   tail_cron: '*/30 * * * *'
   status_cron: '*/15 * * * *'
 

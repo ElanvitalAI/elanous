@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: GOAL-WIN-SIGN-SKIP-THIRD-PARTY-SIGNED-PROOF
+    module: src/ux-sim/sim-world/desktop/GOAL-WIN-SIGN-SKIP-THIRD-PARTY-SIGNED-PROOF.ts

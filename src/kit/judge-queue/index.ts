@@ -16,20 +16,24 @@ import { parse } from 'yaml';
 
 export type QueueLane = 'butler' | 'jud' | 'evidence';
 /** Structured reason — set from the butler's verdict kind and state, never read back out of a why line. */
-export type QueueReason = 'signable' | 'security-4' | 'hold' | 'veto' | 'missing' | 'sign-refused';
-export const QUEUE_REASONS: readonly QueueReason[] = ['signable', 'security-4', 'hold', 'veto', 'missing', 'sign-refused'];
+export type QueueReason = 'signable' | 'security-4' | 'hold' | 'veto' | 'missing' | 'sign-refused' | 'review-wait';
+export const QUEUE_REASONS: readonly QueueReason[] = ['signable', 'security-4', 'hold', 'veto', 'missing', 'sign-refused', 'review-wait'];
+// YELLOW-WITH-MERGED-PR-TRIAGE (12-18 21:2x · 36 merged-PR cells yellow): a sign refused only because the contract's next slot is a
+// review (review_core · security) on the landed head is not evidence a hand can produce — it waits on the review/judge lane
+// ('jud'), so green-triage files it as «judge now» and `eln work next` stops handing it back (손 재배정 금지).
 const LANE: Readonly<Record<QueueReason, QueueLane>> = {
-  signable: 'butler', 'security-4': 'jud', hold: 'jud', veto: 'jud', missing: 'evidence', 'sign-refused': 'evidence',
+  signable: 'butler', 'security-4': 'jud', hold: 'jud', veto: 'jud', missing: 'evidence', 'sign-refused': 'evidence', 'review-wait': 'jud',
 };
 export const laneOf = (reason: QueueReason): QueueLane => LANE[reason];
 
 /** The structured reason of a judged, unsigned yellow cell — from the butler's verdict kind and state (the same order as its
  *  not-signed line: missing · security-4 · veto · HOLD · refused at sign time · else signable). */
-export function queueReasonFor(kind: 'sign' | 'missing' | 'security', flags: { readonly vetoed: boolean; readonly held: boolean; readonly refused: boolean }): QueueReason {
+export function queueReasonFor(kind: 'sign' | 'missing' | 'security', flags: { readonly vetoed: boolean; readonly held: boolean; readonly refused: boolean; readonly reviewWait?: boolean }): QueueReason {
   if (kind === 'missing') return 'missing';
   if (kind === 'security') return 'security-4';
   if (flags.vetoed) return 'veto';
   if (flags.held) return 'hold';
+  if (flags.refused && flags.reviewWait) return 'review-wait';
   return flags.refused ? 'sign-refused' : 'signable';
 }
 

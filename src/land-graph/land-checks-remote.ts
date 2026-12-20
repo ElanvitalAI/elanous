@@ -10,7 +10,8 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { parse as parseYaml } from 'yaml';
+import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
+import { withOpsValues } from '../kit/ops-values/reader.js';
 import { formatRanking, liveCapacityRanking } from './land-check-hosts.js';
 import { radiusSkips } from '../kit/tsc-radius/index.js';
 import { loadTscRadiusPolicy } from '../kit/tsc-radius/live.js';
@@ -32,7 +33,7 @@ export interface LandChecksPolicy {
   sshConnectTimeoutSec: number; copyTimeoutSec: number;
   timeoutSec: { tsc: number; isolation: number };
   /** Per-host heavy-check slots from RAM (graphs/policies/land-checks-remote.yaml `slots:`) · absent = no slot gate. */
-  slots?: { ratchetPerHost?: number; ratchetInstallSec?: number; memReserveGb: number; memReserveGateSpotGb?: number; memGb: { tsc: number; isolation: number }; waitSec?: number; pollSec?: number; probeCacheSec?: number };
+  slots?: { ratchetPerHost?: number; ratchetInstallSec?: number; memReserveGb: number; memReserveGateSpotGb?: number; memGb: { tsc: number; isolation: number; ratchet?: number }; waitSec?: number; pollSec?: number; probeCacheSec?: number };
 }
 export interface RemoteIo {
   createBundle(tree: string, pr: string, head: string, main: string): string | null;
@@ -101,17 +102,18 @@ export interface SlotVerdict { readonly ok: boolean; readonly why: string; reado
  * 12-04 00:3x: gcp4 (125 GB) ran 6 land tsc ⊕ a pregate tsc at once → load 107 · mem 104/125 GB · ssh timeouts.
  * Unparseable or invalid probe → fail closed: capacity is not established (including hosts without /proc/meminfo).
  */
-export function slotVerdict(kind: LandCheckKind, probeOut: string, slots: NonNullable<LandChecksPolicy['slots']>, hostKind: ReserveKind = 'permanent'): SlotVerdict {
+export function slotVerdict(kind: LandCheckKind | 'ratchet', probeOut: string, slots: NonNullable<LandChecksPolicy['slots']>, hostKind: ReserveKind = 'permanent'): SlotVerdict {
   const p = parseSlotProbe(probeOut);
   if (!p) return { ok: false, why: 'slots unmeasured', cap: null, running: null };
   const { totalGb, availGb, tscN, isoN } = p;
   const usedGb = tscN * slots.memGb.tsc + isoN * slots.memGb.isolation;
   const reserveGb = reserveGbFor(slots, hostKind);
   const capGb = totalGb - reserveGb;
-  const cap = Math.max(0, Math.floor(capGb / slots.memGb[kind]));
+  const cost = slots.memGb[kind] ?? slots.memGb.tsc;
+  const cap = Math.max(0, Math.floor(capGb / cost));
   const running = tscN + isoN;
-  if (usedGb + slots.memGb[kind] > capGb) return { ok: false, why: `slots full: ${tscN} tsc ⊕ ${isoN} isolation ≈ ${Math.round(usedGb)} GB of ${Math.round(capGb)} GB`, cap, running };
-  if (availGb < memFloorGb(kind, slots, hostKind)) return { ok: false, why: `mem available ${Math.round(availGb)} GB < ${slots.memGb[kind]} + ${reserveGb} reserve`, cap, running };
+  if (usedGb + cost > capGb) return { ok: false, why: `slots full: ${tscN} tsc ⊕ ${isoN} isolation ≈ ${Math.round(usedGb)} GB of ${Math.round(capGb)} GB`, cap, running };
+  if (availGb < memFloorGb(kind, slots, hostKind)) return { ok: false, why: `mem available ${Math.round(availGb)} GB < ${cost} + ${reserveGb} reserve`, cap, running };
   return { ok: true, why: `slot ${running + 1}/${cap}`, cap, running };
 }
 
@@ -131,7 +133,7 @@ export function hostSlots(slots: NonNullable<LandChecksPolicy['slots']>, f: Knob
 }
 
 /** The free RAM one more `kind` check needs on a host: slots.mem_gb[kind] ⊕ the host kind's reserve (the same YAML numbers slotVerdict uses). */
-export const memFloorGb = (kind: LandCheckKind, slots: NonNullable<LandChecksPolicy['slots']>, hostKind: ReserveKind = 'permanent'): number => slots.memGb[kind] + reserveGbFor(slots, hostKind);
+export const memFloorGb = (kind: LandCheckKind | 'ratchet', slots: NonNullable<LandChecksPolicy['slots']>, hostKind: ReserveKind = 'permanent'): number => (slots.memGb[kind] ?? slots.memGb.tsc) + reserveGbFor(slots, hostKind);
 
 export interface TscMemoryOrder {
   /** `hosts` in their order, minus every host MEASURED short of the tsc floor (an unmeasured host keeps its place). */
@@ -208,11 +210,13 @@ export function parseLandChecksPolicy(text: string): LandChecksPolicy {
   return { sourceDirs, sshConnectTimeoutSec, copyTimeoutSec, timeoutSec, slots: { memReserveGb: positive(sr.mem_reserve_gb, 'slots.mem_reserve_gb'), ...(gateSpotReserve !== undefined ? { memReserveGateSpotGb: gateSpotReserve } : {}),
     ...(limit === undefined ? {} : { ratchetPerHost: Math.min(1, Math.ceil(limit)) }),
     ...(install === undefined ? {} : { ratchetInstallSec: Math.max(1, Math.min(Math.floor(install), timeoutSec.isolation)) }),
-    memGb: { tsc: positive(m.tsc, 'slots.mem_gb.tsc'), isolation: positive(m.isolation, 'slots.mem_gb.isolation') },
+    memGb: { ...(m.ratchet === undefined ? {} : { ratchet: Math.max(1, positive(m.ratchet, 'slots.mem_gb.ratchet')) }),
+      tsc: positive(m.tsc, 'slots.mem_gb.tsc'), isolation: positive(m.isolation, 'slots.mem_gb.isolation') },
     ...(waitSec !== undefined ? { waitSec } : {}), ...(pollSec !== undefined ? { pollSec } : {}), ...(probeCacheSec !== undefined ? { probeCacheSec } : {}) } };
 }
-export function loadLandChecksPolicy(path = resolve(import.meta.dir, '../../graphs/policies/land-checks-remote.yaml')): LandChecksPolicy {
-  return parseLandChecksPolicy(readFileSync(path, 'utf8'));
+/** CAPACITY-OPS-VALUES: slots.mem_reserve_gb · mem_reserve_gate_spot_gb = the YAML default with the ledger overlay. */
+export function loadLandChecksPolicy(path = resolve(import.meta.dir, '../../graphs/policies/land-checks-remote.yaml'), opts: { stateRoot?: string } = {}): LandChecksPolicy {
+  return parseLandChecksPolicy(stringifyYaml(withOpsValues('land-checks-remote.yaml', parseYaml(readFileSync(path, 'utf8')), opts)));
 }
 
 export function parseCheckOutput(kind: LandCheckKind, stdout: string): { status: CheckStatus; line: string; errors: string[] } {
@@ -473,7 +477,7 @@ export function dispatchRatchet(input: { pr: string; head: string; main: string;
       for (const host of pending) {
         const probe = io.probe(host, policy.sshConnectTimeoutSec * 3000);
         if (probe.status !== 0) continue;
-        const v = slotVerdict('tsc', probe.stdout, hostSlots(slots, io.knobs?.(host)), io.hostKind?.(host));
+        const v = slotVerdict('ratchet', probe.stdout, hostSlots(slots, io.knobs?.(host)), io.hostKind?.(host));
         if (!v.ok) {
           console.error(`RATCHET_SKIP host=${host} reason=${v.why}`);
           if (v.cap !== null) busy.push(host);

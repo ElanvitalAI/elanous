@@ -3,6 +3,9 @@
 // code path with literals. Order (each step names itself in `steps`; a later failure undoes what this run wrote):
 //   probe (one ssh) → preflight → seat folder ⊕ wrapper ⊕ launch line ⊕ seat files (one ssh) → els new (retry) → gate file →
 //   screen → registry row → federation.yaml ⊕ lint → first claim.
+import { heldHand } from '../../seat/seat-drive-lease.js';
+import { distinctPanes, liveHosts, placeSpawn } from './placement.js';
+import { finishAttempt, reserve, type Canary } from './spawn-health.js';
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -17,11 +20,12 @@ import { agyBinPolicy } from '../../acp/agy-bin-policy.js';
 import { DEFAULT_SEAT_STATE_SEGMENTS } from '../resource-facts/defaults.js';
 
 export interface RunResult { readonly status: number | null; readonly stdout: string; readonly stderr: string }
-export interface PaneRow { readonly address: string; readonly host: string; readonly seat: string; readonly kind: string; readonly working: boolean }
+export interface PaneRow { readonly pid?: number; readonly address: string; readonly host: string; readonly seat: string; readonly kind: string; readonly driveHolder?: boolean; readonly working: boolean }
 export interface LintRow { readonly level: string; readonly message: string }
 export interface WorkRow { readonly ts: string; readonly seat: string; readonly cell: string; readonly event: string }
 
 export interface SpawnDeps {
+  readonly healthRoot?: string;
   /** argv → result (ssh · els). stdin optional. */
   run(argv: readonly string[], stdin?: string, timeoutMs?: number): RunResult;
   sleep(ms: number): Promise<void>;
@@ -96,7 +100,7 @@ export interface SpawnResult {
   readonly line: string;
 }
 
-const SSH = ['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8'];
+export const SSH = ['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8'];
 const short = (s: string, n = 160) => s.replace(/\s+/g, ' ').trim().slice(0, n);
 const hqDirName = (): string => DEFAULT_SEAT_STATE_SEGMENTS[0]!;
 
@@ -136,7 +140,7 @@ keys = E.get('HS_KEYS', '').split(); rt = E.get('HS_RUNTIME', ''); shell = E.get
 PATHX = ':'.join([H + '/.local/bin', '/opt/homebrew/bin', H + '/.local/share/elanous/bin', H + '/.bun/bin', '/usr/local/bin', E.get('PATH', '')])
 def run(argv, env=None, t=25):
     try:
-        r = subprocess.run(argv, capture_output=True, text=True, timeout=t, env=env)
+        r = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=t, env=env)
         return r.returncode, r.stdout
     except Exception:
         return None, ''
@@ -154,12 +158,17 @@ names = set(l.split('=', 1)[0] for l in (o or '').split('\n') if '=' in l)
 out = {'platform': 'darwin' if osn == 'darwin' else 'linux', 'home': H, 'cores': os.cpu_count() or 0, 'memMb': mem,
        'eln': os.access(H + '/.local/share/elanous/bin/eln', os.X_OK), 'shellKeyEnv': sorted(k for k in keys if k in names)}
 clean = {k: v for k, v in E.items() if k not in keys and not k.startswith('HS_')}; clean['PATH'] = PATHX
+if rt == 'eln' and out['eln']:
+    rc, v = run([H + '/.local/share/elanous/bin/eln', '--version'], env=clean)
+    if rc == 0: out['cliVersion'] = v.strip()
 if rt == 'claude':
     cfg = E.get('HS_CLAUDE_CFG', ''); env2 = dict(clean)
     if cfg: env2['CLAUDE_CONFIG_DIR'] = H + '/' + cfg
     b = shutil.which(E.get('HS_CLAUDE_CMD', 'claude'), path=PATHX)
     c = {'bin': bool(b), 'loggedIn': None, 'authMethod': None, 'apiProvider': None, 'subscriptionType': None, 'settingsKeyEnv': [], 'apiKeyHelper': False}
     if b:
+        rc, v = run([b, '--version'], env=env2)
+        if rc == 0: out['cliVersion'] = v.strip()
         rc, o = run([b, 'auth', 'status', '--json'], env=env2)
         try:
             d = json.loads(o)
@@ -179,6 +188,7 @@ if rt == 'codex' or E.get('HS_CODEX_HOMES'):
     if c['bin'] and rt == 'codex':
         rc, o = run([b, '--version'], env=clean)
         lines = [l for l in (o or '').strip().split('\n') if l.strip()]
+        if rc == 0: out['cliVersion'] = o.strip()
         c['version'] = lines[-1][:80] if lines else None
     for pair in E.get('HS_CODEX_HOMES', '').split():
         a, rel = pair.split('=', 1); d = H + '/' + rel
@@ -201,8 +211,21 @@ if rt == 'agy':
         p = os.path.expanduser(c)
         if not os.path.isabs(p) or not os.access(p, os.X_OK): continue
         try:
-            r = subprocess.run([p, '--version'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=t, env=clean)
-            if r.returncode == 0: pick = p; break
+            # Split the existing launch budget. A CLI waiting on stdin can finish on EOF;
+            # report the timing, since a slow startup can look the same.
+            with subprocess.Popen([p, '--version'], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  text=True, stderr=subprocess.DEVNULL, env=clean) as child:
+                after_eof = False
+                try:
+                    child.wait(timeout=t / 2)
+                except subprocess.TimeoutExpired:
+                    after_eof = True
+                try:
+                    version, _ = child.communicate(timeout=t / 2)
+                except subprocess.TimeoutExpired:
+                    child.kill(); child.wait(); raise
+                if child.returncode == 0 and version.strip():
+                    pick = p; out['cliVersion'] = version.strip(); out['versionAfterEof'] = after_eof; break
         except subprocess.TimeoutExpired:
             held.append(p)
         except Exception: pass
@@ -262,7 +285,7 @@ const runtimeOfKind = (kind: string): SpawnRuntime => (kind === 'codex' ? 'codex
 
 /** The hands that sit on a host now: live panes (els) · registry rows when els does not answer. */
 export function handsOnHost(host: string, panes: readonly PaneRow[] | null, rows: ReturnType<SpawnDeps['registry']['rows']>, match: readonly string[]): HostHand[] {
-  if (panes) return panes.filter((p) => p.host === host && matchesHand(p.seat, match)).map((p) => ({ seat: p.seat.toUpperCase(), runtime: runtimeOfKind(p.kind) }));
+  if (panes) return distinctPanes(panes).filter((p) => p.host === host && matchesHand(p.seat, match)).map((p) => ({ seat: p.seat.toUpperCase(), runtime: runtimeOfKind(p.kind) }));
   return rows.filter((r) => r.host === host && matchesHand(r.address, match)).map((r) => ({ seat: r.address, runtime: runtimeOfKind(r.runtime ?? 'eln') }));
 }
 
@@ -285,6 +308,21 @@ export function federationHosts(federationText: string | null): Set<string> {
 /** `eln hand spawn` — one remote hand, checked, opened, registered and claiming. */
 export async function spawnHand(opts: SpawnOptions, policy: HandSpawnPolicy, hands: HandsModels, deps: SpawnDeps, wrapperOf: (seat: string, platform: 'darwin' | 'linux') => string,
   ensureOf: (seat: string, hqRoot: string) => string): Promise<SpawnResult> {
+  let canary: Canary | undefined;
+  let outcome: SpawnOutcome = 'failed';
+  try {
+    const result = await attempt(opts, policy, hands, deps, wrapperOf, ensureOf, build => { canary = build; });
+    outcome = result.outcome;
+    return result;
+  } finally {
+    if (deps.healthRoot && !opts.dryRun && Object.hasOwn(policy.models, opts.model))
+      finishAttempt(deps.healthRoot, opts.model, outcome, canary);
+  }
+}
+
+async function attempt(opts: SpawnOptions, policy: HandSpawnPolicy, hands: HandsModels, deps: SpawnDeps,
+  wrapperOf: Parameters<typeof spawnHand>[4], ensureOf: Parameters<typeof spawnHand>[5],
+  onCanary: (build: Canary) => void): Promise<SpawnResult> {
   const steps: string[] = []; const notes: string[] = [];
   const startedAt = deps.now();
   const base = { host: opts.host, model: opts.model };
@@ -298,6 +336,9 @@ export async function spawnHand(opts: SpawnOptions, policy: HandSpawnPolicy, han
   const fedText = deps.federation.read();
   const taken = takenSeats(rows, fedText);
   const seat = (opts.name ?? nextHandName(plan.prefix, plan.pad, taken)).trim().toUpperCase();
+  const panes = await deps.panes();
+  const held = heldHand(seat, panes);
+  if (held) return { ...base, seat, outcome: 'refused', refusals: [held], notes, steps, line: held };
   const requested = opts.account ?? (plan.runtime === 'codex' ? 'auto' : 'default');
   const accounts = plan.runtime === 'codex' ? codexAccountCandidates(requested, deps.codexAccountOrder(), deps.paceById())
     : plan.runtime === 'claude' ? [requested]
@@ -306,9 +347,9 @@ export async function spawnHand(opts: SpawnOptions, policy: HandSpawnPolicy, han
   const probe = deps.run([...SSH, opts.host, 'bash', '-s'], probeScript(plan, accounts, policy, hands.claude?.command ?? 'claude'), 90_000);
   const facts: ProbeFacts | null = probe.status === 0 ? parseProbe(probe.stdout) : null;
   step(`probe ${opts.host}: ${facts ? `${facts.platform} · cores ${facts.cores} · memory ${facts.memMb} MB` : `failed (${short(probe.stderr || probe.stdout || `exit ${probe.status}`, 100)})`}`);
-  const panes = await deps.panes();
+  if (facts?.versionAfterEof) step('CLI version answered after stdin EOF; check for an input wait or slow startup');
   const onHost = handsOnHost(opts.host, panes, rows, policy.hostCap.match);
-  if (!panes) notes.push('els did not answer — host hands counted from registry rows');
+  if (!panes) return { ...base, outcome: 'refused', refusals: ['live els panes unavailable'], notes, steps, line: 'refused · live els panes unavailable' };
   // ② preflight — refuse with one line each, nothing opened
   const verdict: PreflightVerdict = preflight({
     seat, host: opts.host, plan, accounts, hostDeclared: federationHosts(fedText).has(opts.host), taken,
@@ -319,7 +360,7 @@ export async function spawnHand(opts: SpawnOptions, policy: HandSpawnPolicy, han
     })(),
   }, policy);
   notes.push(...verdict.notes);
-  const account = verdict.account ?? (plan.runtime === 'claude' ? requested : undefined); // eln: set only when pinned (preflight)
+  const account = verdict.account ?? (plan.runtime === 'claude' ? requested : plan.provider === 'auto' ? opts.account : undefined);
   const who = { ...base, seat, runtime: plan.runtime, ...(account ? { account } : {}) };
   if (!verdict.ok) {
     step(`preflight refused (${verdict.refusals.length})`);
@@ -348,6 +389,18 @@ export async function spawnHand(opts: SpawnOptions, policy: HandSpawnPolicy, han
   if (opts.dryRun) {
     return { ...who, outcome: 'dry-run', refusals: [], notes, steps, launch,
       line: `dry-run ${seat}@${opts.host} · ${opts.model}${account ? ` · ${account}` : ''} · ${verdict.cap?.line ?? ''}` };
+  }
+  if (deps.healthRoot) {
+    const version = typeof f.cliVersion === 'string' ? f.cliVersion.trim() : '';
+    const valid = /^[^\x00-\x1f\x7f]{1,160}$/.test(version) && /\d+\.\d+/.test(version);
+    const claim = valid ? reserve(deps.healthRoot, plan.runtime, version) : 'unknown';
+    const state = typeof claim === 'string' ? claim : 'canary';
+    if (typeof claim !== 'string') onCanary(claim);
+    step(`CLI ${plan.runtime} ${valid ? version : '?'}: ${state}`);
+    if (state === 'busy' || state === 'unknown') {
+      const why = state === 'busy' ? 'CLI canary in progress; retry after it finishes' : 'CLI version unavailable; check --version with stdin closed';
+      return { ...who, outcome: 'refused', refusals: [why], notes, steps, line: `refused ${seat}@${opts.host} · ${why}` };
+    }
   }
   // ②b HAND-ENV-VIA-ELN-SECRET — the vault items this body needs, leased to the host from HQ (values never printed) · a failed supply
   //    is a refusal before anything is written there.
@@ -520,7 +573,11 @@ export async function spawnHand(opts: SpawnOptions, policy: HandSpawnPolicy, han
     const first = fill(policy.prompt, { seat, model: plan.word, host: opts.host, account: account ? ` · 계정 ${account}` : '' }).trim();
     const typed = deps.run([deps.elsBin, 'do', address, first], undefined, 60_000);
     step(typed.status === 0 ? 'first line typed' : `first line not typed (els do exit ${typed.status}: ${short(typed.stderr || typed.stdout, 80)})`);
-    if (typed.status === 0 && judge) { const n = judge.promote(); if (n) step(`screen judge cache +${n}`); }
+    if (typed.status !== 0) {
+      closePane('first line');
+      return { ...who, address, outcome: 'failed', refusals: ['first line not typed'], notes, steps, launch, line: `failed ${seat}@${opts.host} · first line not typed` };
+    }
+    if (judge) { const n = judge.promote(); if (n) step(`screen judge cache +${n}`); }
   }
   // ⑦ registry row ⊕ federation.yaml ⊕ lint (all or nothing)
   const target = `els:${address.slice(opts.host.length + 1)}`;
@@ -614,6 +671,7 @@ export async function liveSpawnDeps(opts: { hq?: string; log?: (line: string) =>
   const fedFile = (): string | undefined => { try { return wc.findWorkspaceFile(process.cwd(), homedir()); } catch { return undefined; } };
   const { acquireLockSync } = await import('../../storage/file-lock.js');
   return {
+    healthRoot: stateRoot,
     run: liveRun,
     sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
     now: () => Date.now(),
@@ -643,10 +701,10 @@ export async function liveSpawnDeps(opts: { hq?: string; log?: (line: string) =>
     panes: async () => {
       const rows = await (await import('../../els/federation-client.js')).federationPaneRows();
       if (!rows) return null;
-      return rows.filter((p) => typeof p.seat === 'string' && typeof p.address === 'string' && p.state !== 'exited').map((p) => {
+      return distinctPanes(rows.filter((p) => typeof p.seat === 'string' && typeof p.address === 'string' && p.state !== 'exited').map((p) => {
         const st = (p.status as { state?: unknown } | undefined)?.state;
-        return { address: String(p.address), host: String(p.host ?? ''), seat: String(p.seat).toUpperCase(), kind: String(p.kind ?? ''), working: st === 'WORKING' };
-      });
+        return { ...(p.driveHolder === true ? { driveHolder: true } : {}), ...(typeof p.pid === 'number' ? { pid: p.pid } : {}), address: String(p.address), host: String(p.host ?? ''), seat: String(p.seat).toUpperCase(), kind: String(p.kind ?? ''), working: st === 'WORKING' };
+      }));
     },
     readScreen: async (address) => (await import('../../els/federation-client.js')).federationReadScreen(address),
     screenJudge: (jp) => {
@@ -681,19 +739,19 @@ export async function liveSpawnDeps(opts: { hq?: string; log?: (line: string) =>
 }
 
 /** One live spawn with the kit's own wiring (policy · hands.yaml · HQ wrapper · hand folders) — the CLI and the GUARDIAN tick. */
-export async function spawnLive(opts: SpawnOptions & { readonly hq?: string }): Promise<SpawnResult> {
+export async function spawnLive(opts: SpawnOptions & { readonly hq?: string }, io?: { deps: SpawnDeps; hosts: ReturnType<typeof liveHosts> }): Promise<SpawnResult> {
   const k = await import('./index.js');
-  const { remoteHandWrapper, liveGateDomain } = await import('../remote-hand/index.js');
+  const { remoteHandWrapper } = await import('../remote-hand/index.js');
   const { remoteEnsureCommand } = await import('../hand-workspace/index.js');
   const policy = k.loadHandSpawnPolicy();
   const hands = k.loadHandsModels();
-  const deps = await liveSpawnDeps({ ...(opts.hq ? { hq: opts.hq } : {}) });
+  const deps = io?.deps ?? await liveSpawnDeps({ log: () => {}, ...(opts.hq ? { hq: opts.hq } : {}) });
   const hq = deps.hqSsh();
   if (!opts.dryRun && !hq) throw new Error('no HQ ssh name (resource registry) — pass --hq');
-  let gate: string | undefined; try { gate = liveGateDomain(); } catch { gate = undefined; }
-  return spawnHand(opts, policy, hands, deps,
+  const gate = deps.gateDomain();
+  return placeSpawn(opts, policy, io?.hosts ?? liveHosts(), deps, (selected, limited) => spawnHand(selected, limited, hands, deps,
     (seat, platform) => remoteHandWrapper(hq, seat, deps.hqSeatsRoot(), { platform, ...(gate ? { gateDomain: gate } : {}) }),
-    (seat, hqRoot) => remoteEnsureCommand(seat, hqRoot, 'remote'));
+    (seat, hqRoot) => remoteEnsureCommand(seat, hqRoot, 'remote')));
 }
 
 /** HEAVY-OFFLOAD: a hand opened ON the HQ gets the offload shim dir (heavy-offload.yaml paths.shim_dir) · any other host none. */

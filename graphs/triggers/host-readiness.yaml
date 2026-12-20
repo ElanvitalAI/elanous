@@ -13,6 +13,7 @@ supervisors:
 loop:
   title: Host readiness (new / returning hosts → probe → verdict · placement gate)
   root: 수호자
+  lane: reflex
   managed_by: trigger-registry
   description: >-
     Every 5 min on the HQ: probe every worker host's readiness and write the verdict the placement gate reads. Changes nothing on a host.

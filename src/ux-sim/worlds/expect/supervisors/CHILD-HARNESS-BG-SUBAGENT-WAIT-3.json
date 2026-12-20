@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CHILD-HARNESS-BG-SUBAGENT-WAIT-3": {
+      "expect": "green",
+      "greenSince": "2026-12-20",
+      "reason": "Each bounded wait names the unfinished child and only the first handoff carries the completed receipt."
+    }
+  }
+}

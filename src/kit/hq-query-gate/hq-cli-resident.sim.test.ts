@@ -28,7 +28,7 @@ beforeAll(() => {
   const gate = createHqGate({
     policy: () => FALLBACK_HQ_GATE_POLICY,
     run: async (q: HqQuery) => {
-      asked.push(q.query === 'work-next' ? `work-next ${q.seat} json=${q.json}` : q.query === 'msg-list' ? `msg-list ${q.argv.join(' ')}` : `hq-tool ${q.seat}@${q.host} ${q.runtime}`);
+      asked.push(q.query === 'work-next' ? `work-next ${q.seat} json=${q.json}` : q.query === 'msg-list' ? `msg-list ${q.argv.join(' ')}` : q.query === 'hq-tool' ? `hq-tool ${q.seat}@${q.host} ${q.runtime}` : q.query);
       if (q.query === 'work-next' && q.seat === 'HAND-CLAIM') return { kind: 'needs-cli', why: 'claimable C-1', ageMs: 0 };
       if (q.query === 'hq-tool') return { kind: 'answered', code: 0, stdout: 'ELN-HQ-ANSWER {"ok":true,"result":{"codex-a":{"pace":0.4}}}\n', stderr: '', ageMs: 0, source: 'door' };
       if (q.query === 'msg-list') return { kind: 'answered', code: 0, stdout: 'No messages.\n', stderr: '+2 더 · --after 41\n', ageMs: 0, source: 'ledger' };

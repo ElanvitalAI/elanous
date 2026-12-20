@@ -24,7 +24,7 @@ export const PHASES = ['subscription', 'no-subscription'] as const;
 export type SubscriptionPhase = typeof PHASES[number];
 export const isPhase = (v: unknown): v is SubscriptionPhase => (PHASES as readonly unknown[]).includes(v);
 /** The uses a roles row may select (the hand tiers · review · author). */
-export const ROLE_USES = ['hand-hard', 'hand-medium', 'hand-easy', 'review', 'author'] as const;
+export const ROLE_USES = ['hand-hard', 'hand-medium', 'hand-easy', 'review', 'author', 'op-seat'] as const;
 export type RoleUse = typeof ROLE_USES[number];
 const LEVEL_ORDER = ['L0', 'L1', 'L2', 'L3'] as const;
 
@@ -243,11 +243,16 @@ function voiceColumn(p: RolesPackRaw, grade: string, phase: SubscriptionPhase): 
   }
   return out.length ? { order: out.slice(0, 1), mix: null, fallback: out.slice(1) } : null;
 }
+/** A ledger overlay stores a list as one comma-separated string (ops-values string type). YAML lists stay lists. */
+const listOf = (v: unknown): string[] => {
+  if (typeof v === 'string' && v.includes(',')) return v.split(',').map(s => s.trim()).filter(Boolean);
+  return strs(v);
+};
 function columnOf(v: unknown): TierColumn | null {
   if (!isObj(v)) return null;
   const mix = isObj(v.mix) ? Object.fromEntries(Object.entries(v.mix).filter(([, w]) => typeof w === 'number').map(([k, w]) => [k, w as number])) : null;
-  const order = strs(v.order).length ? strs(v.order) : mix ? Object.keys(mix) : [];
-  return { order, mix, fallback: strs(v.fallback) };
+  const order = listOf(v.order).length ? listOf(v.order) : mix ? Object.keys(mix) : [];
+  return { order, mix, fallback: listOf(v.fallback) };
 }
 export function tierRows(p: RolesPackRaw): TierRow[] {
   return Object.entries(tiersObj(p)).map(([id, t]) => {

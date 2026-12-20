@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/GOAL-RTCU-WIN-PRODUCT-CALLER-WIRE-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-20 RTCU-WIN-PRODUCT-CALLER-WIRE",
+      "reason": "Through the product's native ComputerUseHost on a win32 input backend, the Windows run gate decides input: a secure desktop ends needs-human with no input, an elevated window with no uiAccess broker is refused with no input, and only a plain window receives the command."
+    }
+  }
+}

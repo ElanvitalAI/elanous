@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-VALUE-LEVERAGE-ORDER-PROOF": {
+      "expect": "green",
+      "reason": "GREEN train takes the breached owner fix before MUST and docs, within P0 tiers.",
+      "greenSince": "2026-12-20"
+    }
+  }
+}

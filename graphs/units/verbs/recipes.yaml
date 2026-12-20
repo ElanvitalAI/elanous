@@ -38,3 +38,6 @@ pr-reviewer:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../../scripts/graph-units/verbs/verify-stage.ts" review'
   dry_run_command: 'printf ''{"outcome":"pass","verdict":"pass","must-fix":[],"review-summary":"dry-run"}\n'''
   timeout_ms: 180000
+
+approve-lesson:
+  approval: Share this lesson with future runs of this template?

@@ -124,7 +124,7 @@ test('publish accepts measured TUI subchecks and mac warning, but rejects a miss
       runId: 'run-publish-subcheck',
       input: { version, previousVersion: '0.2.3' },
       outputs: {
-        gate: { outcome: 'ok', introduced: [] },
+        gate: { outcome: 'ok', verdict: 'pass', introduced: [] },
         pwa: { outcome: 'ok' },
         upgrade: { outcome: 'ok' },
         tui: { outcome: 'ok', regress: { pass: 7, fail: 0,
@@ -419,7 +419,7 @@ test('publish-at waits after measured auto-approval and prerequisites; omission 
     expect(publishTimeouts).toEqual([1_800_000]);
     expect(calls).toEqual([`git @ ${Date.parse('2099-10-09T10:59:00Z')}`, `git @ ${Date.parse('2099-10-09T10:59:00Z')}`, `bun @ ${Date.parse('2099-10-09T11:00:00Z')}`]);
     const unchanged = publish();
-    expect(unchanged).toEqual({ outcome: 'ok', verdict: 'pass', summary: `published v${version} · 0 assets downloadable`, tag: `v${version}`,
+    expect(unchanged).toEqual({ outcome: 'ok', showcaseFeatures: [], verdict: 'pass', summary: `published v${version} · 0 assets downloadable`, tag: `v${version}`,
       publishProcess: { status: 0, stdout: JSON.stringify({ ok: true, published: true, tag: `v${version}`, assets: [] }), stderr: '' } });
     expect(sleeps).toEqual([]);
     expect(publishTimeouts).toEqual([1_800_000, 1_800_000]);

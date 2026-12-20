@@ -261,7 +261,7 @@ pr-triage-count:
   timeout_ms: 900000 # snapshot read (one gh page set when stale) + receipt folders + board · no writes to GitHub. · ORG-SUPPLY-UNDER-TC 12-18: 300 s killed it 12-17 21:31Z · 12-18 03:30Z (observe 218 s measured on a loaded HQ) → 900 s until PR-TRIAGE-OBSERVE-INCREMENTAL
 pr-triage-run:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" land triage run --json'
-  timeout_ms: 1200000 # ≤ per_run ready 30 + close 10 gh writes (≤ 60 s each through the governed door) + 3 detached pregate launches.
+  timeout_ms: 2100000 # 13 min admission + 15 min last repair + termination, reconciliation and ledger writes
 land-rail-watch:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" land rail-watch --json >/dev/null && echo "{\"outcome\":\"ok\"}" || echo "{\"outcome\":\"fail\"}"'
   timeout_ms: 420000 # 4 smokes × ≤ 60 s + one git fetch/log; same-rail ticks return at once.
@@ -547,13 +547,13 @@ host-registry-reconcile-autopsy:
 # HOST-READINESS-GATE (graphs/triggers/host-readiness.yaml · graphs/loop-agents/guardian/nodes/host-readiness.ts · src/kit/host-readiness).
 host-readiness-sweep:
   command: 'bun "$ELANOUS_GRAPH_DIR/../loop-agents/guardian/nodes/host-readiness.ts" sweep'
-  timeout_ms: 300000 # probes only (≤ 40 s each · 8 at once · a 40-host fleet = 5 waves ≈ 200 s) ⊕ one ledger lock ⊕ the report.
+  timeout_ms: 210000 # five 40 s waves plus writes. Leave room for verify and autopsy inside the reflex cap.
 host-readiness-verify:
   command: 'bun "$ELANOUS_GRAPH_DIR/../loop-agents/guardian/nodes/host-readiness.ts" verify'
-  timeout_ms: 30000 # one file read.
+  timeout_ms: 5000 # one file read.
 host-readiness-autopsy:
   command: 'bun "$ELANOUS_GRAPH_DIR/../loop-agents/guardian/nodes/host-readiness.ts" autopsy'
-  timeout_ms: 30000 # one report read ⊕ one autopsy row ⊕ GUARDIAN memory read/write.
+  timeout_ms: 15000 # one report read ⊕ one autopsy row ⊕ GUARDIAN memory read/write.
 # HOST-CHANGE-RECORD (graphs/triggers/host-change-react.yaml · graphs/loop-agents/guardian/nodes/host-change.ts).
 host-change-react:
   command: 'bun "$ELANOUS_GRAPH_DIR/../loop-agents/guardian/nodes/host-change.ts" react'
@@ -606,7 +606,7 @@ bottleneck-doctor-node:
 # BRD-PR-TRIAGE-MISSION (graphs/triggers/brd-pr-triage.yaml · BRD · 4×/day): one operation per node (observe · classify · judge · act · human · autopsy-record).
 pr-triage-node:
   command: 'ELANOUS_ACTOR=BRD bun "$ELANOUS_GRAPH_DIR/../../src/kit/pr-triage/node.ts"'
-  timeout_ms: 900000 # observe reads every open PR's receipts once · act runs one door per new key · ORG-SUPPLY-UNDER-TC 12-18: 300 s killed brd-pr-triage twice (observe 218 s) → triage + pr-triage-fleet.json stopped 24 h+ · 900 s until PR-TRIAGE-OBSERVE-INCREMENTAL
+  timeout_ms: 2100000 # 13 min admission + 15 min last repair + termination, reconciliation and ledger writes
 
 # COS-PIPELINE-COUNCIL (graphs/triggers/pipeline-council.yaml · one operation per node · gather reads two CLI sources in parallel ≤ 45 s).
 pipeline-council-node:

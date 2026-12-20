@@ -11,7 +11,9 @@
 //   guard refusal writes nothing · the caller decides (the guardian lever records it as a refused act).
 // Known limit (stated, not hidden): a writer that read the config BEFORE this write and saves its stale whole copy afterwards
 // (saveUserConfig's read is outside the lock) can still revert this value — the caller's read-back check reports that.
-import { closeSync, chmodSync, existsSync, fsyncSync, openSync, readFileSync, renameSync, writeSync } from 'node:fs';
+import { closeSync, chmodSync, existsSync, fsyncSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { poolSnapshot, stagePoolWrite, type GateCommit } from './pool-writer.js';
 import { dirname } from 'node:path';
 import { withFileLockSync } from '../storage/file-lock.js';
 import { guardConfigWrite } from '../kit/config-overwrite-guard/index.js';
@@ -48,6 +50,8 @@ function setAt(o: Record<string, unknown>, keys: readonly string[], v: unknown):
 
 /** Atomic compare-and-set of one dotted key in the user config file, under the lock every whole-file writer holds. Never throws. */
 export function casUserConfigPath(o: { readonly path: string; readonly key: string; readonly expected: unknown; readonly next: unknown;
+  readonly gate?: GateCommit;
+  readonly undoGateId?: string;
   /** test seam: the lock (default = the shared `<config>.lock`) */ readonly lock?: <T>(fn: () => T) => T }): CasResult {
   const keys = o.key.split('.').filter(Boolean);
   if (!keys.length || keys.some(k => k === '__proto__' || k === 'constructor' || k === 'prototype')) return { ok: false, current: undefined, line: `bad key ${o.key}` };
@@ -59,13 +63,33 @@ export function casUserConfigPath(o: { readonly path: string; readonly key: stri
       try { raw = JSON.parse(readFileSync(o.path, 'utf8')) as Record<string, unknown>; } catch { return { ok: false, current: undefined, line: `${o.path} unreadable — nothing written` }; }
       const cur = getAt(raw, keys);
       if (!same(cur, o.expected)) return { ok: false, current: cur, line: `${o.key} is ${JSON.stringify(cur ?? null)} — not the expected ${JSON.stringify(o.expected ?? null)} · nothing written` };
+      const pool = ['harness', 'podPool'];
+      const previous = poolSnapshot(o.path, getAt(raw, pool));
+      const writesPool = keys[0] === 'harness' && (keys.length === 1 || keys[1] === 'podPool');
+      if ((o.gate && (!same(keys, pool) || !same(previous, o.gate.expected)))
+        || (o.undoGateId !== undefined && (previous.row?.writer !== 'guardian' || previous.row.id !== o.undoGateId))) {
+        return { ok: false, current: cur, line: 'pool writer changed — nothing written' };
+      }
       setAt(raw, keys, o.next);
       const text = `${JSON.stringify(raw, null, 2)}\n`;
       guardConfigWrite(o.path, text, { what: `compare-and-set ${o.key}` });
-      const tmp = `${o.path}.cas-${process.pid}.tmp`;
-      const fd = openSync(tmp, 'w', 0o600);
-      try { writeSync(fd, text); fsyncSync(fd); } finally { closeSync(fd); }
-      renameSync(tmp, o.path);
+      const tmp = `${o.path}.cas-${randomUUID()}.tmp`;
+      try {
+        const fd = openSync(tmp, 'wx', 0o600);
+        try { writeFileSync(fd, text); fsyncSync(fd); } finally { closeSync(fd); }
+        const spec = getAt(raw, pool);
+        // Even a same-value set supersedes the guardian. Unrelated dotted
+        // updates carry the existing writer through the atomic replacement.
+        if (typeof spec === 'string' && (writesPool || previous.row)) {
+          stagePoolWrite(o.path, tmp, previous, writesPool
+            ? { id: o.gate?.id ?? randomUUID(), writer: o.gate ? 'guardian' : 'other', spec, caps: o.gate?.caps ?? {} }
+            : previous.row!);
+        }
+        renameSync(tmp, o.path);
+      } catch (error) {
+        rmSync(tmp, { force: true });
+        throw error;
+      }
       const dfd = openSync(dirname(o.path), 'r');
       try { fsyncSync(dfd); } finally { closeSync(dfd); }
       try { chmodSync(o.path, 0o600); } catch { /* best-effort */ }

@@ -39,6 +39,16 @@ export async function handPoolTick(stage: string): Promise<Record<string, unknow
   return { outcome: wrote ? 'ok' : 'fail', stage, up: tick.plan.up, close: tick.plan.close.length, blocked: tick.plan.blocked ?? null, anomalies: tick.usage.anomalies.length, actions, activePool: pool.line };
 }
 
+// Only the graph clock runs fallback. DSP's own scale calls must never recurse into assignment.
+export async function handPoolGraphTick(stage: string, world?: import('./idle-reflex.js').ReflexWorld, scale = handPoolTick) {
+  if (stage !== 'live') return scale(stage);
+  // Scale and dispatch have independent failure paths. Wait for both before the graph runner exits.
+  const [result, reflex] = await Promise.allSettled([scale(stage), import('./idle-reflex.js').then(m => m.idleHandReflex(world))]);
+  if (result.status === 'rejected') throw result.reason;
+  if (reflex.status === 'rejected') throw reflex.reason;
+  return { ...result.value, reflex: reflex.value };
+}
+
 if (import.meta.main) {
-  handPoolTick(stageOf()).then((r) => console.log(JSON.stringify(r)), (e) => { console.log(JSON.stringify({ outcome: 'error', error: e instanceof Error ? e.message : String(e) })); process.exitCode = 1; });
+  handPoolGraphTick(stageOf()).then((r) => console.log(JSON.stringify(r)), (e) => { console.log(JSON.stringify({ outcome: 'error', error: e instanceof Error ? e.message : String(e) })); process.exitCode = 1; });
 }

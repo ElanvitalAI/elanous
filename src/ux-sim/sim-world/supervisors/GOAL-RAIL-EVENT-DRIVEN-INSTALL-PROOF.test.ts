@@ -1,3 +1,4 @@
+import { healthyRailHandlers } from '../../../kit/ops-work/rail-fixture.js';
 import { afterEach, expect, test } from 'bun:test';
 import { dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -13,11 +14,11 @@ import { isInsideOpsRoot } from '../../../instance/test-write-guard.js';
 import { runGitCommand } from '../../../git-fs/runner.js';
 import { DecisionLedger } from '../../../decisions/decision-ledger.js';
 import { loadIncidentPolicy, readIncidents } from '../../../kit/incident/index.js';
-import { liveRailInputs, railFacts } from '../../../loops/trigger-facts.js';
+import { liveFacts, liveRailInputs, railFacts } from '../../../loops/trigger-facts.js';
 import { defaultConditionProbes } from '../../../loops/trigger-conditions.js';
 import { runLanding } from '../../../loops/rail-landing-node.js';
 import { triggerEventLedgerPath } from '../../../loops/trigger-events.js';
-import { openTriggerRegistry, readTriggerDecl, registerTrigger, setTriggerStage, tickTriggers } from '../../../loops/trigger-registry.js';
+import { listFires, openTriggerRegistry, readTriggerDecl, registerTrigger, setTriggerStage, tickTriggers } from '../../../loops/trigger-registry.js';
 
 const root = resolve(import.meta.dir, '../../../..');
 const graph = 'graphs/triggers/rail-on-condition.yaml';
@@ -25,7 +26,7 @@ const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
 const at = (m: number) => new Date(Date.UTC(2026, 11, 19, 0, m));
 const ops = 'src/kit/brain-supply/live.ts';
-function scene() {
+export function scene(remotes = 0) {
   const dir = mkdtempSync(join(isInsideOpsRoot(tmpdir()) ? '/tmp' : tmpdir(), 'rail-landing-'));
   dirs.push(dir);
   const repo = join(dir, 'repo.git'), vars = { stateRoot: dir, seatState: join(dir, 'seat') };
@@ -48,21 +49,29 @@ function scene() {
   mkdirSync(vars.seatState); git('init', '-qb', 'main'); git('remote', 'add', 'origin', repo); land(-1, 'README.md');
   const done = join(dir, 'ops-graphs/rail.done'); mkdirSync(dirname(done));
   writeFileSync(done, ''); utimesSync(done, at(-150), at(-150));
-  const info = { commit: git('rev-parse', 'HEAD') };
+  const info: { commit: string; installedAt?: string } = { commit: git('rev-parse', 'HEAD') };
   const ledger = new DecisionLedger({ stateDir: dir, now: () => now, repoRoot: repo, releaseRoot: dir });
   const rows = (file: string) => existsSync(file) ? readFileSync(file, 'utf8').trim().split('\n').map(s => JSON.parse(s)) : [];
   const events = () => rows(triggerEventLedgerPath(dir)).filter(r => r.topic === 'rail.now');
   const host = 'sim-' + process.pid;
-  const world = resolveFacts({ policy: null, actors: [{ id: 'host:' + host, kind: 'host', host, declaredState: 'on',
-    state: 'on', reason: null, meta: { tags: ['os:linux', 'role:hand'], registryHealth: 'ready', health: 'healthy' } }] });
+  const world = resolveFacts({ policy: null, actors: Array.from({ length: remotes + 1 }, (_, i) => {
+    const name = i ? host + '-' + i : host;
+    return { id: 'host:' + name, kind: 'host' as const, host: name, declaredState: 'on' as const,
+    state: 'on' as const, reason: null, meta: { tags: ['os:linux', 'role:hand'], registryHealth: 'ready', health: 'healthy' } }; }) });
   const calls: { sha: string; actor?: string; why?: string }[] = [], results: number[] = [];
-  async function tick(m: number, options: { regular?: boolean; unknown?: boolean; beforeFetch?: () => void } = {}) {
+  const cards: string[] = [];
+  const fires = (id = 'rail') => {
+    const db = openTriggerRegistry(dir, root);
+    try { return listFires(db, id); } finally { db.close(); }
+  };
+  async function tick(m: number, options: { fetchFail?: boolean; updateFail?: boolean; regular?: boolean; unknown?: boolean; partial?: boolean; beforeFetch?: () => void } = {}) {
     const phase = options.regular ? 'dev-normal' : 'gate-window';
     const shell: ShellPort = async (body, o) => {
       const ok = { rc: 0, stdout: '', stderr: '', timedOut: false };
       switch (o.env.OPS_NODE) {
-        case 'fetch': options.beforeFetch?.(); return liveShell(body, o);
-        case 'trigger-register': case 'update-all': case 'els-restart': return ok; // external fleet commands
+        case 'fetch': options.beforeFetch?.(); return options.fetchFail ? { ...ok, rc: 1 } : liveShell(body, o);
+        case 'update-all': return { ...ok, rc: options.updateFail ? 1 : 0 };
+        case 'trigger-register': case 'els-restart': return ok; // external fleet commands
         case 'ledger-rc': return { ...ok, rc: projectRail(readRailRows(dir)).lastByKind.rail?.rc ?? 1 };
         case 'install': break;
         default: throw new Error('Unexpected shell step ' + o.env.OPS_NODE);
@@ -74,17 +83,19 @@ function scene() {
       registerRailLedgerCommand(program);
       const run = program.commands[0]!.commands.find(c => c.name() === 'run')!;
       let rc = 2;
+      const stderr: string[] = [];
       run.action(async (argv, opts) => {
-        rc = await railLedgerRun(argv, { stateRoot: dir, host, env, installedCommit: () => options.unknown ? null : info.commit,
+        rc = await railLedgerRun(argv, { stateRoot: dir, host, env, err: line => stderr.push(line), installedCommit: () => options.unknown ? null : info.commit,
           worldPhase: () => ({ phase, source: 'ledger', rules: loadWorldPhasePolicy().phases[phase] }),
-          readWorldFacts: () => world, installHost: async ({ sha, env }) => {
+          readWorldFacts: () => world, installHost: async ({ sha, env, host: target }) => {
+            if (options.partial && target === host + '-1') return { ok: false, installedSha: null, detail: 'offline', transportRc: 255 };
             calls.push({ sha, actor: env.ELANOUS_ACTOR, why: env.ELANOUS_WHY });
             return { ok: true, installedSha: sha };
           } }, opts);
       });
       await program.parseAsync(args, { from: 'user' });
       results.push(rc);
-      return { ...ok, rc };
+      return { ...ok, rc, stderr: stderr.join('\n') };
     };
     now = at(m);
     const db = openTriggerRegistry(dir, root);
@@ -92,29 +103,34 @@ function scene() {
       for (const file of [graph, 'graphs/ops/rail.yaml']) {
         const decl = readTriggerDecl(file, root);
         registerTrigger(db, decl, { now: at(-1), update: true, packageRoot: root });
-        setTriggerStage(db, decl.graphId, 'live', now);
+        if (decl.graphId !== 'rail') setTriggerStage(db, decl.graphId, 'live', now);
       }
-      const facts = () => ({ ...railFacts(liveRailInputs(vars.seatState, info), now, dir),
+      const facts = () => ({ ...liveFacts(dir, vars.seatState, now, liveRailInputs(vars.seatState, info), () => null),
         'release.cutAt': at(options.regular ? 240 : 0).toISOString(), 'release.publishAt': at(options.regular ? 330 : 90).toISOString() });
       for (const only of options.regular ? ['rail'] : ['rail-on-condition', 'rail']) await tickTriggers(db, {
         vars, now: () => now, probes: { ...defaultConditionProbes(), facts, now: () => now },
         runGraph: async (decl, input, runId) => {
-          const state = await runGraph(resolve(root, decl.file), { input, runId, quiet: true, deps: { root: dir,
+          const state = await runGraph(resolve(root, decl.file), { input, runId, quiet: true, deps: { root: dir, inProcessHandlers: healthyRailHandlers,
             runBash: async (body, opts) => {
               const env = { ...opts.env, PATH: process.env.PATH, ELANOUS_STATE_DIR: dir, ELANOUS_SEAT_STATE: vars.seatState };
               const { ctx, doc } = readStepContext(env);
               if (!body.includes('rail-on-landing') && !body.includes('ops-work/step.ts')) throw new Error(body);
               const result = body.includes('rail-on-landing') ? runLanding(input, now, info, io)
-                : await runOpsStep(ctx, doc, { ...liveStepDeps(doc, env), shell, now: () => now });
+                : await runOpsStep(ctx, doc, { ...liveStepDeps(doc, env), raise: () => 'sim', shell, now: () => now });
               return { stdout: JSON.stringify(result), stderr: '', exitCode: 0 };
             } } });
-          return { status: state.status, runId };
-        }, postCard: async () => 'sim', scheduleAction: async () => {},
+          // File goals and cooldowns use mtime. Keep new writes on the same synthetic clock as the tick.
+          for (const file of [done, join(dir, 'ops-graphs/rail.checked')]) {
+            if (existsSync(file) && readFileSync(file, 'utf8').includes(runId)) utimesSync(file, now, now);
+          }
+          return { status: state.status, runId, error: state.reason };
+        }, postCard: async (_, text) => { cards.push(text); return 'sim'; }, scheduleAction: async () => {},
       }, { only });
     } finally { db.close(); }
     return events().length;
   }
-  return { calls, results, main: () => git('rev-parse', 'HEAD'), land, tick, events, facts: () => railFacts(liveRailInputs(vars.seatState, info), now, dir), ledger, incidents: () => readIncidents(io),
+  return { dir, info, cards, fires, rewind: (sha: string) => git('update-ref', 'refs/heads/main', sha), steps: () => rows(join(dir, 'ops-graphs/rail.jsonl')),
+    calls, results, main: () => git('rev-parse', 'HEAD'), land, tick, events, facts: () => railFacts(liveRailInputs(vars.seatState, info), now, dir), ledger, incidents: () => readIncidents(io),
     decisions: () => rows(join(dir, 'loops/rail-on-landing.jsonl')).map(r => r.decision) };
 }
 
@@ -127,15 +143,15 @@ test('restart across debounce, inside cut to publish, then one lag incident per 
   expect(s.calls).toEqual([{ sha: s.main(), actor: event.actor, why: 'rail: ' + event.why }]);
   expect(s.results).toEqual([0]);
   expect(await s.tick(61)).toBe(1); await s.tick(65);
-  expect(s.incidents().map(i => i.owner)).toEqual(['GUARDIAN']);
+  expect(s.incidents().map(i => i.owner)).toEqual(['TC']);
   expect(s.incidents()[0]!.meta.detail).toContain('ok rc 0');
   expect(s.decisions()).toEqual(['auto']);
 }, 60000);
-test('regular rail installs fetched main when the installed SHA is unknown', async () => {
+test('regular rail fails closed when the installed base cannot be verified', async () => {
   const s = scene(); s.land(0);
-  await s.tick(25, { regular: true, unknown: true });
-  expect(s.calls).toEqual([{ sha: s.main(), actor: 'graph:rail', why: 'rail: regular' }]);
-  expect(s.results).toEqual([0]);
+  await s.tick(119, { regular: true, unknown: true });
+  expect(s.calls).toEqual([]);
+  expect(s.results).toEqual([2]);
 }, 60000);
 test('docs only emit nothing', async () => {
   const s = scene(); s.land(0, 'docs/hand.md');
@@ -158,18 +174,20 @@ for (const choice of ['a', 'b', null]) test('council ' + (choice ?? 'timeout'), 
   const [card] = s.ledger.list({ status: 'open' });
   expect(Date.parse(card!.dueAt!)).toBe(+at(40));
   expect(await s.tick(39)).toBe(0);
-  if (choice === 'b') { await s.tick(39, { regular: true }); expect(s.results).toEqual([3]); }
+
   if (choice) s.ledger.decide(card!.id, choice, { kind: 'auto', agent: 'OP', delegation: 'simulation' });
   expect(await s.tick(40)).toBe(choice === 'b' ? 0 : 1);
   await s.tick(50);
+  if (choice === 'b') { await s.tick(119, { regular: true }); expect(s.results).toEqual([4]); expect(s.calls).toEqual([]); }
   expect(s.decisions()).toEqual([choice === 'a' ? 'council-approve' : choice ? 'reject' : 'council-timeout-default']);
 }, 60000);
 
 test('a new risky landing cannot ride a previously emitted event', async () => {
   const s = scene(); s.land(0);
+  const approved = s.main();
   expect(await s.tick(25, { beforeFetch: () => s.land(26, 'src/irreversible/change.ts') })).toBe(1);
   expect(s.facts()['rail.risky']).toBe(true);
-  expect(s.calls).toEqual([]); expect(s.results).toEqual([3]);
+  expect(s.calls.map(c => c.sha)).toEqual([approved]); expect(s.results).toEqual([0]);
   expect(await s.tick(51)).toBe(1);
   expect(s.ledger.list({ status: 'open' })).toHaveLength(1);
   expect(railFacts({ mainSha: 'a'.repeat(40) })['rail.opsAhead']).toBeUndefined();

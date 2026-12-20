@@ -1322,6 +1322,7 @@ voice:   # tier ③ — one LLM turn only when spoken to (eln loop agent guardia
   door:
     to: COS
     first_class:
+      - "guardian-facts-stall:"
       - "guardian-expose:"            # 비밀 노출 (보안)
       - "guardian-key-relogin:"       # 사람 재로그인 (보안 · 사람 세션)
       - "guardian-key-stale:"         # 자격 만료 (보안)

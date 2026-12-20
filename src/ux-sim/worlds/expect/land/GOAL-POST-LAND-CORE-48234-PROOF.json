@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-48234-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-20 POST-LAND-CORE-48234",
+      "reason": "On the review's ledger (a stale take 90 min ago, the same PR re-departing 5 min ago and done 4 min ago) the train flow KPI counts only the real one-minute run, and an ordinary take-done-take-done pairs each run with its own serve-done."
+    }
+  }
+}

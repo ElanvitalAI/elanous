@@ -145,13 +145,13 @@ export function sweepRx(list: readonly RxRow[], now: Date, read: KpiRead, p: Ela
 /** Live sweep of one ledger file (read · sweep · append the steps) · each step row keeps its writer's own fields (readers keep working). */
 /** `view` (TC-ELAN-ACT-ZERO): how the sweep READS a stored row (a writer's read-time policy · e.g. a pre-ladder row read on the declared
  *  ladder) — the stored line is never rewritten; only the sweep's own transition line (hand-off · verified …) is appended, as for any row. */
-export function sweepRxFile(path: string, now: Date, read: KpiRead, p: ElanLedgerPolicy, probe?: ProbeRead, view?: (r: RxRow) => RxRow): RxStep[] {
+export function sweepRxFile(path: string, now: Date, read: KpiRead, p: ElanLedgerPolicy, probe?: ProbeRead, view?: (r: RxRow) => RxRow | null): RxStep[] {
   // #47630 r1b must 3: read ⊕ sweep ⊕ append under ONE ledger lock — a «carded» close (cardRx) and a due hand-off never interleave
   // (neither writes over a transition the other made after its read)
   mkdirSync(dirname(path), { recursive: true });
   return withFileLockSync(`${path}.lock`, () => {
     const latest = latestRx(path);
-    const steps = sweepRx([...latest.values()].map(x => (view ? view(x.row) : x.row)), now, read, p, probe);
+    const steps = sweepRx([...latest.values()].map(x => (view ? view(x.row) : x.row)).filter((r): r is RxRow => r !== null), now, read, p, probe);
     // OWNER-BODY-RESOLVE r1c: a hand-off names its new body (resolvedTo · the succession) — never the previous actor's raw value
     const ob = require('../owner-body/index.js') as typeof import('../owner-body/index.js');
     const addr = (a: string) => a.trim().replace(/^role:/iu, '').split('/')[0]!.toUpperCase();

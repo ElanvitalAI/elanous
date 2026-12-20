@@ -149,6 +149,9 @@ vault-note:
 release-story:
   command: 'bun scripts/release-story/draft.ts --graph'
   timeout_ms: 600000
+release-showcase:
+  command: 'bun scripts/release-loop/release-showcase.ts'
+  timeout_ms: 120000
 ops-upgrade:
   command: 'bun scripts/release-loop/ops-upgrade-node.ts'
   timeout_ms: 1200000

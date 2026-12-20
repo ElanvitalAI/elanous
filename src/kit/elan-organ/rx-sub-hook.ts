@@ -10,6 +10,9 @@
 //    reason. A torn ledger = one incident line, act 0 on that organ. Verification stays the TC sweep's (verify on the row's KPI).
 // 세 얼굴: 관측 = owedRx ⊕ <state>/elan/rx-levers/<ACTOR>.jsonl (each pull / hand-up) ⊕ rx-read-incidents.jsonl / 판단 근거 = the lever
 //   table ⊕ the authority decision ⊕ its per_hour_max / 수복과 인계 = closeRx done → TC sweep verified · hand-up → COS → OP.
+import { withFileLockSync } from '../../storage/file-lock.js';
+import { appendLine as appendReceipt, readRx } from '../elan-ledger/rx.js';
+import { judgeGuards, judgeDemand } from './judge-caps.js';
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { appendRx, cardRx, closeRx, loadElanLedgerPolicy, rxPath, type ElanLedgerPolicy, type RxRow } from '../elan-ledger/index.js';
@@ -24,7 +27,7 @@ const AUTHORITY_PATH = join(import.meta.dir, '../../../graphs/policies/coordinat
 /** A table row: a lever ⊕ its authority · or `none` = no lever by design (carded once with that declared reason · TC-RX-LEVERS). */
 export type LeverRule = { readonly lever: string; readonly authority: string; readonly none?: undefined } | { readonly none: string; readonly lever?: undefined; readonly authority?: undefined };
 export interface RxLeverPolicy { readonly noActDoorTo?: string; readonly organ: string; readonly families: readonly string[]; readonly levers: Readonly<Record<string, Readonly<Record<string, LeverRule>>>> }
-export interface Authority { readonly owner: string; readonly perHourMax: number | null }
+export interface Authority { readonly guards?: ReturnType<typeof judgeGuards>; readonly owner: string; readonly perHourMax: number | null }
 
 /** Parse the lever table (refused with every reason). */
 export function parseRxLeverPolicy(raw: unknown): { policy: RxLeverPolicy | null; errors: string[] } {
@@ -64,11 +67,14 @@ export function loadAuthority(organ: string, id: string, path = AUTHORITY_PATH):
   const doc = parse(readFileSync(path, 'utf8')) as { organs?: Record<string, { decisions?: Record<string, { owner?: unknown; per_hour_max?: unknown }> }> };
   const d = doc.organs?.[organ]?.decisions?.[id];
   if (!d || typeof d.owner !== 'string') return null;
-  return { owner: d.owner.toUpperCase(), perHourMax: typeof d.per_hour_max === 'number' && d.per_hour_max >= 0 ? d.per_hour_max : null };
+  const guards = judgeGuards(d);
+  return { owner: d.owner.toUpperCase(), guards, perHourMax: guards?.floor ?? (typeof d.per_hour_max === 'number' && d.per_hour_max >= 0 ? d.per_hour_max : null) };
 }
 
 /** The family and cause a TC row id names · null = not a lever-table row. */
 export function rxCauseOf(id: string): { family: string; cause: string } | null {
+  const order = /^tc:conductor:([a-z]+)@/u.exec(id);
+  if (order && order[1] !== 'review') return { family: 'stage-capacity', cause: `stage-${order[1]}` };
   const sj = /^[a-z0-9-]+:stage-jam:[^:@]+:([^:@]+)@/u.exec(id);
   if (sj) return { family: 'stage-jam', cause: sj[1]! };
   const sc = /^[a-z0-9-]+:subcoord:([a-z-]+):[^@]+@/u.exec(id);
@@ -114,6 +120,7 @@ export function subRxTick(o: { stateRoot: string; actor: string; now: Date; leve
   const pol = o.policy ?? loadRxLeverPolicy();
   const table = pol.levers[actor];
   const ledger = o.ledger ?? loadElanLedgerPolicy();
+  let demand: ReturnType<typeof judgeDemand> | undefined;
   const auth = o.authority ?? loadAuthority;
   const read = owedRx(o.stateRoot, actor, o.organIds, { includeEscalated: true });
   const at = o.now.toISOString(); const day = at.slice(0, 10);
@@ -128,7 +135,24 @@ export function subRxTick(o: { stateRoot: string; actor: string; now: Date; leve
   }
   const log = leverLogPath(o.stateRoot, actor);
   const pulled: Array<{ rx: string; lever: string; why: string }> = []; const handedUp: Array<{ rx: string; to: string | null; why: string }> = []; const held: Array<{ rx: string; why: string }> = [];
+  // TC owns conductor succession. Never replace its terminal verdict with a late owner receipt.
+  const receipt = (r: OwedRx, outcome: 'done' | 'failed', why: string) => {
+    if (!r.id.startsWith('tc:conductor:')) {
+      closeRx(o.stateRoot, 'organ', { organ: r.organ }, { rx: r.id, by: actor, outcome: outcome === 'done' ? 'done' : 'no-effect', why }, o.now, ledger);
+      return;
+    }
+    const file = rxPath(o.stateRoot, 'organ', { organ: r.organ }, ledger);
+    withFileLockSync(`${file}.lock`, () => {
+      const current = readRx(file).find(x => x.id === r.id);
+      if (current?.status === 'open' && current.actor === actor) appendReceipt(file, { ...r, at, status: outcome, why });
+    }, { breakDeadHolder: true });
+  };
   const handUp = (r: OwedRx, why: string): void => {
+    if (r.id.startsWith('tc:conductor:')) {
+      receipt(r, 'failed', why);
+      handedUp.push({ rx: r.id, to: 'TC', why });
+      return;
+    }
     // the ledger's convention (kit/elan-ledger sweepRx): the chain stays whole · `step` = the index of the next owner after this one
     let i = r.step; while (i < r.succession.length && r.succession[i]!.toUpperCase() === actor) i += 1;
     const next = r.succession[i] ?? null;
@@ -164,9 +188,11 @@ export function subRxTick(o: { stateRoot: string; actor: string; now: Date; leve
     }
   };
   for (const r of read.rows) {
+    if (r.id.startsWith('tc:conductor:') && (r.status === 'escalated' || Date.parse(r.due) <= o.now.getTime())) continue;
     const c = rxCauseOf(r.id);
     if (!c || !pol.families.includes(c.family) || !r.id.startsWith(`${pol.organ}:`)) continue; // not this hook's row
     const rule = table?.[c.cause];
+    if (r.id.startsWith('tc:conductor:') && rule?.lever !== r.door) { handUp(r, 'ordered door changed'); continue; }
     if (!rule) { noDoor(r, c, `no lever for ${c.cause} in rx-levers.yaml`); continue; }
     if (rule.none !== undefined) { noDoor(r, c, `no lever by design for ${c.cause}: ${rule.none}`); continue; }
     const a = auth(pol.organ, rule.authority);
@@ -177,21 +203,23 @@ export function subRxTick(o: { stateRoot: string; actor: string; now: Date; leve
     const fn = o.levers[rule.lever];
     if (!fn) { handUp(r, `lever ${rule.lever} not wired in ${actor}'s body`); continue; }
     const before = lastLeverResult(log, r.id);
-    if (before === 'pulled') { closeRx(o.stateRoot, 'organ', { organ: r.organ }, { rx: r.id, by: actor, outcome: 'done', why: `${rule.lever}: pulled on an earlier tick (closed now)` }, o.now, ledger); pulled.push({ rx: r.id, lever: rule.lever, why: 'pulled on an earlier tick' }); continue; }
+    if (before === 'pulled') { receipt(r, 'done', `${rule.lever}: pulled on an earlier tick (closed now)`); pulled.push({ rx: r.id, lever: rule.lever, why: 'pulled on an earlier tick' }); continue; }
     if (before === 'intent') { handUp(r, `lever ${rule.lever} began on an earlier tick with no result logged (died mid-pull) — not pulled twice`); continue; }
     // #47378 r1 m1: one count over both doors (this hook ⊕ the own-breach door) — the authority's per_hour_max is the lever's, not the door's
     const used = leverPullsInHour(o.stateRoot, actor, rule.lever, o.now.getTime());
-    if (a.perHourMax !== null && used.rx + used.self >= a.perHourMax) {
-      held.push({ rx: r.id, why: `${rule.lever} ${a.perHourMax}/h reached — next tick` });
-      appendLine(log, { at, rx: r.id, lever: rule.lever, result: 'held', why: 'per_hour_max reached' });
+    const budget = a.guards && (demand ??= judgeDemand(o.stateRoot))(rule.authority, a.guards, used.rx + used.self);
+    const cap = budget?.cap ?? a.perHourMax;
+    if (cap !== null && used.rx + used.self >= cap) {
+      held.push({ rx: r.id, why: `${rule.lever} ${cap}/h reached — next tick` });
+      appendLine(log, { at, rx: r.id, lever: rule.lever, budget, result: 'held', why: 'per_hour_max reached' });
       continue;
     }
-    appendLine(log, { at, rx: r.id, lever: rule.lever, result: 'intent' });
+    appendLine(log, { at, rx: r.id, lever: rule.lever, budget, result: 'intent' });
     let res: { ok: boolean; why: string };
     try { res = fn(r, o.now); } catch (e) { res = { ok: false, why: `lever threw: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}` }; }
-    if (!res.ok) { appendLine(log, { at, rx: r.id, lever: rule.lever, result: 'failed', why: res.why }); handUp(r, `lever ${rule.lever} failed: ${res.why}`); continue; }
-    appendLine(log, { at, rx: r.id, lever: rule.lever, result: 'pulled', why: res.why });
-    closeRx(o.stateRoot, 'organ', { organ: r.organ }, { rx: r.id, by: actor, outcome: 'done', why: `${rule.lever}: ${res.why}` }, o.now, ledger);
+    if (!res.ok) { appendLine(log, { at, rx: r.id, lever: rule.lever, budget, result: 'failed', why: res.why }); handUp(r, `lever ${rule.lever} failed: ${res.why}`); continue; }
+    appendLine(log, { at, rx: r.id, lever: rule.lever, budget, result: 'pulled', why: res.why });
+    receipt(r, 'done', `${rule.lever}: ${res.why}`);
     pulled.push({ rx: r.id, lever: rule.lever, why: res.why });
   }
   return { actor, pulled, handedUp, held, incidents, ...(carded.length ? { carded } : {}) };

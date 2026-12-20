@@ -12,6 +12,9 @@ import { adaptiveReviewPolicy, parseReviewMixPolicy, decideReviewer, loadReviewM
 import { liveReviewFailureBlocks } from './live.js';
 import { fileReviewLedgerStore, loadReviewStagePolicy, recordReviewResult, requestReview } from '../stage-ledger/review.js';
 import { pinFixedReviewColumn } from './fixed-column.fixture.js';
+// MAIN-RED-INDEX-RESOURCE-AND-GROK-CAP: the grok cap is one shipped value (graphs/policies/llm/accounts.yaml providers.grok.weekly_cap_percent
+// · OPS-VALUE-DIVERGENT-COPIES 12-18 merged the old review copy 70 into it) — read here, never copied as a literal.
+const SHIPPED_GROK_CAP = (parse(readFileSync(resolve(import.meta.dir, '../../../graphs/policies/llm/accounts.yaml'), 'utf8')) as { providers: { grok: { weekly_cap_percent: number } } }).providers.grok.weekly_cap_percent;
 // REVIEW-SUPPLY-ADAPTIVE: these scenes test the decision logic over the fixed 12-13 column (kit/review-mix/fixed-column.fixture).
 const restoreFixedReviewColumn = pinFixedReviewColumn();
 afterAll(restoreFixedReviewColumn);
@@ -112,7 +115,7 @@ test('subscription phase (CLAUDE-OFF-PAID-CREDITS 12-13 · CEO 14:0x): terra 50 
 });
 
 test('REVIEW-MIX-GROK-WHEN-BOTH-BLOCKED: grok weight is optional · the review cap parses · a three-reviewer fingerprint is unchanged', () => {
-  expect(policy.grokCapPercent).toBe(70);
+  expect(policy.grokCapPercent).toBe(SHIPPED_GROK_CAP);
   const three = { ...policy, mix: { terra: 40, 'claude-acp': 30, 'gemini-acp': 30 } };
   expect(decideReviewer({ pr: 46006, policy: three, signals: ok }).fingerprint).toBe('reviewer=claude-acp · primary=claude-acp · mix=terra:40/claude-acp:30/gemini-acp:30 · slot=6/10 · pr=46006 · account=a');
 });

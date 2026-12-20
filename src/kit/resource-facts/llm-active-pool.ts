@@ -1,7 +1,9 @@
+import { catalogRoute } from './llm-catalog.js';
 import { isObj, type LlmPackRaw } from './llm-pack-reader.js';
 
 /** HANDS-ACTIVE-POOL-WIRE (0.4.3 P1): `hands.yaml active_pool` parsed for DSP hand assignment. */
 export interface ActivePoolPolicy {
+  readonly paced?: boolean;
   readonly size: number;
   readonly models: Readonly<Record<string, number>>;
   readonly spread: 'per-host' | 'any';
@@ -32,7 +34,7 @@ export function activePoolOf(p: LlmPackRaw): ActivePoolPolicy | null {
     sum += count;
   }
   // HANDS-POOL-DYNAMIC: models are per-brain caps — Σ ≥ size (an exhausted brain's seats shift to the others).
-  if (sum < size) {
+  if (ap.paced !== true && sum < size) {
     throw new Error(`llm pack hands.yaml: active_pool.models caps (${sum}) < size (${size})`);
   }
   const spread = ap.spread === 'per-host' ? 'per-host' : 'any';
@@ -49,7 +51,19 @@ export function activePoolOf(p: LlmPackRaw): ActivePoolPolicy | null {
       }
     }
   }
-  return { size, models, spread, others, paid, modelSpecs };
+  for (const name of Array.isArray(ap.acp) ? ap.acp : []) {
+    const route = catalogRoute(name);
+    if (route.channel !== 'acp' || route.billing !== 'subscription') throw new Error(`Invalid ACP subscription ${name}`);
+    modelSpecs[name] = { provider: route.provider, model: route.modelId };
+  }
+  const declared = isObj(p.hands.models) ? p.hands.models : {};
+  if (ap.paced === true && Object.keys(models).some(id => !Object.hasOwn(modelSpecs, id) && !Object.hasOwn(declared, id))) {
+    throw new Error('Unknown hand supply route');
+  }
+  if (ap.paced === true && !Object.keys(models).length) {
+    for (const id of Object.keys(modelSpecs)) models[id] = size;
+  }
+  return { ...(ap.paced === true ? { paced: true } : {}), size, models, spread, others, paid, modelSpecs };
 }
 
 export interface ActivePoolHandLike {
@@ -73,7 +87,7 @@ export function resolveHandModelAlias(hand: Pick<ActivePoolHandLike, 'model' | '
   if (Object.hasOwn(pool.models, raw) || Object.hasOwn(pool.modelSpecs, raw)) return raw;
   // Pass 1: exact match on model or provider/model (prevents `z-ai/glm-5.3` matching suffix `/glm-5.3` of `glm` before `or-glm`).
   for (const [alias, spec] of Object.entries(pool.modelSpecs)) {
-    if (raw === spec.model || raw === `${spec.provider}/${spec.model}`) return alias;
+    if (raw === `${spec.provider}:${spec.model}` || raw === spec.model || raw === `${spec.provider}/${spec.model}`) return alias;
   }
   // Pass 2: suffix match, preferring aliases declared in active_pool.models.
   for (const [alias, spec] of Object.entries(pool.modelSpecs)) {
@@ -104,8 +118,8 @@ const isTerraOrCodexHand = (h: Pick<ActivePoolHandLike, 'runtime' | 'model'>, al
 /**
  * HANDS-ACTIVE-POOL-WIRE (0.4.3 P1 · DSP):
  * Filters IDLE hands against `hands.yaml active_pool`:
- *   - Claude Code / agy main hands bypass the eln tab cap (paced by their own fuel).
- *   - codex CLI hands receive 0 new cells even when IDLE · an eln terra tab only when `models` names terra (12-02 17:1x).
+ *   - Paced pools count every runtime. Legacy fixed pools leave own-window hands outside the cap.
+ *   - Legacy pools exclude native codex CLI hands.
  *   - eln hand tabs are bounded to `active_pool.size` total and `active_pool.models[alias]` per model
  *     (e.g. grok: 2 + or-glm: 2 = 4), preferring `per-host` spread when configured.
  */
@@ -121,7 +135,7 @@ export function filterByActivePool<T extends ActivePoolHandLike>(
   let usedTotal = 0;
 
   for (const h of hands) {
-    if (h.judge || h.state === 'no-pane' || isMainSubscriptionHand(h)) continue;
+    if (h.judge || h.state === 'no-pane' || (!pool.paced && isMainSubscriptionHand(h))) continue;
     const active = h.state === 'working' || Boolean(h.cell) || hintedSeats.has(h.seat.toUpperCase());
     if (!active) continue;
     const alias = resolveHandModelAlias(h, pool);
@@ -141,7 +155,7 @@ export function filterByActivePool<T extends ActivePoolHandLike>(
       eligible.push(h);
       continue;
     }
-    if (isMainSubscriptionHand(h)) {
+    if (!pool.paced && isMainSubscriptionHand(h)) {
       eligible.push(h);
       continue;
     }
@@ -149,7 +163,7 @@ export function filterByActivePool<T extends ActivePoolHandLike>(
     // 대표 12-02 17:1x «codex 테라 모델로 손탭들 세트»: an eln tab on terra takes cells when the pool names terra (uses.yaml
     // terra.hands_when: subscription — lint) · a codex CLI hand stays out (hands.yaml runtimes.pause codex-hand).
     const rtCodex = ['codex', 'codex-hand'].includes((h.runtime ?? '').trim().toLowerCase());
-    if (isTerraOrCodexHand(h, alias) && (rtCodex || !(alias && Object.hasOwn(pool.models, alias)))) {
+    if (!pool.paced && isTerraOrCodexHand(h, alias) && (rtCodex || !(alias && Object.hasOwn(pool.models, alias)))) {
       excluded.push({ seat: h.seat, reason: `active_pool: ${alias ?? h.runtime ?? 'terra'} excluded (no-new-cell)` });
       continue;
     }

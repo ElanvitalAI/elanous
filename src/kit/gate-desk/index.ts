@@ -21,6 +21,7 @@ import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renam
 import { join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { debug } from '../../debug/log.js';
+import { isRoutePurpose } from '../resource-facts/route.js';
 import { DEFAULT_HOSTS } from '../resource-facts/defaults.js';
 
 export const GATE_DESK_SCHEMA = 1;
@@ -84,6 +85,7 @@ export interface DeskPolicy {
   /** GATE-DESK-INFRA-REQUEUE: an infra outcome (failed «infra …» · lost «runner pid … gone» — nothing was measured) goes back to
    *  the queue by the desk itself, on another host first, up to this many times per job · 0 (absent in the yaml) = off. */
   readonly infraRequeueMax?: number;
+  readonly judgeBodyRetries?: number;
   /** Only infra outcomes that ended this recently are re-queued by the desk (an old head's dead job stays as it is). */
   readonly infraRequeueWindowMin?: number;
   readonly runnerLossWindowMin?: number;
@@ -123,6 +125,7 @@ export interface Job {
   readonly timeoutMin?: number;
   /** GATE-DESK-INFRA-REQUEUE: attempts that ended in an infra outcome (they never count against max_attempts). */
   readonly infraAttempts?: number;
+  readonly judgeBody?: boolean;
 }
 
 /** GATE-DESK-INFRA-REQUEUE: did this terminal job end without a measurement? failed «infra …» (push · checkout · invalid
@@ -294,6 +297,7 @@ export function parseJobKinds(text: string): JobKinds {
   if (typeof d.overrun_multiplier !== 'number' || !Number.isFinite(d.overrun_multiplier) || d.overrun_multiplier < 1) throw new Error('job-kinds.yaml: desk.overrun_multiplier must be a finite number >= 1');
   return { kinds, desk: { overrunMultiplier: d.overrun_multiplier, ...(zeroSuccess ? { zeroSuccess } : {}), lostGraceMin: posInt(d.lost_grace_min, 'desk.lost_grace_min'), keepDoneMin: posInt(d.keep_done_min, 'desk.keep_done_min'), submitPerTickMax: posInt(d.submit_per_tick_max, 'desk.submit_per_tick_max'),
     launchZeroTicksMax: d.launch_zero_ticks_max === undefined ? null : Math.max(1, posInt(d.launch_zero_ticks_max, 'desk.launch_zero_ticks_max')),
+    judgeBodyRetries: d.judge_body_retries === undefined ? undefined : intOf(d.judge_body_retries, 'desk.judge_body_retries'),
     infraRequeueMax: d.infra_requeue_max === undefined ? 0 : intOf(d.infra_requeue_max, 'desk.infra_requeue_max'),
     infraRequeueWindowMin: d.infra_requeue_window_min === undefined ? 0 : intOf(d.infra_requeue_window_min, 'desk.infra_requeue_window_min'),
     runnerLossWindowMin: d.runner_loss_window_min === undefined ? 0 : intOf(d.runner_loss_window_min, 'desk.runner_loss_window_min'),
@@ -451,6 +455,7 @@ export function submit(store: DeskStore, kinds: JobKinds, input: { kind: string;
         return { job, reused: true, requeued: false };
       };
       if (!TERMINAL.has(cur.status)) return reuse();
+      if (bodyExhausted(cur, kinds) && (!input.params.infra_retry || input.params.infra_retry === cur.params.infra_retry)) return reuse();
       const ended = Date.parse(cur.endedAt ?? cur.updatedAt);
       const unmeasuredRed = kind.id === 'pregate-light' && cur.status === 'done' && cur.result?.rc != null && cur.result.rc !== 0
         && (!cur.result.outTail?.trim() || (!!cur.host && hostLossState(store, nowMs, kinds).has(cur.host)));
@@ -516,10 +521,11 @@ function cancelLocked(store: DeskStore, cur: Job, nowMs: number, kill?: (pid: nu
   return next;
 }
 
-export function cancel(store: DeskStore, key: string, nowMs: number, kill?: (pid: number) => void, cancellation?: JobCancellation): Job | null {
+export function cancel(store: DeskStore, key: string, nowMs: number, kill?: (pid: number) => void, cancellation?: JobCancellation, guard?: (job: Job) => boolean): Job | null {
   return store.withLock(key, () => {
     const cur = store.read(key);
     if (!cur || TERMINAL.has(cur.status)) return cur;
+    if (guard && !guard(cur)) return null;
     return cancelLocked(store, cur, nowMs, kill, cancellation);
   });
 }
@@ -553,8 +559,15 @@ export function requeueBusy(store: DeskStore, key: string, attempt: number, why:
 /** `free` = the host's room for this lane. GATE-DESK-UNDERFILL-1209: when `slotCap` is set, `free` is the MEASURED room (free cores
  *  from load1 — the desk's own runs there are already in that load) and `slotCap` the host's gate-remote flock pool; the desk's
  *  own runs are subtracted from the pool only. Absent = `free` is a slot count (a leased room row) and the runs come off it. */
-export interface RoomHost { readonly host: string; readonly free: number; readonly slotCap?: number; readonly hq?: boolean; readonly fleet?: boolean; readonly roles?: readonly string[]; readonly tags?: readonly string[] }
+export interface RoomHost { readonly tscSlots?: number; readonly host: string; readonly free: number; readonly slotCap?: number; readonly hq?: boolean; readonly fleet?: boolean; readonly roles?: readonly string[]; readonly tags?: readonly string[] }
+const bodyRetries = (k: JobKinds) => Math.min(k.desk.infraRequeueMax ?? 0, k.desk.judgeBodyRetries ?? Infinity);
+const bodyExhausted = (j: Job, kinds: JobKinds) => j.judgeBody && isInfraOutcome(j) && (j.infraAttempts ?? 0) >= bodyRetries(kinds);
+export const sceneTransportPending = (j: Job, kinds: JobKinds) => bodyExhausted(j, kinds)
+  || ((j.status === 'queued' || j.status === 'running') && !!j.infraAttempts);
+const judgeWork = (job: Job) => ['sim-scene', 'e4-evidence', 'pr-facts'].includes(job.kind);
 export interface DeskDeps {
+  place?: ReturnType<typeof import('./placement.js').gatePlacement>;
+  judgeFleet?(): { cap: number; bodies: readonly RoomHost[] };
   /** Read once per pass, only when a kind with roster ordering is queued. */
   readonly rosterRoot?: string;
   /** Interactive claims plan higher-priority work but leave it queued for the desk runner. */
@@ -792,7 +805,7 @@ export function dispatchOnce(store: DeskStore, kinds: JobKinds, deps: DeskDeps):
   const infraRequeued: Array<{ key: string; avoid: string }> = [];
   const infraMax = kinds.desk.infraRequeueMax ?? 0;
   const infraWindow = minutes(kinds.desk.infraRequeueWindowMin ?? 0);
-  const infraDue = (j: Job): boolean => isInfraOutcome(j) && kinds.kinds.get(j.kind)?.infraRequeue === true && (j.infraAttempts ?? 0) < infraMax
+  const infraDue = (j: Job): boolean => isInfraOutcome(j) && kinds.kinds.get(j.kind)?.infraRequeue === true && (j.infraAttempts ?? 0) < (j.judgeBody ? bodyRetries(kinds) : infraMax)
     && now - Date.parse(j.endedAt ?? j.updatedAt) <= infraWindow;
   if (infraMax > 0) {
     for (const j of store.list()) {
@@ -807,7 +820,7 @@ export function dispatchOnce(store: DeskStore, kinds: JobKinds, deps: DeskDeps):
         const attempt = cur.attempt + 1;
         const infraAttempts = (cur.infraAttempts ?? 0) + 1;
         store.write({ ...rest, params: { ...cur.params, ...(avoid ? { avoid_hosts: avoid } : {}), ...avoidLog(cur.params.avoid_log, cur.host) }, status: 'queued', attempt, infraAttempts, queuedAt: iso(now), updatedAt: iso(now) });
-        store.event({ ev: 'requeued', key: j.key, kind: j.kind, by: GATE_DESK_ACTOR, attempt, was: cur.status, why: `infra-requeue ${infraAttempts}/${infraMax}: ${(cur.result?.why ?? '').slice(0, 160)}`, avoid });
+        store.event({ ev: 'requeued', key: j.key, kind: j.kind, by: GATE_DESK_ACTOR, attempt, was: cur.status, why: `infra-requeue ${infraAttempts}/${cur.judgeBody ? bodyRetries(kinds) : infraMax}: ${(cur.result?.why ?? '').slice(0, 160)}`, avoid });
         infraRequeued.push({ key: j.key, avoid });
       });
     }
@@ -860,6 +873,10 @@ export function dispatchOnce(store: DeskStore, kinds: JobKinds, deps: DeskDeps):
     }
   }
   const registry = deps.registryHosts?.() ?? null;
+  const fleet = queued.some(judgeWork) ? deps.judgeFleet?.() : undefined;
+  const bodies = new Map(fleet?.bodies.map(h => [h.host, h]));
+  const bodyRoom = dispatchLaneRoom('judge', [...bodies.values()], running, kinds).free;
+  let judgeBusy = running.filter(judgeWork).length;
   const expressHost = DEFAULT_HOSTS.find((host) => host.roles.includes('gate'))?.host;
   const isExpress = (job: Job): boolean => {
     const policy = kinds.kinds.get(job.kind)?.express;
@@ -872,6 +889,7 @@ export function dispatchOnce(store: DeskStore, kinds: JobKinds, deps: DeskDeps):
   const avoidOnlyRoom: Array<{ key: string; why: string }> = [];
   const capabilityWaiting: NonNullable<DispatchReport['capabilityWaiting']> = [];
   const avoidLastResort = new Set<string>();
+  const tscSpent = new Map<string, number>();
   const avoidRelaxed = new Set<string>();
   const take = (job: Job): string | null => {
     const kind = kinds.kinds.get(job.kind)!;
@@ -885,18 +903,25 @@ export function dispatchOnce(store: DeskStore, kinds: JobKinds, deps: DeskDeps):
     }
     const budget = laneBudget.get(kind.lane);
     if (budget !== undefined && budget < kind.slots) return null;
-    const m = free.get(kind.lane);
-    if (!m) return null;
+    const base = free.get(kind.lane);
+    if (!base) return null;
+    const judge = judgeWork(job) ? fleet : undefined;
+    if (judge && judgeBusy >= judge.cap) return null;
+    const m = judge ? new Map([...base, ...bodyRoom]) : base;
     const meta = roomMeta.get(kind.lane);
     const reg = kind.hostRegistry ? registry : null;
     const rank = laneOrder.get(kind.lane);
     const excludeRoles = new Set((job.params.exclude_roles ?? '').split(',').map((r) => r.trim()).filter(Boolean));
     const excludeHq = job.params.exclude_hq === '1';
     const excludeFleet = job.params.exclude_fleet === '1';
+    const hostMeta = (h: string) => judge ? bodies.get(h) ?? meta?.get(h) : meta?.get(h);
     const eligible = (h: string) => {
+      if (job.params.failed_host === h) return false; // A doctor retry cannot relax back onto the failed host.
       if (reg && !reg.has(h)) return false;
       if (kind.lane === 'pregate' && hostHolds.has(h)) return false;
-      const rh = meta?.get(h);
+      const rh = hostMeta(h);
+      if (job.kind === 'pregate-light' && rh?.tscSlots !== undefined && rh.tscSlots <= (tscSpent.get(h) ?? 0)) return false;
+      if (!matchesHostTags(kind, rh?.tags) || (judge && bodies.has(h) && hostHolds.has(h))) return false;
       if (rh) {
         if (excludeHq && (rh.hq === true || rh.roles?.includes('hq'))) return false;
         if (excludeFleet && (rh.fleet === true || rh.roles?.includes('hand') || rh.roles?.includes('fleet'))) return false;
@@ -912,11 +937,28 @@ export function dispatchOnce(store: DeskStore, kinds: JobKinds, deps: DeskDeps):
     const lastResort = avoid.size > 0 && ![...known].some((h) => !avoid.has(h) && eligible(h));
     const express = isExpress(job) && (expressUsed.get(job.kind) ?? 0) + kind.slots <= (kind.express?.slots ?? 0);
     const remaining = [...m].map(([h, f]) => [h, f - (spent.get(h) ?? 0)] as const);
-    const best = remaining.filter(([h, f]) => f >= kind.slots && eligible(h) && (lastResort || !avoid.has(h)))
-      .sort((a, b) => (express ? Number(b[0] === expressHost) - Number(a[0] === expressHost) : 0) || b[1] - a[1] || (rank?.get(a[0]) ?? Number.MAX_SAFE_INTEGER) - (rank?.get(b[0]) ?? Number.MAX_SAFE_INTEGER) || a[0].localeCompare(b[0]))[0];
+    const fleetRank = (host: string) => Number(!!judge && bodies.has(host));
+    // Keep stale or absent RAM as a fallback behind confirmed room, even for express jobs.
+    const unknownRam = (h: string) => Number(job.kind === 'pregate-light' && hostMeta(h)?.tscSlots === undefined);
+    const skipped: Record<string, string> = {};
+    const options = remaining.filter(([h, f]) => {
+      if (f < kind.slots) skipped[h] = 'no free slots';
+      else if (!eligible(h)) skipped[h] = 'job ineligible';
+      else if (!lastResort && avoid.has(h)) skipped[h] = 'avoided';
+      else return true;
+      return false;
+    })
+      .sort((a, b) => unknownRam(a[0]) - unknownRam(b[0]) || (express ? Number(b[0] === expressHost) - Number(a[0] === expressHost) : 0) || fleetRank(b[0]) - fleetRank(a[0])
+        || b[1] - a[1] || (rank?.get(a[0]) ?? Number.MAX_SAFE_INTEGER) - (rank?.get(b[0]) ?? Number.MAX_SAFE_INTEGER) || a[0].localeCompare(b[0]));
+    const order = isRoutePurpose(kind.lane) ? deps.place?.({
+      kind: job.kind, key: job.key, purpose: kind.lane, skipped, expressHost: express ? expressHost : undefined,
+      allows: tags => matchesHostTags(kind, tags), need: kind.slots,
+      candidates: options.map(([host, free]) => ({ host, free, tags: hostMeta(host)?.tags, spent: spent.get(host) })) }) : undefined;
+    const best = order ? options.find(([host]) => host === order[0]) : options[0];
     if (best && lastResort && avoid.has(best[0])) avoidLastResort.add(job.key);
     if (!best) {
-      if (kind.requiredHostTag && ![...m.keys()].some((h) => matchesHostTags(kind, meta?.get(h)?.tags))) {
+      if (kind.requiredHostTag && (!reg || [...m.keys()].some(h => reg.has(h))) &&
+          ![...m.keys()].some(h => matchesHostTags(kind, hostMeta(h)?.tags))) {
         const why = `requires ${kind.requiredHostTag}: no confirmed host; update host capability facts or obtain a capable host`;
         const item = { key: job.key, why, hosts: [...(meta?.values() ?? [])].map((h) => ({ host: h.host, tags: h.tags ?? [] })) };
         capabilityWaiting.push(item);
@@ -927,6 +969,8 @@ export function dispatchOnce(store: DeskStore, kinds: JobKinds, deps: DeskDeps):
         avoidOnlyRoom.push({ key: job.key, why: 'avoid-only-room: obtain non-avoided capacity or follow existing policy' });
       return null;
     }
+    if (judge) judgeBusy++;
+    if (job.kind === 'pregate-light') tscSpent.set(best[0], (tscSpent.get(best[0]) ?? 0) + 1);
     spent.set(best[0], (spent.get(best[0]) ?? 0) + kind.slots);
     if (budget !== undefined) laneBudget.set(kind.lane, budget - kind.slots);
     if (isExpress(job) && (!deps.claimKey || job.key === deps.claimKey)) {
@@ -1022,7 +1066,7 @@ export function dispatchOnce(store: DeskStore, kinds: JobKinds, deps: DeskDeps):
       const cur = store.read(j.key);
       if (!cur || cur.status !== 'queued' || cur.attempt !== j.attempt
         || (avoidHosts(cur.params.avoid_hosts).includes(host) && !((avoidLastResort.has(j.key) || avoidRelaxed.has(j.key)) && cur.params.avoid_hosts === j.params.avoid_hosts))) return false;
-      store.write({ ...cur, status: 'running', host, ...(assignedSlots.has(j.key) ? { slot: assignedSlots.get(j.key)! } : {}), runner: { host: deps.runnerHost, pid: null }, startedAt: iso(now), updatedAt: iso(now) });
+      store.write({ ...cur, status: 'running', host, judgeBody: (judgeWork(cur) && bodies.has(host)) || undefined, ...(assignedSlots.has(j.key) ? { slot: assignedSlots.get(j.key)! } : {}), runner: { host: deps.runnerHost, pid: null }, startedAt: iso(now), updatedAt: iso(now) });
       return true;
     });
     if (!ok) return;

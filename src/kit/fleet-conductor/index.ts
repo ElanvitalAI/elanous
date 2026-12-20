@@ -203,6 +203,8 @@ export interface FleetConductorPolicy {
     /** FLEET-PREGATE-MERGED-IS-DONE: the pregate's «PR not open» line (group 1 = the PR state) and the states that mean done */
     readonly notOpen: RegExp;
     readonly doneStates: readonly string[];
+    /** FLEET-PREGATE-RED-REPAIR-CHECKLIST-ELAN: which board kind a pregate row's version names (first match) — the repair cell goes through that kind's writer */
+    readonly repairBoards: readonly { readonly kind: string; readonly version: RegExp }[];
   };
   /** FLEET-YIELD-CAPACITY: free hand hosts 0 while goals wait under the land target → one capacity ask on the spot path */
   readonly capacity: { readonly ask: { readonly maxExtra: number; readonly ttlMin: number } };
@@ -374,6 +376,7 @@ export function parseFleetConductorPolicy(doc: unknown, layout?: HostLayout): Fl
       timeoutSec: num(g, 'timeout_sec', 'pregate'), timeoutExit: num(g, 'timeout_exit', 'pregate'), requeueExits,
       requeueMax: num(g, 'requeue_max', 'pregate', false), passStatus: str(g, 'pass_status', 'pregate'), redStatus: str(g, 'red_status', 'pregate'),
       notOpen: re(g.not_open, 'pregate.not_open'), doneStates: strs(g, 'done_states', 'pregate'),
+      repairBoards: (Array.isArray(g.repair_boards) ? g.repair_boards : []).map((b, i) => ({ kind: str(rec(b, `pregate.repair_boards[${i}]`), 'kind', `pregate.repair_boards[${i}]`), version: re(rec(b, `pregate.repair_boards[${i}]`).version, `pregate.repair_boards[${i}].version`) })),
     },
     capacity: { ask: { maxExtra: num(capAsk, 'max_extra', 'capacity.ask'), ttlMin: num(capAsk, 'ttl_min', 'capacity.ask') } },
     mix: { featureShare: share },
@@ -648,9 +651,17 @@ export function briefOf(brain: string | null, c: Pick<Candidate, 'title' | 'done
   return lines.length ? lines.join(' ') : (c.title || c.done || '(no title)');
 }
 
+// A scene supply item has its own board id but implements the original contract's scene.
+function sceneRefFor(cell: string, world: string, contract?: GoalContract | null): string {
+  const proof = contract?.core[0]?.proof;
+  return cell.startsWith('SCENE-AUTHOR-') && proof?.kind === 'sim' && /^[a-z0-9-]+\/[A-Z][A-Z0-9-]*$/u.test(proof.ref)
+    ? proof.ref : `${world}/${cell}`;
+}
+
 export function writeGoal(c: Candidate, brief: string, p: FleetConductorPolicy): string {
   const vars: Record<string, string> = {
     id: c.id, version: c.version, priority: c.priority, title: c.title || '(none)', done: c.done || '(none written — derive 2–4 observable done-when lines from the title)',
+    scene_ref: sceneRefFor(c.id, c.world, c.contract),
     world: c.world, branch: branchOf(c), brief, rules: p.templates.rules ?? '',
   };
   const goal = fillTemplate(p.templates[c.kind] ?? p.templates[p.board.defaultKind]!, vars);
@@ -702,7 +713,7 @@ export function childResultOf(summary: string): ChildResult | null {
   const m = /CHILD_RESULT (\S+) pr=(\d+|none)(?: head=(\S+))?/.exec(summary);
   if (!m) return null;
   const ev = /evidence=eln sim run ([a-z0-9-]+)\/(\S+?)(?:\s|$)/.exec(summary.slice(m.index));
-  return { id: m[1]!, pr: m[2] === 'none' ? null : Number(m[2]), head: m[3] ?? null, world: ev?.[1] ?? null, cell: ev?.[2] ?? null };
+  return { id: m[1]!, pr: m[2] === 'none' ? null : Number(m[2]), head: m[3] ?? null, world: ev?.[1] ?? null, cell: ev && m[1]!.startsWith('SCENE-AUTHOR-') ? m[1]! : ev?.[2] ?? null };
 }
 
 /** FLEET-HARVEST-GRAPH-PR (12-04 live: the fleet's first PR #42746 came back `done` as «graph pr-opened … pr <url>» — the graph
@@ -847,9 +858,10 @@ export function nextPregateHost(eligible: readonly string[], tried: readonly str
 }
 
 /** setproof.sh: the board done-criterion with the evidence command appended · null = it already names it. */
-export function evidenceDone(current: string, cell: string, world: string, pr: number, p: FleetConductorPolicy): string | null {
-  if (current.includes(`eln sim run ${world}/${cell}`)) return null;
-  const line = fillTemplate(p.pass.evidenceLine, { world, cell, pr: String(pr) });
+export function evidenceDone(current: string, cell: string, world: string, pr: number, p: FleetConductorPolicy, contract?: GoalContract | null): string | null {
+  const ref = sceneRefFor(cell, world, contract);
+  if (current.includes(`eln sim run ${ref}`)) return null;
+  const line = fillTemplate(p.pass.evidenceLine, { world, cell, scene_ref: ref, pr: String(pr) });
   return current.trim() ? `${current.trim()} · ${line}` : line;
 }
 

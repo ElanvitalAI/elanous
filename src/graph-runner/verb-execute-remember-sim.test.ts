@@ -2,7 +2,8 @@ import { expect, test } from 'bun:test';
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { runGraph, validateUnitCalls } from './runner.js';
+import { manageGraphRun, readGraphRun, runGraph, validateUnitCalls } from './runner.js';
+import { openTriggerRegistry } from '../loops/trigger-registry.js';
 import { parseGraphTemplateYaml } from '../self-implement/graph-yaml.js';
 
 type Verb = 'execute' | 'remember';
@@ -39,7 +40,7 @@ function world(verb: Verb): { root: string; parent: string } {
   mkdirSync(join(root, 'units'));
   copyFileSync(join(process.cwd(), 'graphs/units/verbs', `${verb}.yaml`), join(root, 'units', `verb-${verb}.yaml`));
   writeFileSync(join(root, 'recipes.yaml'), '{}\n');
-  writeFileSync(join(root, 'units', 'recipes.yaml'), '{}\n');
+  copyFileSync(join(process.cwd(), 'graphs/units/verbs/recipes.yaml'), join(root, 'units', 'recipes.yaml'));
   const parent = join(root, 'parent.yaml');
   writeFileSync(parent, parentSource(verb));
   return { root, parent };
@@ -54,6 +55,7 @@ test('execute and remember units pass the node-to-TA envelope through the produc
       const resolved = validateUnitCalls(parsed.template!, parent);
       expect(resolved.get('invoke')?.template.graphId).toBe(`verb-${verb}`);
       expect(resolved.get('invoke')?.template.unit).toEqual({
+        shapePoints: { recipe: [verb] },
         inputs: ['ask', 'context', 'prior'],
         outputs: verb === 'execute' ? ['result', 'evidence', 'undo'] : ['result', 'evidence'],
         exits: ['done', 'rework', 'needs-human', 'failed'],
@@ -148,3 +150,62 @@ test('execute effect cannot be repeated by a caller rework edge', async () => {
     expect(state.status).not.toBe('done');
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+test('an already live trigger returns the failed exit and diagnostic to the parent', async () => {
+  const { root, parent } = world('execute');
+  const db = openTriggerRegistry(root);
+  try {
+    const graphId = 'already-live';
+    db.run(`INSERT INTO graph_trigger_registry (graph_id, decl_json, decl_sha, stage, registered_at, updated_at)
+      VALUES (?, ?, 'synthetic', 'live', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
+      [graphId, JSON.stringify({ graphId, file: 'synthetic.yaml' })]);
+    const state = await runGraph(parent, { quiet: true, routeGraphEvents: false, deps: { root },
+      input: { ask: 'trigger.revive', context: { params: { graphId }, undo: 'Retire trigger' }, prior: {} } });
+    expect(state.path).toEqual(['invoke', 'failed']);
+    expect(state.nodes[0]?.error).toBeUndefined();
+    expect(JSON.parse(String(state.nodes[0]?.output))).toMatchObject({ outcome: 'failed',
+      result: { executed: false, graphId, stage: 'live' }, evidence: { reason: 'Trigger was not retired' } });
+  } finally { db.close(); rmSync(root, { recursive: true, force: true }); }
+}, 60_000);
+
+for (const mode of ['parent', 'stop', 'pause'] as const) {
+  test(`interrupted execute retains its undo without replay on ${mode} resume`, async () => {
+    const { root, parent } = world('execute');
+    const db = openTriggerRegistry(root);
+    try {
+      const graphId = 'interrupted-trigger';
+      db.run(`INSERT INTO graph_trigger_registry (graph_id, decl_json, decl_sha, stage, registered_at, updated_at)
+        VALUES (?, ?, 'synthetic', 'retired', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
+        [graphId, JSON.stringify({ graphId, file: 'synthetic.yaml' })]);
+      const graph = mode === 'parent' ? parent : join(root, 'units', 'verb-execute.yaml');
+      const runId = crypto.randomUUID();
+      let childId = '';
+      const common = { quiet: true, routeGraphEvents: false };
+      const undo = { argv: ['eln', '--config-dir', root, 'loop', 'trigger', 'retire', graphId,
+        '--yes', '--json', '--state-root', root] };
+      await expect(runGraph(graph, { ...common, runId,
+        input: { ask: 'trigger.revive', context: { params: { graphId }, undo: 'Retire trigger' }, prior: {} },
+        deps: { root, beforePersist(state) {
+          if (state.graphId === 'verb-execute') childId = state.runId;
+          // Drop both receipts, including the parent's handling of the child interruption.
+          if (state.nodes.length) throw new Error('crash before receipt');
+        } },
+      })).rejects.toThrow('crash before receipt');
+      expect(db.query('SELECT stage FROM graph_trigger_registry WHERE graph_id = ?').get(graphId)).toEqual({ stage: 'live' });
+      expect(readGraphRun('verb-execute', childId, root).currentNode?.effectRecovery?.undo).toEqual(undo);
+      if (mode !== 'parent') {
+        const stopped = manageGraphRun('verb-execute', runId, mode, root, () => null);
+        expect(stopped.nodes[0]?.effectRecovery?.undo).toEqual(undo);
+      }
+      let replays = 0;
+      const resumed = await runGraph(graph, { ...common, resumeRunId: runId,
+        ...(mode === 'stop' ? { fromNodeId: 'execute' } : {}),
+        deps: { root, inProcessHandlers: { 'ta-execute': () => { replays++; throw new Error('replay'); } } } });
+      expect(replays).toBe(0);
+      expect(readGraphRun('verb-execute', childId, root).path).toEqual(['execute', 'needs-human']);
+      if (mode === 'parent') expect(resumed.unitCalls?.[0]).toMatchObject({ childRunId: childId, exit: 'needs-human' });
+      expect(JSON.parse(String(resumed.nodes[0]?.output))).toMatchObject({ outcome: 'needs-human', undo,
+        result: { executed: true, graphId }, evidence: { stage: 'live' } });
+    } finally { db.close(); rmSync(root, { recursive: true, force: true }); }
+  }, 60_000);
+}

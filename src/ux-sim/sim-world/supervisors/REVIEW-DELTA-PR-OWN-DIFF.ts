@@ -195,12 +195,12 @@ export async function runPrOwnReview(stateDir: string, repo: PrOwnDiffRepo, pr: 
   const events: Array<{ event: string; data: Record<string, unknown> }> = [];
   const deps: SelfReviewCliDeps = {
     reviewRepositoryPath: repo.dir,
-    git: (args) => git(args),
+    git: (args) => args[0] === 'ls-remote' ? { status: 0, stdout: `${head}\trefs/heads/pr\n`, stderr: '' } : git(args),
     gh: (args) => {
       if (args[0] === 'pr' && args[1] === 'view') {
         const fields = (args[args.indexOf('--json') + 1] ?? '').split(',');
         const full: Record<string, unknown> = {
-          headRefOid: head, headRefName: 'pr', baseRefName: 'main', baseRefOid: repo.mainTip, title: `PR ${pr}`, body: '',
+          headRefOid: head, isCrossRepository: false, headRefName: 'pr', baseRefName: 'main', baseRefOid: repo.mainTip, title: `PR ${pr}`, body: '',
           headRepositoryOwner: { login: 'sim' }, headRepository: { name: 'repo' }, url: `https://example.invalid/sim/repo/pull/${pr}`,
         };
         return { status: 0, stdout: JSON.stringify(Object.fromEntries(fields.filter(f => f in full).map(f => [f, full[f]]))), stderr: '' };

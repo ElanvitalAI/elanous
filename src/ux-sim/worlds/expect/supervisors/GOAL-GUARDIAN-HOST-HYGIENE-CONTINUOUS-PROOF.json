@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-GUARDIAN-HOST-HYGIENE-CONTINUOUS-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-20 GUARDIAN-HOST-HYGIENE-CONTINUOUS",
+      "reason": "Three idle checkouts free 15 GiB and release the host in the same sweep while live or unknown missions stay."
+    }
+  }
+}

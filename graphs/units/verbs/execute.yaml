@@ -1,3 +1,4 @@
+# Live actions: graphs/policies/verb-execute.yaml. Supply context.action, context.params.graphId and context.undo.
 graph_id: verb-execute
 version: 1
 entry_node: execute

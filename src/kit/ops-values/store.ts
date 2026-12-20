@@ -21,7 +21,15 @@ export interface OpsEventRow {
   readonly until: string | null;
   readonly error: string | null;
   readonly at: string;
+  /** OPS-VALUE-AUDIT-WHY (대표 12-21 02:0x «수정할 때 이유 같은 것도 로그로 남아야»): the effective value before → after the write
+   *  (the YAML default when no ledger row) · the crown / decision id the reason cites · null on rows written before this column. */
+  readonly before: OpsValue | null;
+  readonly after: OpsValue | null;
+  readonly ref: string | null;
 }
+
+/** The audit fields a write carries beside by · why · until. */
+export interface OpsAuditMeta { readonly before?: OpsValue | null; readonly after?: OpsValue | null; readonly ref?: string | null }
 
 const WAL_RETRIES = 40;   // not-policy: 40 × 25 ms = 1 s for a racing opener to finish its own WAL switch
 const WAL_RETRY_MS = 25;  // not-policy: see WAL_RETRIES
@@ -41,6 +49,9 @@ function migrate(db: Database): void {
   db.run(`CREATE TABLE IF NOT EXISTS ops_value_events (
     seq INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT NOT NULL, type TEXT NOT NULL CHECK (type IN ('set', 'unset', 'rejected')),
     value TEXT, prev TEXT, written_by TEXT NOT NULL, why TEXT NOT NULL, until TEXT, error TEXT, at TEXT NOT NULL)`);
+  // OPS-VALUE-AUDIT-WHY: before · after · ref columns (additive · nullable — an older writer's INSERT still works)
+  const cols = new Set((db.query('PRAGMA table_info(ops_value_events)').all() as { name: string }[]).map(c => c.name));
+  for (const c of ['before', 'after', 'ref']) if (!cols.has(c)) db.run(`ALTER TABLE ops_value_events ADD COLUMN ${c} TEXT`);
   }).immediate();
 }
 
@@ -87,11 +98,11 @@ export class OpsValueStore {
   get(key: string): OpsValueRow | null { return this.current().find(r => r.key === key) ?? null; }
 
   /** One audited write. Returns the new rev. */
-  set(key: string, value: OpsValue, by: string, why: string, until: string | null, at: string): number {
+  set(key: string, value: OpsValue, by: string, why: string, until: string | null, at: string, meta: OpsAuditMeta = {}): number {
     return this.db.transaction(() => {
       const prev = this.get(key);
-      this.db.query('INSERT INTO ops_value_events (key, type, value, prev, written_by, why, until, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-        .run(key, 'set', j(value), j(prev?.value ?? null), by, why, until, at);
+      this.db.query('INSERT INTO ops_value_events (key, type, value, prev, written_by, why, until, at, before, after, ref) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+        .run(key, 'set', j(value), j(prev?.value ?? null), by, why, until, at, j(meta.before !== undefined ? meta.before : prev?.value ?? null), j(meta.after ?? value), meta.ref ?? null);
       const seq = (this.db.query('SELECT last_insert_rowid() AS s').get() as { s: number }).s;
       this.db.query('INSERT INTO ops_values (key, value, rev, written_by, why, until, set_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, rev = excluded.rev, written_by = excluded.written_by, why = excluded.why, until = excluded.until, set_at = excluded.set_at')
         .run(key, j(value)!, seq, by, why, until, at);
@@ -100,11 +111,12 @@ export class OpsValueStore {
   }
 
   /** Back to the YAML default (the row goes · the event stays). Returns the new rev, or null when the key had no ledger value. */
-  unset(key: string, by: string, why: string, at: string): number | null {
+  unset(key: string, by: string, why: string, at: string, meta: OpsAuditMeta = {}): number | null {
     return this.db.transaction(() => {
       const prev = this.get(key);
       if (!prev) return null;
-      this.db.query('INSERT INTO ops_value_events (key, type, value, prev, written_by, why, until, at) VALUES (?, ?, NULL, ?, ?, ?, NULL, ?)').run(key, 'unset', j(prev.value), by, why, at);
+      this.db.query('INSERT INTO ops_value_events (key, type, value, prev, written_by, why, until, at, before, after, ref) VALUES (?, ?, NULL, ?, ?, ?, NULL, ?, ?, ?, ?)')
+        .run(key, 'unset', j(prev.value), by, why, at, j(meta.before !== undefined ? meta.before : prev.value), j(meta.after ?? null), meta.ref ?? null);
       const seq = (this.db.query('SELECT last_insert_rowid() AS s').get() as { s: number }).s;
       this.db.query('DELETE FROM ops_values WHERE key = ?').run(key);
       return seq;
@@ -112,14 +124,15 @@ export class OpsValueStore {
   }
 
   /** A refused write is an audit row too (who tried what · why refused). */
-  reject(key: string, value: unknown, by: string, why: string, error: string, at: string): void {
-    this.db.query('INSERT INTO ops_value_events (key, type, value, prev, written_by, why, until, error, at) VALUES (?, ?, ?, NULL, ?, ?, NULL, ?, ?)')
-      .run(key, 'rejected', j(value), by, why, error, at);
+  reject(key: string, value: unknown, by: string, why: string, error: string, at: string, meta: OpsAuditMeta = {}): void {
+    this.db.query('INSERT INTO ops_value_events (key, type, value, prev, written_by, why, until, error, at, ref) VALUES (?, ?, ?, NULL, ?, ?, NULL, ?, ?, ?)')
+      .run(key, 'rejected', j(value), by, why, error, at, meta.ref ?? null);
   }
 
   history(key?: string, limit = 50): OpsEventRow[] {
     const q = key ? this.db.query('SELECT * FROM ops_value_events WHERE key = ? ORDER BY seq DESC LIMIT ?') : this.db.query('SELECT * FROM ops_value_events ORDER BY seq DESC LIMIT ?');
-    const rows = (key ? q.all(key, limit) : q.all(limit)) as { seq: number; key: string; type: OpsEventRow['type']; value: string | null; prev: string | null; written_by: string; why: string; until: string | null; error: string | null; at: string }[];
-    return rows.map(r => ({ seq: r.seq, key: r.key, type: r.type, value: pj(r.value), prev: pj(r.prev), by: r.written_by, why: r.why, until: r.until, error: r.error, at: r.at }));
+    const rows = (key ? q.all(key, limit) : q.all(limit)) as { seq: number; key: string; type: OpsEventRow['type']; value: string | null; prev: string | null; written_by: string; why: string; until: string | null; error: string | null; at: string; before?: string | null; after?: string | null; ref?: string | null }[];
+    return rows.map(r => ({ seq: r.seq, key: r.key, type: r.type, value: pj(r.value), prev: pj(r.prev), by: r.written_by, why: r.why, until: r.until, error: r.error, at: r.at,
+      before: pj(r.before ?? null), after: pj(r.after ?? null), ref: r.ref ?? null }));
   }
 }

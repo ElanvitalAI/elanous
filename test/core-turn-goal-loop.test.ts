@@ -80,12 +80,16 @@ const toolTurn: LLMMessage[] = [
 ];
 
 // update_goal(status, evidence) 도구 호출을 담은 assistant 메시지 — 구조화 종결 신호.
+const BLOCKED_ATTEMPTS = 2; // Minimum accepted by validGoalWait.
 function updateGoalTurn(status: 'complete' | 'blocked', evidence: string, reason?: string): LLMMessage[] {
   return [{
     role: 'assistant',
     content: [{
       type: 'tool_use', id: 'ug', name: UPDATE_GOAL_TOOL_NAME,
-      input: { status, evidence, ...(reason ? { reason } : {}) },
+      input: {
+        status, evidence, ...(reason ? { reason } : {}),
+        ...(status === 'blocked' ? { attempts: BLOCKED_ATTEMPTS, nextCheck: 'When the compiler input changes' } : {}),
+      },
     }] as any,
   }];
 }
@@ -243,7 +247,7 @@ describe('runGoalLoop — across-turn 목표 실행 (구조화 완료)', () => {
         },
       });
 
-      expect(result).toEqual({ finalText: 'completed before stop', iterations: 1, stopReason: 'goal_complete', goalComplete: true });
+      expect(result).toEqual({ finalText: 'completed before stop', iterations: 1, stopReason: 'goal_complete', goalComplete: true, completionVia: 'update_goal' });
       expect(forwarded).toEqual([UPDATE_GOAL_TOOL_NAME]);
     } finally {
       rmSync(isolated, { recursive: true, force: true });
@@ -894,7 +898,7 @@ describe('runGoalLoop — across-turn 목표 실행 (구조화 완료)', () => {
       const records = snapshotRunLifecycle(getChannelBus(), 'run-goal-loop-complete');
       const complete = records.filter((record) => record.name === 'complete');
 
-      expect(result).toEqual({ finalText: 'done', iterations: 1, stopReason: 'goal_complete', goalComplete: true });
+      expect(result).toEqual({ finalText: 'done', iterations: 1, stopReason: 'goal_complete', goalComplete: true, completionVia: 'update_goal' });
       expect(complete).toHaveLength(1);
       expect(complete[0]).toMatchObject({ payload: { summary: 'tests passed with evidence', changedFiles: files } });
       expect(validateLifecycleRecord(complete[0])).toBeNull();
@@ -923,7 +927,7 @@ describe('runGoalLoop — across-turn 목표 실행 (구조화 완료)', () => {
         runTurn,
         changedFiles: () => { throw new Error('git unavailable'); },
       });
-      expect(thrown).toEqual({ finalText: 'done', iterations: 1, stopReason: 'goal_complete', goalComplete: true });
+      expect(thrown).toEqual({ finalText: 'done', iterations: 1, stopReason: 'goal_complete', goalComplete: true, completionVia: 'update_goal' });
       const snapshotFailureRecords = snapshotRunLifecycle(getChannelBus(), 'run-goal-loop-complete-helper');
       expect(snapshotFailureRecords.map((record) => record.name)).toEqual(['started', 'complete']);
       expect(snapshotFailureRecords[1]).toMatchObject({
@@ -938,7 +942,7 @@ describe('runGoalLoop — across-turn 목표 실행 (구조화 완료)', () => {
 
       resetTerminalMatrix();
       const empty = await runGoalLoop(baseCtx('empty helper'), { runTurn, changedFiles: () => [] });
-      expect(empty).toEqual({ finalText: 'done', iterations: 1, stopReason: 'goal_complete', goalComplete: true });
+      expect(empty).toEqual({ finalText: 'done', iterations: 1, stopReason: 'goal_complete', goalComplete: true, completionVia: 'update_goal' });
       const complete = snapshotRunLifecycle(getChannelBus(), 'run-goal-loop-complete-helper')
         .filter((record) => record.name === 'complete');
       expect(complete).toHaveLength(1);
@@ -1201,7 +1205,7 @@ describe('runGoalLoop — across-turn 목표 실행 (구조화 완료)', () => {
     const spec = buildUpdateGoalToolSpec();
     expect(spec.name).toBe(UPDATE_GOAL_TOOL_NAME);
     const params = spec.parameters as any;
-    expect(params.properties.status.enum).toEqual(['complete', 'blocked']);
+    expect(params.properties.status.enum).toEqual(['complete', 'blocked', 'waiting']);
     expect(params.required).toContain('status');
     expect(params.required).toContain('evidence');
   });
@@ -1470,8 +1474,8 @@ describe('runGoalLoop — onSeatCapExhausted (SEAT-CAP-RESUME-NOTICE)', () => {
   };
 
   async function capExhaustingTurn(ctx: CoreTurnContext): Promise<CoreTurnResult> {
-    for (const call of scriptedToolCalls) {
-      await ctx.dispatchTool(call.tool, call.args, ctx);
+    for (const [index, call] of scriptedToolCalls.entries()) {
+      await ctx.dispatchTool(call.tool, call.args, { callId: `cap-${index}` });
     }
     return { stopReason: 'end_turn', finalText: 'summary of capped turn' };
   }

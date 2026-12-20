@@ -80,6 +80,20 @@ export function spawnElanousSync(args: readonly string[], opts: SpawnElanousOpti
   const { stateDir: _s, bin: _b, executable: _x, env: _e, ...rest } = opts;
   const inv = elanousInvocation(args, opts);
   const workRoots = resolveHandWorkRoots({ cwd: opts.cwd, env: inv.env, ensureDirs: true, kind: 'job' }); // HAND-WORKSPACE: the cwd it picks exists
+  if (opts.bin === undefined && opts.executable === undefined &&
+      (!opts.stateDir?.trim() || normRoot(opts.stateDir) === effectiveInstanceRoot(opts.env)) &&
+      !rest.input && (!rest.stdio || rest.stdio === 'pipe') && !rest.shell &&
+      ['side', 'release', 'work', 'msg', '--config-dir'].includes(args[0]!) && (!rest.encoding || ['utf8', 'utf-8', 'buffer'].includes(rest.encoding))) {
+    try {
+      const { hubReadSync } = require('../kit/hq-query-gate/client.js') as typeof import('../kit/hq-query-gate/client.js');
+      const hit = hubReadSync(args, inv.env, rest.timeout);
+      if (hit && (!rest.maxBuffer || Buffer.byteLength(hit.stdout) <= rest.maxBuffer)) {
+        const encode = (s: string) => !rest.encoding || rest.encoding === 'buffer' ? Buffer.from(s) : s;
+        const stdout = encode(hit.stdout), stderr = encode(hit.stderr);
+        return { pid: 0, signal: null, status: hit.status, stdout, stderr, output: [null, stdout, stderr] };
+      }
+    } catch { /* a gate miss preserves the original spawn */ }
+  }
   return spawnSync(inv.command, inv.args, { ...rest, cwd: workRoots ? workRoots.effectiveCwd : opts.cwd, env: inv.env });
 }
 

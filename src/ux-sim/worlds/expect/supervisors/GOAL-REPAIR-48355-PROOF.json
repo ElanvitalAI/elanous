@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-REPAIR-48355-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-20 REPAIR-48355",
+      "reason": "Alias simulation cleanup preserves the caller registry and restores its environment."
+    }
+  }
+}

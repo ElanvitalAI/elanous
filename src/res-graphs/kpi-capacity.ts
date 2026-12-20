@@ -235,10 +235,10 @@ function writeJson(p: string, v: unknown): void { mkdirSync(dirname(p), { recurs
 const BY = 'GUARDIAN';
 
 /** A fresh spot ask (≤ ttl) · null = none. Read by guardian-spot-workers. */
-export function readSpotAsk(root: string, now: Date): { extra: number; why: string; until: string; minMemGb?: number } | null {
-  const a = readJson<{ extra?: unknown; why?: unknown; until?: unknown; minMemGb?: unknown } | null>(spotAskPath(root), null);
+export function readSpotAsk(root: string, now: Date): { stage?: string; extra: number; why: string; until: string; minMemGb?: number } | null {
+  const a = readJson<{ stage?: unknown; extra?: unknown; why?: unknown; until?: unknown; minMemGb?: unknown } | null>(spotAskPath(root), null);
   if (!a || typeof a.extra !== 'number' || typeof a.until !== 'string' || !(Date.parse(a.until) > now.getTime())) return null;
-  return { extra: a.extra, why: typeof a.why === 'string' ? a.why : '', until: a.until,
+  return { ...(typeof a.stage === 'string' ? { stage: a.stage } : {}), extra: a.extra, why: typeof a.why === 'string' ? a.why : '', until: a.until,
     ...(typeof a.minMemGb === 'number' && Number.isFinite(a.minMemGb) && a.minMemGb > 0 ? { minMemGb: a.minMemGb } : {}) };
 }
 

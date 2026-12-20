@@ -125,6 +125,10 @@ class Installer:
                                QueryValueEx=query)
 
 
+def frame_paths(paths):
+    return sorted(path.as_posix() for path in paths)
+
+
 class RunnerTest(unittest.TestCase):
     def replay(self, before, after, *, uac=False, launch=False, action="expect", expect=None, run_mock=None,
                installer=None, read="atelier", install_timeout=2, capture=False, unavailable=False, timing=None,
@@ -313,7 +317,7 @@ class RunnerTest(unittest.TestCase):
             self.assertFalse(startfile.called)  # the runner launches with Popen and waits; never os.startfile
             if capture:
                 self.timeline = json.loads((root / "timeline.json").read_text())
-                self.files = sorted(str(path.relative_to(root)) for path in root.rglob("*.png"))
+                self.files = frame_paths(path.relative_to(root) for path in root.rglob("*.png"))
             return json.loads((root / (read + ".step.json")).read_text())
 
     def test_launch_checks_signature_with_windows_powershell_51(self):

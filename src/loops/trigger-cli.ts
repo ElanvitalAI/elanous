@@ -279,8 +279,15 @@ export function triggerRegistrationAnomalies(root: string, rows: readonly Pick<T
 }
 
 export function tickDeps(deps: TriggerCliDeps, root: string, stateRoot: string): TriggerTickDeps {
+  const load = tickLoadPolicy();
   return {
-    tickLimit: tickLoadPolicy().max,
+    tickLimit: load.max,
+    tickThink: {
+      ceiling: load.ceiling,
+      report: row => appendLoopLog(TRIGGER_TICK_LOOP_ID, JSON.stringify(row) + '\n', stateRoot),
+    },
+    tickStages: load.stages,
+    council: load.council,
     ...(deps.isolate === null ? {} : { isolate: deps.isolate ?? liveRowIsolate(root, stateRoot) }),
     now: deps.now ?? (() => new Date()),
     vars: { seatState: seatStateRoot(), stateRoot },

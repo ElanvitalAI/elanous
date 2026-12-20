@@ -26,19 +26,21 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const store = createMissionOutStore(root);
       const record = store.create({ agent: 'codex', prompt: 'fix the bug and commit', cwd: work, outputPath: join(root, 'out.tmp'), targetOutputPath: join(root, 'out.md') });
       const ran: string[] = [];
+      const commitsAtStart: number[] = [];
       await runMissionOutWorker(root, record.missionId, async (attempt) => {
         ran.push(attempt.agent);
+        if (inGit) commitsAtStart.push(Number(git(work, 'rev-list', '--count', 'HEAD').stdout.trim()) - 1);
         if (attempt.agent === 'codex') { if (codexAnswers) writeFileSync(attempt.outputPath, 'the answer'); return { code: 0, turns: 1 }; }
         writeFileSync(join(work, 'fix.ts'), 'export const fixed = true;\n'); git(work, 'add', '.'); git(work, 'commit', '-qm', 'fix');
         writeFileSync(attempt.outputPath, 'committed fix'); return { code: 0, turns: 3 };
       }, { bodyOrder: (first) => [first, 'claude'] });
       const r = store.read(record.missionId)!;
       const commits = inGit ? Number(git(work, 'rev-list', '--count', 'HEAD').stdout.trim()) - 1 : 0;
-      return { status: r.status, tried: (r.tried ?? []).map((t) => `${t.body}:${t.class}`), ran, commits };
+      return { commitsAtStart, status: r.status, tried: (r.tried ?? []).map((t) => `${t.body}:${t.class}`), ran, commits };
     };
     // ① the 0-progress body: codex ends its turn with no commit/edit/answer → claude tries and commits
     const a = await mission('no-progress', true, false);
-    if (JSON.stringify(a.tried) !== JSON.stringify(['codex:no-progress', 'claude:completed']) || a.commits !== 1 || a.status !== 'completed')
+    if (JSON.stringify(a.commitsAtStart) !== JSON.stringify([0, 0]) || JSON.stringify(a.tried) !== JSON.stringify(['codex:no-progress', 'claude:completed']) || a.commits !== 1 || a.status !== 'completed')
       return simWorldFailure(JSON.stringify(a), 'codex made no progress → claude retried and committed once');
     // ② a body that answered (a doc mission) made progress → one try, as before
     const b = await mission('answered', true, true);
@@ -48,7 +50,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const c = await mission('no-git', false, false);
     if (JSON.stringify(c.tried) !== JSON.stringify(['codex:completed']) || c.ran.length !== 1)
       return simWorldFailure(JSON.stringify(c), 'outside a git work tree nothing is judged — no rotation');
-    ctx.recorder.event('mission-body-rotate', { rotated: a.tried, answered: b.tried, noGit: c.tried });
+    ctx.recorder.event('mission-body-rotate', { commitsAtStart: a.commitsAtStart, rotated: a.tried, answered: b.tried, noGit: c.tried });
     return { ok: true };
   },
 }];

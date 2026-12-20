@@ -7,51 +7,17 @@ import { appendFileSync, existsSync, mkdtempSync, writeFileSync, readFileSync, r
 import { tmpdir } from 'node:os';
 import { join, posix } from 'node:path';
 import { parse } from 'yaml';
-import { resourceFacts, type HostFact } from '../kit/resource-facts/index.js';
+import { resourceFacts } from '../kit/resource-facts/index.js';
 import { SHA40 } from '../kit/smart-merge/delta.js';
 import { acquireLock, landHome, readLedger, type PrInfo } from './land-graph.js';
 import { winPolicy, type winStore } from './win-real-machine.js';
 import { baseSnapshot, guest, prlRun, prlVmLock, withSnapshot, type CarrierSh, type PrlRun } from './win-scenario-prlctl-transport.js';
+import { runnerPolicy, type Policy } from './win-receipt-runner-policy.js';
+import { pickTarget, x64Sensitive, type Host } from './win-receipt-runner-target.js';
 
-type Limits = Record<'timeout_sec' | 'max_attempts' | 'backoff_sec' | 'tests_per_pr_max', number>;
-type Policy = Limits & {
-  limits: Limits; host_role: string; host_tag: string; remote_root: string; shared_modules: string; main_root: string; bun_exe: string;
-  archive_exclude: string[]; scene_worlds: string[]; git_buffer_bytes: number; handoff: { ko: string; en: string };
-  prl: PrlPolicy;
-};
-/** WIN-TEST-HOST-PARALLELS-REGISTER: a ledger host that carries a Parallels Windows VM (tags name the VM and its base snapshot). */
-type PrlPolicy = {
-  vm_tag: string; snapshot_tag: string; host_share: string; guest_share: string; deny_guest_paths: string[]; pwsh: string; lock_dir: string; lock_ttl_sec: number;
-  exec_retry: { tries: number; base_ms: number; max_ms: number }; ready_settle: number;
-  x64_sensitive: { paths: string[]; labels: string[]; markers: string[] };
-};
-/** The transport options every Parallels caller uses (CLI scenario · fanout · vm-probe). */
-export function prlTransportOptions(p = runnerPolicy()) {
-  return { retry: { tries: p.prl.exec_retry.tries, baseMs: p.prl.exec_retry.base_ms, maxMs: p.prl.exec_retry.max_ms },
-    settle: p.prl.ready_settle, denyGuestPaths: p.prl.deny_guest_paths, share: { hostShare: p.prl.host_share, guestShare: p.prl.guest_share } };
-}
-export function runnerPolicy() {
-  // winPolicy caches the whole YAML document, including this runner section.
-  const policy = winPolicy() as ReturnType<typeof winPolicy> & { runner: Policy };
-  const p = { ...policy.runner };
-  for (const k of ['timeout_sec', 'max_attempts', 'backoff_sec', 'tests_per_pr_max'] as const) {
-    if (!Number.isSafeInteger(p[k]) || !Number.isSafeInteger(p.limits[k]) || p.limits[k] < 1) throw Error('runner policy');
-    p[k] = Math.min(p.limits[k], Math.max(1, p[k]));
-  }
-  if (![p.remote_root, p.shared_modules, p.main_root, p.bun_exe].every(s => /^[A-Za-z]:(?:\/[\w-]+)+(?:\.exe)?$/.test(s)) ||
-      !p.archive_exclude.length || !p.scene_worlds.length || !p.host_role || !p.host_tag) throw Error('runner policy');
-  const x = p.prl;
-  if (!x || ![x.vm_tag, x.snapshot_tag].every(t => /^[a-z][a-z0-9-]{0,30}$/.test(t)) || x.vm_tag === x.snapshot_tag ||
-      !/^[\w.-]+(?:\/[\w.-]+)*$/.test(x.host_share) || x.host_share.split('/').some(s => s === '..' || s === '.') ||
-      ![x.guest_share, ...(x.deny_guest_paths ?? [])].every(g => /^\\\\[\w.-]+(?:\\[\w.-]+)+$/.test(g)) ||
-      !x.deny_guest_paths?.length || !/^[\w.-]+$/.test(x.pwsh) || !/^[\w.-]+$/.test(x.lock_dir) ||
-      !Number.isSafeInteger(x.lock_ttl_sec) || x.lock_ttl_sec < p.timeout_sec + 600 ||
-      ![x.exec_retry?.tries, x.exec_retry?.base_ms, x.exec_retry?.max_ms, x.ready_settle].every(n => Number.isSafeInteger(n) && n! >= 0) ||
-      x.exec_retry.tries < 1 || x.exec_retry.tries > 10 || x.exec_retry.max_ms > 60_000 || x.ready_settle < 1 || x.ready_settle > 5 ||
-      !['paths', 'labels', 'markers'].every(k => Array.isArray(x.x64_sensitive?.[k as 'paths']) &&
-        x.x64_sensitive[k as 'paths'].every(v => typeof v === 'string' && v.length))) throw Error('runner policy');
-  return p;
-}
+// HOT-FILE-SPLIT-WIN-RECEIPT-RUNNER — the policy and target sections live in their own modules; this file keeps the run.
+export { prlTransportOptions, runnerPolicy } from './win-receipt-runner-policy.js';
+export { pickTarget, x64Sensitive, type WinTarget } from './win-receipt-runner-target.js';
 
 type Scene = { ref: string; module: string };
 type Plan = { tests: string[]; scenes: Scene[] };
@@ -230,7 +196,6 @@ else { exit 1 }`).join('\n')}
 $r | ConvertTo-Json -Compress`;
 }
 
-type Host = Pick<HostFact, 'host' | 'health' | 'tags' | 'roles' | 'hq' | 'paid' | 'paidApproved' | 'registryHealth'>;
 type Remote = (cmd: 'ssh' | 'scp', args: string[], timeout: number) => { status: number | null; stdout: string; error?: NodeJS.ErrnoException };
 type Input = {
   root: string; repo: string; store: ReturnType<typeof winStore>; open: () => PrInfo[];
@@ -319,43 +284,6 @@ function failureIds(raw: string): string[] | undefined {
   if (!Array.isArray(failures) || !failures.length || failures.length !== fail + red ||
       !failures.every(x => typeof x === 'string' && x.trim())) return;
   return failures.map(x => createHash('sha256').update(x).digest('hex'));
-}
-
-const tagValue = (h: Host, axis: string) => {
-  const v = (h.tags ?? []).filter(t => t.startsWith(axis + ':')).map(t => t.slice(axis.length + 1));
-  return v.length === 1 ? v[0]! : null;
-};
-/** Where a PR's Windows run goes: a plain Windows host (ssh · pwsh) or a VM carrier (Parallels on a ledger host). */
-export type WinTarget =
-  | { kind: 'ssh'; host: string; arch: string | null }
-  | { kind: 'prl'; host: string; vm: string; snapshot: string; arch: string | null };
-
-/** x64-sensitive rows (WIN-TEST-HOST-PARALLELS-REGISTER E2): a policy path glob, a label, or a marker in the title/body. */
-export function x64Sensitive(pr: Pick<PrInfo, 'files' | 'labels' | 'title' | 'body'>, p = runnerPolicy()) {
-  const x = p.prl.x64_sensitive;
-  return pr.files.some(f => x.paths.some(g => new Glob(g).match(f))) || (pr.labels ?? []).some(l => x.labels.includes(l)) ||
-    x.markers.some(m => (pr.title + '\n' + (pr.body ?? '')).includes(m));
-}
-
-/** Parallels is the default Windows machine (대표 12-18 · Azure cost) — an x64-sensitive PR never goes to an arm64 VM and waits for
- *  an x64 host instead. Host facts only: tags carry the VM name, base snapshot name and arch · no host literal in code. */
-export function pickTarget(hosts: readonly Host[], p: ReturnType<typeof runnerPolicy>, x64: boolean): WinTarget | { reason: 'no-host' | 'x64-wait' } {
-  const usable = (h: Host) => !h.hq && (!h.paid || h.paidApproved) && h.health === 'healthy' &&
-    (!h.registryHealth || h.registryHealth === 'ready') && /^[a-zA-Z0-9][\w.-]*$/.test(h.host) &&
-    ((h.tags ?? []).includes('role:' + p.host_role) || h.roles.some(r => r === p.host_role));
-  const name = /^[\w{}][\w .{}-]{0,79}$/;   // «Windows 11» allowed · prlRun quotes every argument
-  const vms: WinTarget[] = [];
-  const plain: WinTarget[] = [];
-  for (const h of hosts) {
-    if (!usable(h)) continue;
-    const vm = tagValue(h, p.prl.vm_tag), snapshot = tagValue(h, p.prl.snapshot_tag), arch = tagValue(h, 'arch');
-    if (vm && snapshot && name.test(vm) && name.test(snapshot)) vms.push({ kind: 'prl', host: h.host, vm, snapshot, arch });
-    else if (h.tags?.includes(p.host_tag)) plain.push({ kind: 'ssh', host: h.host, arch });
-  }
-  if (!x64) return vms[0] ?? plain[0] ?? { reason: 'no-host' };
-  // An x64 row needs a host CONFIRMED x86_64 (arch tag) — unknown arch is not x64 proof, and a VM never is (Apple silicon).
-  // None = wait (not a failed attempt): the row stays held for the x64 path.
-  return plain.find(t => t.arch === 'x86_64') ?? { reason: 'x64-wait' };
 }
 
 type Outcome = { reason: string; summary?: string; cleanup?: string; handoff?: string; arch?: string; restore?: string; pair?: Pair; machine?: 'prl' };

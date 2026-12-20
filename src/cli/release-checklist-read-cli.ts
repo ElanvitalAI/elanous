@@ -62,6 +62,13 @@ export function readChecklistContext(cmd: Command): { version: string; codenames
 export async function checklistOutput(v: string, codenames: Record<string, string>, mode: 'list' | 'status', json?: boolean, owner?: string, includeHistory = false): Promise<void> {
   if (owner !== undefined) parseOwner(owner);
   const snapshot = await readRemoteChecklist(v) ?? listChecklist(v);
+  await renderChecklist(snapshot, codenames, mode, json, owner, includeHistory, console.log, writeStdoutJson);
+}
+
+export async function renderChecklist(snapshot: ReturnType<typeof listChecklist>, codenames: Record<string, string>,
+  mode: 'list' | 'status', json: boolean | undefined, owner: string | undefined, includeHistory: boolean,
+  log: (line: string) => void, writeJson: (text: string) => Promise<void>) {
+  const v = snapshot.version;
   const data = owner === undefined ? snapshot : { ...snapshot, items: snapshot.items.filter((item) => ownerMatches(item.owner, owner)) };
   const summary = summarizeChecklist(data);
   const parity = data.items.flatMap((item) => {
@@ -73,21 +80,21 @@ export async function checklistOutput(v: string, codenames: Record<string, strin
   if (json) {
     if (mode === 'list' && !includeHistory) {
       const { history: _history, ...slim } = result;
-      await writeStdoutJson(`${JSON.stringify(slim)}\n`);
-    } else await writeStdoutJson(`${JSON.stringify(result)}\n`);
+      await writeJson(`${JSON.stringify(slim)}\n`);
+    } else await writeJson(`${JSON.stringify(result)}\n`);
     return;
   }
-  console.log(`⚠ 짝 경고 ${parity.length}: ${parity.map(({ id }) => id).join(', ') || '없음'}`);
-  console.log(`${v}${result.codename ? ` (${result.codename})` : ''} · 공개 ${data.released || '없음'} · 개발 ${data.dev}`);
+  log(`⚠ 짝 경고 ${parity.length}: ${parity.map(({ id }) => id).join(', ') || '없음'}`);
+  log(`${v}${result.codename ? ` (${result.codename})` : ''} · 공개 ${data.released || '없음'} · 개발 ${data.dev}`);
   if (mode === 'list') {
-    for (const item of data.items) console.log(`${({ green: '🟢', yellow: '🟡', red: '🔴', done: '✅' } as const)[item.status]} ${item.id} ${item.title}${item.owner ? ` · ${item.owner}` : ''}${item.reserve ? ' · 예비' : ''}${item.ceoMinutes !== undefined ? ` · 대표 손 ${item.ceoMinutes}분${item.ceoDate ? ` (${item.ceoDate})` : ''}` : ''}`);
+    for (const item of data.items) log(`${({ green: '🟢', yellow: '🟡', red: '🔴', done: '✅' } as const)[item.status]} ${item.id} ${item.title}${item.owner ? ` · ${item.owner}` : ''}${item.reserve ? ' · 예비' : ''}${item.ceoMinutes !== undefined ? ` · 대표 손 ${item.ceoMinutes}분${item.ceoDate ? ` (${item.ceoDate})` : ''}` : ''}`);
   } else {
-    console.log(`🟢 ${summary.green} · 🟡 ${summary.yellow} · 🔴 ${summary.red} · ✅ ${summary.done}`);
-    console.log(`🔴 칸: ${summary.blocked.join(', ') || '없음'}`);
+    log(`🟢 ${summary.green} · 🟡 ${summary.yellow} · 🔴 ${summary.red} · ✅ ${summary.done}`);
+    log(`🔴 칸: ${summary.blocked.join(', ') || '없음'}`);
     // CHECKLIST-RESERVE-MARKER — natively marked reserve cells (only when there are any: the line stays out of older boards).
     const reserve = data.items.filter((item) => item.reserve === true && item.status === 'yellow').map((item) => item.id);
-    if (reserve.length) console.log(`예비 칸(🟡): ${reserve.join(', ')}`);
-    console.log(`담당별: ${Object.entries(summary.byOwner).map(([owner, count]) => `${owner} ${count}`).join(' · ') || '없음'}`);
+    if (reserve.length) log(`예비 칸(🟡): ${reserve.join(', ')}`);
+    log(`담당별: ${Object.entries(summary.byOwner).map(([owner, count]) => `${owner} ${count}`).join(' · ') || '없음'}`);
   }
 }
 
@@ -446,6 +453,7 @@ export interface ChecklistEvidenceRunDeps {
   /** GATE-DESK: the host the desk picked from the guardian's room — tried first (registered in the nexus host registry or not ·
    *  evidenceHostOrder), the registry order after it (an unreachable preferred host still falls through). Absent = registry order. */
   preferHost?: string;
+  reservation?: { root: string; key: string; attempt: number };
   /** GATE-DESK-LAUNCH-ZERO (12-03): can the HQ's running tree run the test here? An installed package (no .git) ships no test
    *  files — on the gcp1 HQ every e4 ran `bun test` in it and «passed» rc 1 in 21 ms. false → dispatch to a registry test host
    *  like the seat host does. Absent = true (the old rule: only the seat host dispatches). */
@@ -621,6 +629,18 @@ export function runChecklistEvidence(version: string, id: string, deps: Checklis
   if (!deps.hqWriteAllowed())
     throw new EvidenceRunLeaseRefused('evidence run 은 본부(HQ 임대 보유) 호스트에서 실행한다 — 이 호스트는 원장에 쓸 수 없다 · 실행·기록·근거 0',
       '본부 호스트에서 다시 실행한다 — 시험은 본부가 넥서스 호스트 원장의 등록 시험 호스트로 보낸다');
+  const reservation = deps.reservation;
+  if (reservation) {
+    const { fileDeskStore } = require('../kit/gate-desk/index.js') as typeof import('../kit/gate-desk/index.js');
+    const store = fileDeskStore(reservation.root);
+    const append = deps.appendEvidence;
+    deps = { ...deps, appendEvidence: (...args) => store.withLock(reservation.key, () => {
+      const job = store.read(reservation.key);
+      if (job?.status !== 'running' || job.attempt !== reservation.attempt || job.host !== deps.preferHost
+        || job.params.cell !== id || job.params.version !== version) throw new CliUserError('Stale evidence reservation');
+      append(...args);
+    }) };
+  }
   const item = deps.readItem(version, id);
   if (!item) throw new CliUserError(`없는 칸: ${id}`);
   const { row } = opts;
@@ -649,7 +669,7 @@ export function runChecklistEvidence(version: string, id: string, deps: Checklis
   const universe = parsed.universe;
   const local = deps.localHost();
   const registry = deps.registryHosts();
-  if ((sameChecklistHost(local, SEAT_HOST) || deps.localTreeRunsTests?.() === false) && isTestRunCommand(command)) {
+  if ((deps.preferHost || sameChecklistHost(local, SEAT_HOST) || deps.localTreeRunsTests?.() === false) && isTestRunCommand(command)) {
     // A spanning command dispatches one request per package (the remote entry runs one package per argv).
     if (runnable.length > 1) return dispatchChecklistEvidenceParts({ version, id, item, command, local, registry, fallback, row, parts: runnable.map((r) => ({ argv: [...r.part.argv], cwd: r.plan.packageDir ?? undefined })) }, deps);
     return dispatchChecklistEvidence({ version, id, item, command, argv: parsed.argv, local, registry, cwd, fallback, row, universe }, deps);
@@ -716,7 +736,8 @@ function dispatchChecklistEvidence(input: { version: string; id: string; item: C
   const listed = healthyTestHosts(registered, health);
   // a desk-picked host the world ledger reads as down does not lead (r1 should3) — it is simply not preferred
   const prefer = deps.preferHost && healthyTestHosts([registryHostName(deps.preferHost, registry) ?? deps.preferHost], health).length ? deps.preferHost : undefined;
-  const hosts = evidenceHostOrder(listed, prefer, registry, [local, SEAT_HOST]);
+  const hosts = evidenceHostOrder(deps.reservation ? [] : listed, prefer, registry, [local, SEAT_HOST]);
+  if (deps.reservation && !hosts.length) throw new CliUserError('Reserved test host unavailable');
   if (!hosts.length) throw noTestHostError(local, command, registered);
   const commit = deps.headSha();
   if (!commit) throw new CliUserError(`본부 트리의 HEAD 커밋을 읽지 못했다 — 같은 커밋으로 보낼 수 없어 실행·기록·근거 0: ${command}`);
@@ -756,7 +777,8 @@ function dispatchChecklistEvidenceParts(input: { version: string; id: string; it
   const listed = healthyTestHosts(registered, health);
   // a desk-picked host the world ledger reads as down does not lead (r1 should3) — it is simply not preferred
   const prefer = deps.preferHost && healthyTestHosts([registryHostName(deps.preferHost, registry) ?? deps.preferHost], health).length ? deps.preferHost : undefined;
-  const hosts = evidenceHostOrder(listed, prefer, registry, [local, SEAT_HOST]);
+  const hosts = evidenceHostOrder(deps.reservation ? [] : listed, prefer, registry, [local, SEAT_HOST]);
+  if (deps.reservation && !hosts.length) throw new CliUserError('Reserved test host unavailable');
   if (!hosts.length) throw noTestHostError(local, command, registered);
   const commit = deps.headSha();
   if (!commit) throw new CliUserError(`본부 트리의 HEAD 커밋을 읽지 못했다 — 같은 커밋으로 보낼 수 없어 실행·기록·근거 0: ${command}`);
@@ -869,12 +891,14 @@ export function registerChecklistReadCommands(
       await writeStdoutJson(`${JSON.stringify(result)}\n`);
     });
   withContext(evidence.command('run <id>').description('칸 제목의 «완료 경계 증거 명령» 을 격리 test 우주에서 1회 실행 → logs.db 영수(checklist.evidence.run) → rc 0 이면 근거 한 줄'))
+    .option('--desk-reserved <json>', 'Run and publish only under this desk reservation')
     .option('--host <name>', 'GATE-DESK: try this registered test host first (the desk picks it from the guardian room)')
     .option('--row <id>', 'CONTRACT-SYNTHETIC-ROW-RUN: run the contract row\'s synthetic command (e.g. C3 «bun test …») instead of the title command — the E4 line names that command, so the judge settles the row')
-    .action(async (id: string, opts: { host?: string; row?: string }, cmd: Command) => {
+    .action(async (id: string, opts: { host?: string; row?: string; deskReserved?: string }, cmd: Command) => {
       const { version, json } = readChecklistContext(cmd);
       const base = evidenceRunDeps ?? defaultChecklistEvidenceRunDeps(process.env.ELANOUS_TRACK || 'cli', () => mayWriteReleaseChecklist(cmd));
-      const deps = opts.host ? { ...base, preferHost: opts.host } : base;
+      const deps = opts.deskReserved ? { ...base, preferHost: opts.host, reservation: JSON.parse(opts.deskReserved) }
+        : opts.host ? { ...base, preferHost: opts.host } : base;
       // 한 번 도는 CLI 는 logs.db 싱크를 스스로 붙인다(standalone-log-sink 선례) — 영수가 실행 호스트의 logs.db 에 닿아야 E4 가 읽는다.
       if (!evidenceRunDeps) try { await (await import('../domains/standalone-log-sink.js')).registerStandaloneLogSink('release-checklist'); } catch { /* fail-open */ }
       let result: ChecklistEvidenceRunResult;

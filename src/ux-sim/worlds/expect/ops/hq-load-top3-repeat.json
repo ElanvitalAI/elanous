@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/HQ-LOAD-TOP3-REPEAT": {
+      "expect": "green",
+      "greenSince": "2026-12-20",
+      "reason": "Representative load is injected in the test universe. The ledger keeps the top 3 causes with before/after cpu and load15, passes only when each repair is at or under 18, and stays red when a measurement cannot be read, the ledger write fails, or a repair stays over the line."
+    }
+  }
+}

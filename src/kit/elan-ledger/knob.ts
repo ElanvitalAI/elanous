@@ -3,7 +3,7 @@
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { withFileLockSync } from '../../storage/file-lock.js';
-import { isObj, MIN_MS, type ElanLedgerPolicy } from './policy.js';
+import { isObj, knobPath, loadElanLedgerPolicy, MIN_MS, type ElanLedgerPolicy } from './policy.js';
 import { appendLine, rows, rxRow, type RxRow } from './rx.js';
 import { holds, parsePredicate, type KpiRead } from './verify.js';
 
@@ -133,4 +133,23 @@ export function sweepKnobs(ledger: readonly KnobRow[], now: Date, read: KpiRead,
       actor: parentOf(elan), door: p.knob.freezeDoor, due: new Date(now.getTime() + p.knob.freezeDueMin * MIN_MS).toISOString(), verify: `probe:decision-row:${elan}/${knob}` }, now, p));
   }
   return { rows: out, reverts, escalations };
+}
+
+// Change ids differ across retries and parent decisions. Status needs the latest row per knob.
+export function frozenKnobLines(root: string, elan: string, now: Date, policy = loadElanLedgerPolicy()): string[] {
+  const latest = new Map<string, KnobRow>();
+  for (const row of readKnobs(knobPath(root, elan, policy))) {
+    if (row.elan !== elan) continue;
+    const prev = latest.get(row.knob);
+    if (!prev || row.at >= prev.at) latest.set(row.knob, row);
+  }
+  const ttl = policy.knob.freezeTtlMin;
+  const lines: string[] = [];
+  for (const row of latest.values()) {
+    if (row.status !== 'frozen') continue;
+    const age = Math.max(0, Math.floor((now.getTime() - Date.parse(row.at)) / MIN_MS));
+    const expiry = activeFreeze([row], row.elan, row.knob, now, ttl) ? '' : ' · expired — next change re-tests';
+    lines.push(`frozen knobs: ${row.knob} since ${row.at} (${age}m) · ttl ${ttl === undefined ? 'none' : ttl + 'm'}${expiry}`);
+  }
+  return lines;
 }

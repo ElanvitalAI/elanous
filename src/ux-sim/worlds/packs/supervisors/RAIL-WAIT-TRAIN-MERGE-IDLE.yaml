@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: RAIL-WAIT-TRAIN-MERGE-IDLE, module: src/ux-sim/sim-world/supervisors/RAIL-WAIT-TRAIN-MERGE-IDLE.ts }

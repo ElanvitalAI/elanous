@@ -706,7 +706,8 @@ export function registerSeatPaneAddress(input: RegisterSeatPaneOptions, deps: Wa
  * the same lock and atomic write as {@link registerSeatPaneAddress}. Called by `els seat` / `els up` after opening and by the
  * els close doors after closing. An absent registry starts empty; an invalid one is refused (never overwritten).
  */
-export function syncSeatRegistryFromEls(live: readonly LiveSeatPane[], opened: ReadonlySet<string> = new Set(), deps: WakeDeps = {}): { registryFile: string; changes: SeatBindingChange[]; written: boolean } {
+export function syncSeatRegistryFromEls(live: readonly LiveSeatPane[], opened: ReadonlySet<string> = new Set(), deps: WakeDeps = {},
+  holders?: ReadonlyMap<string, { host: string; target: string }>): { registryFile: string; changes: SeatBindingChange[]; written: boolean } {
   const root = resolveSeatStateRoot(deps);
   const registryFile = deps.registryPath ?? seatRegistryPath(root);
   try { if (lstatSync(registryFile).isSymbolicLink()) throw new Error('seat registry must not be a symlink'); }
@@ -717,7 +718,24 @@ export function syncSeatRegistryFromEls(live: readonly LiveSeatPane[], opened: R
     const current = readSeatRegistry(registryFile);
     if (current.status === 'invalid') throw new Error(`invalid seat registry: ${current.reason}`);
     const rows = current.status === 'ready' ? current.registry.seats : [];
-    const { seats, changes } = reconcileElsBindings(rows, live, opened);
+    // A federation sample can be partial. Only positive holder evidence may move an existing binding.
+    const changes: SeatBindingChange[] = [];
+    let seats: SeatRegistryEntry[];
+    if (holders) seats = rows.map(row => {
+      const h = holders.get(row.address);
+      if (!h || row.wake !== 'els' || (row.host === h.host && row.target === h.target)) return row;
+      changes.push({ seat: row.address, change: 'rebound', to: h.target });
+      return { ...row, ...h };
+    });
+    else {
+      const { drivePane } = require('../seat/seat-drive-lease.js') as typeof import('../seat/seat-drive-lease.js');
+      const result = reconcileElsBindings(rows, live.filter(p => {
+        const holder = drivePane(p.seat, { root });
+        return !holder || p.address.endsWith('/' + holder);
+      }), opened);
+      seats = result.seats;
+      changes.push(...result.changes);
+    }
     const next = JSON.stringify({ version: 1, seats }, null, 2) + '\n';
     const old = current.status === 'ready' ? JSON.stringify({ version: 1, seats: [...rows].sort((a, b) => a.address.localeCompare(b.address)) }, null, 2) + '\n' : null;
     const written = old !== next && changes.some((c) => c.change !== 'ambiguous');

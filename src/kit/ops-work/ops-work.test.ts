@@ -1,3 +1,4 @@
+import { healthyRailHandlers } from './rail-fixture.js';
 // OPS-SCRIPTS-TO-GRAPHS — 시뮬 우주(가짜 셸 포트 · 임시 상태 뿌리)에서 ops 그래프 E4(정상 · 실패 · 재개) ⊕ 원장 머리 lint ⊕ ARG 상한 ⊕
 // 미등록 스크립트 탐지. 기대값은 제품 상수·렌더 함수가 아니라 리터럴이다(규칙 11). 실제 설치·merge·ssh 는 한 번도 돌지 않는다:
 // 그래프의 cmd 노드는 러너의 runBash 포트에서 범용 노드(runOpsStep)를 프로세스 안에서 부르고, 그 노드의 셸 포트가 가짜 세계다.
@@ -47,7 +48,7 @@ function universe(actor = 'OP') {
 
 /** Run deps whose runBash executes the ONE generic node in-process against the fake shell. */
 function runDeps(u: ReturnType<typeof universe>, w: ReturnType<typeof world>) {
-  return { root: u.root, runBash: async (_body: string, opts: { env?: NodeJS.ProcessEnv }) => {
+  return { root: u.root, inProcessHandlers: healthyRailHandlers, runBash: async (_body: string, opts: { env?: NodeJS.ProcessEnv }) => {
     const env: NodeJS.ProcessEnv = { ...process.env, ...opts.env, ELANOUS_ACTOR: u.actor };
     const { ctx, doc } = readStepContext(env);
     const r = await runOpsStep(ctx, doc, { shell: w.shell, policy, header: readOpsHeader(doc).header, env, now: () => new Date('2026-12-01T05:00:00Z'),
@@ -111,7 +112,7 @@ describe('ops header ledger (owner · purpose · replaces · supervisor optional
     const h = (id: string) => readOpsHeader(docOf(id)).header!;
     expect([h('rail').owner, h('rail').supervisor]).toEqual(['RELEASE-ROCKET', 'RELEASE-ROCKET']);
     expect([h('direct-land').owner, h('direct-land').supervisor, h('direct-land').arg]).toEqual(['TRAIN-MANAGER', undefined, undefined]);
-    expect(h('direct-land').rights!.nodes.merge).toEqual(['OP', 'CLAUDE-OP', 'CROWN', 'TRAIN-MANAGER']);
+    expect(h('direct-land').rights!.nodes.merge).toEqual(['OP', 'DIRECTOR', 'CLAUDE-OP', 'CROWN', 'TRAIN-MANAGER']);
     expect([h('codex-mirror-ops').owner, h('codex-mirror-ops').supervisor]).toEqual(['GUARDIAN', 'GUARDIAN']);
     expect(h('rail').replaces).toContain('{seatState}/OP/tools/rail-now-1127.sh');
   });
@@ -492,9 +493,9 @@ describe('review #41316 must-fix regressions', () => {
       [`${t}/ghost.sh`]: 'echo never registered\n',
     };
     const known = registeredPaths(listOpsWork(REPO), policy, { seatState: ss, home: '/home/op' }, (p) => files[p] ?? null);
-    for (const tool of ['grok-mirror-once.sh', 'els-refresh.sh', 'land-name-diff-check.py', 'enqueue-ratchet-preflight.sh', 'enqueue-ratchet-remote.sh', 'op-waiver.sh'])
+    for (const tool of ['grok-mirror-once.sh', 'els-refresh.sh', 'land-name-diff-check.py', 'enqueue-ratchet-remote.sh', 'op-waiver.sh'])
       expect([tool, known.has(`${t}/${tool}`)]).toEqual([tool, true]);
-    for (const tool of ['ghost.sh', 'op-direct-land-v2.sh', 'enqueue-tsc-preflight.sh', 'isolation-merge-check.sh'])
+    for (const tool of ['ghost.sh', 'enqueue-ratchet-preflight.sh', 'op-direct-land-v2.sh', 'enqueue-tsc-preflight.sh', 'isolation-merge-check.sh'])
       expect([tool, known.has(`${t}/${tool}`)]).toEqual([tool, false]);
     const ps = ['grok-mirror-once.sh', 'els-refresh.sh', 'land-name-diff-check.py', 'enqueue-ratchet-remote.sh'].map(x => `zsh ${t}/${x}`).join('\n');
     const { sightings, unread } = collectSightings({ crontab: () => '', launchd: () => [], processes: () => ps }, policy, '/home/op');

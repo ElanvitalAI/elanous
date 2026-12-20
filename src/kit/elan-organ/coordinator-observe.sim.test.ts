@@ -363,7 +363,9 @@ test('MAIL-STALE: a day-old backlog is acked without rows or replies · fresh ma
 test('AUTHORITY: TC declares its decisions (brain-swap via GUARDIAN only · mail-drain ⊕ close = act · TC-ACT-DOORS · judge-rerequest = the butler\'s lever · TC-RX-SUB-READER · land-order-pin = TRAIN-MANAGER-ACT-BODY · land-stack-rebind = TRAIN-MANAGER-STACK-REBIND-LEVER · judge-* = JUDGE-BUTLER-ACT-BODY) · the hourly cap stops new rows', async () => {
   const { parse } = await import('yaml');
   const doc = parse(readFileSync(join(import.meta.dir, '../../../graphs/policies/coordinator-authority.yaml'), 'utf8')) as { organs: Record<string, { decisions: Record<string, { mode: string; owner: string }> }> };
-  expect(Object.keys(doc.organs.tc!.decisions)).toEqual(['assign', 'decompose', 'hand-restart', 'relaunch', 'brain-swap', 'reviewer-swap', 'judge-rerequest', 'land-order-pin', 'judge-sign', 'judge-review-core-request', 'judge-scene-request', 'judge-defect-bundle', 'brd-ready-refill', 'gate-room-request', 'dsp-reassign', 'land-repair', 'land-stack-rebind', 'mail-drain', 'close']);   // + ORG-SUPPLY-UNDER-TC supply levers
+  expect(Object.keys(doc.organs.tc!.decisions)).toEqual(['assign', 'decompose', 'hand-restart', 'relaunch', 'brain-swap',
+    'review-direction', 'review-repair-request', 'review-course-prescribe', 'review-split-prescribe', 'review-waiver-candidate',
+    'reviewer-swap', 'judge-rerequest', 'land-order-pin', 'judge-sign', 'judge-review-core-request', 'judge-scene-request', 'judge-scene-author', 'judge-defect-bundle', 'brd-ready-refill', 'gate-room-request', 'dsp-reassign', 'land-repair', 'land-stack-rebind', 'rail-now', 'mail-drain', 'close']);   // + ORG-SUPPLY-UNDER-TC supply levers
   expect(doc.organs.tc!.decisions['judge-sign']).toMatchObject({ mode: 'act', owner: 'JUDGE-BUTLER' });
   expect([doc.organs.tc!.decisions['mail-drain']!.mode, doc.organs.tc!.decisions.close!.mode]).toEqual(['act', 'act']);
   expect([doc.organs.tc!.decisions['brain-swap']!.mode, doc.organs.tc!.decisions['brain-swap']!.owner]).toEqual(['guardian', 'GUARDIAN']);

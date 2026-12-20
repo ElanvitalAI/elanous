@@ -9,19 +9,24 @@
 //    write the body's handoff (full on done · partial on a salvage stop · none on a supervisor stop).
 // 세 얼굴: 관측 = the end line names `work-graph <file>` and `handoff <manifest>` / 판단 근거 = the work graph's terminal_status ⊕
 //          the contract's salvage prefixes / 수복과 인계 = the manifest is the next body's ELANOUS_HANDOFF_IN.
-import { existsSync, lstatSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, isAbsolute, join, relative, sep } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import {
   salvageWritesHandoff, verifyHandoffManifest, workGraphFor, writeHandoffManifest, type HeteroBodyContract, type HandoffReference,
 } from '../kit/hetero-body/contract.js';
 import type { GraphRunEnd } from './child-harness-graph.js';
+import { verbProvenance } from '../graph-runner/verb-provenance.js';
+import { lastJsonObject } from '../graph-runner/runner-primitives.js';
 
 /** The body name the child-harness door has in the contract's doors (graphs/contracts/hetero-body.yaml). */
 export const CHILD_HARNESS_BODY = 'child-harness';
 
+/** CHILD-HARNESS-VERB-UNITS: one standalone verb unit (verb-catalog standaloneVerbUnit) — its file and the envelope inputs it reads. */
+export interface VerbUnitPick { readonly verb: string; readonly path: string; readonly inputs: readonly string[] }
+
 export type WorkGraphPick =
-  | { readonly ok: true; readonly completion: string; readonly path: string; readonly fellBackFrom: string | null }
+  | { readonly ok: true; readonly completion: string; readonly path: string; readonly fellBackFrom: string | null; readonly verb?: VerbUnitPick }
   | { readonly ok: false; readonly refused: string };
 
 /**
@@ -29,8 +34,18 @@ export type WorkGraphPick =
  * graphs/work/<completion>.yaml falls back to that completion's DEFAULT_HANDS composition (task-hand · the same fallback a card
  * takes). A code completion never runs here (its body is the si-pipeline graph runtime).
  */
-export function pickWorkGraph(c: HeteroBodyContract, goal: { completion?: string | null; deliverable?: string | null }, codeRoot: string,
-  fallbackOf: (completion: string) => string | null, exists: (p: string) => boolean = existsSync): WorkGraphPick {
+export function pickWorkGraph(c: HeteroBodyContract, goal: { completion?: string | null; deliverable?: string | null; verb?: string | null }, codeRoot: string,
+  fallbackOf: (completion: string) => string | null, exists: (p: string) => boolean = existsSync,
+  verbUnitOf: (verb: string) => VerbUnitPick | null = () => null): WorkGraphPick {
+  // CHILD-HARNESS-VERB-UNITS: a goal naming a verb walks that ONE verb unit (research · make-doc · verify · execute …) as the body —
+  // never next to a completion (one body = one graph) · an unknown verb is refused, never guessed into a composition
+  if (goal.verb) {
+    if (goal.completion) return { ok: false, refused: `verb ${goal.verb} and completion ${goal.completion} both named — a body walks one graph` };
+    const unit = verbUnitOf(goal.verb);
+    if (!unit) return { ok: false, refused: `verb ${goal.verb} has no standalone unit in graphs/units/verbs/verbs.yaml` };
+    if (!exists(isAbsolute(unit.path) ? unit.path : join(codeRoot, unit.path))) return { ok: false, refused: `verb unit ${unit.path} is missing` };
+    return { ok: true, completion: `verb:${unit.verb}`, path: unit.path, fellBackFrom: null, verb: unit };
+  }
   const choice = workGraphFor(c, goal);
   if (choice.kind === 'refused') return { ok: false, refused: choice.reason };
   if (choice.kind === 'code') return { ok: false, refused: `completion ${choice.completion} is code work — it runs on the code runtime, not ${c.workGraph.runtime}` };
@@ -44,6 +59,42 @@ export function pickWorkGraph(c: HeteroBodyContract, goal: { completion?: string
 /** The graph-run input envelope every work unit reads ({ask, context, prior} — task-hand's graph-run launch shape). */
 export function workGraphInput(goal: string, ctx: { workdir: string; artifacts: string; goalFile: string; handoffIn: string | null; handoffRef?: HandoffReference | null }): string {
   return JSON.stringify({ ask: goal, context: { workdir: ctx.workdir, artifacts: ctx.artifacts, goal_file: ctx.goalFile, ...(ctx.handoffIn ? { handoff_in: ctx.handoffIn, handoff_ref: ctx.handoffRef ?? undefined } : {}) }, prior: {} });
+}
+
+/** CHILD-HARNESS-VERB-UNITS: a verb unit reads only its declared inputs (research = [ask]) — the envelope is cut to them. */
+export function verbUnitInput(input: string, inputs: readonly string[]): string {
+  const all = JSON.parse(input) as Record<string, unknown>;
+  return JSON.stringify(Object.fromEntries(inputs.filter((k) => Object.hasOwn(all, k)).map((k) => [k, all[k]])));
+}
+
+/**
+ * CHILD-HARNESS-VERB-UNITS: a verb unit answers in its run ledger (result · evidence · undo), not in a file — a plain body's «done» is
+ * an envelope, so the body files the unit's answer as `verb.<verb>.json` with its elan-artifact@1 envelope in the artifacts dir. The
+ * answer is the last node output that carries `result`. No answer → nothing written (the done-artifact check then blocks the body).
+ */
+export function writeVerbUnitReceipt(input: { bodyId: string; artifactsDir: string; stateRoot: string; graphId: string; graphRunId: string; verb: string }): string | null {
+  if (!/^[A-Za-z0-9._-]+$/.test(input.graphId) || !/^[A-Za-z0-9._-]+$/.test(input.graphRunId) || !/^[a-z][a-z0-9-]*$/.test(input.verb)) return null;
+  let nodes: { nodeId?: unknown; ok?: unknown; output?: unknown }[];
+  try {
+    const run = JSON.parse(readFileSync(join(input.stateRoot, 'graph-runs', input.graphId, `${input.graphRunId}.json`), 'utf8')) as { nodes?: unknown };
+    nodes = Array.isArray(run.nodes) ? run.nodes as typeof nodes : [];
+  } catch { return null; }
+  const answer = [...nodes].reverse().map((n) => {
+    if (n?.ok !== true) return undefined;
+    const o = n.output;
+    const j = o && typeof o === 'object' && !Array.isArray(o) ? o as Record<string, unknown> : lastJsonObject(o);
+    return j && Object.hasOwn(j, 'result') ? { ...j, node: String(n.nodeId) } as Record<string, unknown> & { node: string } : undefined;
+  }).find(Boolean);
+  if (!answer) return null;
+  const name = `verb.${input.verb}`; // elan-artifact@1 ids are dotted
+  mkdirSync(input.artifactsDir, { recursive: true });
+  writeFileSync(join(input.artifactsDir, `${name}.json`), `${JSON.stringify({ verb: input.verb, graphId: input.graphId, runId: input.graphRunId, node: answer.node,
+    ...verbProvenance(CHILD_HARNESS_BODY, input.bodyId, answer.evidence),
+    result: answer.result, evidence: answer.evidence ?? null, ...(Object.hasOwn(answer, 'undo') ? { undo: answer.undo } : {}) }, null, 2)}\n`);
+  writeFileSync(join(input.artifactsDir, `${name}.artifact.json`), `${JSON.stringify({ apiVersion: 'elanous/elan-artifact@1', id: name, kind: 'doc',
+    title: `${input.verb} unit result`, path: `${name}.json`, producedBy: { elan: 'child-harness', template: input.graphId, role: input.verb }, version: 1,
+    facts: { verb: input.verb, run_id: input.graphRunId } }, null, 2)}\n`);
+  return `${name}.json`;
 }
 
 /** Fill the work-graph runtime argv: `{work_graph}` = the graph file · `{work_input}` = the input envelope (both required). */

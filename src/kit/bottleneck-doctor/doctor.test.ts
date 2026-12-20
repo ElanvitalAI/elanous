@@ -168,9 +168,7 @@ test('a failed review hold issues a fresh prescription when the same red remains
     expect(tick(exhausted)).toMatchObject({ outcome: 'ladder-exhausted', rung: 4 });
     expect(tick(exhausted + MINUTE)).not.toHaveProperty('rx');
     expect(tick(Date.parse('2026-12-08T00:00:00Z')).outcome).toBe('ladder-exhausted');
-    // BD-LADDER-EXHAUSTED-ESCALATES: review_held_prs has no primary_kpi owner, so the one request goes to TC (not OP · not an
-    // op_causes cause) and the next day adds nothing (the old daily COS ladder-exhausted card is gone).
-    expect(notices).toEqual(['TC:doctor:exhausted:review-hold:TC']);
+    expect(notices).toEqual([`REVIEW-LOOP:doctor:exhausted:${deliveries.at(-1)!.id}`]);
     expect(deliveries.map(row => row.owner)).toEqual(['DSP', 'REVIEW-LOOP', 'TRAIN-MANAGER', 'TC']);
     expect(levers).toHaveLength(1);
     expect(new Set(deliveries.map(row => row.id)).size).toBe(4);

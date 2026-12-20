@@ -97,8 +97,8 @@ export function contractEvidence(
 
 /** JUDGE-GREEN-ZERO-1209: the contract's sim proofs whose scene is not registered (planned «status: new» and never written) —
  *  no receipt can ever pass them, so the refusal names them as supply instead of a bare «Complete core». */
-export function contractUnregisteredScenes(contract: GoalContract): string[] {
-  return requiredSceneRefs(contract).filter(ref => !registeredScene(ref));
+export function contractUnregisteredScenes(contract: GoalContract, worlds: SceneWorlds = simWorldScenes): string[] {
+  return requiredSceneRefs(contract).filter(ref => !registeredSceneIn(ref, worlds));
 }
 
 /** JUDGE-REFUSAL-KEY-SCENE-REGISTRY: the judge-time registration state of the contract's scene proofs — the set of required refs
@@ -117,7 +117,7 @@ export function contractSecurityClear(facts: readonly { securityClear?: boolean;
 }
 
 export function assessContractScenes(
-  contract: GoalContract, input: Parameters<typeof assessSimEvidence>[0], deps: Parameters<typeof assessSimEvidence>[1],
+  contract: GoalContract, input: Parameters<typeof assessSimEvidence>[0], deps: Parameters<typeof assessSimEvidence>[1], worlds: SceneWorlds = simWorldScenes,
 ): SimEvidenceResult {
-  return assessSimEvidence({ ...input, criterion: '', e4Line: null, requiredScenes: requiredSceneRefs(contract).filter(registeredScene) }, deps);
+  return assessSimEvidence({ ...input, criterion: '', e4Line: null, requiredScenes: requiredSceneRefs(contract).filter(ref => registeredSceneIn(ref, worlds)) }, deps);
 }

@@ -1,0 +1,119 @@
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
+import { basename, join } from 'node:path';
+import type { HandWtAgeDeps } from './hand-wt-age.js';
+import { matchesBusyEntry } from './hygiene.js';
+
+type Status = { status: string; updated: number };
+
+/** Index the host's mission store once. A relaunch in the same checkout supersedes its old output. */
+export function missionIndex(stateRoot: string): Map<string, Status> | null {
+  try { return readMissionIndex(stateRoot); } catch { return null; }
+}
+
+function readMissionIndex(stateRoot: string): Map<string, Status> {
+  const byTree = new Map<string, Status>();
+  const dir = join(stateRoot, 'agent-missions');
+  if (!existsSync(dir)) return byTree;
+  for (const name of readdirSync(dir)) {
+    if (!/^[^.]+\.json$/.test(name)) continue;
+    const record = JSON.parse(readFileSync(join(dir, name), 'utf8'));
+    if (typeof record.cwd !== 'string') continue;
+    const updated = Date.parse(record.updatedAt);
+    const prior = byTree.get(record.cwd);
+    if (prior?.status === 'running') continue;
+    if (!prior || record.status === 'running' || updated >= prior.updated || !Number.isFinite(updated)) {
+      byTree.set(record.cwd, { status: record.status, updated });
+    }
+  }
+  return byTree;
+}
+
+function terminal(tree: string, born: number, record: Status | undefined): boolean {
+  if (record) return record.updated >= born && ['completed', 'done', 'failed', 'cancelled', 'timeout'].includes(record.status);
+  const out = tree + '.out';
+  const st = lstatSync(out, { throwIfNoEntry: false });
+  if (!st?.isFile() || st.mtimeMs < born) return false;
+  const last = readFileSync(out, 'utf8').trimEnd().split('\n').pop();
+  return last?.match(/^RESULT:\s+(\S+)\s+\S+/)?.[1] === basename(tree);
+}
+
+/** Unlike the shallow hand scan, any new file (even a deep build output) pins a mission. */
+function touched(dir: string, cutoff: number): boolean {
+  for (const name of readdirSync(dir)) {
+    const path = join(dir, name);
+    const st = lstatSync(path);
+    if (st.mtimeMs > cutoff || (st.isDirectory() && touched(path, cutoff))) return true;
+  }
+  return false;
+}
+
+/** A dead capsule launcher cannot vouch for mission state or for commits awaiting harvest. */
+export function missionProtection(tree: string, records: ReturnType<typeof missionIndex>, deps: HandWtAgeDeps,
+  idle?: { born: number; mtime: number; cutoff: number; capped: boolean }): string | null {
+  if (!records) return 'mission-status-unreadable';
+  const record = records.get(tree);
+  if (record?.status === 'running') return 'mission-running';
+  if (idle) {
+    try {
+      if (!terminal(tree, idle.born, record)) return 'mission-status-unreadable';
+    } catch { return 'mission-status-unreadable'; }
+    if (idle.capped) return 'run-cap';
+    if (idle.mtime > idle.cutoff || touched(tree, idle.cutoff)) return 'recent';
+  }
+  const gitDir = join(tree, '.git');
+  const entry = lstatSync(gitDir);
+  if ((!entry.isDirectory() && !entry.isFile()) || existsSync(join(gitDir, 'worktrees'))) return 'mission-shared-or-unknown';
+  const status = deps.git(['--no-optional-locks', 'status', '--porcelain'], tree);
+  if (status.status) return 'fleet-tree-unreadable';
+  if (status.stdout.trim()) return 'fleet-checkout-dirty';
+  // Linked trees share their branches with the source repository. A clone loses its entire ref store.
+  const refs = entry.isFile() ? ['HEAD'] : ['HEAD', '--branches', '--tags', '--glob=refs/stash*'];
+  const local = deps.git(['rev-list', '--max-count=1', ...refs, '--not', '--remotes'], tree);
+  return local.status || local.stdout.trim() ? 'mission-unpublished' : null;
+}
+
+export function reapMissionWorktrees(o: {
+  fleet: string; records: ReturnType<typeof missionIndex>; cutoff: number; apply: boolean; cap: number;
+  busy: readonly string[]; deps: HandWtAgeDeps; removed: string[]; keep: (why: string) => void;
+}): void {
+  const { fleet, deps, keep } = o;
+  if (!existsSync(fleet)) return;
+  if (!o.records) { keep('mission-status-unreadable'); return; }
+  let batches;
+  try {
+    if (!lstatSync(fleet).isDirectory() || realpathSync(fleet) !== fleet) return;
+    batches = readdirSync(fleet, { withFileTypes: true });
+  } catch { keep('mission-status-unreadable'); return; }
+  for (const batch of batches) {
+    if (!batch.isDirectory() || batch.name.startsWith('.')) continue;
+    const dir = join(fleet, batch.name);
+    let cells;
+    try { cells = readdirSync(dir, { withFileTypes: true }); }
+    catch { keep('mission-batch-unreadable'); continue; }
+    for (const cell of cells) {
+      if (!cell.isDirectory() || cell.name.startsWith('.')) continue;
+      const tree = join(dir, cell.name);
+      if (!existsSync(join(tree, '.git'))) continue;
+      try {
+        const st = lstatSync(tree);
+        if (!st.isDirectory() || realpathSync(tree) !== tree) continue;
+        if (o.busy.some(b => matchesBusyEntry(tree, b))) { keep('busy'); continue; }
+        const why = missionProtection(tree, o.records, deps, {
+          born: st.birthtimeMs, mtime: st.mtimeMs, cutoff: o.cutoff, capped: o.removed.length >= o.cap,
+        });
+        if (why) { keep(why); continue; }
+        if (o.apply) {
+          if (deps.busyPaths().some(b => matchesBusyEntry(tree, b))) { keep('busy'); continue; }
+          const current = lstatSync(tree);
+          if (current.ino !== st.ino || current.mtimeMs !== st.mtimeMs || realpathSync(tree) !== tree) {
+            keep('recent'); continue;
+          }
+          if (lstatSync(join(tree, '.git')).isFile()) {
+            if (deps.git(['worktree', 'remove', tree], tree).status || existsSync(tree)) { keep('remove-failed'); continue; }
+          } else if (!deps.removeDir(tree)) { keep('remove-failed'); continue; }
+        }
+        o.removed.push(tree);
+      } catch { keep('mission-reap-failed'); }
+    }
+  }
+}

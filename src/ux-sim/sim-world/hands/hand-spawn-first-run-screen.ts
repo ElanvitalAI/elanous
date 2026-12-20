@@ -4,22 +4,24 @@ import { readScreenSignatures, screenClass } from '../../../kit/tab-health/index
 
 import type { SimWorldScenario } from '../types.js';
 
-export async function runFirstRun(screens: string[], model = 'agy', readSequence?: string[], judge?: SpawnDeps['screenJudge']) {
+export async function runFirstRun(screens: string[], model = 'agy', readSequence?: string[], judge?: SpawnDeps['screenJudge'],
+  probe?: { root: string; version: string; failInput?: boolean; onPrep?(): void }) {
   const actions: string[] = [];
   let index = 0;
   let reads = 0;
   const screen = () => readSequence ? readSequence[Math.min(reads++, readSequence.length - 1)]! : screens[Math.min(index, screens.length - 1)]!;
   let fed = 'version: 1\nhosts:\n  hosta: {ssh: hosta}\nseats: {}\nspaces:\n  HND: {seats: []}\n';
   const deps: SpawnDeps = {
+    ...(probe ? { healthRoot: probe.root } : {}),
     run(argv, stdin) {
       if (argv[0] === 'ssh') {
-        if (stdin?.includes('HANDSPAWN-PROBE')) return { status: 0, stdout: `HANDSPAWN-PROBE ${JSON.stringify({ platform: 'darwin', home: '/sim/home', cores: 18, memMb: 131072, eln: true, shellKeyEnv: [], agy: { bin: true, path: '/sim/agy', guiSession: true } })}\n`, stderr: '' };
-        if (stdin?.includes('HANDSPAWN-PREP-OK')) { return { status: 0, stdout: 'HANDSPAWN-PREP-OK', stderr: '' }; }
+        if (stdin?.includes('HANDSPAWN-PROBE')) return { status: 0, stdout: `HANDSPAWN-PROBE ${JSON.stringify({ cliVersion: probe?.version, platform: 'darwin', home: '/sim/home', cores: 18, memMb: 131072, eln: true, shellKeyEnv: [], agy: { bin: true, path: '/sim/agy', guiSession: true } })}\n`, stderr: '' };
+        if (stdin?.includes('HANDSPAWN-PREP-OK')) { probe?.onPrep?.(); return { status: 0, stdout: 'HANDSPAWN-PREP-OK', stderr: '' }; }
         if (argv[6] === 'cat') return { status: 0, stdout: 'ok 1000', stderr: '' };
       }
       if (argv[0] === 'els' && argv[1] === 'new') return { status: 0, stdout: '{"address":"hosta:w/t/p"}', stderr: '' };
       if (argv[0] === 'els' && argv[1] === 'pane' && argv[2] === 'send-keys') { actions.push(argv.slice(4).join(' ')); index++; return { status: 0, stdout: '', stderr: '' }; }
-      if (argv[0] === 'els' && argv[1] === 'do') { actions.push(argv[3]!); return { status: 0, stdout: '', stderr: '' }; }
+      if (argv[0] === 'els' && argv[1] === 'do') { actions.push(argv[3]!); return { status: probe?.failInput ? 1 : 0, stdout: '', stderr: '' }; }
       if (argv[0] === 'eln' && argv[1] === 'secret') return { status: 0, stdout: '', stderr: '' };
       return { status: 0, stdout: '', stderr: '' };
     },

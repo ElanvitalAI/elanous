@@ -14,6 +14,7 @@
 // 세 얼굴: 관측 = `eln loop index build|report` (the snapshot DB is the observation) · 판단 근거 = the four scores per pair
 //          (rdb · bm25 · cos · onto) ⊕ ticks/acts from the trigger registry and the agents' own case ledgers ·
 //          수복과 인계 = the report names keep/retire per cluster; retirement itself is a PR (never automatic).
+import { stageLabel } from '../../org/stage-label.js';
 import { Database } from 'bun:sqlite';
 import {
   checkRetireActCoverage,
@@ -615,7 +616,7 @@ export function renderReport(a: Analysis, meta: { db: string; at: string; top?: 
     L.push('', `## 부록 A — 단계 축 사본 전수 (${a.copies.length})`, '', '| 가족 | 단계 | file:line | 함수 | 줄 | 키트 후보 |', '|---|---|---|---|---|---|');
     for (const c of a.copies) L.push(`| ${c.family} | ${c.stage} | \`${c.file}:${c.line}\` | ${c.name} | ${c.lines} | ${kits[c.family] ?? '—'} |`);
     L.push('', `## 부록 B — 감독 단위 전수 (${a.rows.length})`, '', '| 단위 | 종류 | 주인 | fires·ticks/7d | 행동/7d | 군집 | 변종 | 가족 | 판정 |', '|---|---|---|---|---|---|---|---|---|');
-    for (const r of a.rows) L.push(`| \`${r.id}\` | ${r.kind} | ${r.owner || '—'} | ${r.ticks7d ?? '—'} | ${r.acts7d ?? '—'} | ${r.cluster ?? '—'} | ${r.variant ?? '—'} | ${r.family ?? '—'} | ${r.verdict} |`);
+    for (const r of a.rows) L.push(`| \`${r.id}\` | ${r.kind} | ${stageLabel(r.owner || '—')} | ${r.ticks7d ?? '—'} | ${r.acts7d ?? '—'} | ${r.cluster ?? '—'} | ${r.variant ?? '—'} | ${r.family ?? '—'} | ${r.verdict} |`);
   }
   return `${L.join('\n')}\n`;
 }

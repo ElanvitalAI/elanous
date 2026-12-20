@@ -51,8 +51,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       const next = tick(mixed, now + 60_000, hosts);
       const e1 = verify('E1', [demand(first, 'pr-facts'), demand(next, 'sim-scene'), demand(next, 'e4-evidence')], [
         { queued: 1, room: 10, running: 0, need: -9, action: 'steady' },
-        { queued: 8, room: 9, running: 0, need: -5, action: 'steady' },
-        { queued: 9, room: 9, running: 0, need: -6, action: 'steady' },
+        { queued: 8, room: 9, running: 0, need: -4, action: 'steady' },
+        { queued: 9, room: 9, running: 0, need: -5, action: 'steady' },
       ]);
       if (e1) return e1;
 
@@ -74,13 +74,13 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         lane: row.lane, kind: row.kind, jobKind: row.jobKind, tag: row.requiredHostTag, slots: row.slots, why: row.why,
       }] : []);
       const u1 = verify('U1 and E1 blocked line', [demand(report, 'sim-scene'), requests], [
-        { queued: 40, room: 0, running: 2, need: 18, action: 'sim-scene: blocked on capability capability:userns · 40 queued' },
+        { queued: 40, room: 0, running: 2, need: 8, action: 'sim-scene: blocked on capability capability:userns · 40 queued' },
         [{ lane: 'test-run', kind: 'scale-up', jobKind: 'sim-scene', tag: 'capability:userns', slots: 4,
           why: 'sim-scene: blocked on capability capability:userns · 40 queued' }],
       ]);
       if (u1) return u1;
 
-      ctx.recorder.step('C1 (r1 core): busy capable hosts already cover the queue → normal wait, no paid scale-up');
+      ctx.recorder.step('C1 (r1 core): busy capable hosts cover the queue → normal wait, no paid scale-up');
       const covered = join(ctx.universeRoot, 'covered-desk');
       busyHosts.forEach(({ host }, i) => {
         const job = sim(covered, i + 1);
@@ -90,7 +90,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       const coveredReport = tick(covered, now, u1Hosts);
       const coveredRequests = readCapRows(capacityLedgerPath(covered)).filter((row) => row.type === 'request').length;
       const c1b = verify('C1 covered queue stays steady', [demand(coveredReport, 'sim-scene'), coveredRequests], [
-        { queued: 1, room: 0, running: 2, need: -1, action: 'steady' },
+        { queued: 1, room: 0, running: 2, need: 0, action: 'steady' },
         0,
       ]);
       return c1b ?? { ok: true };

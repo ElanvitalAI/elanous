@@ -36,7 +36,7 @@ function scene(o: { freeSlots: number; cap: number | null }, body: (root: string
   }
 }
 
-/** One running pregate on the leased host + 12 queued past the target → demand of ceil(12 × 5 / 10) = 6 slots. */
+/** One running pregate on the leased host + 12 queued past the target → one wave of 12 queued jobs before the phase limit. */
 function overTarget(root: string): void {
   const store = liveDeskStore(root);
   const kinds = loadJobKinds();
@@ -78,8 +78,8 @@ test('hosts short (host full · test cap 3): a scale-up row, sized to what the c
     expect(dispatch.room.pregate).toBe(0);
     expect(lane).toMatchObject({ over: true, capBound: false, room: 0 });
     expect(requests).toHaveLength(1);
-    // need 5 · step max 4 · cap room 3 − 1 in flight = 2 over host room 0 → +2, never the +4 the cap could not use
-    expect(requests[0]).toMatchObject({ kind: 'scale-up', lane: 'pregate', slots: 2, at: new Date(next).toISOString(), reason: { queued: 12, running: 1, room: 0, needSlots: 5 } });
+    // overdue · step max 4 · cap room 3 − 1 in flight = 2 over host room 0 → +2, never the +4 the cap could not use
+    expect(requests[0]).toMatchObject({ kind: 'scale-up', lane: 'pregate', slots: 2, at: new Date(next).toISOString(), reason: { queued: 12, running: 1, room: 0, needSlots: 8 } });
   });
 });
 

@@ -133,8 +133,12 @@ export function childHarnessEngineFor(settings: ChildHarnessEngineSettings, runt
 export function graphTerminalStatus(graphPath: string, root: string): Readonly<Record<string, 'done' | 'failed'>> {
   const abs = isAbsolute(graphPath) ? graphPath : join(root, graphPath);
   if (!existsSync(abs)) throw new Error(`child-harness graph engine: graph ${graphPath} not found under ${root}`);
-  const doc = parseYaml(readFileSync(abs, 'utf8')) as { terminal_status?: unknown } | null;
-  const ts = doc?.terminal_status;
+  const doc = parseYaml(readFileSync(abs, 'utf8')) as { terminal_status?: unknown; unit?: { exits?: unknown } } | null;
+  // CHILD-HARNESS-VERB-UNITS: a verb unit (graphs/units/verbs/*) declares its exits in `unit:` — `done` is done, every other exit
+  // (rework · needs-human · failed) is not a finished body
+  const exits = doc?.unit?.exits;
+  const ts = doc?.terminal_status ?? (Array.isArray(exits) && exits.includes('done')
+    ? Object.fromEntries(exits.filter((e): e is string => typeof e === 'string').map((e) => [e, e === 'done' ? 'done' : 'failed'])) : undefined);
   if (!ts || typeof ts !== 'object') throw new Error(`child-harness graph engine: ${graphPath} declares no terminal_status`);
   const out: Record<string, 'done' | 'failed'> = {};
   for (const [k, v] of Object.entries(ts as Record<string, unknown>)) if (v === 'done' || v === 'failed') out[k] = v;

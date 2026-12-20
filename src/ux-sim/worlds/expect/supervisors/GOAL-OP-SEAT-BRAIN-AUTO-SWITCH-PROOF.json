@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-OP-SEAT-BRAIN-AUTO-SWITCH-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-19",
+      "reason": "OP turn boundaries converge signed desired, observed and session effort across depletion and recovery."
+    }
+  }
+}

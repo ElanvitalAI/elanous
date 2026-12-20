@@ -1,4 +1,5 @@
 // `eln loop butler tick|status` · `eln loop demote|promote judge-butler` — the judge-butler's doors (registered under `eln loop`).
+import { stageLabel } from '../org/stage-label.js';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Command } from 'commander';
@@ -22,7 +23,7 @@ function agentMemory(id: string) {
 }
 
 export function registerButlerCommands(loop: Command): void {
-  const b = loop.command('butler').description('판정 집사 (judge-butler) — first loop agent v2: greens from evidence · HOLD ledger · judge ✋ · voice (mail to JUDGE-BUTLER / loop:judge-butler)');
+  const b = loop.command('butler').description(`${stageLabel('JUDGE-BUTLER')} (judge-butler) — first loop agent v2: greens from evidence · HOLD ledger · judge ✋ · voice (mail to JUDGE-BUTLER / loop:judge-butler)`);
   b.command('tick').description('One wake: observe → judge vs done-when → act → verify → report, then voice turns for waiting mail — alias of `eln loop agent judge-butler tick` (the shared v3 door · JUDGE-BUTLER-V3-LISTED)')
     .option('--json').action(async (o: { json?: boolean }) => {
       try {
@@ -44,7 +45,7 @@ export function registerButlerCommands(loop: Command): void {
         const ctx = liveContext();
         try { reply = toLoopVoiceReply(await voiceOnce({ view: ctx.view, ports: ctx.ports, llm: configuredVoiceLlm(), cards: loadCards() }, toVoiceMessage(input, new Date()))); }
         finally { ctx.close(); }
-      } catch (e) { reply = { text: `[판정 집사] 목소리 실패 — ${e instanceof Error ? e.message : String(e)} · JUD 에 직접`, evidence: [], actions: [] }; process.exitCode = 1; }
+      } catch (e) { reply = { text: `[${stageLabel('JUDGE-BUTLER')}] Voice failed — ${e instanceof Error ? e.message : String(e)} · JUD 에 직접`, evidence: [], actions: [] }; process.exitCode = 1; }
       process.stdout.write(`${JSON.stringify(reply)}\n`);
     });
   b.command('status').description('Level · KPI (greens/h · frozen hands · voice turns/h) · last tick · recent cases').option('--json').action((o: { json?: boolean }) => {
@@ -56,7 +57,7 @@ export function registerButlerCommands(loop: Command): void {
       voiceTurnsLastHour: s.voiceTurns.filter(t => now - t < 3_600_000).length, escalationsLastHour: hour.filter(c => /escalate/u.test(c.kind)).length, lessons: mem.lessons().length,
       e4LastHour: { tried: hour.filter(c => c.kind === 'e4-run').length, ok: hour.filter(c => c.kind === 'e4-run' && /rc 0\b/u.test(c.why)).length, fail: hour.filter(c => c.kind === 'e4-run' && !/rc 0\b/u.test(c.why)).length },
       e4LastTick: (() => { try { return (JSON.parse(readFileSync(join(butlerHome(stateRoot()), 'last-tick.json'), 'utf8')) as { e4?: unknown }).e4 ?? null; } catch { return null; } })() };
-    out({ ...k, recent: cases.slice(-10) }, !!o.json, [`judge-butler · level ${lvl.level} (by ${lvl.by} ${lvl.at}) · last tick ${s.lastTickAt ?? '—'}`,
+    out({ ...k, recent: cases.slice(-10) }, !!o.json, [`${stageLabel('JUDGE-BUTLER')} · level ${lvl.level} (by ${lvl.by} ${lvl.at}) · last tick ${s.lastTickAt ?? '—'}`,
       `greens/h ${k.greensLastHour} (distinct cells still green · sign events ${k.signEventsLastHour}) · frozen hands ${k.frozenHands} · voice ${k.voiceTurnsLastHour}/h · → JUD ${k.escalationsLastHour}/h · lessons ${k.lessons}`,
       `e4-run last hour tried ${k.e4LastHour.tried} · ok ${k.e4LastHour.ok} · fail ${k.e4LastHour.fail}${k.e4LastTick ? ` · last tick ${JSON.stringify(k.e4LastTick)}` : ''}`,
       ...cases.slice(-10).map(c => `  ${c.at.slice(5, 16)} ${c.kind} ${c.subject} — ${c.why.slice(0, 110)}`)].join('\n'));

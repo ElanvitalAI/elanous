@@ -28,6 +28,7 @@ rights:
     - settle
     - slot-reclaim
     - waiver-card
+    - review-direction
     - over-cap-note
   never_auto:
     - GLM 리뷰어 (CEO 11-01 — 폴백도 아님)
@@ -54,6 +55,7 @@ policies:
   retry_expire_min: 60
   same_head_run_max: 3
   stall_max_per_head: 3
+  production_window_min: 30
   review_waiting_max: 0
   train_request_max_age_min: 720
   identity_memo_ttl_min: 180

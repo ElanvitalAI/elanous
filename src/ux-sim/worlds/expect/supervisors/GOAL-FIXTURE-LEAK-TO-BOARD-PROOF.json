@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FIXTURE-LEAK-TO-BOARD-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-19",
+      "reason": "SimKit children refuse operational writes before and after restart. The next hand claims real work while each fixture stays on the isolated board with one skip row."
+    }
+  }
+}

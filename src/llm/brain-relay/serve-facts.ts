@@ -6,6 +6,8 @@ import { join } from 'node:path';
 import type { RelayPinFacts } from '../../kit/fleet-conductor/graph-nodes.js';
 import { loadRelayPolicy, parseHqRelayRef, relayBrainFor, type RelayPolicy } from './policy.js';
 
+const RELAY_URL_RE = /^https?:\/\/[A-Za-z0-9.:\[\]-]+\/?$/;
+
 export function relayUrlFile(): string {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const { elanousStateDir } = require('../../instance/cli-bin.js') as typeof import('../../instance/cli-bin.js');
@@ -13,9 +15,10 @@ export function relayUrlFile(): string {
 }
 
 /** line 1 = the URL · line 2 = the serving pid (a relay that died without its stop hook leaves a file whose pid is gone) */
-export function writeRelayUrl(url: string, path = relayUrlFile(), pid = process.pid): void {
+export function writeRelayUrl(url: string, path = relayUrlFile(), pid = process.pid, start?: import('./resident.js').RelayStart): void {
   mkdirSync(join(path, '..'), { recursive: true });
-  writeFileSync(path, `${url}\n${pid}\n`);
+  // Keep the two-line fleet contract. The guardian also checks the startup row against the answering process.
+  writeFileSync(path, `${url}\n${pid}\n` + (start ? JSON.stringify(start) + '\n' : ''));
 }
 
 /** Pure over the file text and a liveness probe: the URL when its serving process is alive · null with why otherwise. */
@@ -23,10 +26,32 @@ export function readRelayUrl(text: string | null, alive: (pid: number) => boolea
   if (!text) return { url: null, why: 'no relay serving on HQ (eln brain relay serve not running)' };
   const [url, pidText] = text.split('\n').map(x => x.trim());
   const pid = Number(pidText);
-  if (!url || !/^https?:\/\/[A-Za-z0-9.:\[\]-]+\/?$/.test(url)) return { url: null, why: 'relay url file is empty or not a URL' };
+  if (!url || !RELAY_URL_RE.test(url)) return { url: null, why: 'relay url file is empty or not a URL' };
   if (!Number.isInteger(pid) || pid <= 0) return { url: null, why: 'relay url file has no serving pid (written by an older relay?)' };
   if (!alive(pid)) return { url: null, why: `relay process ${pid} is gone (stale url file)` };
   return { url, why: 'serving' };
+}
+
+/** SPOT-RELAY-KIT: the spot kit writes the URL ONLY (one line · no serving pid — the relay runs on HQ, not here). HQ's own file always
+ *  carries the pid line, so it never reads as a kit file. Pure: the URL, or null. */
+export function readKitRelayUrl(text: string | null): string | null {
+  const lines = (text ?? '').split('\n').map(x => x.trim()).filter(Boolean);
+  return lines.length === 1 && RELAY_URL_RE.test(lines[0]!) ? lines[0]! : null;
+}
+export function writeKitRelayUrl(url: string, path = relayUrlFile()): boolean {
+  if (!RELAY_URL_RE.test(url)) return false;
+  // never over HQ's own serving file (it carries the pid line) — set-url on the relay host would break its liveness check
+  try { if (readFileSync(path, 'utf8').split('\n').filter(x => x.trim()).length > 1) return false; } catch { /* no file yet */ }
+  mkdirSync(join(path, '..'), { recursive: true });
+  writeFileSync(path, `${url}\n`);
+  return true;
+}
+/** The relay URL this process reaches: a launcher's env pin first, else the spot kit's file — so `eln mission run --agent acp-hq-relay`
+ *  and the body door find it on a spot with no env exported by hand. */
+export function relayUrlHere(env: Readonly<Record<string, string | undefined>> = process.env, path?: string): string | undefined {
+  const pinned = env.ELANOUS_BRAIN_RELAY_URL?.trim();
+  if (pinned) return pinned;
+  try { return readKitRelayUrl(readFileSync(path ?? relayUrlFile(), 'utf8')) ?? undefined; } catch { return undefined; }
 }
 
 const pidAlive = (pid: number): boolean => { try { process.kill(pid, 0); return true; } catch (e) { return (e as NodeJS.ErrnoException).code === 'EPERM'; } };
@@ -75,7 +100,7 @@ export function liveRelayPinFacts(body?: { kind: string; onHq: boolean; host: st
   const { livePacing, llmMixPath } = require('../../kit/resource-facts/llm-mix.js') as typeof import('../../kit/resource-facts/llm-mix.js');
   const { llmPackDir } = require('../../kit/resource-facts/llm-pack.js') as typeof import('../../kit/resource-facts/llm-pack.js');
   const packDir = llmPackDir();
-  const { policy } = loadRelayPolicy(llmMixPath(packDir));
+  const { policy } = loadRelayPolicy(llmMixPath(packDir), {});
   const factors = livePacing(undefined, packDir)?.factors;
   return relayPinFacts(r.url, policy, r.why, body, hasToken, payer => factors?.[payer] ?? null);
 }

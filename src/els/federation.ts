@@ -1,3 +1,4 @@
+import { drivePane, heldHand } from '../seat/seat-drive-lease.js';
 import type { PopupTerminalRequest } from './popup-terminal.js';
 // els federation (stage 2 + 5) — `els ls` and `els read` over this host's els server and the registered remote
 // hosts, and the remote tab words (`do` · `new` · `close` · `attach`) when the address names another host. The local
@@ -70,7 +71,7 @@ export function hostRoute(host: FederatedHost): HostRouteKind {
   return host.route ?? 'ssh';
 }
 
-interface RemotePane { inputHolder?: string; ws: string; tab: string; pane: string; title: string; cwd: string; state: string; model?: string; workspace?: string; size?: { cols: number; rows: number }; seat?: string | null; spaceCoordinator?: boolean; activityState?: string; kind?: string; build?: unknown; role?: 'coordinator';
+interface RemotePane { pid?: number; inputHolder?: string; ws: string; tab: string; pane: string; title: string; cwd: string; state: string; model?: string; workspace?: string; size?: { cols: number; rows: number }; seat?: string | null; spaceCoordinator?: boolean; activityState?: string; kind?: string; build?: unknown; role?: 'coordinator';
   /** ELS-TAB-STATE-BADGE: decided once at the origin server; absent when that server is older (state then reads as before). */
   badge?: string; badgeLabel?: string; stalled?: boolean; lastEventAtMs?: number;
   /** SEAT-STATE-ENUM: the origin server's status codes, validated. */
@@ -92,12 +93,14 @@ function remotePanes(body: unknown, hostName: string): RemotePane[] | undefined 
     if (!reparsed || reparsed.ws !== parts.ws || reparsed.tab !== parts.tab || reparsed.pane !== parts.pane) return undefined;
     rows.push({ ws: parts.ws, tab: parts.tab, pane: parts.pane,
       title: String(pane.title ?? ''), cwd: String(pane.cwd ?? ''), state: String(pane.state ?? ''), build: pane.build,
+      ...(typeof pane.pid === 'number' && Number.isSafeInteger(pane.pid) && pane.pid > 1 ? { pid: pane.pid } : {}),
       ...(typeof pane.inputHolder === 'string' ? { inputHolder: pane.inputHolder } : {}),
       ...(typeof pane.model === 'string' ? { model: pane.model } : {}),
       ...(pane.size && typeof pane.size === 'object' && Number.isInteger((pane.size as { cols?: unknown }).cols) && Number.isInteger((pane.size as { rows?: unknown }).rows)
         ? { size: { cols: (pane.size as { cols: number }).cols, rows: (pane.size as { rows: number }).rows } } : {}),
       ...(typeof pane.workspace === 'string' && /^[A-Za-z0-9._-]{1,64}$/.test(pane.workspace) ? { workspace: pane.workspace } : {}),
       ...remoteSeatOf(pane),
+      ...(pane.driveHolder === true ? { driveHolder: true } : {}),
       ...(typeof pane.kind === 'string' && ['eln', 'codex', 'claude', 'grok', 'shell', 'other'].includes(pane.kind) ? { kind: pane.kind } : {}),
       ...(pane.role === 'coordinator' ? { role: 'coordinator' } : {}),
       ...(pane.spaceCoordinator === true ? { spaceCoordinator: true } : {}),
@@ -204,6 +207,7 @@ export function createFederation(deps: FederationDeps) {
         hostRows.push({ name: deps.localHost, reach: 'down', reason: local.message });
       }
       const panes: Record<string, unknown>[] = localBody.panes.map((row) => ({ ...row, host: deps.localHost, reach: 'local',
+        ...(row.pane && drivePane(remoteSeatOf(row).seat) === row.pane ? { driveHolder: true } : {}),
         address: `${deps.localHost}:${String(row.address)}` }));
       const remoteWorkspaces: { id: string; name: string; host: string; reach: 'up'; role: 'coordinator' }[] = [];
       for (const result of remote) {
@@ -374,7 +378,15 @@ export function createFederation(deps: FederationDeps) {
      *  owner decides (its allow list, its audit) and owns the pane. The defaults (workspace, cwd, shell) are the
      *  caller's. */
     async new(target: { host: FederatedHost; ws?: string } | undefined, input: { ws: string; cwd: string; command: readonly string[]; title?: string; uniqueSeat?: string; size?: { cols: number; rows: number }; showPopup?: boolean }, from: string): Promise<ElsResult> {
-      const unique = input.uniqueSeat === undefined ? {} : { uniqueSeat: input.uniqueSeat };
+      const seat = input.uniqueSeat ?? input.title;
+      let unique = input.uniqueSeat === undefined ? {} : { uniqueSeat: input.uniqueSeat };
+      if (seat && input.cwd.endsWith('/seats/' + seat) && (await import('../seat/hand-model-enforce.js')).isHandSeat(seat)) {
+        const listing = await this.list();
+        if (listing.exitCode !== 0) return listing;
+        const held = heldHand(seat, JSON.parse(listing.message).panes);
+        if (held) return { exitCode: 1, message: held };
+        unique = { uniqueSeat: seat };
+      }
       if (!target) return deps.askLocal({ op: 'new', ws: input.ws, cwd: input.cwd, command: input.command, ...unique, ...(input.title ? { title: input.title } : {}), ...(input.showPopup ? { showPopup: true } : {}) });
       const route = routeFor(target.host);
       if (!route) return { exitCode: 1, message: `els new: ${target.host.name} route ${hostRoute(target.host)} is not available in this build` };

@@ -26,11 +26,19 @@ test('PR-LAND-TRAIN-ONLY-GUARD: a seat direct merge is refused before any landin
   }
 });
 
+test('SECURITY-FU-48126: the granted seat and the audited seat are the same normalized face seat', () => {
+  expect(authorizePrLandDirectMerge({}, { ELANOUS_TRACK: ' director ' })).toEqual({ allowed: true, auditActor: 'OP', seat: 'DIRECTOR' });
+  expect(authorizePrLandDirectMerge({}, { ELANOUS_TRACK: 'op' })).toEqual({ allowed: true, auditActor: 'OP', seat: 'OP' });
+  expect(authorizePrLandDirectMerge({}, { ELANOUS_TRACK: 'OPC' })).toEqual({ allowed: false, seat: 'OPC' });
+  expect(authorizePrLandDirectMerge({}, { ELANOUS_TRACK: 'OP-SHADOW' })).toEqual({ allowed: false, seat: 'OP-SHADOW' });
+  expect(authorizePrLandDirectMerge({}, { ELANOUS_TRACK: 'CLAUDE-OP' })).toEqual({ allowed: false, seat: 'CLAUDE-OP' });
+});
+
 test('PR-LAND-TRAIN-ONLY-GUARD: hold is exempt and OP or train-runner bypasses the seat restriction', () => {
   expect(authorizePrLandDirectMerge({ hold: true }, { ELANOUS_TRACK: 'OPT' })).toEqual({ allowed: true });
-  expect(authorizePrLandDirectMerge({}, { ELANOUS_TRACK: 'OP' })).toEqual({ allowed: true, auditActor: 'OP' });
+  expect(authorizePrLandDirectMerge({}, { ELANOUS_TRACK: 'OP' })).toEqual({ allowed: true, auditActor: 'OP', seat: 'OP' });
   expect(authorizePrLandDirectMerge({}, { ELANOUS_TRACK: 'OPT', ELANOUS_TRAIN_RUNNER: '1' }))
-    .toEqual({ allowed: true, auditActor: 'train-runner' });
+    .toEqual({ allowed: true, auditActor: 'train-runner', seat: 'OPT' });
   expect(authorizePrLandDirectMerge({}, { ELANOUS_TRACK: 'OPT' })).toEqual({ allowed: false, seat: 'OPT' });
   expect(authorizePrLandDirectMerge({}, {})).toEqual({ allowed: true });
 });

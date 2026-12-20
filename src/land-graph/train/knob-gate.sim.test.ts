@@ -50,6 +50,13 @@ describe('KNOB-LEDGER on the train', () => {
     expect(ledger[0]).toMatchObject({ elan: 'TRAIN-MANAGER', knob: 'train.max_cars', clamp: [2, 8], revert_if: 'main_red_rate >= 0.3', reason: expect.stringContaining('main-red-spike') });
   });
 
+  test('an expired freeze admits one new train adjustment at the TTL boundary', () => {
+    const expiry = 2 * WINDOW + P.knob.freezeTtlMin!;
+    const { log } = run([0, WINDOW, 2 * WINDOW, expiry - 1, expiry].map(min => ({ min, signals: sig(3) })));
+    expect(log[3]?.dropped).toEqual(['main-red-spike']);
+    expect(log[4]).toEqual({ min: expiry, dropped: [], rows: ['applied:8->4'], esc: [] });
+  });
+
   test('KEPT: the signal drops by verify_at → the change is kept and never frozen', () => {
     const ticks = [...Array.from({ length: 12 }, (_, i) => ({ min: i * 5, signals: sig(3) })), { min: 60, signals: sig(1) }, { min: 65, signals: sig(1) }];
     const { ledger, log } = run(ticks);

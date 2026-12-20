@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-RED-CHECKLIST-CLAIM-OWNERLESS-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-20",
+      "reason": "An ownerless checklist claim is persisted and leased; another seat's ownership remains protected."
+    }
+  }
+}

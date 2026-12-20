@@ -244,6 +244,7 @@ describe('dated rows · protect vs pace · terra scope (12-02 17:1x · 17:2x)', 
     const raw = readLlmPackRaw(join(REPO, 'graphs/policies/llm')).raw!;
     expect(lintLlmPack(raw).filter(e => /terra/u.test(e))).toEqual([]);
     const never = structuredClone(raw) as typeof raw; (never.uses.terra as Record<string, unknown>).hands_when = 'never';
+    (never.hands.active_pool as Record<string, unknown>).models = { terra: 1 };
     expect(lintLlmPack(never)).toContain("hands.yaml active_pool.models.terra: terra is the eln OP seat's only (uses.yaml terra.hands_when: never)");
   });
   test('protect_subscription: codex last in medium only while its pace ≥ 1.0 (no mix row)', () => {

@@ -1,6 +1,10 @@
+import { compositionHoldPath, readCompositionHold } from '../land-graph/train/composition-hold.js';
+import * as live from '../land-graph/train/live.js';
+import * as body from '../land-graph/train/body.js';
+import { simCli } from '../ux-sim/in-process-cli.js';
 import { expect, spyOn, test } from 'bun:test';
 import { Command } from 'commander';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { appendLedger, acquireLock } from '../land-graph/land-graph.js';
@@ -14,7 +18,7 @@ test('live land train plan delegates to the extracted command and keeps invalid 
   const train = land.commands.find(command => command.name() === 'train');
   const plan = train?.commands.find(command => command.name() === 'plan');
   expect(plan?.options.some(option => option.long === '--json')).toBe(true);
-  expect(train?.commands.map(command => command.name())).toEqual(['plan', 'status', 'drop', 'serve', 'resolve', 'run']);
+  expect(train?.commands.map(command => command.name())).toEqual(['plan', 'status', 'drop', 'hold', 'serve', 'resolve', 'run']);
 
   const error = spyOn(console, 'error').mockImplementation(() => {});
   const previousExitCode = process.exitCode;
@@ -95,3 +99,135 @@ test('live claim lock excludes an in-flight head and release makes it boardable'
     finally { release(); }
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+test('land train hold set/status/rm: the operator door writes <queue>.composition-hold.json and the ledger', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'train-hold-cli-'));
+  const out: string[] = [];
+  const previousExitCode = process.exitCode;
+  try {
+    const ledgerFile = join(root, 'ledger.jsonl');
+    const paths = { ledgerFile, stateRoot: root } as never;
+    let now = Date.UTC(2026, 11, 17, 5, 0);
+    const run = async (...args: string[]) => {
+      const land = new Command('land');
+      registerLandTrainCommand(land, { paths: () => paths, now: () => now, env: {}, print: (l) => out.push(l) });
+      await land.parseAsync(['train', 'hold', ...args], { from: 'user' });
+    };
+    const file = join(root, 'land-graph', 'train', 'hq-lane.queue.composition-hold.json');
+    await run('status', '--json'); expect(JSON.parse(out.pop()!)).toMatchObject({ state: 'none', file });
+    await run('set', '--reason', 'inspect rail', '--minutes', '30', '--by', 'OP', '--json');
+    expect(JSON.parse(out.pop()!)).toMatchObject({ file, by: 'OP', until: new Date(now + 30 * 60_000).toISOString() });
+    await run('status', '--json'); expect(JSON.parse(out.pop()!)).toMatchObject({ state: 'held', reason: 'inspect rail' });
+    now += 31 * 60_000;                                                   // the timeout: held → none with no command
+    await run('status', '--json'); expect(JSON.parse(out.pop()!)).toMatchObject({ state: 'none' });
+    await run('set', '--reason', 'again', '--minutes', '10', '--json'); out.pop();
+    await run('rm', '--json'); expect(JSON.parse(out.pop()!)).toMatchObject({ removed: true });
+    await run('rm', '--json'); expect(JSON.parse(out.pop()!)).toMatchObject({ removed: false });
+    writeFileSync(file, '{oops');
+    await run('status', '--json'); expect(JSON.parse(out.pop()!)).toMatchObject({ state: 'INVALID' }); expect(process.exitCode).toBe(1);
+    const events = readFileSync(ledgerFile, 'utf8').trim().split('\n').map((l: string) => JSON.parse(l).event);
+    expect(events).toEqual(['train.composition-hold-set', 'train.composition-hold-set', 'train.composition-hold-rm']);
+  } finally { process.exitCode = previousExitCode ?? 0; rmSync(root, { recursive: true, force: true }); }
+});
+
+test('land train hold set refuses an unbounded or reasonless hold', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'train-hold-cli-bad-'));
+  const error = spyOn(console, 'error').mockImplementation(() => {});
+  const previousExitCode = process.exitCode;
+  try {
+    const land = new Command('land');
+    registerLandTrainCommand(land, { paths: () => ({ ledgerFile: join(root, 'l.jsonl'), stateRoot: root }) as never, env: {} });
+    await land.parseAsync(['train', 'hold', 'set', '--reason', 'x', '--minutes', '99999'], { from: 'user' });
+    expect(error.mock.calls[0]?.[0]).toContain('--minutes must be an integer 1..1440');
+    expect(process.exitCode).toBe(1);
+  } finally { error.mockRestore(); process.exitCode = previousExitCode ?? 0; rmSync(root, { recursive: true, force: true }); }
+});
+
+test('manual run stops before resolution on hold or read error and resumes after removal', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'train-run-hold-'));
+  const queue = join(root, 'custom', 'queue');
+  const file = queue + '.composition-hold.json';
+  const previous = process.exitCode;
+  const error = spyOn(console, 'error').mockImplementation(() => {});
+  const log = spyOn(console, 'log').mockImplementation(() => {});
+  const car = { pr: 1, head: 'a'.repeat(40), files: ['a.ts'], changedLines: 1, priorRefusals: 0, receipt: 'green' };
+  const resolveCars = spyOn(live, 'resolveCars').mockResolvedValue({ cars: [car], skipped: [] });
+  const ports = spyOn(live, 'livePorts').mockReturnValue({
+    mainRatchet: { pin: async () => undefined, allows: () => true }, ledger: () => {},
+  } as never);
+  const train = spyOn(body, 'runLandTrain').mockResolvedValue({ ...body.emptyTrainResult(), status: 'done' });
+  const run = async (...args: string[]) => {
+    process.exitCode = 0;
+    const land = new Command('land');
+    registerLandTrainCommand(land, { paths: () => ({ stateRoot: root, ledgerFile: join(root, 'land-graph/train.jsonl') }) as never,
+      env: { LAND_TRAIN_QUEUE: queue } });
+    await land.parseAsync(['train', ...args, '--json'], { from: 'user' });
+    return process.exitCode;
+  };
+  try {
+    expect(await run('hold', 'set', '--reason', 'inspect', '--minutes', '5')).toBe(0);
+    expect(await run('run', '1')).toBe(1);
+    expect(error.mock.calls.at(-1)?.[0]).toContain('composition held');
+    writeFileSync(file, '{');
+    expect(await run('run', '1')).toBe(1);
+    expect(error.mock.calls.at(-1)?.[0]).toContain('invalid composition hold');
+    for (const until of ['0', '2025-02-30T00:00:00.000Z']) {
+      writeFileSync(file, JSON.stringify({ reason: 'inspect', until }));
+      expect(await run('run', '1')).toBe(1);
+      expect(error.mock.calls.at(-1)?.[0]).toContain('invalid composition hold');
+    }
+    expect(resolveCars).not.toHaveBeenCalled();
+    expect(await run('hold', 'rm')).toBe(0);
+    resolveCars.mockImplementationOnce(async () => {
+      writeFileSync(file, '{');
+      return { cars: [car], skipped: [] };
+    });
+    expect(await run('run', '1')).toBe(1);
+    expect(train).not.toHaveBeenCalled();
+    expect(await run('hold', 'rm')).toBe(0);
+    expect(await run('run', '1')).toBe(0);
+    expect(train.mock.calls[0]?.[0]).toEqual([car]);
+  } finally {
+    for (const spy of [error, log, resolveCars, ports, train]) spy.mockRestore();
+    process.exitCode = previous ?? 0;
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('CLI hold set and status bootstrap an empty state root with a custom queue', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'train-empty-'));
+  const queue = join(root, 'new', 'queue');
+  const run = async (...args: string[]) => {
+    const result = await simCli(['--config-dir', root, 'land', 'train', 'hold', ...args, '--json'], {
+      mode: 'spawn', stateRoot: root, allowPaths: [['land', 'train', 'hold']], env: { LAND_TRAIN_QUEUE: queue },
+    });
+    if (result.exitCode !== 0) throw new Error(result.stderr);
+    return JSON.parse(result.stdout);
+  };
+  try {
+    expect((await run('set', '--reason', 'inspect', '--minutes', '5')).file).toBe(queue + '.composition-hold.json');
+    expect(await run('status')).toMatchObject({ state: 'held', reason: 'inspect' });
+    expect(readFileSync(join(root, 'land-graph/train.jsonl'), 'utf8')).toContain('train.composition-hold-set');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+}, 30_000);
+
+test('CLI hold set cannot publish between the final claim read and take', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'train-hold-race-'));
+  const queue = join(root, 'queue');
+  const set = () => simCli(['--config-dir', root, 'land', 'train', 'hold', 'set', '--reason', 'inspect', '--minutes', '5', '--json'], {
+    mode: 'spawn', stateRoot: root, allowPaths: [['land', 'train', 'hold']], env: { LAND_TRAIN_QUEUE: queue },
+  });
+  try {
+    const release = acquireLock(root, Date.now(), undefined, 'claim.lock');
+    if (!release) throw new Error('could not reserve claim');
+    try {
+      expect(readCompositionHold(compositionHoldPath(queue))).toBeNull();
+      const busy = await set();
+      expect(busy.exitCode).toBe(1);
+      expect(busy.stderr).toContain('claim lock busy');
+      expect(readCompositionHold(compositionHoldPath(queue))).toBeNull();
+    } finally { release(); }
+    expect((await set()).exitCode).toBe(0);
+    expect(readCompositionHold(compositionHoldPath(queue))?.reason).toBe('inspect');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+}, 30_000);

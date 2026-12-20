@@ -54,19 +54,20 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         let headMisses = 0;
         h.deps.reviewRepositoryPath = worktree;
         h.deps.git = (args) => {
+          if (args[0] === 'ls-remote') return { status: 0, stdout: `${head}\trefs/heads/feature/review\n`, stderr: '' };
           if (!args.includes('get-url')) return unavailable;
           originReads++;
           return success(execFileSync('git', args, { cwd: worktree, encoding: 'utf8' }));
         };
         h.deps.gh = (args, timeout) => {
           const fields = args[args.indexOf('--json') + 1];
-          if (args[1] === 'view' && fields === 'headRefOid') {
+          if (args[1] === 'view' && fields?.includes('headRefOid')) {
             if (headMissPending) {
               headMissPending = false;
               headMisses++;
               return success('{"headRefOid":"bbbbbbbbbbbb"}');
             }
-            return success(JSON.stringify({ headRefOid: head }));
+            return success(JSON.stringify({ ...JSON.parse(defaultGh(args, timeout).stdout), headRefOid: head }));
           }
           if (mode === 'ahead' && args[1] === 'view' && fields?.includes('baseRefOid')) return unavailable;
           if (args[0] === 'api' && args[1]?.includes('/compare/')) {

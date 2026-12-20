@@ -118,3 +118,21 @@ export function decideByRecipe(
   }
   return { verdict, reasons };
 }
+
+// The fields proposeRecipeApi reads from the screen recipe (graph-runner/capability-providers/computer-use-recipe.ts Recipe) —
+// kept structural: that module reaches apps/desktop, which the PWA static build does not stage (0.4.22 prepare).
+type ScreenRecipe = {
+  readonly id: string; readonly target_app: string; readonly done: { readonly title: string };
+  readonly steps: readonly { readonly verb: 'click' | 'type'; readonly target: { readonly layer: string; readonly role: string; readonly name: string }; readonly expect: { readonly title: string } }[];
+};
+
+/** A proposal never edits the signed steps. Approval names the exact revision and API. */
+export function proposeRecipeApi(recipe: ScreenRecipe, runId: string) {
+  const [step] = recipe.steps;
+  if (recipe.steps.length !== 1 || step?.verb !== 'click' || step.target.layer !== 'ax'
+    || step.target.role !== 'button' || step.expect.title === recipe.done.title) return;
+  return Object.freeze({ title: 'Promote to API', runId, recipeId: recipe.id, app: recipe.target_app,
+    button: step.target.name, before: step.expect.title, after: recipe.done.title,
+    method: 'System.Windows.Automation.InvokePattern.Invoke' } as const);
+}
+export type RecipeApiCard = NonNullable<ReturnType<typeof proposeRecipeApi>>;

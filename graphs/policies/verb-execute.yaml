@@ -1,0 +1,7 @@
+# Only retired → live has an unambiguous inverse. Retiring an arbitrary
+# trigger could discard a non-live stage that revive cannot restore.
+actions:
+  trigger.revive:
+    argv: [loop, trigger, revive, '{graphId}', --yes, --json]
+    undo: [loop, trigger, retire, '{graphId}', --yes, --json]
+    timeoutMs: 30000

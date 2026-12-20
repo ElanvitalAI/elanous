@@ -74,7 +74,7 @@ export interface ElanOrganDeps {
   /** Shared federation facts, read anew for each observation. */
   organization?(now: Date): string;
   /** The judge LLM of `model` (null = none resolvable — the rules' plan runs alone). */
-  brain(model: string, timeoutMs: number): VoiceLlm | null;
+  brain(model: string, timeoutMs: number): (VoiceLlm & { readonly pending?: VoiceLlm | null }) | null;
   /** The agent's reason to exist (soul purpose · serves · goal) — first lines of the judge prompt. */
   readonly existence: string;
   /** One receipt line per judge turn (observation only · absent = none). */
@@ -442,10 +442,13 @@ export function withElanOrgans(inner: AgentBody, spec: ElanResidentSpec, deps: E
         if (!choices.length && !idleOrgans.length) brainLine = '두뇌 — 고를 것 없음(표 비어 있음)';
         else {
           const used = Number(marks[brainMark(ctx.now)] ?? 0);
-          if (used >= brainSpec.perHourMax) brainLine = `두뇌 예산 소진 ${used}/${brainSpec.perHourMax}(시간)`;
+          let brain: ReturnType<ElanOrganDeps['brain']> = null;
+          try { brain = deps.brain(brainSpec.model, brainSpec.timeoutSec * 1000); } catch { /* unavailable */ }
+          const pending = brain?.pending;
+          if (!pending && used >= brainSpec.perHourMax) brainLine = `두뇌 예산 소진 ${used}/${brainSpec.perHourMax}(시간)`;
           else {
-            marks[brainMark(ctx.now)] = String(used + 1); marks[MARK_BRAIN_AT] = at;
-            let llm: VoiceLlm | null = null; try { llm = deps.brain(brainSpec.model, brainSpec.timeoutSec * 1000); } catch { llm = null; }
+            if (!pending) { marks[brainMark(ctx.now)] = String(used + 1); marks[MARK_BRAIN_AT] = at; }
+            const llm = pending ?? brain;
             if (!llm) brainLine = `두뇌 막힘(${brainSpec.model} 없음) — 규칙 경로만`;
             else {
               const q = elanJudgePrompt(deps.existence, `${kpiName} ${value ?? '?'} (수요 ${f.demand})`, observed.facts, turnCauses, rules, choices, brainSpec.picksMax,

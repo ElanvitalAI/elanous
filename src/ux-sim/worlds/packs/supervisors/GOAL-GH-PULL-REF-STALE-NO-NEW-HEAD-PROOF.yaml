@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-GH-PULL-REF-STALE-NO-NEW-HEAD-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-GH-PULL-REF-STALE-NO-NEW-HEAD-PROOF.ts }

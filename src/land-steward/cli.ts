@@ -1,6 +1,7 @@
 // `eln land steward tick|status|ask|voice|demote|promote` — 착지 집사's doors (registered under `eln land`).
 // The land-graph trigger (graphs/triggers/land-graph.yaml → recipe land-steward-tick) runs `tick`; els channel
 // `loop:land-steward` runs `voice` (register: els channel voice land-steward -- eln land steward voice).
+import { stageLabel } from '../org/stage-label.js';
 import { spawnSync } from 'node:child_process';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -92,7 +93,7 @@ export function channelPort(stateRoot: string): (line: string) => void {
 }
 
 export function registerStewardCommands(land: Command, deps: () => LandDeps): void {
-  const s = land.command('steward').description('기차 매니저의 착지 몸 (absorbed land-steward · address TRAIN-MANAGER) — the land graph: lane order · finisher · cell link · KPI · voice (loop:train-manager)');
+  const s = land.command('steward').description(`${stageLabel('TRAIN-MANAGER')} (absorbed land-steward · address TRAIN-MANAGER) — the land graph: lane order · finisher · cell link · KPI · voice (loop:train-manager)`);
   s.command('tick').description('One wake: body tick (train order · terminal owner) → KPI → one channel line per breach (the land-graph trigger runs this · alias of the shared v3 door: the land-graph.tick kind runner)')
     .option('--json').action(async (o: { json?: boolean }) => {
       try {
@@ -105,7 +106,7 @@ export function registerStewardCommands(land: Command, deps: () => LandDeps): vo
         if (sum.error && !sum.skipped) process.exitCode = 1;
       } catch (e) { console.error(`land steward tick: ${e instanceof Error ? e.message : String(e)}`); process.exitCode = 1; }
     });
-  s.command('cell-link').description('LAND-CELL-LINK-ALWAYS: link merges to main → their release cell (evidence #PR · 판정 집사 signs green) · unmatched → one OP digest line. The tick runs it every wake; --since = backfill')
+  s.command('cell-link').description(`LAND-CELL-LINK-ALWAYS: link merges to main → their release cell (evidence #PR · ${stageLabel('JUDGE-BUTLER')} signs green) · unmatched → one OP digest line. The tick runs it every wake; --since = backfill`)
     .option('--since <iso>', 'backfill window start (ISO, e.g. 2026-11-27T00:00:00Z) — overrides the cursor, never re-posts')
     .option('--dry', 'plan only: no evidence, no mail, no cursor move').option('--json')
     .action(async (o: { since?: string; dry?: boolean; json?: boolean }) => {
@@ -134,12 +135,12 @@ export function registerStewardCommands(land: Command, deps: () => LandDeps): vo
         const today = kpi?.ledgerLandsToday === undefined || kpi.landsToday === null
           ? `? (ledger ${kpi?.ledgerLandsToday ?? kpi?.landsToday ?? '?'})`
           : String(kpi.landsToday);
-        out(v, !!o.json, [`land-steward · L0 ${STEWARD_SUPERVISOR} · level ${lvl.level} (by ${lvl.by} ${lvl.at}) · snapshot = last tick ${last?.at ?? '—'} (closed PRs since then: eln land graph status)`,
+        out(v, !!o.json, [`${stageLabel('TRAIN-MANAGER')} · L0 ${STEWARD_SUPERVISOR} · level ${lvl.level} (by ${lvl.by} ${lvl.at}) · snapshot = last tick ${last?.at ?? '—'} (closed PRs since then: eln land graph status)`,
           ...(last?.kpi ? [`lands/h ${hourly} (today ${today}) · landable ${pct(last.kpi.landableRatio)} · finisher p50 ${min(last.kpi.needsFinisherWaitP50Min)} · no-next ${last.kpi.refusalsWithoutNext.length}`] : []),
           ...(last?.breaches ?? []).map(b => `⚠ ${b}`),
           ...(last?.slots ? [`slots: ${last.slots.why}`] : []),
           ...(last?.lanes ?? []).map(l => `lane ${l.file}: ${l.prs.map(n => `#${n}`).join(' ')}`),
-          ...blocked.map(x => `#${x.pr} ${x.action}${x.cls ? ` ${x.cls}` : ''} · ${x.why.slice(0, 100)}${x.next ? ` → ${x.next.owner} (${x.next.action})` : ''}`),
+          ...blocked.map(x => `#${x.pr} ${x.action}${x.cls ? ` ${x.cls}` : ''} · ${x.why.slice(0, 100)}${x.next ? ` → ${stageLabel(x.next.owner)} (${x.next.action})` : ''}`),
           ...v.recent.map(c => `  ${c.at.slice(5, 16)} ${c.kind} ${c.subject} — ${c.why.slice(0, 100)}`)].join('\n'));
       } catch (e) { console.error(`land steward status: ${e instanceof Error ? e.message : String(e)}`); process.exitCode = 1; }
     });
@@ -167,7 +168,7 @@ export function registerStewardCommands(land: Command, deps: () => LandDeps): vo
         const d = deps(); const c = loadCards(); const a = answer(j.text, await landVoiceView(d, STEWARD_SEAT), { id: STEWARD_ID, l0: STEWARD_SUPERVISOR, soulText: c.soulText, knowhowText: c.knowhowText });
         fileMemory(d.stateRoot).appendCase({ at: new Date().toISOString(), kind: 'voice', subject: a.kind, why: j.text.slice(0, 120), refs: a.evidence });
         reply = { text: a.text, evidence: a.evidence.slice(0, 12), actions: [] };
-      } catch (e) { reply = { text: `[착지 집사] 목소리 실패 — ${e instanceof Error ? e.message : String(e)} · eln land steward status`, evidence: [], actions: [] }; process.exitCode = 1; }
+      } catch (e) { reply = { text: `[${stageLabel('TRAIN-MANAGER')}] Voice failed — ${e instanceof Error ? e.message : String(e)} · eln land steward status`, evidence: [], actions: [] }; process.exitCode = 1; }
       process.stdout.write(`${JSON.stringify(reply)}\n`);
     });
   s.command('level <level>').description('live | shadow (plain body · steward records only, no channel line) | off (plain body · steward silent) — the verified caller seat TC · OP · CLAUDE-OP')

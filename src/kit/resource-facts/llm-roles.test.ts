@@ -126,9 +126,10 @@ test('synthetic phase change: the codex subscription comes back → coordinator 
   expect(composeReviewMix(p, 'no-subscription').review_mix).toEqual({ 'claude-acp': 34, 'gemini-acp': 33, 'agy-claude': 33 });
   expect(composeReviewMix(p, now.phase).review_mix).toEqual({ terra: 25, 'claude-acp': 25, 'gemini-acp': 25, 'agy-claude': 25 });   // CLAUDE-OFF-PAID-CREDITS 12-13
   expect(aliases(p, { address: 'UX' }, now.phase)).toEqual(['terra']);
-  expect(aliases(p, { address: 'OP' }, now.phase)).toEqual(['sol']);
+  // OP-SEAT-BRAIN-CHAIN: the legacy top tier is the seat brain (claude opus → agy neon → sol), not sol alone.
+  expect(aliases(p, { address: 'OP' }, now.phase)).toEqual(['claude-acp', 'agy-neon', 'sol']);
   // authoring: codex back → the role path pinned to sol (then the ACP chain) · codex out → ACP Claude opus only
-  const sol = modelForIn(p, { address: 'OP' }, 'subscription')!.order[0]!.model;
+  const sol = modelForIn(p, { use: 'author' }, 'subscription')!.order[0]!.model;
   const authSub = parseAuthoringPolicy(composeAuthoring(p, now.phase));
   expect([authSub.primary, authSub.codexModel === sol, authSub.fallback[0]]).toEqual(['codex', true, { acpBackend: 'claude', model: 'opus' }]);
   const authNo = parseAuthoringPolicy(composeAuthoring(p, 'no-subscription'));

@@ -530,7 +530,7 @@ export function gateDeskScaleWith(io: GateDeskScaleIo = {}): KindRunner {
     const budget = Number(phase.policies.tick_budget_sec ?? 0);
     try {
       const inbox = io.mailbox ? io.mailbox(stateRoot, address, nowMs) : readDeskMailbox(stateRoot, address, nowMs);
-      const r = liveScaleTick(stateRoot, { nowMs, tickBudgetSec: budget }, io.boundary);
+      const r = liveScaleTick(stateRoot, { nowMs, tickBudgetSec: budget, scaleSlotsMax: phase.policies.scale_slots_max }, io.boundary);
       // PREGATE-DESK-KPI-CORE-PROOF: the pregate KPI row (per window · null = not measured) + its first window flat for the KPI tree
       const { pregateKpiPrimary } = await import('../../kit/gate-desk/index.js');
       const pregateKpi = io.pregateKpi ? io.pregateKpi(nowMs, loadJobKinds()) : livePregateKpiRow(nowMs);
@@ -598,7 +598,7 @@ export function elanOrganObserveWith(io: { readonly mail?: () => import('../../k
     const o = await observeCoordinatorOrgan({ stateRoot, agentId, ...(mail ? { mail } : {}), ...(io.organs ? { organs: io.organs() } : {}),
       now, liveness: io.liveness ? io.liveness() : liveOwnerLiveness(stateRoot, now), proxyCard: (await import('../../kit/owner-body/index.js')).liveProxyCardPort((await import('../../msg/msg-path.js')).defaultMsgStorePath(stateRoot)),
       ...(picks?.length ? { brainPick: picks[0]! } : {}) });
-    return { summary: o, outcome: o.outcome, acted: o.prescribedNew === true || !!o.climbed?.length || !!o.woken?.length,
+    return { summary: o, outcome: o.outcome, acted: o.railRequested === true || o.prescribedNew === true || !!o.climbed?.length || !!o.woken?.length,
       ...(o.brainPick ? { picked: { [o.brainPick.pick]: { ok: o.brainPick.row !== null, line: `${o.brainPick.why}${o.brainPick.row ? ` · ${o.brainPick.row}` : ''}` } } } : {}),
       text: `${agentId} organ ${o.organ ?? '-'} · ${o.outcome} · ${o.why}${o.mail?.read ? ` · 우편 ${o.mail.read} 접수` : ''}${o.prescription ? ` · 처방 ${o.prescription.unit} → ${o.prescription.owner} (${o.prescription.door})` : ''}${o.brainPick ? ` · 두뇌 고름 ${o.brainPick.pick} → ${o.brainPick.row ?? o.brainPick.why}` : ''}` };
   };

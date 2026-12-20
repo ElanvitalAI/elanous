@@ -1906,14 +1906,15 @@ export function registerDoctorCommand(program: Command, deps: DoctorCliDeps = {}
         if (!added.ok) setExitCode(1);
         return;
       }
-      if (opts.add === 'powershell-7') {
+      if (opts.add === 'powershell-7' || opts.add === 'git-bash') {
         // WIN-DOCTOR-SYSTEM-PWSH7-ADDITIVE — the system-wide PowerShell 7 is the person's choice (대표 12-16 · additive): this row only.
         const onboarding = await (deps.loadOnboarding ?? (() => import('./doctor-onboarding.js')))();
         const probe = deps.onboardingDeps ?? onboarding.liveOnboardingDeps();
         const added = probe.platform === 'win32' && !Object.keys(opts).some(key => key !== 'add' && key !== 'json')
           ? onboarding.addOnboardingTool(probe, opts.add, deps.onboardingFixRunner ?? onboarding.liveOnboardingFixRunner(probe.platform)) : null;
         if (!added) {
-          err.error('usage: elanous doctor --add powershell-7 [--json]  (Windows · optional system-wide PowerShell 7 · Elanous uses its own)');
+          err.error(opts.add === 'git-bash' ? 'usage: elanous doctor --add git-bash [--json] (Windows)'
+            : 'usage: elanous doctor --add powershell-7 [--json]  (Windows · optional system-wide PowerShell 7 · Elanous uses its own)');
           setExitCode(1);
           return;
         }

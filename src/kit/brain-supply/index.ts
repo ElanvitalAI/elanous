@@ -48,6 +48,8 @@ export interface BrainSupplyPort {
   resolve(name: string): BrainEntry | null;
   /** the env a body of this brain starts with (names only from the workdir allowlist: ELANOUS_LLM_MODEL · ELANOUS_LLM_PROVIDER) */
   seed(brain: BrainEntry): Readonly<Record<string, string>>;
+  /** Recheck named requests and fallback rungs, which can bypass the weighted tier draw. */
+  payerCurve?: (provider: string) => number;
   /** ONE call that must reach a tool call on this brain, under the seeded env */
   ping(brain: BrainEntry, env: Readonly<Record<string, string>>, timeoutMs: number): Promise<PingResult>;
   now(): number;
@@ -140,6 +142,10 @@ export async function issueBrainReceipt(req: Requisition, contract: SupplyContra
     tried.add(key);
     if (brain.billing !== 'subscription') {
       attempts.push({ brain: brain.name, model: brain.model, ok: false, toolCalls: 0, reason: `billing ${brain.billing} — only a subscription brain is supplied (the paid path is never a fallback)` });
+      continue;
+    }
+    if (brain.provider === 'grok' && (port.payerCurve?.(brain.provider) ?? 1) <= 0) {
+      attempts.push({ brain: brain.name, model: brain.model, ok: false, toolCalls: 0, reason: 'Grok usage curve is closed' });
       continue;
     }
     const env = port.seed(brain);

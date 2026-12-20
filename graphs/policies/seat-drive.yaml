@@ -11,3 +11,5 @@ live_seconds: 90
 lock_stale_seconds: 10
 # How long a booting TUI waits for the lock before it starts passive (fail closed: never two drivers).
 lock_wait_ms: 3000
+# Continuous time without a foreground turn before a passive TUI closes.
+passive_idle_minutes: 5

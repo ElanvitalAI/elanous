@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/VERB-WATCH-LIVE-CALLER": {
+      "expect": "green",
+      "greenSince": "2026-12-20",
+      "reason": "A finished live supervisor tick calls verb-watch@1 (met, run id under graph-runs/verb-watch). The same tick with the progress marker withheld is unmet."
+    }
+  }
+}

@@ -1,6 +1,11 @@
 kinds:
   win:
     carry: receipt-carry
+    descendant_irrelevant: true
     paths:
       from: land-win-real-machine.yaml
       key: windows_paths
+    # Only unanswered requests can expire. Exact verdicts live with the head.
+    rerun:
+      limit: 1
+      window_seconds: 86400

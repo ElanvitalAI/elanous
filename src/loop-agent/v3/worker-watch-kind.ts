@@ -3,6 +3,35 @@ import { stallSignals, type WorkerProfile } from '../../worker/profile.js';
 import { WORKER_KINDS } from '../../nexus/worker-registry/types.js';
 import type { AgentBody, AgentPorts, Observation } from '../runtime.js';
 import type { AgentCard } from '../card.js';
+import { withHandActionLease } from '../../kit/elan-resident/hand-action-lease.js';
+import { resolve } from 'node:path';
+import { mkdirSync, realpathSync } from 'node:fs';
+
+// Process-local exclusion remains effective even if a renewable SQLite lease expires
+// while the event loop is stalled. A lease is not a cross-process fencing token.
+// (restartingSeats below belongs to dispatchWorkerDoor's process-local layer from #46648.)
+const restartingLeaseKeys = new Set<string>();
+
+class WorkerRestartDeferred extends Error {}
+
+export async function guardedWorkerRestart(root: string, seat: string, now: Date, restart: () => Promise<void>): Promise<void> {
+  const key = seat.trim().toUpperCase();
+  // Match the lease's root/seat scope: independent state roots must not block each other.
+  mkdirSync(root, { recursive: true });
+  const localKey = JSON.stringify([realpathSync(resolve(root)), key]);
+  if (restartingLeaseKeys.has(localKey)) throw new WorkerRestartDeferred(`${key}: worker restart already in progress`);
+  restartingLeaseKeys.add(localKey);
+  try {
+    const lease = await withHandActionLease(root, key, now, restart);
+    if (!lease.acquired) {
+      // Only a held lease is contention; an unavailable store is a real failure.
+      if (lease.reason === `${key}: hand action lease is held`) throw new WorkerRestartDeferred(lease.reason);
+      throw new Error(lease.reason);
+    }
+  } finally {
+    restartingLeaseKeys.delete(localKey);
+  }
+}
 
 async function readLiveCensus(now?: number): Promise<WorkerCensus> {
   const { liveWorkerCensus } = await import('../../worker/census.js');
@@ -63,7 +92,7 @@ export interface WorkerWatchDeps {
 }
 
 /** Live controls use existing worker/seat doors; unsupported workers fail rather than recording a fictitious action. */
-export function liveWorkerWatchDeps(card: AgentCard, ports: AgentPorts, stateRoot: string, census: (now?: number) => Promise<WorkerCensus> = readLiveCensus): WorkerWatchDeps {
+export function liveWorkerWatchDeps(card: AgentCard, ports: AgentPorts, stateRoot: string, census: (now?: number) => Promise<WorkerCensus> = readLiveCensus, boundary?: { now?: () => Date; restart?: import('./tab-health-kind.js').TabHealthDeps['restart'] }): WorkerWatchDeps {
   return {
     census,
     doors: {
@@ -71,8 +100,12 @@ export function liveWorkerWatchDeps(card: AgentCard, ports: AgentPorts, stateRoo
         const profile = (await census()).profiles.find(p => p.id === id);
         if (!profile?.seat || !profile.address || (expectedSeat && profile.seat !== expectedSeat)) throw new Error(`${id}: no restartable seat and address in census`);
         const { liveTabHealthDeps } = await import('./tab-health-kind.js');
-        const result = await liveTabHealthDeps({ stateRoot, card }).restart(profile.seat, { seat: profile.seat, reasons: ['stalled'], working: false, session: null, pane: profile.address, cls: 'stale-build' }, new Date());
-        if (!result.ok) throw new Error(result.line);
+        const now = boundary?.now?.() ?? new Date();
+        await guardedWorkerRestart(stateRoot, profile.seat, now, async () => {
+          const restart = boundary?.restart ?? liveTabHealthDeps({ stateRoot, card }).restart;
+          const result = await restart(profile.seat!, { seat: profile.seat!, reasons: ['stalled'], working: false, session: null, pane: profile.address!, cls: 'stale-build' }, now);
+          if (!result.ok) throw new Error(result.line);
+        });
       },
       async stop(id) {
         const [{ WorkerRegistryStore }, { nexusRootDir }, { join }, { createWorkerFleet }, { createHandFleetDriver, elsSocketRequester }] = await Promise.all([
@@ -96,17 +129,17 @@ export function liveWorkerWatchDeps(card: AgentCard, ports: AgentPorts, stateRoo
 // Reserve the actual seat, not the body or worker id, until the restart settles.
 const restartingSeats = new Set<string>();
 
-async function dispatchWorkerDoor(profile: WorkerProfile, target: WorkersTarget, doors: WorkerWatchDoors): Promise<boolean> {
+async function dispatchWorkerDoor(profile: WorkerProfile, target: WorkersTarget, doors: WorkerWatchDoors): Promise<void> {
   if (target.door !== 'restart') {
     await doors[target.door](profile.id);
-    return true;
+    return;
   }
   const key = profile.seat!;
-  if (restartingSeats.has(key)) return false;
+  // Contention is deferral, not failure: the runtime retries without cooldown, streak or parking.
+  if (restartingSeats.has(key)) throw new WorkerRestartDeferred(`${key}: worker restart already in progress`);
   restartingSeats.add(key);
   try {
     await doors.restart(profile.id, profile.seat!);
-    return true;
   } finally {
     restartingSeats.delete(key);
   }
@@ -142,7 +175,12 @@ export function createWorkerWatchBody(base: AgentBody, target: WorkersTarget, de
           const fresh = selectWorkerTargets(await deps.census(ctx.now.getTime()), target, ctx.now.getTime());
           const profile = fresh.find(p => p.id === workerId);
           if (!profile) return { ok: false, line: `${workerId}: no longer matches workers policy` };
-          if (!await dispatchWorkerDoor(profile, target, deps.doors)) return { ok: false, line: `${workerId}: restart already in progress` };
+          try {
+            await dispatchWorkerDoor(profile, target, deps.doors);
+          } catch (error) {
+            if (error instanceof WorkerRestartDeferred) return { ok: false, deferred: true, line: error.message };
+            throw error;
+          }
           return { ok: true, line: `${target.door}:${workerId}` };
         },
       },
@@ -161,7 +199,13 @@ export async function runWorkerWatch(input: {
   const targets = selectWorkerTargets(census, input.target, input.now);
   const dispatched: WorkerProfile[] = [];
   for (const target of targets) {
-    if (await dispatchWorkerDoor(target, input.target, input.doors)) dispatched.push(target);
+    try {
+      await dispatchWorkerDoor(target, input.target, input.doors);
+      dispatched.push(target);
+    } catch (error) {
+      // An in-flight seat is a skip for this run, not a failure; other errors propagate.
+      if (!(error instanceof WorkerRestartDeferred)) throw error;
+    }
   }
   return dispatched;
 }

@@ -13,6 +13,16 @@ nodes:
     recipe: 'handler:ta-remember'
     max_visits: 1
     contract: { inputs: [ask, context, prior], tools: none, outputs: [outcome, result, evidence] }
+  - node_id: approve-lesson
+    kind: hitl
+    recipe: 'approval:approve-lesson'
+    max_visits: 1
+    input: { memorySourceNode: remember, memoryKey: '$input.context.key', memoryTarget: template }
+  - node_id: promote-lesson
+    kind: agent
+    recipe: 'handler:ta-remember'
+    max_visits: 1
+    input: { approveLesson: true }
   - { node_id: done, kind: gate, recipe: none, max_visits: 1, contract: { inputs: [], tools: none, outputs: [result, evidence] } }
   - { node_id: rework, kind: gate, recipe: none, max_visits: 1, contract: { inputs: [], tools: none, outputs: [result, evidence] } }
   - { node_id: needs-human, kind: hitl, recipe: none, max_visits: 1, contract: { inputs: [], tools: none, outputs: [result, evidence] } }
@@ -20,5 +30,7 @@ nodes:
 edges:
   - from: remember
     on: outcome
-    map: { done: done, rework: rework, needs-human: needs-human, failed: failed }
+    map: { proposed: approve-lesson, done: done, rework: rework, needs-human: needs-human, failed: failed }
     fallback: [{ node: failed, requires: [] }]
+  - { from: approve-lesson, on: outcome, map: { approved: promote-lesson, rejected: failed } }
+  - { from: promote-lesson, on: outcome, map: { done: done, failed: failed } }

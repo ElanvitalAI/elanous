@@ -118,7 +118,7 @@ const QUESTION_SQL = `(m.intent IN ('request','decision') OR m.kind IN ('request
 
 // Read historical rows in place. Automation readers own mail at retired addresses,
 // but kinds explicitly kept in that mailbox (e.g. ledger evidence) stay there.
-function replyAddresses(address: string, aliases: readonly string[] = []): string[] {
+export function replyAddresses(address: string, aliases: readonly string[] = []): string[] {
   const book = readMailAddressBook();
   const names = new Set([upSeat(address), ...aliases.map(upSeat), ...oldAddressesOf(address, book)]);
   for (const row of book.rows.values()) {
@@ -127,7 +127,9 @@ function replyAddresses(address: string, aliases: readonly string[] = []): strin
   return [...names].filter(Boolean);
 }
 
-function retainedKinds(addresses: readonly string[]): string {
+export const INBOX_KIND_ALLOWED = `(m.recipient || ':' || lower(trim(coalesce(m.kind, '')))) NOT IN (SELECT value FROM json_each(?))`;
+
+export function retainedKinds(addresses: readonly string[]): string {
   const book = readMailAddressBook();
   return JSON.stringify(addresses.slice(1).flatMap(a => (book.rows.get(a)?.passKinds ?? []).map(k => a + ':' + k)));
 }
@@ -159,7 +161,7 @@ export function pendingOwnMail(store: MsgStore, address: string, nowMs: number, 
   if (!tickHasTime()) return [];
   const rows = store.db.query(`SELECT m.id FROM ${page ? inboxPageFrom : 'msg_messages m'} WHERE m.recipient IN (SELECT value FROM json_each(?))
     AND m.sender NOT IN (SELECT value FROM json_each(?)) AND m.created_at >= ?
-    AND (m.recipient || ':' || lower(trim(coalesce(m.kind, '')))) NOT IN (SELECT value FROM json_each(?))
+    AND ${INBOX_KIND_ALLOWED}
     AND (m.refs_json IS NULL OR (m.refs_json NOT LIKE '%"door-tier:%' AND m.refs_json NOT LIKE '%"block:%'))
     AND (m.refs_json IS NULL OR m.refs_json NOT LIKE ?)
     AND NOT EXISTS (SELECT 1 FROM msg_message_acks k WHERE k.message_id = m.id AND k.recipient = m.recipient)
@@ -188,7 +190,7 @@ export function ackInboundReplies(store: MsgStore, address: string, nowMs: numbe
     if (!tickHasTime()) return count;
     const rows = store.db.query(`SELECT m.id, m.recipient FROM ${page ? inboxPageFrom : 'msg_messages m'} WHERE m.recipient IN (SELECT value FROM json_each(?))
     AND m.sender NOT IN (SELECT value FROM json_each(?)) AND m.created_at >= ?
-    AND (m.recipient || ':' || lower(trim(coalesce(m.kind, '')))) NOT IN (SELECT value FROM json_each(?))
+    AND ${INBOX_KIND_ALLOWED}
       AND m.kind = 'reply' AND m.reply_to IS NOT NULL
       AND EXISTS (SELECT 1 FROM msg_messages orig WHERE orig.id = m.reply_to AND orig.sender IN (SELECT value FROM json_each(?)))
       AND NOT EXISTS (SELECT 1 FROM msg_message_acks k WHERE k.message_id = m.id AND k.recipient = m.recipient)
@@ -247,11 +249,11 @@ export function busItemFor(m: Pick<Message, 'intent' | 'kind' | 'doneWhen' | 'de
 const requestDoor = (m: Message) => m.intent === 'request' && m.needsAck ? orderRef(m.to, m.refs ?? []) : null;
 
 /** One receipt path for fresh mail, hands and backlog. A receiver's own reply is evidence only for an unnamed request. */
-export function recordInboxSeen(store: MsgStore, messageId: number, recipient: string, fold?: { reason: string }): boolean {
+export function recordInboxSeen(store: MsgStore, messageId: number, recipient: string, fold?: { reason: string; now: Date }): boolean {
   return store.recordReceipts(inboxReceipts(store, messageId, recipient, fold))[0]!.recorded;
 }
 
-function inboxReceipts(store: MsgStore, messageId: number, recipient: string, fold?: { reason: string }): ReceiptInput[] {
+function inboxReceipts(store: MsgStore, messageId: number, recipient: string, fold?: { reason: string; now: Date }): ReceiptInput[] {
   const base = { messageId, recipient, source: 'loop-agent' as const };
   const inputs: ReceiptInput[] = [{ ...base, state: 'seen', reason: fold?.reason }];
   const m = store.getMessage(messageId);
@@ -259,11 +261,12 @@ function inboxReceipts(store: MsgStore, messageId: number, recipient: string, fo
     const ref = requestDoor(m);
     if (ref) {
       // A folded order missed its door, even if the receiver sent an inability reply.
-      const reason = !ref.owned ? 'no-act-door' : fold ? 'stale-order' : 'act';
-      inputs.push({ ...base, state: reason === 'act' ? 'accepted' : 'rejected', reason: `${reason}:${ref.id}` });
+      const stale = fold && fold.now.getTime() - Date.parse(m.createdAt) >= OWN_INBOX_LOOKBACK_MS;
+      const reason = !ref.owned ? 'no-act-door' : stale ? 'stale-order' : 'act';
+      inputs.push({ ...base, state: reason === 'act' ? 'accepted' : 'rejected', reason: `${fold ? `${fold.reason}:` : ''}${reason}:${ref.id}` });
     } else if (fold && m.refs?.some(r => /^(act|lever):/.test(r))) {
-      // An unavailable registry cannot turn a named order into an unnamed request.
-      return inputs;
+      // Leave it unread so a later pass can retry the decision when policy returns.
+      throw new Error('order policy unavailable');
     } else if (store.db.query('SELECT 1 FROM msg_messages WHERE reply_to = ? AND sender = ? LIMIT 1').get(messageId, recipient)) {
       inputs.push({ ...base, state: 'accepted', reason: 'replied' });
     }
@@ -809,8 +812,9 @@ export function unackedInboxCount(store: MsgStore, addresses: readonly string[],
   const marks = uniq.map(() => '?').join(',');
   const row = store.db.query(`SELECT COUNT(*) AS n FROM ${page ? inboxPageFrom : 'msg_messages m'}
     WHERE m.recipient IN (${marks}) AND m.sender NOT IN (${marks})
+      AND ${INBOX_KIND_ALLOWED}
       AND NOT EXISTS (SELECT 1 FROM msg_message_acks k WHERE k.message_id = m.id AND k.recipient = m.recipient)`)
-    .get(...(page ? [JSON.stringify(page.ids)] : []), ...uniq, ...uniq) as { n: number } | undefined;
+    .get(...(page ? [JSON.stringify(page.ids)] : []), ...uniq, ...uniq, retainedKinds(uniq)) as { n: number } | undefined;
   return row?.n ?? 0;
 }
 
@@ -885,8 +889,8 @@ export function disposeInboxBacklog(d: DisposeInboxDeps): DisposeInboxReport {
 
   const primary = upSeat(d.address);
   if (!primary) return { ok: false, error: 'address must be non-empty', ledgerWritten: false };
-  const aliases = [...new Set((d.aliases ?? []).map(upSeat).filter(a => a && a !== primary))];
-  const addresses = [primary, ...aliases];
+  const addresses = replyAddresses(primary, d.aliases);
+  const aliases = addresses.slice(1);
   const nowMs = d.now.getTime();
   const staleMs = staleDoorAfterH * 3_600_000;
   const run = `${d.now.toISOString().replace(/[-:]/gu, '').slice(0, 15).replace('T', '-')}-${primary.toLowerCase()}`;
@@ -900,9 +904,10 @@ export function disposeInboxBacklog(d: DisposeInboxDeps): DisposeInboxReport {
       CASE WHEN EXISTS (SELECT 1 FROM msg_messages r WHERE r.reply_to = m.id AND r.sender IN (${marks})) THEN 1 ELSE 0 END AS answered
     FROM ${d.tickPage ? inboxPageFrom : 'msg_messages m'}
     WHERE m.recipient IN (${marks}) AND m.sender NOT IN (${marks})
+      AND ${INBOX_KIND_ALLOWED}
       AND NOT EXISTS (SELECT 1 FROM msg_message_acks k WHERE k.message_id = m.id AND k.recipient = m.recipient)
     ORDER BY m.id DESC LIMIT ?`)
-    .all(...addresses, ...(d.tickPage ? [JSON.stringify(d.tickPage.ids)] : []), ...addresses, ...addresses, d.tickPage ? classifyMax + 1 : classifyMax) as Array<{ id: number; answered: number }>;
+    .all(...addresses, ...(d.tickPage ? [JSON.stringify(d.tickPage.ids)] : []), ...addresses, ...addresses, retainedKinds(addresses), d.tickPage ? classifyMax + 1 : classifyMax) as Array<{ id: number; answered: number }>;
 
   const hr = require('../msg/hand-raise-ladder.js') as typeof import('../msg/hand-raise-ladder.js');
   const toDispose: Array<{ mail: Message; category: BacklogDispositionCategory; shape: string; keptId: number | null }> = [];
@@ -1028,7 +1033,7 @@ export function disposeInboxBacklog(d: DisposeInboxDeps): DisposeInboxReport {
       const reason = `${reasonPrefix}:${item.category}`;
       try {
         d.store.recordReceipt({ messageId: item.mail.id, recipient: upSeat(item.mail.to), state: 'delivered', source: 'loop-agent', reason });
-        applied = recordInboxSeen(d.store, item.mail.id, upSeat(item.mail.to), { reason });
+        applied = recordInboxSeen(d.store, item.mail.id, upSeat(item.mail.to), { reason, now: d.now });
       } catch { applied = false; }
     }
     if (!applied) { retryId = Math.max(retryId, item.mail.id); continue; }

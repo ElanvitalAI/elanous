@@ -474,7 +474,7 @@ test('GREEN intake skips an open-must review FAIL head (facts · and a FAIL save
       const rows: Record<string, unknown>[] = [];
       const facts = new Map([1, 2].map(pr => [pr, { head, state: 'OPEN', draft: false, roundCap: false, ...(o.factsFail && pr === 1 ? { reviewFail: why } : {}) }]));
       await createGreenIntake({ dir, queue, ledger: (row: Record<string, unknown>) => { rows.push(row); }, ledgerFile: join(root, 'train.jsonl'), now: () => at,
-        facts: async () => facts, readCurrent: pr => facts.get(pr), reviewFailNow: (pr: number) => (o.lateFail && pr === 1 ? why : null) },
+        facts: async () => facts, readCurrent: pr => facts.get(pr), reviewNow: (pr: number) => ({ reviewFail: o.lateFail && pr === 1 ? why : null, roundCap: false }) },
       { cap: 2, tickMs: 1000, windowMs: 86_400_000 }).sweep();
       return { queue: queue.snapshot(), skips: rows.filter(r => r.event === 'train.green-intake-skip' && r.why === 'review-fail') };
     };

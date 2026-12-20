@@ -34,9 +34,9 @@ export type SceneCase = keyof typeof cases;
 const isRepair = (name: SceneCase) => ['repair','relay','pty'].includes(name);
 export type CapsuleDevice = { host: string; hq: string; origin: string; seams: LiveBatchRemoteSeams };
 export async function capsule(root: string, name: SceneCase, shell = 'bash', mutation = '',
-  device?: { origin?: string; ready: (d: CapsuleDevice) => void }) {
+  device?: { spot?: boolean; origin?: string; ready: (d: CapsuleDevice) => void }) {
   const home = mkdtempSync(join(realpathSync(root), 'capsule-'));
-  const host = home.split('/').at(-1)!.toLowerCase();
+  const host = (device?.spot ? 'spot-' : '') + home.split('/').at(-1)!.toLowerCase();
   const repair = isRepair(name);
   const pr = 71, branch = 'sim/change', id = repair ? 'LAND-REPAIR-' + pr : 'CHAIN-CELL';
   const path = (f: string) => join(home, f);

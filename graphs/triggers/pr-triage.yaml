@@ -3,12 +3,12 @@
 # 11-29: 267 open PRs · 225 drafts · 68 drafts already carried a same-head pregate GREEN receipt — the land line starved.
 graph_id: pr-triage
 version: 1
-# D18: the one supervisor accountable for this graph — loop:train-manager (its agent.yaml supervises: pr-triage names it back
+# D18: the one supervisor accountable for this graph — loop:pr-lead (its agent.yaml supervises: pr-triage names it back
 # with the three KPIs it keeps: green_draft_prs · inactive_prs · open_prs).
 supervisors:
-  - { ref: 'loop:train-manager@1', role: primary, scope: run, authority: [repair, hitl] }
+  - { ref: 'loop:pr-lead@1', role: primary, scope: run, authority: [repair, hitl] }
 loop:
-  title: PR 트리아지 — every open PR into one class (ready · pregate · incident · close · candidate) · owner train-manager
+  title: PR 트리아지 — every open PR into one class (ready · pregate · incident · close · candidate) · owner pr-lead
   root: 판정국
   managed_by: trigger-registry
   description: >-
@@ -20,7 +20,7 @@ loop:
     GREEN → queue (ready drafts first), fresh → Gate Desk pregate-light, conflicts → owner case.
     Same-patch duplicates, absorbed heads and stale PRs close with comments. Queued, GREEN, security and held
     heads never close. Only ambiguous overlaps ask the Brain. One row per PR in land-graph/pr-triage.jsonl.
-  owner: TC # org duty «landing» — failure cards (goal deadline) go here
+  owner: PR-LEAD # org duty «landing» — failure cards (goal deadline) go here
   trigger:
     condition:
       predicate: { kind: state-changed, parts: [{ file: '{seatState}/RES/evidence/PREGATE-GREEN' }, { file: '{stateRoot}/gh-governor' }] }

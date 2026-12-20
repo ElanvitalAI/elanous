@@ -32,6 +32,9 @@ models:
   luna:      { runtime: eln, runtimes: [eln], hands: luna, name: { prefix: HAND-L, pad: 1 } }
   glm:       { runtime: eln, hands: glm, name: { prefix: HAND-, pad: 2 } }
   glm-flash: { runtime: eln, hands: glm-flash, name: { prefix: HAND-, pad: 2 } }
+  gemini-acp: { runtime: eln, hands: gemini-acp, name: { prefix: HAND-, pad: 2 } }
+  claude-acp: { runtime: eln, hands: claude-acp, name: { prefix: HAND-, pad: 2 } }
+  or-glm: { runtime: eln, hands: or-glm, name: { prefix: HAND-, pad: 2 } }
   grok:      { runtime: eln, hands: grok, name: { prefix: HAND-, pad: 2 } }
   agy:       { runtime: agy, name: { prefix: HAND-AGY-, pad: 1 } }
   claude:    { runtime: claude, name: { prefix: HAND-CC-, pad: 1 } }
@@ -43,9 +46,13 @@ models:
 memory_mb: { codex: 200, claude: 500, eln: 446, agy: 300 }
 
 # How many hands one host takes: count + 1 ≤ min(max, floor(cores × per_core)) AND Σ memory_mb of its hands + the new one ≤
-# memory × memory_share. The hands counted = live els panes of that host whose seat matches `match` (registry rows when els does
-# not answer). `hosts.<name>.max` lowers one host's max.
+# memory × memory_share. The hands counted = live els panes of that host whose seat matches `match` (distinct live addresses, including duplicate seats).
+# Missing pane or load facts refuse admission. `hosts.<name>.max` lowers one host's max.
 host_cap:
+  # Load line = GUARDIAN host_load_per_cpu_max with the gate desk's per-host load_line override.
+  gate_reserve: 0.5
+  facts_max_age_min: 15
+  breach_min: 15
   per_core: 1.0
   memory_share: 0.5
   max: 24
@@ -142,13 +149,13 @@ brief: |
 # HAND-SPAWN-CLI PR2 · GUARDIAN 수렴 (대표 12-02 «COS = 연방 용량 결정 · 수호자 = 공급»). graphs/triggers/hand-converge.yaml runs
 # src/kit/hand-spawn/converge-tick.ts every 10 min: desired = the op-phase knob GUARDIAN.<knob> in force (a COS adoption inside the
 # signed caps · #42005) — NOT a number written here: desired_default -1 = no decision = nothing moves. live = the hand panes now
-# (host_cap.match). Fewer → spawn (model word = a weighted draw over llm/mix.yaml <models_use> limited to `models` · host = the
-# declared hosts, fewest hands first · a refused host → the next) · more → stop at the turn boundary, only hands this door spawned
+# (host_cap.match). Fewer → spawn (model word = the next pace allocation among `models` · host = the
+# declared hosts, non-gate then lowest load/core first · a refused host → the next) · more → stop at the turn boundary, only hands this door spawned
 # (managed ledger) that are idle with no open cell. At most step_max moves per tick.
 converge:
+  zero_hand_minutes: 30 # HAND-CLI-VERSION-GATE-AND-SPAWN-KPI · continuous observed absence
   knob: hands_desired
   desired_default: -1
   step_max: 3
-  models_use: hand-medium
-  models: [terra, luna, glm, glm-flash, grok, agy, claude]
+  models: [terra, luna, glm, glm-flash, grok, gemini-acp, claude-acp, or-glm]
   claim_wait_min: 0

@@ -1,0 +1,14 @@
+graph_id: rail-canary
+version: 1
+entry_node: harvest
+terminal_nodes: [recorded, failed]
+unit:
+  inputs: [receipt]
+  outputs: [result, evidence]
+  exits: [recorded, failed]
+nodes:
+  - { node_id: harvest, kind: agent, recipe: 'handler:rail-canary', max_visits: 1, input: { action: harvest }, contract: { inputs: [receipt], tools: none, outputs: [outcome, result, evidence] } }
+  - { node_id: recorded, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+edges:
+  - { from: harvest, on: outcome, map: { ok: recorded, fail: failed } }

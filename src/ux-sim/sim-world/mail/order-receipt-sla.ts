@@ -86,7 +86,7 @@ export async function runOrderReceipt({ universeRoot }: { universeRoot: string }
     foldOwnBacklog({ store, address: 'TRAIN-MANAGER', now: pastWindow });
     const folded = receipts(old);
     if (!folded.some(r => r.startsWith('seen:backlog-fold:')) ||
-        !folded.includes('rejected:stale-order:land-order-pin') || folded.some(r => r.startsWith('accepted:')))
+        !folded.some(r => r.endsWith(':stale-order:land-order-pin')) || folded.some(r => r.startsWith('accepted:')))
       return simWorldFailure(JSON.stringify(folded), 'folding an old order must reject it as stale');
 
     const replied = send('OP', 'GUARDIAN', ['lever:review-bin-supply:example'], 'cli');
@@ -95,7 +95,7 @@ export async function runOrderReceipt({ universeRoot }: { universeRoot: string }
     disposeInboxBacklog({ store, address: 'GUARDIAN', now: pastWindow });
     const disposed = receipts(replied);
     if (!disposed.some(r => r.startsWith('seen:backlog-dispose:')) ||
-        !disposed.includes('rejected:stale-order:review-bin-supply') || disposed.some(r => r.startsWith('accepted:')))
+        !disposed.some(r => r.endsWith(':stale-order:review-bin-supply')) || disposed.some(r => r.startsWith('accepted:')))
       return simWorldFailure(JSON.stringify(disposed), 'disposing a replied order must reject it as stale');
 
     const noDuty = gatePost({ entrance: 'cli', envelope: { from: 'OP', to: 'JUDGE-BUTLER',

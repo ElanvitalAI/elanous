@@ -99,9 +99,12 @@ export async function runFedKpiCli(opts: { window?: string; json?: boolean; adva
         for (const st of map?.kpiTree.stages ?? []) if (st.measure && st.measure in measures && st.want && 'at_most' in st.want) wants[st.measure] = `≤${st.want.at_most}`;
       } catch { /* wants omitted */ }
       return { measures, line: inv.prInventoryLine(measures, wants) };
-    } catch { return { measures: null, line: 'PR 재고 (TC): UNMEASURED' }; }
+    } catch { return { measures: null, line: 'PR 재고 (PR-LEAD): UNMEASURED' }; }
   })();
-  console.log(opts.json ? JSON.stringify({ ...k, landed, landedPerHour: landed, landedSource: LAND_SOURCE, ...idleFields, closedWithoutOp, supplyWatermark, triggerHealth, prInventory: prInv.measures, ...(bundle ? { landTrain: bundle.kpi, upgradeGap: bundle.upgradeGap ?? null } : { upgradeGap: null }), mode: opts.advanced ? 'advanced' : 'light', ...(note ? { note } : {}) }) : [...top, formatFedKpi(k).replace(/^idle-with-work hands: .*$/m, idleLine).replace(/^landed\/h: .*$/m, landedLine), contributionTable, noPaneLine, stalledLine, harvestKpiLine(effectiveInstanceRoot(), now.getTime(), k.hours), supplyWatermark, formatTriggerHealthKpi(triggerHealth), prInv.line, ...(bundle ? [bundle.line] : []), bundle?.upgradeGapLine ?? 'upgrade gap: UNMEASURED', ...(note ? [note] : [])].join('\n'));
+  const pipeline = (await import('../kit/stage-capacity/live.js')).pipelineBoard(effectiveInstanceRoot(), now.getTime());
+  const board = pipeline ? [`Pipeline ${pipeline.at} | queue running room | wait p50/p90 min | per hour/target | owner door`,
+    ...pipeline.stages.map(s => `${s.id} ${s.red === null ? '?' : s.red ? 'RED' : 'OK'} | ${s.queue ?? '?'} ${s.running ?? '?'} ${s.room ?? '?'} | ${s.waitP50Min ?? '?'}/${s.waitP90Min ?? '?'} | ${s.throughputPerHour ?? '?'}/${s.targetPerHour} | ${s.owner} ${s.lever}`)] : ['Pipeline UNMEASURED'];
+  console.log(opts.json ? JSON.stringify({ ...k, pipeline, landed, landedPerHour: landed, landedSource: LAND_SOURCE, ...idleFields, closedWithoutOp, supplyWatermark, triggerHealth, prInventory: prInv.measures, ...(bundle ? { landTrain: bundle.kpi, upgradeGap: bundle.upgradeGap ?? null } : { upgradeGap: null }), mode: opts.advanced ? 'advanced' : 'light', ...(note ? { note } : {}) }) : [...top, ...board, formatFedKpi(k).replace(/^idle-with-work hands: .*$/m, idleLine).replace(/^landed\/h: .*$/m, landedLine), contributionTable, noPaneLine, stalledLine, harvestKpiLine(effectiveInstanceRoot(), now.getTime(), k.hours), supplyWatermark, formatTriggerHealthKpi(triggerHealth), prInv.line, ...(bundle ? [bundle.line] : []), bundle?.upgradeGapLine ?? 'upgrade gap: UNMEASURED', ...(note ? [note] : [])].join('\n'));
 
   return 0;
 }

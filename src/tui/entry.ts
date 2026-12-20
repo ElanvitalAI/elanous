@@ -358,6 +358,9 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
   // SEAT-TUI-SINGLETON-PASSIVE — decided before anything reads the seat: a second TUI on a driven seat marks itself
   // passive (seat-identity door → «not a seat»: no seat mail · loops · steward) and never starts autopilot.
   const seatDrive = (await import('./seat-drive-wire.js')).bootSeatDrive((event, data) => { debug.log('seat.drive', event, data); });
+  const { refuseDuplicateHand, passiveTimer } = await import('./seat-drive-wire.js');
+  const refusal = await refuseDuplicateHand(seatDrive);
+  if (refusal) { process.stderr.write(refusal + '\n'); process.exitCode = 1; return; }
   try { (await import('../seat/seat-local-instructions.js')).ensureSeatLocalInstructions(process.cwd()); }
   catch (error) { debug.log('tui.local-instructions', 'next-start-skipped', { error: error instanceof Error ? error.message : String(error) }); }
   if ((process.stdout.columns || 0) < 20 || (process.stdout.rows || 0) < 6) {
@@ -553,6 +556,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
   const setBusy = (next: boolean): void => {
     if (busy === next) return;
     busy = next;
+    passiveIdle?.turn(next);
     if (!next) turnCompletedSinceBoot = true;
     // HUMAN-INPUT-FIRST ② — the handed-off person line is in the running turn now; the restart mirror lets it go.
     if (next && personLineInFlightClear) personLineInFlightClear();
@@ -1971,6 +1975,8 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
   };
   // SEAT-TUI-SINGLETON-PASSIVE — passive banner on the first frame; the owner keeps its lease beating (lost → reboot passive).
   if (seatDrive.banner) pushNotice(seatDrive.banner);
+  const passiveTimeoutKey: Key = { ...seatStopKey };
+  const passiveIdle = seatDrive.passive ? passiveTimer(() => injectKey(passiveTimeoutKey)) : undefined;
   const seatDriveBeat = (await import('./seat-drive-wire.js')).startOwnerBeat(seatDrive, {
     log: (event, data) => { debug.log('seat.drive', event, data); },
     notice: (line) => { pushNotice(line); try { render(); } catch { /* first frame not painted yet */ } },
@@ -4979,6 +4985,8 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
   seatMailBusBridge = createSeatMailBusBridge({ bus: turnEventBus });
       wakeup = createNextTuiWakeup({
         ...(seatQuietSeat ? { seat: seatQuietSeat } : {}),
+        // POST-LAND-CORE-48337 ② — only the owning TUI uses the seat's wakeups.json (a passive tab keeps its own session file)
+        passive: seatDrive.passive === true,
         ...(coordinator ? { seatStateRoot: process.env.ELANOUS_SEAT_STATE?.trim() || (await import('../loops/msg-wake.js')).resolveSeatStateRoot() } : {}),
         isTurnRunning: () => busy,
     turnLifeLog: emitTurnLife,
@@ -5247,6 +5255,17 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
     while (true) {
       const replayed = replay.shift();
       const rawKey = replayed ?? await readKey();
+      // Recheck at consumption: a person may have typed while the timeout was queued.
+      if (rawKey === passiveTimeoutKey && passiveIdle) {
+        if (busy) continue; // turn completion rearms the timer
+        if (input.editor.text.length || interviewDraftText() || restoreDraft || editingQueuedItem
+          || tuiPendingKeyCount() || Date.now() - tuiLastHumanKeyAt() < passiveIdle.ms) {
+          passiveIdle.turn(false);
+          continue;
+        }
+        debug.log('seat.drive', 'passive-idle-exit', { seat: seatDrive.seat });
+        break;
+      }
       // A pasted image path («/tmp/clip.png» · «@/tmp/clip.png» · a quoted Finder path) attaches as an image,
       // the same token contract as a clipboard image (ported from the classic TUI's pasteImagePath hook).
       if (rawKey.name === 'paste' && typeof rawKey.paste === 'string' && focus === 'input'
@@ -6858,6 +6877,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
     terminalAgentStatus.close();
     saveDisplaySnapshot('exit');
     tuiClosed = true;
+    passiveIdle?.stop();
     seatDriveBeat.release(); // SEAT-TUI-SINGLETON-PASSIVE — only removes the lease while it is still ours
     offBackgroundProbe(); // CAPSULE-DONE-WAKES-HAND (JUD #42260 should) — a closed TUI's capsule probe never outlives it
     loopWatchdog.dispose();
@@ -6934,7 +6954,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
     defunctReaper.stop();
     const localChat = await import('../tui-client/local-chat-turn.js');
     const closing = localChat.closeAllLocalChatSessions
-      ? localChat.closeAllLocalChatSessions()
+      ? localChat.closeAllLocalChatSessions(seatDrive.passive)
       : (id ? localChat.closeLocalChatSession(id) : Promise.resolve());
     if (humanQuitRequested) void closing.catch(() => {});
     else await closing;

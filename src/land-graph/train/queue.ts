@@ -15,6 +15,7 @@ import { isInfraOutage, isTransientRead, noteOutage, releaseAfterOutage } from '
 import type { CarOutcome, TrainAutopsyCard, TrainRunResult } from './body.js';
 import type { TrainReviewDispatch } from './review-dispatch.js';
 import type { UpgradePending } from '../../kit/serve-upgrade-watch/index.js';
+import { boardingIdentity, remainingReservations, type BoardingIdentity, type BoardingVerdicts } from './boarding-verdict.js';
 import type { TrainReservations } from './upgrade-handoff.js';
 import { sameDrill, type DepartureLease } from './serve-fence.js';
 import type { LoopBreaker } from '../no-spin/loop-breaker.js';
@@ -275,8 +276,12 @@ function settleQueue(queue: QueueStore, prs: readonly number[], back: readonly Q
 }
 
 export interface ServeDeps {
+  publishDemand?(waiting: number, oldestWaitMinutes: number | null, at: number): void;
+  boardingVerdicts?: BoardingVerdicts;
+  currentPolicy?(): LandTrainPolicy;
   mainRatchet?: { pin(): Promise<number | null | undefined>; allows(pr: number): boolean };
   queue: QueueStore;
+  workers?(): number;
   departureLease?(): DepartureLease;
   /** Atomically exclude single-lane claims and publish the take. */
   claimTake?(cars: Car[], take: (cars: Car[]) => void): Car[];
@@ -286,7 +291,7 @@ export interface ServeDeps {
     /** TRAIN-QUEUE-RESOLUTION-CLAIM-BUSY: a named wait (e.g. 'receipt-regate') — stays queued, not struck, logged as a defer */
     wait?: string }[] }>;
   /** `hooks.onCarLeft` (TRAIN-CAR-LEFT-FREES-FILES): the run calls it once per car the moment that car has its outcome · optional. */
-  runTrain(cars: readonly Car[], hooks?: { onCarLeft?(pr: number, outcome: CarOutcome): void; signal?: AbortSignal; beforeLand?(): boolean; drillAdmission?: DepartureLease }): Promise<TrainRunResult>;
+  runTrain(cars: readonly Car[], hooks?: { pickPolicy?: LandTrainPolicy; onCarLeft?(pr: number, outcome: CarOutcome): void; signal?: AbortSignal; beforeLand?(): boolean; drillAdmission?: DepartureLease }): Promise<TrainRunResult>;
   previousDrillTakeovers?(): ReadonlySet<string>;
   rememberDrillCase?(card: TrainAutopsyCard): Promise<void> | void;
   ledger(event: Record<string, unknown>): void;
@@ -297,7 +302,7 @@ export interface ServeDeps {
   /** clock for park backoffs (sims) · live = Date.now */
   now?(): number;
   greenIntake?(busy: ReadonlySet<number>, parked: ReadonlyMap<number, string>): Promise<ReadonlySet<number> | undefined>;
-  greenDeparture?(pr: number, head: string, at: number): void;
+  greenDeparture?(pr: number, head: string, at: number, leverage?: Car['leverage']): void;
   /** Stack release (code node): children whose base landed go to repair, then into the queue on a GREEN receipt. */
   stacks?(reservedPrs: ReadonlySet<number>): void;
   /** Needs-merge repair (the smart-merge graph): bring a parked car onto main. The new head returns through unpark (it needs a
@@ -319,13 +324,13 @@ export interface ServeDeps {
   card?(to: string, body: string, subject: string): void;
   /** Who gets the loop card (loop_breaker.card_owner). */
   loopOwner?(): string;
-  /** Managed upgrades release the intake baton before finishing old work. */
+  /** Managed upgrades release the intake baton after all trains and repairs finish. */
   handoff?: {
     reserve(): TrainReservations;
     release(upgrade: { from: string; to: string }, reservations: TrainReservations): Promise<boolean>;
     /** TRAIN-DRAIN-RELEASE: while draining, what this retiring scheduler still holds (absent = the release snapshot holds). */
     update?(live: TrainReservations): void;
-    intake(): void;
+    intake(read?: BoardingVerdicts): void;
     composed(): void;
     /** Snapshot recovery data before a synchronous intake can block the worker. */
     scanStart?(back: readonly QueueLine[], repairing: readonly number[]): void;
@@ -335,6 +340,9 @@ export interface ServeDeps {
   /** At a tick or pick boundary, a pending upgrade retires this scheduler.
    * Without a managed handoff, the caller restarts after the drain. */
   upgrade?: { pending(): { from: string; to: string } | null; restart(extra?: Record<string, unknown>): void };
+  /** RAIL-WAIT-TRAIN-MERGE-IDLE: the OP composition hold — non-null stops BOARDING NEW trains only. In-flight trains · lands · repairs ·
+   *  the upgrade release/drain run on (their checks sit before it). Not `traffic.json.hold` (traffic-hold.sh · a different door). */
+  compositionHold?(): { reason: string; until?: string } | null;
   /** TRAIN-SERVE-STALL-WATCHDOG: after the `train.serve-stall` row and the requeue · live (absent) = exit 75 (launchd KeepAlive restarts). */
   onStall?(row: Record<string, unknown>): void;
   /** TRAIN-STALE-PR-EVICT: once per tick (the port throttles) — old PRs refused for the same cause N× leave the queue → BRD disposition.
@@ -399,8 +407,33 @@ export async function pickTrain(deps: ServeDeps, policy: LandTrainPolicy, busyFi
     priorityLines.push(...chain.reverse());
   }
   const window = [...priorityLines, ...eligible.filter((line) => !p0.has(line.pr))].slice(0, policy.intake.window);
-  if (!window.length) return [];
-  const resolved = await deps.resolve(window.map((q) => q.pr));
+  if (!window.length) {
+    deps.ledger({ event: 'train.leverage-refused', reason: 'empty-window' });
+    return [];
+  }
+  const result = await deps.resolve(window.map((q) => q.pr));
+  const resolved = { cars: result.cars, skipped: [...result.skipped] };
+  // Check the resolved head, including retries with no head token and stale lines left by a crash.
+  const verdict = () => {
+    try { return deps.boardingVerdicts?.(); }
+    catch (error) {
+      deps.ledger({ event: 'train.verdict-unreadable', error: String(error).slice(0, 200) });
+      return null; // defer the pick, leave the queue intact
+    }
+  };
+  const blocked = verdict();
+  if (blocked === null) return [];
+  const identity = (car: Car) => boardingIdentity(car.head, byQueuePr.get(car.pr)?.note);
+  const rejected = new Set<number>();
+  if (blocked) {
+    resolved.cars = resolved.cars.filter(car => {
+      const why = blocked(car.pr, identity(car));
+      if (!why) return true;
+      rejected.add(car.pr);
+      resolved.skipped.push({ pr: car.pr, why: `${why} @${car.head}` });
+      return false;
+    });
+  }
   if (deps.reviewAskAhead) {
     for (const car of resolved.cars) {
       if (!car.reviewRequired) continue;
@@ -426,7 +459,12 @@ export async function pickTrain(deps: ServeDeps, policy: LandTrainPolicy, busyFi
   const gone = skipped.filter((s) => !s.transient && !s.wait && !(onHold && s.hold) && !(reboarding.has(s.pr) && s.why.startsWith('no same-head GREEN receipt')));
   if (gone.length) {
     const prs = gone.map(s => s.pr);
-    if (retainBoarded) {
+    if (rejected.size) {
+      // A push can replace the queue line during resolve. Compare under the
+      // writer lock before clearing by PR, or leave the new line for a fresh pick.
+      if (!settleQueue(deps.queue, prs, [], () => canTake() && deps.queue.read().every(line =>
+        !rejected.has(line.pr) || line.note === byQueuePr.get(line.pr)?.note))) return [];
+    } else if (retainBoarded) {
       if (!settleQueue(deps.queue, prs, [], canTake)) return [];
     } else {
       if (!canTake()) return [];
@@ -519,6 +557,23 @@ export async function pickTrain(deps: ServeDeps, policy: LandTrainPolicy, busyFi
       });
     }
   }
+  if (free.some(c => c.leverage)) {
+    // Stable ties keep reviewed-first order. A high-value child brings its ancestors with it.
+    for (const car of free) {
+      if (car.leverage && p0.has(car.pr)) car.leverage = { ...car.leverage, p0: true };
+    }
+    const tier = (c: Car) => Number(p0.has(c.pr) || c.leverage?.p0 === true);
+    const pending = new Map(free.map(c => [c.pr, c]));
+    const ordered: Car[] = [];
+    const board = (car: Car) => {
+      if (!pending.delete(car.pr)) return;
+      const parent = car.stackParent && pending.get(car.stackParent);
+      if (parent) board(parent);
+      ordered.push(car);
+    };
+    free.sort((a, b) => tier(b) - tier(a) || (b.leverage?.score ?? 0) - (a.leverage?.score ?? 0)).forEach(board);
+    free = ordered;
+  }
   const { train, deferred } = composeTrain(free, policy);
   for (const { pr, reason, with: withPrs } of deferred) {
     const reordered = pushedBack.has(pr);
@@ -546,9 +601,15 @@ export async function pickTrain(deps: ServeDeps, policy: LandTrainPolicy, busyFi
     takeCalled = true; takeOffered = new Set(cars.map((car) => car.pr));
     if (!cars.length) return;
     if (!canTake() || cars.some(car => deps.mainRatchet && !deps.mainRatchet.allows(car.pr))) { fenced = true; return; }
+    // A verdict can arrive during review or claim acquisition. Recompose next tick
+    // rather than detaching a stacked child from a newly blocked parent.
+    const latest = verdict();
+    if (latest === null || cars.some(car => latest?.(car.pr, identity(car)))) { fenced = true; return; }
     logSkipped(cars);
     const prs = cars.map(c => c.pr);
-    deps.ledger({ event: 'train.take', prs, ...(retainBoarded ? { retained: true } : {}) });
+    const deferred = cars.filter(c => c.receipt.startsWith('opwaiver-')).map(c => c.pr);
+    deps.ledger({ event: 'train.take', prs, ...(deferred.length ? { pregate: 'post-land', deferredPregate: deferred } : {}),
+      ...(cars.some(c => c.leverage) ? { leverage: cars.map(c => ({ pr: c.pr, ...c.leverage })) } : {}), ...(retainBoarded ? { retained: true } : {}) });
     if (!retainBoarded) deps.queue.take(prs);
     onTake?.(window.filter(({ pr }) => prs.includes(pr)));
     accepted = cars;
@@ -619,6 +680,18 @@ export async function serveQueue(deps: ServeDeps, policy: LandTrainPolicy): Prom
   const now = deps.now ?? (() => Date.now());
   // Smart-merge runs in flight (not trains: they hold no worker) · the head each PR was last sent with (one try per head).
   const repairing = new Set<number>(); const repairedHead = new Map<number, string>();
+  const aboardHeads = new Map<number, BoardingIdentity>();
+  const reservations = (): TrainReservations => {
+    const prs = [...new Set([...busyPrs, ...repairing, ...parked.keys()])];
+    const identities: Record<number, BoardingIdentity> = {};
+    for (const pr of prs) {
+      const car = aboardHeads.get(pr);
+      const head = parked.get(pr)?.head ?? repairedHead.get(pr);
+      if (car) identities[pr] = car;
+      else if (head) identities[pr] = { head };
+    }
+    return remainingReservations({ files: [...busyFiles], prs, identities }, deps.boardingVerdicts);
+  };
   const kickRepairs = (): void => {
     if (!deps.repair) return;
     for (const [pr, p] of parked) {
@@ -689,7 +762,7 @@ export async function serveQueue(deps: ServeDeps, policy: LandTrainPolicy): Prom
     }
   };
   const sum = { trains: 0, landed: [] as number[], culprits: [] as number[], requeued: [] as number[], parked: [] as number[], cards: [] as number[] };
-  const launch = (train: Car[], priority: ReadonlySet<number>, memos: ReadonlyMap<number, string>, lease?: DepartureLease): boolean => {
+  const launch = (train: Car[], pickPolicy: LandTrainPolicy, priority: ReadonlySet<number>, memos: ReadonlyMap<number, string>, lease?: DepartureLease): boolean => {
     const unlock = lease?.drillLockPath ? tryAdvisoryFileLock(lease.drillLockPath) : undefined;
     if (unlock === null) return false;
     if (unlock) {
@@ -751,6 +824,7 @@ export async function serveQueue(deps: ServeDeps, policy: LandTrainPolicy): Prom
     };
     pulse();
     const p = Promise.resolve().then(() => deps.runTrain(train, {
+      pickPolicy,
       ...(policy.intake.releaseLeftCars ? { onCarLeft } : {}),
       signal: controller?.signal,
       beforeLand,
@@ -765,10 +839,10 @@ export async function serveQueue(deps: ServeDeps, policy: LandTrainPolicy): Prom
         return;
       }
       const uniq = res.sentBack.filter((s, i, a) => a.findIndex((x) => x.pr === s.pr) === i);
-      for (const s of uniq) deps.greenDeparture?.(s.pr, s.park?.head ?? byPr.get(s.pr)!.head, now());
+      for (const s of uniq) deps.greenDeparture?.(s.pr, s.park?.head ?? byPr.get(s.pr)!.head, now(), byPr.get(s.pr)?.leverage);
       const divertLines: QueueLine[] = [];
       for (const s of res.staleDiverts ?? []) {
-        deps.greenDeparture?.(s.pr, s.head, s.departedAt ?? now());
+        deps.greenDeparture?.(s.pr, s.head, s.departedAt ?? now(), byPr.get(s.pr)?.leverage);
         const c = byPr.get(s.pr);
         divertLines.push({
           pr: s.pr,
@@ -829,7 +903,7 @@ export async function serveQueue(deps: ServeDeps, policy: LandTrainPolicy): Prom
       unlock?.();
       if (drain) drillRuns.delete(drain);
       for (const f of held) busyFiles.delete(f);
-      for (const c of train) busyPrs.delete(c.pr);
+      for (const c of train) { busyPrs.delete(c.pr); aboardHeads.delete(c.pr); }
       inFlight.delete(p);
     });
     inFlight.add(p);
@@ -885,20 +959,31 @@ export async function serveQueue(deps: ServeDeps, policy: LandTrainPolicy): Prom
   };
   if (stallMs > 0) arm();
   let retirement: UpgradePending | null = null;
+  let holdingComposition: string | null = null;
+  let holdError: string | null = null;
+  const firstSeen = new Map<number, number>();
   try {
   for (;;) {
     beat('tick');
+    if (deps.publishDemand) {
+      try {
+        const at = now();
+        const waiting = deps.queue.read().filter(q => !isRepairParkedNote(q.note) && !busyPrs.has(q.pr));
+        const ids = new Set(waiting.map(q => q.pr));
+        for (const pr of firstSeen.keys()) if (!ids.has(pr)) firstSeen.delete(pr);
+        for (const pr of ids) if (!firstSeen.has(pr)) firstSeen.set(pr, at);
+        const oldest = ids.size ? Math.max(...[...ids].map(pr => Math.max(0, at - firstSeen.get(pr)!))) / 60000 : null;
+        deps.publishDemand(ids.size, oldest, at);
+      } catch (e) { deps.ledger({ event: 'train.demand-error', error: String(e).slice(0, 300) }); }
+    }
     let picked = false;
     // tick boundary (and between two picks, below): where an upgrade is noticed (a train · a land · a push · a repair is never cut)
     let upgrade: UpgradePending | null = retirement;
     try { upgrade ??= deps.upgrade?.pending() ?? null; } catch (e) { deps.ledger({ event: 'train.upgrade-error', error: String(e).slice(0, 300) }); }
     if (upgrade) {
-      if (deps.handoff && !retirement) {
+      if (deps.handoff && !retirement && !inFlight.size && !repairing.size) {
         beat('handoff-release');
-        const accepted = await deps.handoff.release(upgrade, {
-          files: [...busyFiles],
-          prs: [...new Set([...busyPrs, ...repairing, ...parked.keys()])],
-        });
+        const accepted = await deps.handoff.release(upgrade, reservations());
         if (!accepted) continue;
         retirement = upgrade;
       }
@@ -932,7 +1017,7 @@ export async function serveQueue(deps: ServeDeps, policy: LandTrainPolicy): Prom
           for (const [pr] of due) parked.delete(pr);
           deps.ledger({ event: 'train.drain-release', prs: due.map(([pr]) => pr), requeued: back.map((b) => b.pr) });
         }
-        deps.handoff.update({ files: [...busyFiles], prs: [...new Set([...busyPrs, ...repairing, ...parked.keys()])] });
+        deps.handoff.update(reservations());
       }
       // draining: no new boarding · no new repair · no stack release — wait for what is in flight
       beat('drain-wait');
@@ -961,7 +1046,7 @@ export async function serveQueue(deps: ServeDeps, policy: LandTrainPolicy): Prom
       await Promise.race([...inFlight, deps.wait(policy.intake.idleSec * 1000)]);
       continue;
     }
-    deps.handoff?.intake();
+    deps.handoff?.intake(deps.boardingVerdicts);
     const designatedTick = tickLease?.reason === 'dr-drill-designated';
     if (!designatedTick) {
       await watchedIntake();
@@ -975,10 +1060,12 @@ export async function serveQueue(deps: ServeDeps, policy: LandTrainPolicy): Prom
       try { deps.stacks?.(new Set(deps.handoff?.reserve().prs)); } catch (e) { deps.ledger({ event: 'train.stack-error', error: String(e).slice(0, 300) }); }
       beat('unpark');
       try { await unpark(); } catch (e) { deps.ledger({ event: 'train.unpark-error', error: String(e).slice(0, 300) }); }
+      policy = deps.currentPolicy?.() ?? policy;
       try { kickRepairs(); } catch (e) { deps.ledger({ event: 'train.repair-error', error: String(e).slice(0, 300) }); }
     }
+    const workers = deps.workers?.() ?? policy.intake.workers;
     let upgradeSeen = false;
-    while (inFlight.size < (designatedTick ? 1 : policy.intake.workers)) {
+    while (inFlight.size < (designatedTick ? 1 : workers)) {
       // Let the event loop breathe before each pick (12-04 14:2x live: resolve is synchronous git and a conflict-only train
       // settles in microtasks, so back-to-back picks never yielded — finished shard children sat unreaped 6+ min, checks stalled).
       beat('pick-yield');
@@ -988,11 +1075,27 @@ export async function serveQueue(deps: ServeDeps, policy: LandTrainPolicy): Prom
       // upgrade was never asked. Between two picks is a tick boundary too (nothing boarding · no land is cut): ask here as well.
       try { upgradeSeen = (deps.upgrade?.pending() ?? null) !== null; } catch (e) { deps.ledger({ event: 'train.upgrade-error', error: String(e).slice(0, 300) }); }
       if (upgradeSeen) break;
+      let compositionHold: { reason: string; until?: string } | null = null;
+      try { compositionHold = deps.compositionHold?.() ?? null; holdError = null; } catch (e) {
+        // An unreadable hold is unknown, not absent: stop boarding until it can be read.
+        const error = String(e).slice(0, 300);
+        if (holdError !== error) { holdError = error; deps.ledger({ event: 'train.composition-hold-error', error }); }
+        break;
+      }
+      if (compositionHold) {
+        if (holdingComposition !== compositionHold.reason) { holdingComposition = compositionHold.reason; deps.ledger({ event: 'train.composition-hold', reason: compositionHold.reason.slice(0, 200), ...(compositionHold.until ? { until: compositionHold.until } : {}), inFlight: inFlight.size }); }
+        break;
+      }
+      if (holdingComposition !== null) { holdingComposition = null; deps.ledger({ event: 'train.composition-resume' }); }
       if (!designatedTick) await watchedIntake();
       const priority = new Set<number>(); const memos = new Map<number, string>();
       const reserved = deps.handoff?.reserve();
       const files = reserved?.files.length ? new Set([...busyFiles, ...reserved.files]) : busyFiles;
+      // A busy queue may never return to the outer tick. Recheck capacity after the yield and intake.
+      policy = deps.currentPolicy?.() ?? policy;
+      if (!designatedTick && inFlight.size >= policy.intake.workers) break;
       beat('pick');
+      const notes = new Map<number, string>();
       let boardingLease: DepartureLease | undefined;
       // DR needs a separate departure fence per PR. Keep any other cars in the queue.
       const pickPolicy = tickLease?.reason === 'dr-drill-designated'
@@ -1013,31 +1116,39 @@ export async function serveQueue(deps: ServeDeps, policy: LandTrainPolicy): Prom
         deps.ledger({ event: renew ? 'train.park-renew' : 'train.parked', pr: h.pr, head: h.head, why: `${HOLD_PREFIX}${h.why.slice(0, 160)}`, until: new Date(until).toISOString() });
       }, (lines) => {
         for (const line of lines) {
+          notes.set(line.pr, line.note);
           if (isP0Line(line)) priority.add(line.pr);
           const memo = operatorMemo(line.note);
           if (memo) memos.set(line.pr, memo);
         }
       }, () => {
+        // Intake and resolution can await; a composition hold may arrive before dequeue.
+        try { if (deps.compositionHold?.()) return false; } catch (e) {
+          const error = String(e).slice(0, 300);
+          if (holdError !== error) { holdError = error; deps.ledger({ event: 'train.composition-hold-error', error }); }
+          return false;
+        }
         const current = boardingLease = departureDecision(deps);
         return !current || (current.run && current.drillDrainMs !== 0 && current.reason === tickLease?.reason
           && current.generation === tickLease.generation && current.drill_run_id === tickLease.drill_run_id
           && current.drillExpiresAt === tickLease.drillExpiresAt);
       }, designatedTick);
       if (!train.length) break;
-      if (!launch(train, priority, memos, boardingLease)) break;
+      if (!launch(train, pickPolicy, priority, memos, boardingLease)) break;
+      for (const car of train) aboardHeads.set(car.pr, boardingIdentity(car.head, notes.get(car.pr)));
       if (boardingLease?.reason.startsWith('dr-drill-takeover-')) noteTakeover(boardingLease);
       picked = true;
     }
     if (upgradeSeen) continue; // the tick top drains (waits for what is in flight)
     // stop() is asked only when nothing is in flight (a finishing train may requeue cars).
     if (!inFlight.size && deps.stop?.()) return sum;
-    if (picked && inFlight.size && inFlight.size < policy.intake.workers) {
+    if (picked && inFlight.size && inFlight.size < workers) {
       beat('in-flight');
       await Promise.race([...inFlight, new Promise<void>((r) => setImmediate(r))]);
       if (!inFlight.size && deps.stop?.()) return sum;
     }
     const wake = deps.handoff ? [deps.handoff.wake] : [];
-    const full = inFlight.size >= policy.intake.workers;
+    const full = inFlight.size >= workers;
     if (!full || deps.handoff || deps.greenIntake) wake.push(deps.wait(policy.intake.idleSec * 1000));
     beat('idle-wait');
     if (inFlight.size || wake.length) await Promise.race([...inFlight, ...wake]);

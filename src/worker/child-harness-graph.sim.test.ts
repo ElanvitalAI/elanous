@@ -69,6 +69,7 @@ function fakeHost(byGoal: Record<string, ChildScript>, prExists?: (ref: string) 
       child.stdout = new EventEmitter(); child.stderr = new EventEmitter();
       const close = (code: number | null): void => { live -= 1; child.emit('close', code); };
       child.kill = () => { setTimeout(() => close(null), 1); return true; };
+      queueMicrotask(() => child.emit('spawn'));
       if (s.hold) { held.push(child); return child as unknown as ChildProcess; }
       setTimeout(() => {
         if (s.rewalk) {

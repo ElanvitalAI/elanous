@@ -65,16 +65,8 @@ export function pickRedLine(raw: string): string | null {
   return hit.slice(0, 240);
 }
 
-/** Hit list of a stale-base-revert why: «file←sha (own), file←sha (not own)» (the land deps' staleRevert format). */
-const hitsOf = (why: string | undefined): string[] =>
-  (why ?? '').replace(/^gate refused this head:\s*/, '').split(/,\s+/).filter(s => s.includes('←'));
-
-/** Every wiped file is in the PR's own change — a refresh (merge main) cannot heal it; the own diff must change. A
- *  truncated / untagged hit is not proof → false (the old refresh route stays). */
-export function ownOnlyRevert(why: string | undefined): boolean {
-  const hits = hitsOf(why);
-  return hits.length > 0 && hits.every(h => /\(own\)\s*$/.test(h));
-}
+import { ownOnlyRevert } from '../kit/smart-merge/own-revert.js';
+export { ownOnlyRevert };
 
 /** An own-only stale-base-revert refusal of another head of this PR with the same refusal context (same body · labels ·
  *  receipt — a receipt reused by patch-id / own-diff = the same own change) binds this head too. */

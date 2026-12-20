@@ -201,13 +201,20 @@ export function registerElanCommands(program: Command): void {
       for (const r of out) console.log(`${r.frozenNow ? '❄' : ' '} ${r.knob} · ${r.status} · ${r.from}→${r.to} · ${r.at || 'default'} · ${(r.why ?? r.reason).slice(0, 140)}`);
     });
   knob.command('set <knob> <value> <reason>')
-    .description('Set a GUARDIAN land finisher knob (land.finisher.concurrency · land.finisher.resolve) and record the reason')
+    .description('Set a GUARDIAN land finisher or OP policy knob (op-decide.* · op-mandate.*) and record the reason')
     .option('--verify-after <duration>', 'verification window in minutes, e.g. 60m')
     .option('--revert-if <predicate>', 'predicate on a finisher KPI')
     .action(async (name: string, value: string, reason: string, opts: { verifyAfter?: string; revertIf?: string }) => {
       const { liveStateRoot } = await import('../live.js');
       const { FINISHER_KNOBS, setFinisherKnob } = await import('../../land-graph/finisher-knob.js');
       try {
+        if (/^op-(decide|mandate)\./u.test(name)) {
+          if (opts.verifyAfter || opts.revertIf || !value.trim()) throw new Error('OP knobs require a value and do not use finisher verification');
+          const { setOpKnob } = await import('../../kit/op-decide/knobs.js');
+          const row = await setOpKnob(liveStateRoot(), name, Number(value), reason);
+          console.log(`${row.knob} · ${row.from}→${row.to} · ${row.reason}`);
+          return;
+        }
         if (!FINISHER_KNOBS[name]) throw new Error(`Unknown writable GUARDIAN knob: ${name} (writable: ${Object.keys(FINISHER_KNOBS).join(' · ')})`);
         const duration = opts.verifyAfter;
         if (duration && !/^\d+m$/.test(duration)) throw new Error('--verify-after must be minutes, e.g. 60m');

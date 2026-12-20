@@ -46,7 +46,7 @@ function fakeDisplay(): DisplayHandle & { commands: DisplayCommand[]; renders: u
 describe('execution surface factory', () => {
   test('start publishes an execution surface and focuses it by default', () => {
     const display = fakeDisplay();
-    let terminal: FakeTerminal | null = null;
+    let terminal = null as FakeTerminal | null;
     const handle = createExecutionSurface({
       id: 'execution:test',
       cwd: '/tmp',
@@ -74,7 +74,7 @@ describe('execution surface factory', () => {
 
   test('render resizes terminal and splits terminal output into lines', () => {
     const display = fakeDisplay();
-    let terminal: FakeTerminal | null = null;
+    let terminal = null as FakeTerminal | null;
     const handle = createExecutionSurface({ id: 'execution:test', cwd: '/tmp' }, {
       display,
       terminalFactory: (opts) => {
@@ -89,7 +89,7 @@ describe('execution surface factory', () => {
 
   test('surface key handler writes terminal bytes and requests refresh action', () => {
     const display = fakeDisplay();
-    let terminal: FakeTerminal | null = null;
+    let terminal = null as FakeTerminal | null;
     const handle = createExecutionSurface({ id: 'execution:test', cwd: '/tmp' }, {
       display,
       terminalFactory: (opts) => {
@@ -115,7 +115,7 @@ describe('execution surface factory', () => {
 
   test('stop closes the surface and disposes the terminal through coordinator', () => {
     const display = fakeDisplay();
-    let terminal: FakeTerminal | null = null;
+    let terminal = null as FakeTerminal | null;
     const handle = createExecutionSurface({ id: 'execution:test', cwd: '/tmp' }, {
       display,
       terminalFactory: (opts) => {
@@ -345,7 +345,7 @@ describe('execution surface factory', () => {
     const events = createDisplayEventBus();
     const seen: DisplayEvent[] = [];
     events.subscribe('execution:update', event => seen.push(event));
-    let terminal: FakeTerminal | null = null;
+    let terminal = null as FakeTerminal | null;
     const handle = createExecutionSurface({
       id: 'execution:test',
       cwd: '/tmp',
@@ -367,7 +367,7 @@ describe('execution surface factory', () => {
     terminal?.opts.onExit?.(7);
     handle.stop();
 
-    expect(seen.map(event => event.status)).toEqual([
+    expect(seen.map(event => event.type === 'execution:update' ? event.status : undefined)).toEqual([
       'running',
       'output',
       'input',

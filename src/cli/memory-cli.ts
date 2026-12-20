@@ -25,7 +25,7 @@ import {
   promoteSeatMemoryToCommon, saveSeatMemory, searchSeatMemories, seatMemoryDir, seatMemoryLedgerRoot, type SeatMemoryEntry,
 } from '../seat-memory/seat-memory.js';
 import { commonMemoryDir, resolveMemoryStore, seatFromCwd, type MemoryStore } from '../seat-memory/memory-store.js';
-import { PROXY_SEAT, PROXY_TARGET_SEAT, seatWriteAuthority, syncProxySession } from '../seat-memory/seat-store-write.js';
+import { PROXY_TARGET_SEAT, seatWriteAuthority, syncProxySession } from '../seat-memory/seat-store-write.js';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { applySeatMemoryImport, planSeatMemoryImport, summarizeSeatMemoryImport, type SeatMemoryImportPlan } from '../seat-memory/seat-memory-import.js';
@@ -100,7 +100,7 @@ export function registerMemoryCommands(program: Command): void {
   memCmd
   .command('add <type> <name> [description...]')
   .description('Create a memory (type: user|feedback|project|reference). Body piped via stdin if available.')
-  .option('--seat <SEAT>', 'write this seat store (<memoryRoot>/seats/<SEAT>) — your own seat, or OP when you are CLAUDE-OP')
+  .option('--seat <SEAT>', 'write this seat store (<memoryRoot>/seats/<SEAT>) — your own seat or any seat as CEO proxy')
   .option('--from <SEAT>', 'the calling seat (default: ELANOUS_TRACK, then this directory\'s seat)')
   .option('--source <eventId>', 'source event id (e.g. decision:<id>; required for crown-* directive cards)')
   .action(async (type: string, name: string, descParts: string[], opts: { seat?: string; from?: string; source?: string }) => {
@@ -118,13 +118,14 @@ export function registerMemoryCommands(program: Command): void {
       sourceEventId ? { meta: { kind: '교정' as const, scope, sourceEventId, reason: description || name } } : {};
     // SEAT-MEMORY-SYNC — an explicit seat store through the store's own writer (MEMORY.md index upserted once).
     if (opts?.seat !== undefined) {
-      const auth = seatWriteAuthority({ target: opts.seat, caller: cliCallerSeat(opts.from) });
+      const caller = cliCallerSeat(opts.from);
+      const auth = seatWriteAuthority({ target: opts.seat, caller });
       if (!auth.ok) { ui.error(auth.line); process.exit(1); }
       const dir = seatMemoryDir(auth.seat);
-      const r = saveSeatMemory({ name, description: description || name, type, body: body || name, ...(auth.via === 'proxy' ? { source: PROXY_SEAT } : {}) },
+      const r = saveSeatMemory({ name, description: description || name, type, body: body || name, ...(auth.via === 'proxy' ? { source: caller! } : {}) },
         dir, auth.seat, { origin: 'memory-cli.add-seat', ...cliMeta('seat') });
       if (!r.ok) { ui.error(r.error); process.exit(1); }
-      ui.info(`saved [${type}] "${r.name}" (${r.action}) → seat ${auth.seat}${auth.via === 'proxy' ? ' (via CLAUDE-OP)' : ''} ${dir}/${r.file}`);
+      ui.info(`saved [${type}] "${r.name}" (${r.action}) → seat ${auth.seat}${auth.via === 'proxy' ? ` (via ${caller})` : ''} ${dir}/${r.file}`);
       return;
     }
     const fileStore = cliFileStore();
@@ -444,18 +445,20 @@ export function registerMemoryCommands(program: Command): void {
     console.log(`index line   ${r.indexLine}`);
   });
 
-  // SEAT-MEMORY-SYNC — Claude OP's daily session summary (CEO requests → status) into the OP seat store.
+  // SEAT-MEMORY-SYNC — one daily proxy summary per target seat.
   memCmd
   .command('sync-proxy')
-  .description('Write the CLAUDE-OP session summary into the OP seat store as proxy-session-<YYYY-MM-DD> (same day replaces)')
-  .option('--seat <SEAT>', 'target seat store (only OP)', 'OP')
+  .description('Write the CEO proxy session summary into a seat store as proxy-session-<YYYY-MM-DD> (same day replaces)')
+  .option('--seat <SEAT>', 'target seat store', PROXY_TARGET_SEAT)
+  .option('--source <eventId>', 'source event id (e.g. story:<id>)')
   .option('--file <path>', 'summary markdown file')
   .option('--body <text>', 'summary text, or - to read stdin')
   .option('--from <SEAT>', 'the calling seat (default: ELANOUS_TRACK, then this directory\'s seat)')
-  .action(async (opts: { seat: string; file?: string; body?: string; from?: string }) => {
-    const auth = seatWriteAuthority({ target: opts.seat, caller: cliCallerSeat(opts.from) });
+  .action(async (opts: { seat: string; source?: string; file?: string; body?: string; from?: string }) => {
+    const caller = cliCallerSeat(opts.from);
+    const auth = seatWriteAuthority({ target: opts.seat, caller });
     if (!auth.ok) { ui.error(auth.line); process.exit(1); }
-    if (auth.seat !== PROXY_TARGET_SEAT || auth.via !== 'proxy') { ui.error(`memory sync-proxy: only ${PROXY_SEAT} writes the ${PROXY_TARGET_SEAT} session summary`); process.exit(1); }
+    if (auth.via !== 'proxy') { ui.error('memory sync-proxy: only a CEO proxy may write a session summary'); process.exit(1); }
     let body = '';
     if (opts.file !== undefined) {
       const { readFileSync } = await import('node:fs');
@@ -463,9 +466,9 @@ export function registerMemoryCommands(program: Command): void {
     } else if (opts.body === '-') body = (await readPipedStdin()) ?? '';
     else body = opts.body ?? '';
     if (!body.trim()) { ui.error('memory sync-proxy: empty summary — pass --file <path> or --body <text|->'); process.exit(1); }
-    const r = syncProxySession({ body });
+    const r = syncProxySession({ body, seat: auth.seat, caller: caller!, sourceEventId: opts.source?.trim() });
     if (!r.ok) { ui.error(r.error); process.exit(1); }
-    ui.info(`synced "${r.name}" (${r.action}) → seat ${PROXY_TARGET_SEAT} ${seatMemoryDir(PROXY_TARGET_SEAT)}/${r.file}`);
+    ui.info(`synced "${r.name}" (${r.action}) → seat ${auth.seat} ${seatMemoryDir(auth.seat)}/${r.file}`);
   });
 
   memCmd

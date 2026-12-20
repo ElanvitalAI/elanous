@@ -1,5 +1,7 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync, realpathSync, mkdirSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import type { IncidentIo } from '../kit/incident/index.js';
+import { mkdtempSync, renameSync, rmSync, existsSync, readFileSync, realpathSync, mkdirSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { parse } from 'yaml';
@@ -53,6 +55,7 @@ export interface RatchetPreflightResult {
   readonly repoRoot: string;
   readonly violations: readonly string[];
   readonly message?: string;
+  readonly warning?: string;
 }
 
 function resolveDiffMergeBase(repoRoot: string, explicitBase?: string): string | undefined {
@@ -94,22 +97,14 @@ function collectUntrackedHostDiff(repoRoot: string, exemptHostFile: HostRatchet[
   return chunks.join('\n');
 }
 
-function checkHostLiterals(repoRoot: string, baseRef?: string): string[] {
+function checkHostLiterals(repoRoot: string, mergeBase: string): string[] {
   const { exempt, newHostLiterals } = hostRatchet(repoRoot);
-  const mergeBase = resolveDiffMergeBase(repoRoot, baseRef);
-  let diff = '';
-  if (mergeBase) {
-    try {
-      diff = execFileSync('git', ['diff', '--unified=0', '--no-color', '--no-ext-diff', mergeBase, '--', 'src/', 'graphs/'], {
-        cwd: repoRoot,
-        encoding: 'utf8',
-        maxBuffer: 32 * 1024 * 1024,
-        stdio: ['ignore', 'pipe', 'ignore'],
-      });
-    } catch {
-      diff = '';
-    }
-  }
+  const diff = execFileSync('git', ['diff', '--unified=0', '--no-color', '--no-ext-diff', mergeBase, '--', 'src/', 'graphs/'], {
+    cwd: repoRoot,
+    encoding: 'utf8',
+    maxBuffer: 32 * 1024 * 1024,
+    stdio: ['ignore', 'pipe', 'ignore'],
+  });
   const untrackedDiff = collectUntrackedHostDiff(repoRoot, exempt);
   const combinedDiff = untrackedDiff ? `${diff}\n${untrackedDiff}` : diff;
   if (!combinedDiff.trim()) return [];
@@ -136,11 +131,49 @@ function checkResourceFactsLiterals(repoRoot: string): string[] {
   return growthResourceFacts(nowCounts, baseCounts).map((entry) => `[resource] ${entry}`);
 }
 
+// The host ratchet already sees only additions. Scan the two whole-tree ratchets
+// against the immutable merge base, including that revision's rules and baselines.
+function baselineFailures(root: string, base: string): string[] {
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim();
+  const cache = join(git('rev-parse', '--path-format=absolute', '--git-common-dir'), 'push-ratchets-v1', base + '.json');
+  try {
+    const hit = JSON.parse(readFileSync(cache, 'utf8'));
+    if (hit.base === base && Array.isArray(hit.failures) && hit.failures.every((s: unknown) => typeof s === 'string')) return hit.failures;
+  } catch { /* missing or corrupt: remeasure */ }
+  const dir = mkdtempSync(join(tmpdir(), 'push-ratchets-'));
+  try {
+    const paths = git('ls-tree', '--name-only', base, '--', 'src', 'graphs', 'scripts', 'packs', 'agent.yaml');
+    if (paths) {
+      const tar = join(dir, 'base.tar');
+      git('archive', '--format=tar', '--output=' + tar, base, '--', ...paths.split('\n'));
+      execFileSync('tar', ['-xf', tar, '-C', dir]);
+    }
+    const failures = [...checkLlmCatalogLiterals(dir), ...checkResourceFactsLiterals(dir)];
+    try {
+      mkdirSync(dirname(cache), { recursive: true });
+      const pending = cache + '.' + process.pid;
+      writeFileSync(pending, JSON.stringify({ base, failures }));
+      renameSync(pending, cache);
+    } catch { /* a read-only cache does not invalidate this measurement */ }
+    return failures;
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}
+
+function finding(line: string) {
+  const model = /^\[model\] (.+) (\d+) > (\d+)$/.exec(line);
+  const resource = /^\[resource\] (.+): (\w+) (\d+) > (\d+)$/.exec(line);
+  const name = model ? 'llm-catalog-literals ' + model[1] : resource ? 'resource-facts-literals ' + resource[1] : null;
+  const match = model ?? resource;
+  if (!match || !name) return null;
+  const count = Number(match.at(-2));
+  return { name, key: JSON.stringify([name, resource?.[2]]), count, excess: count - Number(match.at(-1)) };
+}
+
 /**
  * Run working-tree ratchet-preflight for hardcoded host, model, and resource literals
  * before pushing a PR head so land-graph refusals are caught locally before upload.
  */
-export function runPushRatchetPreflight(repoRoot: string, options?: { baseRef?: string }): RatchetPreflightResult {
+export function runPushRatchetPreflight(repoRoot: string, options?: { baseRef?: string; incidents?: IncidentIo }): RatchetPreflightResult {
   const hasTree = existsSync(join(repoRoot, 'src'))
     || existsSync(join(repoRoot, 'graphs'))
     || existsSync(join(repoRoot, 'packs'))
@@ -149,15 +182,44 @@ export function runPushRatchetPreflight(repoRoot: string, options?: { baseRef?: 
     return { ok: true, repoRoot, violations: [] };
   }
 
-  const violations = [
-    ...checkHostLiterals(repoRoot, options?.baseRef),
-    ...checkLlmCatalogLiterals(repoRoot),
-    ...checkResourceFactsLiterals(repoRoot),
-  ];
-
-  if (violations.length === 0) {
-    return { ok: true, repoRoot, violations: [] };
+  // A missing diff is not an empty diff. Pin both checks to the same ancestor.
+  const ref = options?.baseRef ?? 'origin/main';
+  const base = resolveDiffMergeBase(repoRoot, ref);
+  const refuse = (reason: string): RatchetPreflightResult => ({
+    ok: false, repoRoot, violations: [reason], message: 'push ratchet-preflight refused: ' + reason,
+  });
+  if (!base) return refuse('cannot resolve merge base with ' + ref + '. Fetch the base and retry.');
+  let violations: string[];
+  try {
+    violations = checkHostLiterals(repoRoot, base);
+  } catch {
+    return refuse('cannot check host literals against merge base ' + base);
   }
+  const branch = [...checkLlmCatalogLiterals(repoRoot), ...checkResourceFactsLiterals(repoRoot)];
+  const inherited: string[] = [];
+  let warning: string | undefined;
+  if (branch.length) {
+    try {
+      const prior = new Map(baselineFailures(repoRoot, base).map(finding).filter(f => f != null).map(f => [f.key, f]));
+      for (const line of branch) {
+        const f = finding(line);
+        const old = f && prior.get(f.key);
+        if (f && old && f.count <= old.count && f.excess <= old.excess) inherited.push(f.name);
+        else violations.push(line);
+      }
+    } catch {
+      violations.push(...branch);
+      warning = '[git] warning: could not measure merge base ' + base;
+    }
+    if (inherited.length) {
+      warning = '[git] warning: pre-existing on main ' + base + ' · ' + [...new Set(inherited)].join(', ');
+      try {
+        const { reportMainRed } = createRequire(import.meta.url)('./push-main-red.js') as typeof import('./push-main-red.js');
+        warning += ' · ' + reportMainRed(base, inherited, options?.incidents);
+      } catch (error) { warning += ' · MAIN-RED handoff failed: ' + String(error).replace(/\s+/g, ' '); }
+    }
+  }
+  if (!violations.length) return { ok: true, repoRoot, violations, warning };
 
   const preview = violations.slice(0, 12).map((line) => `  - ${line}`).join('\n');
   const extra = violations.length > 12 ? `\n  ... and ${violations.length - 12} more` : '';
@@ -167,7 +229,7 @@ export function runPushRatchetPreflight(repoRoot: string, options?: { baseRef?: 
     'Fix: read host/model/resource values from catalog/resource-facts instead of hardcoding them in src/ or graphs/, then retry push.',
   ].join('\n');
 
-  return { ok: false, repoRoot, violations, message };
+  return { ok: false, repoRoot, violations, message, warning };
 }
 
 export function handRatchetPolicy() {

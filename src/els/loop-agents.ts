@@ -5,6 +5,7 @@
 //
 // Three faces: observe = the trigger registry fire log, re-read only when the registry file changes (mtime) · judge = the
 // glyph (exception = red ✕) · repair/hand-off = the tab shows the error line and the card it raised.
+import { stageLabel } from '../org/stage-label.js';
 import { clipCells, fitCells } from './attach-view.js';
 import { nextRuns } from '../domains/schedule-state.js';
 import { DEFAULT_ORG } from '../org/org-map.js';
@@ -322,8 +323,8 @@ export function heartbeatRow(id: string, facts: LoopFacts | undefined, now: numb
   const lead = error ? `  ${LOOP_ERROR_DOT} ` : `  ${LOOP_MARK} `;
   const tail = ` ${right.padStart(3)}`;
   const room = width - Bun.stringWidth(lead) - Bun.stringWidth(tail);
-  if (room < 1) return fitCells(`${lead}${loopShortName(id)}`, width);
-  const name = loopShortName(id);
+  const name = stageLabel(id, loopShortName(id));
+  if (room < 1) return fitCells(`${lead}${name}`, width);
   const shown = Bun.stringWidth(name) <= room ? name : `${clipCells(name, Math.max(0, room - 1))}…`;
   const gap = ' '.repeat(room - Bun.stringWidth(shown));
   if (!colour || !error) return `${lead}${shown}${gap}${tail}`;
@@ -519,12 +520,12 @@ export function loopAgentTone(entry: Pick<LoopAgentListEntry, 'state' | 'wake'>)
 export function loopAgentsListLines(space: string, entries: readonly LoopAgentListEntry[], totals: LoopListTotals, state: ListState, now: number, width: number, height: number, colour = true): ListScreen {
   const tones = entries.map(loopAgentTone);
   const bad = tones.filter((tone) => tone === 'error').length;
-  const nameCells = Math.min(20, Math.max(0, ...entries.map((entry) => Bun.stringWidth(entry.address))));
+  const nameCells = Math.min(24, Math.max(0, ...entries.map((entry) => Bun.stringWidth(stageLabel(entry.address)))));
   const rows = entries.map((entry, at): ListRowText => {
     const tail = [entry.id, entry.state, `tick ${entry.lastTickAt ? ago(entry.lastTickAt, now) : '—'}`, ...(entry.level !== 'live' ? [`level ${entry.level}`] : []),
       ...(entry.unread ? [`unread ${entry.unread}`] : []), ...(entry.wake ? [`wake ${entry.wake.status ?? 'never fired'}`] : []),
       ...(needsAttention(entry.wake?.status) && firstLine(entry.wake?.error) ? [`✕ ${firstLine(entry.wake?.error)}`] : [])].join(' · ');
-    return { id: entry.id, text: `${padCells(entry.address, nameCells)} ${tail}`, tone: tones[at]!, attention: tones[at] === 'error', haystack: `${entry.id} ${entry.address} ${entry.state}` };
+    return { id: entry.id, text: `${padCells(stageLabel(entry.address), nameCells)} ${tail}`, tone: tones[at]!, attention: tones[at] === 'error', haystack: `${entry.id} ${entry.address} ${entry.state}` };
   });
   const headTone: LoopTone = bad ? 'error' : tones.includes('ok') ? 'ok' : 'idle';
   return listScreen({ head: `● ${loopsListTitle(entries.length)} · ${space.toUpperCase()}${bad ? ` · ${bad} need a look` : ''}`, headTone, totals: loopListTotalsLine(totals),

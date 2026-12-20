@@ -1,0 +1,7 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-MISSION-DESCENDANT-PID-RECORD-PROOF
+    module: src/ux-sim/sim-world/supervisors/mission-descendant-pid-record.ts
+  - id: GOAL-REPAIR-48674-PROOF
+    module: src/ux-sim/sim-world/supervisors/mission-descendant-pid-record.ts

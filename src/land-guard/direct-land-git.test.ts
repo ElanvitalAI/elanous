@@ -1,3 +1,4 @@
+import { fixtureSource } from '../agent-substrate/self-review-cli-test-fixture.js';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -478,21 +479,25 @@ describe('GH-BUDGET-DIRECT-LAND-GIT', () => {
     }
   });
 
-  test('self review reads PR head, merge-base, and diff from git with 0 gh pr diff calls when GraphQL is exhausted', async () => {
+  test('self review requires PR metadata even with a pull ref, then reads the confirmed diff locally', async () => {
     const { repo, headSha } = setupPrRepo(41804);
     const stateRoot = mkTemp('dl-self-review-state-');
     const prevStateDir = process.env.ELANOUS_STATE_DIR;
     process.env.ELANOUS_STATE_DIR = stateRoot;
     const ghCalls: string[][] = [];
+    let metadataAvailable = false;
     const reviewedInputs: Array<{ prDiff: string; phaseIntent: string }> = [];
 
     const deps: SelfReviewCliDeps = {
       reviewRepositoryPath: repo,
       gh: (args) => {
         ghCalls.push([...args]);
+        if (metadataAvailable && args.at(-1)?.includes('headRefOid')) return { status: 0, stderr: '',
+          stdout: JSON.stringify({ headRefOid: headSha, headRefName: 'feat/pr-41804', isCrossRepository: false, ...fixtureSource }) };
         return { status: 1, stdout: '', stderr: 'GraphQL: API rate limit already exceeded (HTTP 403)' };
       },
       git: (args, timeoutMs) => {
+        if (args[0] === 'ls-remote') args = ['ls-remote', 'origin', ...args.slice(2)];
         const r = spawnSync('git', ['-C', repo, ...args], { encoding: 'utf8', timeout: timeoutMs });
         return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
       },
@@ -526,6 +531,11 @@ describe('GH-BUDGET-DIRECT-LAND-GIT', () => {
     };
 
     try {
+      const missing = await runSelfReviewCliCommand(['41804'], { model: 'test-model', json: true, noContextPack: true, reviewerMix: null }, deps);
+      expect(missing.results[0]).toMatchObject({ reviewed: false, retryable: true });
+      expect(reviewedInputs).toHaveLength(0);
+      metadataAvailable = true;
+      ghCalls.length = 0;
       const out = await runSelfReviewCliCommand(['41804'], { model: 'test-model', json: true, noContextPack: true, reviewerMix: null }, deps);
       expect(out.failed).toBe(0);
       expect(out.results.length).toBe(1);
@@ -537,9 +547,9 @@ describe('GH-BUDGET-DIRECT-LAND-GIT', () => {
       expect(reviewedInputs.length).toBe(1);
       expect(reviewedInputs[0]!.prDiff).toContain('feature.ts');
       expect(reviewedInputs[0]!.prDiff).toContain('export const prId = 41804;');
-      // Zero `gh pr diff` calls and zero `gh pr view --json headRefOid` calls!
+      // Only the head needs metadata. The diff stays local.
       expect(ghCalls.some(a => a[0] === 'pr' && a[1] === 'diff')).toBe(false);
-      expect(ghCalls.some(a => a.includes('headRefOid'))).toBe(false);
+      expect(ghCalls.some(a => a.at(-1)?.includes('headRefOid'))).toBe(true);
     } finally {
       if (prevStateDir === undefined) delete process.env.ELANOUS_STATE_DIR;
       else process.env.ELANOUS_STATE_DIR = prevStateDir;

@@ -284,11 +284,11 @@ describe('graph graphs/triggers/pr-triage.yaml (live · one owner)', () => {
     const text = [readFileSync(graph, 'utf8'), recipes['pr-triage-count']!.command, recipes['pr-triage-run']!.command].join('\n');
     for (const word of ['shadow', 'dry', 'legacy', 'cutover', 'mode']) expect(text.toLowerCase().includes(word)).toBe(false);
   });
-  test('trigger declaration parses · D18 pair with loop:train-manager (owner and its three KPIs)', () => {
+  test('trigger declaration parses · D18 pair with loop:pr-lead (owner and its three KPIs)', () => {
     const decl = readTriggerDecl('graphs/triggers/pr-triage.yaml', REPO);
-    expect([decl.graphId, decl.owner, decl.supervisor, decl.legacy, decl.condition?.maxWaitMin]).toEqual(['pr-triage', 'TC', 'train-manager', undefined, 1440]);
+    expect([decl.graphId, decl.owner, decl.supervisor, decl.legacy, decl.condition?.maxWaitMin]).toEqual(['pr-triage', 'PR-LEAD', 'pr-lead', undefined, 1440]);
     const a = accountability(REPO);
-    expect(a.detectors.find(d => d.graph === 'pr-triage')).toEqual({ graph: 'pr-triage', file: 'graphs/triggers/pr-triage.yaml', owner: 'train-manager', ok: true, why: 'supervises: pr-triage' });
+    expect(a.detectors.find(d => d.graph === 'pr-triage')).toEqual({ graph: 'pr-triage', file: 'graphs/triggers/pr-triage.yaml', owner: 'pr-lead', ok: true, why: 'supervises: pr-triage' });
     expect(a.unownedDetectors.includes('pr-triage')).toBe(false);
   });
 });

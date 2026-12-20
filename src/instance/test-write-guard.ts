@@ -23,6 +23,9 @@ const TEST_FILE = /\.(test|spec)\.[cm]?[jt]sx?$/;
  *  has none of them. */
 export function testProcessSignal(env: NodeJS.ProcessEnv = process.env, main: string | undefined = bunMain()): string | null {
   if (env.NODE_ENV === 'test') return 'NODE_ENV=test';
+  if (env.BUN_TEST !== undefined) return 'BUN_TEST';
+  if (env.ELANOUS_TEST_RUNNER?.trim()) return 'ELANOUS_TEST_RUNNER';
+  if (env.ELANOUS_SIMKIT_RUN_ID?.trim()) return 'ELANOUS_SIMKIT_RUN_ID';
   if (env.ELANOUS_TEST_HOME?.trim()) return 'ELANOUS_TEST_HOME';
   if (env.ELANOUS_SIM_UNIVERSE === '1') return 'ELANOUS_SIM_UNIVERSE=1';
   // REMOTE-CHILD-TEST-UNIVERSE: a test/sim parent's child on a worker host (src/worker/remote-universe.ts) never writes the

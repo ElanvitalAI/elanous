@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-SECURITY-FU-48126-PROOF": {
+      "expect": "green",
+      "greenSince": "SECURITY-FU-48126",
+      "reason": "A direct pr land merge is granted and audited as the same normalized face seat; a look-alike track is refused (SECURITY-FU-48126 fix forward of #48126)."
+    }
+  }
+}

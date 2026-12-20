@@ -9,7 +9,7 @@
     "ops/HOST-READINESS-SWEEP-CUT": {
       "expect": "green",
       "greenSince": "2026-12-19 HOST-READINESS-GATE r5",
-      "reason": "57 hosts, 40 s per probe, policy concurrency 8, cut at the sweep recipe timeout (300 s): the real sweepReadiness has already written the verdict row of every host whose probe ended before the cut (7 waves × 8 = 56 rows) while the rest are still pending — rows are written per host, not after the whole pool."
+      "reason": "57 hosts, 40 s per probe, policy concurrency 8, cut at the sweep recipe timeout (210 s): the real sweepReadiness has already written the verdict row of every host whose probe ended before the cut (5 waves × 8 = 40 rows) while the rest are still pending — rows are written per host, not after the whole pool."
     }
   }
 }

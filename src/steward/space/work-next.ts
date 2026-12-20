@@ -52,7 +52,7 @@ import { LEASE_MINUTES } from './model.js';
 import { handLeaseMinutes, type CellLanes, type CellWait } from './cell-wait.js';
 import type { AutoPark } from '../../kit/work-pull/autopark.js';
 import { isNeverWork } from '../../kit/stage-ledger/assign.js';
-import { comparePull, inCoordinatorHold, isSupervisorSeat, legacyPullPolicy, liveWriter, missingRequires, offPoolLane, priorityRankOf, pullClass, rosterClass, type PullPolicy } from '../../kit/work-pull/index.js';
+import { comparePull, inCoordinatorHold, isSupervisorSeat, legacyPullPolicy, livePullPolicy, liveWriter, missingRequires, offPoolLane, priorityRankOf, pullClass, rosterClass, type PullPolicy } from '../../kit/work-pull/index.js';
 import { cellAreaOf, evaluateStimulus, type StimulusEvaluation } from '../../kit/work-pull/stimulus.js';
 import { predecessorsSatisfied } from '../../kit/work-pull/predecessors.js';
 import { cellMergedPrNumber, parseRepairPrNumber } from '../../../scripts/release-loop/repair-pr-landed.js';
@@ -307,7 +307,6 @@ export function workNext(seatRaw: string, deps: WorkNextDeps, opts: WorkNextOpti
     record({ outcome: 'coordinator-seat' });
     return { code: 3, line: `${seat} · coordinators cannot pull hand cells` };
   }
-  const cells = deps.cells();
   const seatRestriction = checkRestriction(seat);
   if (seatRestriction?.ids.length) {
     record({ outcome: 'policy-restricted', restrictions: seatRestriction.ids, policyVersion: seatRestriction.version });
@@ -315,6 +314,20 @@ export function workNext(seatRaw: string, deps: WorkNextDeps, opts: WorkNextOpti
   }
   let policy: PullPolicy;
   try { policy = deps.policy?.() ?? legacy(); } catch { policy = legacy(); }
+  // Filter before both owned WIP and pool selection. Keep the ledger intact for inspection.
+  const markers = policy.fixtureMarkers ?? livePullPolicy().policy.fixtureMarkers;
+  const fixtureIds: string[] = [];
+  const cells = deps.cells().filter(cell => {
+    if (cell.status !== 'yellow' || !markers) return true;
+    const done = cell.doneCriterion?.trim() ?? '';
+    const bareFixture = /^[\w.-]+$/.test(done) && markers.bareFileSuffixes.some(suffix => done.endsWith(suffix));
+    const by = markers.ids.includes(cell.id) ? 'id'
+      : markers.done.includes(done) || bareFixture ? 'doneCriterion' : undefined;
+    if (!by) return true;
+    fixtureIds.push(cell.id);
+    record({ outcome: 'fixture-skip', cell: cell.id, by });
+    return false;
+  });
   // WORK-PULL-REACHES-ROSTER — a coordinator-held cell is the caller's when the caller is its live writer; a cell with
   // another live writer is that hand's (not the coordinator's, not the board's).
   const writerOf = (c: BoardCell): string | undefined => liveWriterOf(c, { nowMs, lastActiveMs: deps.lastActiveMs, ...(deps.prUpdatedMs ? { prUpdatedMs: deps.prUpdatedMs } : {}), policy });
@@ -755,6 +768,7 @@ export function workNext(seatRaw: string, deps: WorkNextDeps, opts: WorkNextOpti
       ...(sharedCapacity !== undefined ? { sharedCapacity, knownActiveCells: activePrs.map(({ o }) => o.cell), writerOnly: isCoordinator(seat) } : {}),
       versions: deps.walkedVersions ?? [deps.version],
       excludeCells: [
+        ...fixtureIds,
         ...mine.filter((c) => waits.get(c.id)).map((c) => c.id),
         ...unmetPredMine.map((c) => c.id),
         ...mergedPrSet,

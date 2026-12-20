@@ -1,4 +1,5 @@
 // Resolve a seat only within the canonical seats directory and use the ordinary ELS socket door.
+import { drivePane, heldHand } from '../seat/seat-drive-lease.js';
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { homedir } from 'node:os';
@@ -238,6 +239,10 @@ async function runCodexReadbackOrClose(
 export async function openSeat(seatArg: string, stateRoot: string, request: (r: ElsRequest) => Promise<ElsResult>, options?: OpenSeatOptions): Promise<ElsResult> {
   const seat = seatArg.toUpperCase();
   if (!/^[A-Z][A-Z0-9_-]{0,63}$/.test(seat)) return { exitCode: 2, message: 'els seat: invalid seat name' };
+  if (isHandSeat(seat)) {
+    const held = heldHand(seat, await (await import('./federation-client.js')).federationPaneRows(), true);
+    if (held) return { exitCode: 1, message: held };
+  }
   const seats = join(dirname(stateRoot), 'seats');
   const cwd = join(seats, seat);
   try {
@@ -281,6 +286,8 @@ export async function openSeat(seatArg: string, stateRoot: string, request: (r: 
       try { const list = JSON.parse(listed.message); panes = list.panes; workspaces = list.workspaces ?? []; if (!Array.isArray(panes) || !Array.isArray(workspaces)) throw new Error(); }
       catch { return await failWithLazyLog('els seat: invalid server list'); }
       const existing = panes.filter(p => p.seat === seat && p.state !== 'exited' && !!p.ptyId && !!p.pane);
+      const holder = isHandSeat(seat) && drivePane(seat, { root: stateRoot });
+      if (holder) return { exitCode: 1, message: `Seat ${seat} is already running at local pane ${holder}` };
       if (existing.length > 1) return await failWithLazyLog(`els seat: multiple live tabs for ${seat}; choose one explicitly`);
 
       let declared = options?.declaration;

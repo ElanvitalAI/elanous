@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-PREGATE-RECEIPT-HOST-DISAGREE-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-20",
+      "reason": "A concurrent focused RED holds the train without spending a repeat until a later GREEN covers the failed scope."
+    }
+  }
+}

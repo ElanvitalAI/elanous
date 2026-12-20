@@ -1,3 +1,4 @@
+import { sendRx, stageLever } from './rx-order.js';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { acquireTickLock } from '../tick-lock/index.js';
@@ -15,6 +16,8 @@ export interface Episode extends Draft {
   tc_lever_pending?: { actor: string; cause: string; why: string };
   /** Set once the exhausted ladder has raised its one request — a later exhausted tick adds no mail. */
   exhausted_requested?: boolean;
+  exhausted_deadline_at?: string;
+  no_act_door?: string;
   /** BOTTLENECK-DOCTOR-STALE-CAUSE-FU ①: consecutive ticks the cause's evidence read 0 (reset by any non-zero reading) */
   symptom_absent?: number;
   /** the facts.at the absent count last read — a second verify on the same tick does not count again */
@@ -32,9 +35,10 @@ interface State {
   throttles?: Record<string, { since: number; suppressed: number }>;
 }
 export interface Ports {
-  prescribe(row: Episode): string | void;
+  receiver?(owner: string): { to: string; detour: string | null };
+  prescribe(row: Episode, policy?: DoctorPolicy): string | void;
   settle(row: Episode): void;
-  notice(key: string, to: string, body: string, note?: { intent?: 'request' | 'info'; deadlineAt?: string; doneWhen?: string }): void;
+  notice(key: string, to: string, body: string, note?: { intent?: 'request' | 'info' | 'alert'; refs?: string[]; needsAck?: boolean; priority?: number; deadlineAt?: string; doneWhen?: string }): string | void;
   /** the due passed and the owner did not close it: the same tick hands it to the stand-in (absent = no succession port) */
   succeed?(row: Episode): void;
   /** ORG-SUPPLY-UNDER-TC: a rung owned by the TC address fires this first — one TC Rx row to the stage's sub-coordinator (its lever
@@ -94,7 +98,7 @@ export function cycle(root: string, facts: Facts, candidate: Candidate | undefin
 
     let outcome = 'clear';
     let rx: ObservationRx | undefined;
-    let escalation: { rung: number; previous_owner: string; new_owner: string; deadline_at: string; tc_lever?: string | null; tc_lever_failed?: string; also_op?: string } | undefined;
+    let escalation: { rung: number; previous_owner: string; new_owner?: string; deadline_at: string; tc_lever?: string | null; tc_lever_failed?: string; also_op?: string } | undefined;
     let tcLeverRetry: { id: string } | { failed: string } | undefined;
     let latency: number | null = null;
     const selected = candidate ?? draft;
@@ -134,46 +138,46 @@ export function cycle(root: string, facts: Facts, candidate: Candidate | undefin
               due_at: new Date(at + policy.due_min * MINUTE).toISOString(), opened: at, checked: null,
               failures: 0, state: 'open', hosts: facts.overloadedHosts };
             // ORG-SUPPLY-UNDER-TC: the TC rung fires the stage's lever FIRST (a TC Rx row the sub-coordinator's hook pulls on its tick)
-            // — the mail to TC that follows is the record, not the act
             delete row.tc_lever_pending; // a new rung starts clean (Object.assign below would carry the old rung's pending lever)
             if (existing.tc_lever_pending) delete existing.tc_lever_pending;
             // #47893 r1u m1: (stage, cause_key) first — the stage default only when the cause has no row of its own
-            const byStage = ladder.tc_owner && row.owner === ladder.tc_owner ? ladder.tc_levers?.[row.stage] : undefined;
-            const pick = byStage ? (byStage.causes?.[row.cause_key] ?? byStage) : undefined;
-            const lever = pick ? { actor: pick.actor, cause: pick.cause } : undefined;
+            const lever = ladder.tc_owner && row.owner === ladder.tc_owner ? stageLever(ladder, row) : undefined;
             const tcLever = lever && ports.tcLever ? ports.tcLever(row, lever) : undefined;
             // #47893 r1t m4: a failed lever write is kept on the episode (retried next ticks) ⊕ one TC notice with the reason
             if (tcLever && !tcLever.ok) {
               row.tc_lever_pending = { ...lever!, why: tcLever.why };
               ports.notice(`doctor:tc-lever-failed:${row.id}`, ladder.tc_owner!, `TC lever row not written for ${row.cause_key} at ${row.stage} (${lever!.actor}.${lever!.cause}): ${tcLever.why} — retried every tick of this episode`, { intent: 'info' });
             }
-            const deliveredTo = ports.prescribe(row);
+            const deliveredTo = ports.prescribe(row, policy);
             escalation = { rung: nextRung, previous_owner: existing.owner, new_owner: row.owner, deadline_at: row.due_at,
               ...(tcLever ? (tcLever.ok ? { tc_lever: tcLever.id } : { tc_lever: null, tc_lever_failed: tcLever.why }) : {}) };
             rx = { action: row.action, owner: row.owner, deadline_at: row.due_at, signal: row.metric,
-              ...(deliveredTo && deliveredTo !== row.owner ? { delivered_to: deliveredTo } : {}),
+              ...(deliveredTo ? { delivered_to: deliveredTo } : {}),
               evidence: { reading: facts.metrics[row.metric] ?? null, bound: row.bound, reason: row.cause_reason, verify: row.verify } };
             Object.assign(existing, row);
             latency = state.sample ? (at - state.sample.first) / MINUTE : 0;
             outcome = 'escalated';
           } else {
             outcome = 'ladder-exhausted';
-            // One request for the life of the case: the metric's liaison-map primary_kpi owner (when one exists) and OP.
-            // A later exhausted tick — the 54 ladder-exhausted rows of 12-15 — adds no mail and never parks the case at COS.
-            const deadlineAt = new Date(at + policy.due_min * MINUTE).toISOString();
-            // ORG-SUPPLY-UNDER-TC: the ladder ends at TC (exhausted_request_owner) — OP is asked too only for a crown · budget · org cause
             const opClass = ladder.op_causes?.[existing.cause_key];
-            escalation = { rung, previous_owner: existing.owner, new_owner: ladder.exhausted_request_owner, deadline_at: deadlineAt, ...(opClass ? { also_op: opClass } : {}) };
+            escalation = { rung, previous_owner: existing.owner, deadline_at: existing.exhausted_deadline_at ?? existing.due_at };
             if (!existing.exhausted_requested) {
+              const deadlineAt = new Date(at + policy.due_min * MINUTE).toISOString();
               const kpiOwner = policy.kpi_owners?.[existing.metric];
               const backedUp = kpiOwner ? mailboxBackedUp(root, kpiOwner, at) : null;
-              const gap = kpiOwner ? '' : ` Gap: ${existing.metric} has no primary_kpi owner in liaison-map — this request goes to ${ladder.exhausted_request_owner} alone.`;
+              const gap = kpiOwner ? '' : ` Gap: ${existing.metric} has no primary_kpi owner in liaison-map.`;
               const sla = backedUp ? ` ${kpiOwner!.address}'s mailbox is backed up past its SLA (${kpiOwner!.sla_min} min): ${backedUp}.` : '';
-              const body = `Ladder exhausted at rung ${rung} for ${existing.cause_key} (${existing.metric}). ${existing.owner}: ${existing.action}. Verify ${existing.verify}.${gap}${sla}`;
-              const note = { intent: 'request' as const, deadlineAt, doneWhen: existing.verify };
-              if (kpiOwner) ports.notice(`doctor:exhausted:${existing.cause_key}:${kpiOwner.address}`, kpiOwner.address, body, note);
-              ports.notice(`doctor:exhausted:${existing.cause_key}:${ladder.exhausted_request_owner}`, ladder.exhausted_request_owner, body, note);
-              if (opClass && ladder.exhausted_request_owner !== 'OP') ports.notice(`doctor:exhausted:${existing.cause_key}:OP`, 'OP', `[${opClass}] ${body}`, note);
+              const body = `Ladder exhausted at rung ${rung} for ${existing.cause_key} (${existing.metric}).${gap}${sla}\n`;
+              const sent = sendRx(existing, ladder, ports, `doctor:exhausted:${existing.id}`, deadlineAt, body);
+              if (sent) existing.exhausted_deadline_at = escalation.deadline_at = deadlineAt;
+              if (sent && existing.owner !== ladder.exhausted_request_owner) {
+                existing.owner = escalation.new_owner = ladder.exhausted_request_owner;
+              }
+              if (opClass) {
+                escalation.also_op = opClass;
+                if (sent && sent !== ladder.no_door_owner)
+                  ports.notice(`doctor:exhausted-op:${existing.id}`, ladder.no_door_owner, `[${opClass}] ${body}`, { intent: 'info' });
+              }
               existing.exhausted_requested = true;
             }
           }
@@ -192,9 +196,9 @@ export function cycle(root: string, facts: Facts, candidate: Candidate | undefin
       } else {
         const row: Episode = { ...draft, id: `${draft.cause_key}@${new Date(at).toISOString()}`, opened: at,
           failures: 0, checked: null, state: 'open', hosts: facts.overloadedHosts };
-        const deliveredTo = ports.prescribe(row);
+        const deliveredTo = ports.prescribe(row, policy);
         rx = { action: row.action, owner: row.owner, deadline_at: row.due_at, signal: row.metric,
-          ...(deliveredTo && deliveredTo !== row.owner ? { delivered_to: deliveredTo } : {}),
+          ...(deliveredTo ? { delivered_to: deliveredTo } : {}),
           evidence: { reading: facts.metrics[row.metric] ?? null, bound: row.bound, reason: row.cause_reason, verify: row.verify } };
         state.episodes.push(row);
         latency = state.sample ? (at - state.sample.first) / MINUTE : 0;
@@ -227,7 +231,9 @@ export function cycle(root: string, facts: Facts, candidate: Candidate | undefin
     const causeReason = selected?.cause_reason ?? unresolved?.reason ?? testRunQueueReason(facts.metrics, policy, facts.at);
     const open = state.episodes.filter(row => row.exhausted_requested && row.state !== 'verified')
       .map(row => ({ cause: row.cause_key, age_min: Math.max(0, Math.floor((at - row.opened) / MINUTE)) }));
+    const noDoor = state.episodes.find(row => row.cause_key === selected?.cause_key && row.state !== 'verified')?.no_act_door;
     const report = { at: new Date(at).toISOString(), outcome, cause: selected?.cause_key ?? unresolved?.cause ?? null,
+      ...(noDoor ? { no_act_door: noDoor } : {}),
       ...(open.length ? { open } : {}),
       ...(rx ? { rx } : {}),
       ...escalation,

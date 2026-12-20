@@ -12,6 +12,7 @@ import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renam
 import { dirname, join, resolve } from 'node:path';
 import { parse } from 'yaml';
 import { elanousStateRoot } from '../../autopilot/state-paths.js';
+import { withFileLockSync } from '../../storage/file-lock.js';
 import { spawnElanous } from '../../instance/spawn-elanous.js';
 import {
   activePhase, deciderTargets, desiredWindow, isResourceKnob, capacityRowFor, recoveryHold, type RecoveryHold, divergingActors, lastCompletedCalibration, latestCapacity, latestObserved, observedRowFor, overlayPolicies, parseLedger, parsePhasePolicy, parsePhaseSubscription, pick, rowId,
@@ -102,18 +103,44 @@ export function liveAgentDefs(policy: PhasePolicy, root = repoRoot()): AgentDefs
 
 // ── the phase in force (and its expiry row, once) ──────────────────────────────────────────────────────────────────────────
 
+// Calibration may replace the desired row while preserving the same expiry.
+const expiryKey = (phase: string, until: string): string => `op-phase-expiry:${phase}:${until}`;
+
 export function liveActive(stateRoot = elanousStateRoot(), now = Date.now(), opts: { write?: boolean } = {}): { policy: PhasePolicy; active: ActivePhase; rows: PhaseRow[] } {
   const policy = livePhasePolicy();
   const rows = readRows(stateRoot);
   const active = activePhase(rows, policy, standingTargets(), now);
-  if (active.toExpire && opts.write !== false) {
-    const at = new Date(now).toISOString();
-    const rc = active.toExpire.recovery;
-    const retro = rc ? ` · 회고: 원인 ${rc.cause} ${rc.count}건(주인 ${rc.owner}) — 해소 행 없이 창 만료 · 다시 늘면 런 닥터가 재진입` : '';
-    appendRow(stateRoot, { v: 1, id: rowId('expired', at), type: 'expired', at, by: 'GUARDIAN', why: `국면 ${active.toExpire.phase} until ${active.toExpire.until} 지남 — ${active.phase} 복귀 (by ${active.by})${retro}`, decision: 'expired', of: active.toExpire.id, phase: active.toExpire.phase });
-    return { policy, active: { ...active, toExpire: null }, rows: readRows(stateRoot) };
+  if (opts.write === false) return { policy, active, rows };
+  const due = (a: ActivePhase) => a.until && Date.parse(a.until) - now <= policy.expiryWarningMin * MIN;
+  if (!active.toExpire && (!due(active) || rows.some(r => r.type === 'op-card' && r.key === expiryKey(active.phase, active.until!)))) {
+    return { policy, active, rows };
   }
-  return { policy, active, rows };
+
+  // Subscribers can tick together. Recheck the window under lock before recording either transition.
+  return withFileLockSync(phaseLedgerPath(stateRoot) + '.expiry.lock', () => {
+    memo.delete('rows:' + phaseLedgerPath(stateRoot));
+    const rows = readRows(stateRoot);
+    const active = activePhase(rows, policy, standingTargets(), now);
+    const at = new Date(now).toISOString();
+    const warn = (phase: string, until: string, of: string) => {
+      const key = expiryKey(phase, until);
+      const why = `${phase} ${now >= Date.parse(until) ? 'expired' : 'expires'} at ${until}. Check eln phase show or renew with eln phase set ${phase} --until <ISO> --why "<reason>".`;
+      if (!rows.some(r => r.type === 'expiry-warning' && r.phase === phase && r.until === until)) {
+        appendRow(stateRoot, { v: 1, type: 'expiry-warning', id: rowId('expiry-warning', at, of), at,
+          by: policy.calibrator, decision: 'expiring', phase, until, of, why });
+      }
+      opCard(stateRoot, { kind: 'info', of, key, sig: null, body: why, refs: [`op-phase:${of}`] }, new Date(now), {});
+    };
+    // Catch up a missed warning before recording expiry, including when a prior window resumes.
+    if (active.toExpire?.until) warn(active.toExpire.phase, active.toExpire.until, active.toExpire.id);
+    if (due(active) && active.until && active.desiredId) warn(active.phase, active.until, active.desiredId);
+    if (active.toExpire) {
+      const rc = active.toExpire.recovery;
+      const retro = rc ? ` · 회고: 원인 ${rc.cause} ${rc.count}건(주인 ${rc.owner}) — 해소 행 없이 창 만료 · 다시 늘면 런 닥터가 재진입` : '';
+      appendRow(stateRoot, { v: 1, id: rowId('expired', at), type: 'expired', at, by: 'GUARDIAN', why: `국면 ${active.toExpire.phase} until ${active.toExpire.until} 지남 — ${active.phase} 복귀 (by ${active.by})${retro}`, decision: 'expired', of: active.toExpire.id, phase: active.toExpire.phase });
+    }
+    return { policy, active: { ...active, toExpire: null }, rows: readRows(stateRoot) };
+  }, { breakDeadHolder: true });
 }
 
 /** PHASE-TARGET-CARRY: the decider's last standing-phase targets on the live ledger · null = none / unreadable (never throws). */

@@ -134,7 +134,11 @@ export function guest(run: PrlRun, vm: string, timeoutMs: number, id = randomUUI
     /** Run a pushed .ps1 as the logged-in user. Output goes to files, never to the console. NOT retried (not idempotent). */
     script(name: string, ms = timeoutMs) {
       if (!/^[\w][\w.-]*\.ps1$/.test(name)) throw Error('guest name');
-      return must(raw(`Set-Location ${dir}; & (Join-Path ${dir} '${name}')`, ms), 'guest script');
+      must(ps('exit 0'), 'guest script readiness');
+      const result = raw(`Set-Location ${dir}; & (Join-Path ${dir} '${name}')`, ms);
+      if (result.status !== 0 && !result.timedOut && PRL_TRANSIENT.test((result.stderr ?? '') + '\n' + result.stdout))
+        throw Error('guest script (prlctl transient, execution outcome unknown; not retried)');
+      return must(result, 'guest script');
     },
     /** Arbitrary guest code — NOT retried (fail-closed: a transient answer may hide a half-run command). */
     exec(body: string, ms = timeoutMs) { return must(raw(`Set-Location ${dir}; ${body}`, ms), 'guest exec'); },

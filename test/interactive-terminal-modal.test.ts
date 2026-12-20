@@ -202,7 +202,7 @@ describe('createInteractiveTerminalModal', () => {
       },
     );
     const action = handle.surface.onKey!({ name: 'enter' });
-    expect(action.type).toBe('refresh');
+    expect(action).toMatchObject({ type: 'refresh' });
     expect(capturedWrites).toContain('\r');
   });
 

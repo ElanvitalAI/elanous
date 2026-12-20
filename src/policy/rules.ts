@@ -328,6 +328,7 @@ export function isElanTalk(mail: { origin?: { kind: string } | null; refs?: read
 export function elanTalkRule(text: string, doors: readonly DoorPolicy[]) {
   const raw = parseYaml(readFileSync(resolve(import.meta.dir, '../../graphs/policies/elan-talk.yaml'), 'utf8')) as {
     instruction: string;
+    question: string;
     aliases: Array<{ match: string; ref: string }>;
     reversible: string[];
     verify: string;
@@ -335,7 +336,7 @@ export function elanTalkRule(text: string, doors: readonly DoorPolicy[]) {
   const explicit = /^지시\s+(\S+)/u.exec(text)?.[1];
   const alias = raw.aliases.find(a => new RegExp(a.match, 'iu').test(text));
   const ref = explicit ?? (alias && text.replace(new RegExp(alias.match, 'iu'), alias.ref));
-  if (!ref && !new RegExp(raw.instruction, 'iu').test(text)) return { kind: 'question' } as const;
+  if (!ref && !new RegExp(raw.instruction, 'iu').test(text) && new RegExp(raw.question, 'iu').test(text)) return { kind: 'question' } as const;
   const match = ref ? matchDoor(doors, { refs: [ref] }) : null;
   if (!match || unitsOf(match) === null) return { kind: 'refuse' } as const;
   const door = `${match.door.id}.${match.intent.id}`;

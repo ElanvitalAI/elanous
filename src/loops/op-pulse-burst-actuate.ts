@@ -19,6 +19,7 @@
 import { readFileSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parse } from 'yaml';
+import { opsValuesSig, withOpsValuesText } from '../kit/ops-values/reader.js';
 import { BURST_LANES, recordLaunch, type BurstLane, type BurstLaunch, type BurstState, type LaneConfig, type ScaleDecision } from './op-pulse-burst.js';
 
 export type BurstDoor = 'seat-open' | 'hosts-start' | 'none';
@@ -85,13 +86,14 @@ export function parseBurstActuatorPolicy(text: string): BurstActuatorPolicy {
   };
 }
 
-let memo: { path: string; mtimeMs: number; policy: BurstActuatorPolicy } | null = null;
+let memo: { path: string; mtimeMs: number; ops: string; policy: BurstActuatorPolicy } | null = null;
 /** The live policy (re-read when the file changes). Throws when unreadable — a burst must not run on invented numbers. */
 export function liveBurstActuatorPolicy(path = burstActuatorPolicyPath()): BurstActuatorPolicy {
-  const mtimeMs = statSync(path).mtimeMs;
-  if (memo && memo.path === path && memo.mtimeMs === mtimeMs) return memo.policy;
-  const policy = parseBurstActuatorPolicy(readFileSync(path, 'utf8'));
-  memo = { path, mtimeMs, policy };
+  const mtimeMs = statSync(path).mtimeMs; const ops = opsValuesSig();
+  if (memo && memo.path === path && memo.mtimeMs === mtimeMs && memo.ops === ops) return memo.policy;
+  // CAPACITY-OPS-VALUES: max_units_per_pulse · lanes.hands.remote_max carry the ledger overlay
+  const policy = parseBurstActuatorPolicy(withOpsValuesText('burst-actuators.yaml', readFileSync(path, 'utf8')));
+  memo = { path, mtimeMs, ops, policy };
   return policy;
 }
 

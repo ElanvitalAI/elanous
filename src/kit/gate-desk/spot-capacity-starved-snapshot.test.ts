@@ -16,14 +16,14 @@ const legacy = createHash('sha256').update(JSON.stringify([params.policyHash, pa
 const queued: Job = { schema: 1, key: 'sample', kind: 'pr-facts', by: 'OP', params, status: 'queued', attempt: 0,
   submittedAt: at(-9), queuedAt: at(-9), updatedAt: at(-9) };
 
-test('15 completed one-minute PR facts runs count as 1.5 running slots and reduce need', () => {
+test('15 completed one-minute PR facts runs count as 1.5 running slots without supplying free room', () => {
   const policy = parseCapacityPolicy(readFileSync(jobKindsPath(), 'utf8'));
   const jobs: Job[] = [
     ...Array.from({ length: 15 }, (_, pr) => ({ ...queued, key: `done-${pr}`, status: 'done' as const, startedAt: at(-2), endedAt: at(-1) })),
     ...Array.from({ length: 30 }, (_, pr) => ({ ...queued, key: `queued-${pr}` })),
   ];
   const demand = planScale({ jobs, kinds, policy, room: {}, rows: [], state: { lanes: {} }, nowMs: now }).lanes.find(l => l.lane === 'test-run');
-  expect(demand).toMatchObject({ queued: 30, running: 1.5, needSlots: 1.5 });
+  expect(demand).toMatchObject({ queued: 30, running: 1.5, needSlots: 30 });
 });
 
 test('legacy PR facts token is resubmitted under current identity without a failed row', () => {

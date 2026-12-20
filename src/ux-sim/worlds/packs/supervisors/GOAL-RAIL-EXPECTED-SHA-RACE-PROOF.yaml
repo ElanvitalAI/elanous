@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-RAIL-EXPECTED-SHA-RACE-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-RAIL-EXPECTED-SHA-RACE-PROOF.ts }

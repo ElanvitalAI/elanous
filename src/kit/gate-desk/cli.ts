@@ -81,10 +81,13 @@ export function registerJobCommands(program: Command): void {
         ...rows.map((r) => `${r.at.slice(0, 16)} ${r.type} ${r.type === 'request' ? `${r.kind} ${r.lane} ${r.slots}` : r.type === 'response' ? `${r.requestId} ${r.decision} ${r.grantedSlots} ${r.hosts.join(',') || '-'}` : r.type === 'cooldown' ? `${r.host} → ${r.until}` : ''} · ${r.why}`)].join('\n'));
     });
   job.command('run <key>').description('(desk-launched runner) run one running job once on its host and finish it').option('--attempt <number>', 'attempt assigned by dispatch').option('--json')
-    .action((key: string, o: { json?: boolean; attempt?: string }) => {
+    .action(async (key: string, o: { json?: boolean; attempt?: string }) => {
       const attempt = o.attempt === undefined ? undefined : Number(o.attempt);
       if (attempt !== undefined && (!Number.isSafeInteger(attempt) || attempt < 1)) throw new Error('Invalid job attempt');
-      const j = runJobOnce(effectiveInstanceRoot(), key, Date.now, { expectedAttempt: attempt });
+      const root = effectiveInstanceRoot();
+      const j = liveDeskStore(root).read(key)?.kind === 'review-repair'
+        ? await (await import('./review-repair.js')).runReviewRepair(root, key, attempt)
+        : runJobOnce(root, key, Date.now, { expectedAttempt: attempt });
       out(o.json, j, () => (j ? line(j) : `no job ${key}`));
       if (j && TERMINAL.has(j.status) && j.status !== 'done') process.exitCode = 1;
     });

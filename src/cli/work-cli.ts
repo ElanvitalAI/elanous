@@ -72,7 +72,7 @@ export function registerWorkCommands(program: Command, hqDeps?: HqDeps): void {
       process.exitCode = (await import('../kit/work-pull/roster-cli.js')).runWorkRosterCli(ids ?? [], opts, hqDeps);
     });
   // WORK-CLAIM-FREEZE-UNTIL-PR-CLEAN (CEO 12-19 «오늘은 기존 PR 처리만 · 끝나면 로스터를 꺼내오게») — a thin wrapper over `eln ops-value`.
-  workCmd.command('freeze <action>').description('Freeze new cell claims: on · off · status — on = `work next` hands out PR repair only (own WIP/PR · LAND-REPAIR-* · ownerless PR adoption) · release = off (manual) · every write = one ops-value ledger row (work-pull.yaml#new_claim_freeze.enabled)')
+  workCmd.command('freeze <action>').description('Freeze new cell claims: on · off · status — on = `work next` hands out PR repair only (own WIP/PR · LAND-REPAIR-* · ownerless PR adoption) · release = sustained low open PR count or off (manual) · every write = one ops-value ledger row (work-pull.yaml#new_claim_freeze.enabled)')
     .option('--by <seat>', 'who (default: ELANOUS_TRACK or OP)')
     .option('--why <text>', 'reason line for the ledger row')
     .option('--json', 'JSON output')
