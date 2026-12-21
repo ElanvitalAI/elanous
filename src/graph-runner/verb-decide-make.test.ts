@@ -1,12 +1,12 @@
 // ELAN-V5 S9.c · S9.d — production handler:ta-decide / handler:ta-make: graphs/units/verbs/{decide,make}.yaml run through runGraph
 // with the production registry (no custom inProcessHandlers) · providers fail closed · literals only (rule 11).
 import { afterEach, beforeEach, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { readFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { defaultProductionInProcessHandlers } from './in-process-registry.js';
 import { runGraph } from './runner.js';
-import { createBrainDecider, createTaDecideHandler, createTaMakeHandler } from './ta-decide-make-handlers.js';
+import { createArtifactMaker, createBrainDecider, createTaDecideHandler, createTaMakeHandler } from './ta-decide-make-handlers.js';
 
 let root: string;
 beforeEach(() => { root = mkdtempSync(join(tmpdir(), 'verb-decide-make-')); });
@@ -40,12 +40,21 @@ test('decide: an injected decider is the capability provider · an off-menu choi
   expect([b.outcome, b.error]).toEqual(['failed', 'decider rogue chose force-push, which is not an option']);
 });
 
-test('make: production default has no maker → failed (fail-closed) · done-when is required', async () => {
-  const a = await runGraph(MAKE, { runId: 'm1', quiet: true, input: { ask: 'a release note', context: { kind: 'doc', doneWhen: ['has-title'] }, prior: {} }, deps: { root } });
-  expect([a.status, a.nodes[0]?.error]).toEqual(['failed', 'ta-make has no maker for kind doc']);
+test('make: unknown kind has no maker → failed (fail-closed) · done-when is required', async () => {
+  const a = await runGraph(MAKE, { runId: 'm1', quiet: true, input: { ask: 'a release note', context: { kind: 'unknown', doneWhen: ['has-title'] }, prior: {} }, deps: { root } });
+  expect([a.status, a.nodes[0]?.error]).toEqual(['failed', 'ta-make has no maker for kind unknown']);
   const b = await runGraph(MAKE, { runId: 'm2', quiet: true, input: { ask: 'a release note', context: { kind: 'doc' }, prior: {} }, deps: { root } });
   expect(b.nodes[0]?.error).toBe('ta-make requires context.doneWhen — a made thing without its check is never done');
 });
+
+for (const invalid of [42, '', '   ']) {
+  test(`make: refuses the entire doneWhen list containing ${JSON.stringify(invalid)}`, async () => {
+    const context = { kind: 'doc', doneWhen: ['non-empty', invalid], params: { content: '# Draft' } };
+    const state = await runGraph(MAKE, { quiet: true, input: { ask: 'Save draft', context }, deps: { root } });
+    expect(state.status).toBe('failed');
+    expect(state.nodes[0]?.error).toContain('context.doneWhen');
+  });
+}
 
 test('make: an injected maker makes it · a failed check → rework · all checks → done with the ref', async () => {
   let checks: Record<string, boolean> = { 'has-title': true, 'links-ok': false };
@@ -81,4 +90,15 @@ test('brain simulation RED: unavailable or invalid provider fails closed without
     expect(s.nodes[0]?.error).toBeTruthy();
     expect(s.path).not.toContain('done');
   }
+});
+
+test('make: ask-only drafts use the provider and validate its actual source', async () => {
+  const maker = createArtifactMaker(async prompt => {
+    expect(prompt).toContain('Export a flag');
+    return { text: '```ts\nexport const flag = true;\n```', provider: 'sim', model: 'fixture' };
+  });
+  const result = await maker({ graphId: 'g', runId: 'r', nodeId: 'make', artifactDir: root,
+    ask: 'Export a flag', kind: 'code', doneWhen: ['syntax-ok'], params: {}, prior: {} });
+  expect(result.checks['syntax-ok']).toBe(true);
+  expect(readFileSync(result.ref!, 'utf8')).toBe('export const flag = true;');
 });

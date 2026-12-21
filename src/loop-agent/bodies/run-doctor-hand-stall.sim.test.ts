@@ -145,6 +145,10 @@ describe('sim scene: 10 hands — approval 2 · decision 3 · silent 1 · workin
       'hands_stalled_min 13 분 (목표 ≤ 15) 충족',
       'stall_to_resolve_p50 13 분 (목표 ≤ 15) 충족',
       'hands_idle_with_work 0 손 (목표 ≤ 0) 충족',
+      'stuck_hand_reap_minutes ? minutes (p90) (목표 ≤ 20) 모름',
+      'stuck_hands_open ? overdue hands (목표 ≤ 0) 모름',
+      'heal_success_ratio ? ratio (목표 ≥ 0.9) 모름',
+      'harvested_commit_ratio ? ratio (목표 ≥ 1) 모름',
     ]);
     const body2 = createBody({ stateRoot: root, card }, deps);
     await tickAgent(card, body2, ports, new Date(T0 + 5 * 60_000));

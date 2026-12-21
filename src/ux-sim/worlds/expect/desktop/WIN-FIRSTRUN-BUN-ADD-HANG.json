@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-FIRSTRUN-BUN-ADD-HANG": {
+      "expect": "green",
+      "greenSince": "WIN-FIRSTRUN-BUN-ADD-HANG",
+      "reason": "Windows first run prefers the bundled offline cache, excludes interrupted archives and stops the entire stalled installer tree."
+    }
+  }
+}

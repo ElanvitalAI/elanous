@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-DESKTOP-BROWSER-AGENT-DOOR-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21 DESKTOP-BROWSER-AGENT-DOOR",
+      "reason": "Catalog verbs reach the existing desktop bridge and resume only after Done."
+    }
+  }
+}

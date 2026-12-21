@@ -18,7 +18,7 @@ manifest:
   requires:
     executor: loop-agent@3.2
     kits: [kpi, loop-scale-out]
-    node_kinds: [elan-organ.observe, loop-scale-out.dispatch, loop-agent.act, loop-agent.learn, loop-agent.judge, loop-agent.finish, gate, reflect, plan, learn-knowhow, retro, risk-report.respond]
+    node_kinds: [board.read, elan-organ.observe, loop-scale-out.dispatch, loop-agent.act, loop-agent.learn, loop-agent.judge, loop-agent.finish, gate, reflect, plan, learn-knowhow, retro, risk-report.respond]
     facts: []
   provides:
     agent: tc-super-agent
@@ -121,6 +121,7 @@ v2:
       - { id: tc-intake, max_age_min: $policies.input_max_age_min }           # I7 crown · Director chat · UX escalation
       - { id: tech-debt, max_age_min: $policies.input_max_age_min }           # I8 hot files · ratchets · flaky tests
       - { id: terrain-tc-row, max_age_min: $policies.input_max_age_min }      # I9 terrain map row ⊕ phase target
+      - { id: board-card, max_age_min: $policies.input_max_age_min }          # I10 board@1 share (CORE4-COUNCIL-WHOLE-BOARD · loop-agents/tc-super-agent/board-card.json)
   triage:
     vocabulary: [code-defect, flaky-test, hot-file, review-pattern, stage-starved, stage-jammed, dup-or-dead, big-goal, resource, org, unknown]
     fix_layer: required
@@ -164,9 +165,12 @@ wake:
       on_max_wait: fire
   failure: { goal_deadline_min: 30, max_attempts: 2, backoff_sec: [60] }
 body:
-  entry_node: organ
+  entry_node: board
   terminal_nodes: [done]
   nodes:
+    # CORE4-COUNCIL-WHOLE-BOARD (대표 12-17 03:1x): TC reads the whole board first — its share (기술 파이프라인 하위 다섯의 흐름 부족 ·
+    # 거절 2회 상향) ⊕ the board id its prescriptions cite · fail-open (a stale card starts one detached whole read)
+    - { node_id: board, kind: board.read, max_visits: 1 }
     - { node_id: organ, kind: elan-organ.observe, max_visits: 1 }
     - { node_id: dispatch, kind: loop-scale-out.dispatch, max_visits: 1 }
     - { node_id: act, kind: loop-agent.act, max_visits: 1 }
@@ -180,6 +184,7 @@ body:
     - { node_id: retro, kind: retro, optional: true }
     - { node_id: done, kind: gate }
   edges:
+    - { from: board, on: outcome, map: { ok: organ, error: organ, fail: organ } }
     - { from: organ, on: outcome, map: { ok: dispatch, breach: dispatch, unknown: dispatch, off: finish, error: finish } }
     - { from: dispatch, on: outcome, map: { ok: act, breach: act, unknown: act, off: finish, error: finish } }
     - { from: act, on: outcome, map: { ok: learn } }

@@ -21,3 +21,12 @@ project_knowledge:
   max_files_per_folder: 500
   # Re-check changed/removed knowledge files at most this often (turns and the panel trigger the check).
   resync_interval_seconds: 30
+  # PROJECT-CHAT-READ (대표 12-08 예행 3 D10 «지연된 과제 보여줘» 오답) — Korean query words carry endings the index does
+  # not (지연된 → 지연). A query word ending in one of these also searches its stem (longest suffix first; the stem keeps
+  # at least 2 letters). Request words carry no subject and are dropped from the keyword query.
+  query_suffixes: [되었던, 되었는, 되는, 됐던, 됐는, 된, 하는, 했던, 한, 해진, 들은, 들이, 들을, 들의, 들, 으로, 에서, 에게, 까지, 부터, 이랑, 하고, 은, 는, 이, 가, 을, 를, 의, 에, 로, 와, 과, 도, 만]
+  query_stop_words: [보여줘, 보여, 알려줘, 알려, 찾아줘, 찾아, 정리해줘, 정리해, 뭐야, 뭐지, 뭔가, 어떤, 무엇, 있어, 있나, 있니, 해줘, 주세요, 좀, 몇, 개야, 몇개야, show, list, me, the, please, what, which, are, is]
+  # The rows the project_read tool returns at most per call (the chat sheet widget pages, sorts and filters them).
+  read_max_rows: 2000
+  # Files project_read walks per call (knowledge files ⊕ the project's outputs/).
+  read_max_files: 200

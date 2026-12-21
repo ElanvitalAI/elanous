@@ -145,6 +145,7 @@ export function liveCoordinatorTickPorts(): CoordinatorTickPorts {
       'loop-scale-out.dispatch': async (agentId: string) => { const { liveScaleDispatch } = await import('./v3/scale-dispatch.js'); await liveScaleDispatch(agentId, stateRoot); return 'ok' as const; },
       // RISK-REPORT-RESPONDERS (0.4.4 P1 · OP #282775): a 10-minute auto-answer to COS's risk-phase report request —
       // fail-open (never blocks the tick) via kit/risk-phase live.ts liveRiskReportRespond.
+      'board.read': async (agentId: string) => { try { const { liveBoardRead } = await import('../coordination/board-live.js'); console.error(liveBoardRead(stateRoot, agentId).line); return 'ok' as const; } catch (e) { console.error('board.read:', e); return 'ok' as const; } },
       'risk-report.respond': async (agentId: string) => { const { liveRiskReportRespond } = await import('../kit/risk-phase/live.js'); liveRiskReportRespond(stateRoot, agentId); return 'ok' as const; },
     }),
     replacedTab: (id) => (require('./v3/rights-turn-kind.js') as typeof import('./v3/rights-turn-kind.js')).liveReplacedTab(id),
@@ -226,6 +227,15 @@ export async function runCoordinatorTickCli(args: { readonly id: string; readonl
     print(r, o.json, `${id} 사람 대화 먼저 응답 · 자동 틱 유예`);
     return r;
   };
+  // RUN-DOCTOR-ACT-ZERO (12-09 · «acted-0: 27분 동안 행동 0» while the journal shows acts at 10:11·10:14·10:23Z): the
+  // homeostasis inner re-tick (10:26:11.444Z) started a second tick while the 10:23Z tick was still acting — the second read
+  // state.json before the first wrote it (self-check saw no act → false acted-0 → brain turn), and both took the same hand
+  // leases («HAND-T8 lease is held»). One tick per agent home, for every agent (train-manager's single-flight, generalised):
+  // a busy tick is skipped, never doubled · runLockedTick writes last-tick.json itself.
+  // TRAIN-MANAGER-RETRY-WAIT-STALL-1209 (12-09 22:40 KST · train-manager last-tick 12:59Z): a tick past its run timeout held the
+  // lock and every trigger run skipped as `ok` for 40 min. A holder older than this agent's run timeout (trigger-registry
+  // run_timeout · per_graph `<id>-agent` else default_sec) is stale: the skip fails the run (the registry's retry ⊕ owner card)
+  // and GUARDIAN gets ONE card per stuck holder (pid ⊕ start).
   const tick = await tickLock.runLockedTick(home, async () => {
   try { const rl = await import('../kit/elan-organ/rx-levers-live.js'); rxSummary = rl.subRxAtDoor(stateRoot, id, home); rxLine = rl.rxDoorLine(rxSummary); } catch { /* fail-open */ }
   if (!card) {
@@ -301,11 +311,11 @@ export async function runCoordinatorTickCli(args: { readonly id: string; readonl
     } finally { ports.close(); }
   });
   if (served) return talkServed();
-  const run = async () => {
+  const { coordinatorTickRecord } = await import('./v3/tick-kpi.js');
+  return await coordinatorTickRecord(id, c.address, stateRoot, now, async (flowKpi) => {
     // ORGAN-TARGET-FROM-PHASE-LEDGER r1e: the flow verdict (target in force) enters the tick's own KPI judgement — supervisorTick's
     // breach ladder reads it before it decides open · ongoing (L0 card) · recovered, so a missed flow KPI is never «recovered».
-    const { coordinatorKpi } = await import('./v3/tick-kpi.js');
-    const ports = Object.assign(await p.agentPorts(c, stateRoot), { flowKpi: () => coordinatorKpi(id, c.address, stateRoot, now) });
+    const ports = Object.assign(await p.agentPorts(c, stateRoot), { flowKpi });
     try {
       const body = await p.loadBody(id, { stateRoot, card: c });
       // LOOP-AGENT v3: graphs/loop-agents/<id>/agent.yaml (when present and clean) is the definition — policies · step graph · L0 by duty.
@@ -333,20 +343,7 @@ export async function runCoordinatorTickCli(args: { readonly id: string; readonl
       if (wall.hasTime()) await withTickBudget(wall, async () => p.flushSpeakers(tickTimeoutMs(5_000))); // KPI breach / recovery lines reach loop:<id> ⊕ ws:supervisors before exit
       return r;
     } finally { ports.close(); }
-  };
-  // RUN-DOCTOR-ACT-ZERO (12-09 · «acted-0: 27분 동안 행동 0» while the journal shows acts at 10:11·10:14·10:23Z): the
-  // homeostasis inner re-tick (10:26:11.444Z) started a second tick while the 10:23Z tick was still acting — the second read
-  // state.json before the first wrote it (self-check saw no act → false acted-0 → brain turn), and both took the same hand
-  // leases («HAND-T8 lease is held»). One tick per agent home, for every agent (train-manager's single-flight, generalised):
-  // a busy tick is skipped, never doubled · runLockedTick writes last-tick.json itself.
-  // TRAIN-MANAGER-RETRY-WAIT-STALL-1209 (12-09 22:40 KST · train-manager last-tick 12:59Z): a tick past its run timeout held the
-  // lock and every trigger run skipped as `ok` for 40 min. A holder older than this agent's run timeout (trigger-registry
-  // run_timeout · per_graph `<id>-agent` else default_sec) is stale: the skip fails the run (the registry's retry ⊕ owner card)
-  // and GUARDIAN gets ONE card per stuck holder (pid ⊕ start).
-  // ORGAN-TARGET-FROM-PHASE-LEDGER: the printed flow line and kpiOk tell the same story — a missed flow KPI (target in force =
-  // the phase ledger's) makes kpiOk false even when the body's control KPI held · controlKpiOk keeps the body's own verdict.
-  const { coordinatorTickRecord } = await import('./v3/tick-kpi.js');
-  return await coordinatorTickRecord(id, c.address, stateRoot, now, run);
+  });
   }, () => new Date(), {
     ...(staleSec ? { staleSec } : {}),
     onStale: (h) => {

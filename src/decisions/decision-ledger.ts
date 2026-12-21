@@ -761,13 +761,22 @@ export class DecisionLedger {
       const answerKey = question.id;
       const answer = { id: questionId, result: { answers: { [answerKey]: questionId.startsWith('execution:') ? label : `${entry.choice}) ${label}` },
         ...(entry.note ? { otherText: { [answerKey]: entry.note } } : {}) } };
-      this.locked(() => {
+      const alreadyAnswered = () => {
         const existing = readPendingQuestionAnswer(questionId, deps);
         if (!existing.ok) throw new Error('existing answer unreadable');
-        if (existing.answer) {
-          if (JSON.stringify(existing.answer) !== JSON.stringify(answer)) throw new Error('pending question already answered differently');
-        } else this.writeAnswer(answer, deps);
-      }, `${this.path}.answer-${createHash('sha256').update(questionId).digest('hex')}.lock`);
+        if (!existing.answer) return false;
+        if (JSON.stringify(existing.answer) !== JSON.stringify(answer)) throw new Error('pending question already answered differently');
+        return true;
+      };
+      // The writer may synchronously deliver another decision. Serialize only publication,
+      // rechecking after staging so a nested or concurrent winner cannot be overwritten.
+      if (!alreadyAnswered()) {
+        const lock = `${this.path}.answer-${createHash('sha256').update(questionId).digest('hex')}.lock`;
+        this.writeAnswer(answer, { ...deps, renameFile: (temp, target) => this.locked(() => {
+          if (alreadyAnswered()) unlinkSync(temp);
+          else renameSync(temp, target);
+        }, lock) });
+      }
       debug.log('hitl.card-bridge', 'answered', { decisionId: entry.id, questionId, runId, via: entry.decidedBy?.kind });
       return { ok: true, questionId };
     } catch (error) {

@@ -6,7 +6,8 @@ import { join } from 'node:path';
 import { resolveFacts } from '../../kit/resource-facts/facts.js';
 import { loadHostTagSchema } from '../../kit/resource-facts/host-tags.js';
 import { createTrainCheck } from './check.js';
-import { ratchetPool, runShard, type LivePaths } from './live.js';
+import { ratchetPool, runShard, splitGates, type LivePaths } from './live.js';
+import { loadLandChecksPolicy } from '../land-checks-remote.js';
 import { parseLandTrainPolicy, type Car } from './plan.js';
 
 const policy = parseLandTrainPolicy(readFileSync(join(import.meta.dir, '../../../graphs/policies/land-train.yaml'), 'utf8'));
@@ -16,7 +17,7 @@ const spot = { host: 'spot-aws-1', spot: true };
 async function replay(gates: string[], sameCars = true) {
   const root = mkdtempSync(join(tmpdir(), 'ratchet-gate-'));
   try {
-    const paths = { ledgerFile: join(root, 'train.jsonl'), tools: root, repo: root } as LivePaths;
+    const paths = { stateRoot: root, ledgerFile: join(root, 'train.jsonl'), tools: root, repo: root } as LivePaths;
     const hosts = Object.fromEntries([spot.host, 'minih', ...gates].map(host =>
       [host, { roles: [gates.includes(host) ? 'gate' : 'test'], health: 'healthy' }]));
     const facts = resolveFacts({ actors: null, ledger: null, policy: { hosts } as never, tagSchema: loadHostTagSchema() });
@@ -32,7 +33,9 @@ async function replay(gates: string[], sameCars = true) {
         pool: async () => [spot, { host: 'minih', spot: false }],
         ratchetPool: cs => ratchetPool(paths, config, cs, facts.hosts, [spot.host, 'minih']),
         run: (kind, host, commit, main, cs, signal, allowed) => runShard(paths, config, kind, host, commit, main, cs, undefined, undefined, {
-          gates: allowed, signal, execute: async (_, args) => {
+          gates: allowed, signal, resources: { ranked: gates, slots: null,
+            facts: facts.hosts.map(f => ({ ...f, ncpu: 32, load1: 0, loadAt: new Date().toISOString(), memAvailGb: 64 })) },
+          execute: async (_, args) => {
             commands.push(args[args.indexOf('--hosts') + 1]!);
             return { rc: 2, out: 'wall-timeout-600s' };
           },
@@ -64,4 +67,51 @@ test('E2 · zero gates yields one stable result without dispatch or rehost', asy
   expect(events.filter(e => e.event === 'train.shard')).toHaveLength(1);
   expect(result).toEqual({ verdict: 'unmeasured', detail: 'ratchet: no gate host', signature: 'ratchet:no-gate-host' });
   expect(waiver).toBeUndefined();
+});
+test('MAIN-STATUS-LIVE-WIRING · the main lane borrows a train gate when its reserved gate is short on memory', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'ratchet-main-lane-'));
+  try {
+    const paths = { stateRoot: root, ledgerFile: join(root, 'train.jsonl'), tools: root, repo: root } as LivePaths;
+    const names = ['gate-a', 'gate-b'];
+    const hosts = Object.fromEntries(names.map(host => [host, { roles: ['gate'], health: 'healthy' }]));
+    const facts = resolveFacts({ actors: null, ledger: null, policy: { hosts } as never, tagSchema: loadHostTagSchema() });
+    const { main: [reserved], train: [other] } = splitGates(root, names);
+    const pool = (lane: 'main' | 'train') => ratchetPool(paths, policy, [], facts.hosts, [other!, reserved!], lane).map(h => h.host);
+    expect(pool('main')).toEqual([reserved!, other!]);
+    expect(pool('train')).toEqual([other!]);
+    const commands: string[] = [];
+    const slots = loadLandChecksPolicy().slots ?? null;
+    expect(slots).not.toBeNull();
+    const result = await runShard(paths, policy, 'ratchet', { host: reserved!, spot: false }, 'main', 'main', [], undefined, undefined, {
+      gates: pool('main'), resources: { ranked: [], slots, facts: facts.hosts.map(f => ({ ...f, ncpu: 32, load1: 0,
+        loadAt: new Date().toISOString(), memAvailGb: f.host === reserved ? 4 : 64 })) },
+      execute: async (_, args) => { commands.push(args[args.indexOf('--hosts') + 1]!); return { rc: 0, out: 'RATCHET_OK' }; },
+    });
+    expect(commands).toEqual([other!]);
+    expect(result.verdict).not.toBe('unmeasured');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+test('MAIN-STATUS-LIVE-WIRING · a cold gate still backs the main lane when the warm reserved gate is short on memory', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'ratchet-main-cold-'));
+  try {
+    const paths = { stateRoot: root, ledgerFile: join(root, 'train.jsonl'), tools: root, repo: root } as LivePaths;
+    const names = ['gate-a', 'gate-b'];
+    const hosts = Object.fromEntries(names.map(host => [host, { roles: ['gate'], health: 'healthy' }]));
+    const facts = resolveFacts({ actors: null, ledger: null, policy: { hosts } as never, tagSchema: loadHostTagSchema() });
+    const { main: [reserved], train: [other] } = splitGates(root, names);
+    const row = JSON.stringify({ at: new Date().toISOString(), event: 'train.shard-attempt', shard: 'ratchet',
+      host: other, carsKey: '[]', verdict: 'unmeasured', sec: 299, rc: 2 });
+    writeFileSync(paths.ledgerFile, row + '\n' + row + '\n');
+    const config = { ...policy, check: { ...policy.check, hostUnmeasuredBench: { after: 2, windowMin: 45 } } };
+    const pool = (lane: 'main' | 'train') => ratchetPool(paths, config, [], facts.hosts, [other!, reserved!], lane).map(h => h.host);
+    expect(pool('main')).toEqual([reserved!, other!]);
+    const commands: string[] = [];
+    const result = await runShard(paths, config, 'ratchet', { host: reserved!, spot: false }, 'main', 'main', [], undefined, undefined, {
+      gates: pool('main'), resources: { ranked: [], slots: loadLandChecksPolicy().slots ?? null, facts: facts.hosts.map(f => ({ ...f,
+        ncpu: 32, load1: 0, loadAt: new Date().toISOString(), memAvailGb: f.host === reserved ? 4 : 64 })) },
+      execute: async (_, args) => { commands.push(args[args.indexOf('--hosts') + 1]!); return { rc: 0, out: 'RATCHET_OK' }; },
+    });
+    expect(commands).toEqual([other!]);
+    expect(result.verdict).not.toBe('unmeasured');
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });

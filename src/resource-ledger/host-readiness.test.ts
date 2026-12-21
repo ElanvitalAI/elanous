@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { evaluateVmStartEligibility, projectHostReadiness, readHostReadiness } from './host-readiness.js';
+import { evaluateVmStartEligibility, heartbeatDiagnostics as projectHostReadiness, readHostReadiness } from './host-readiness.js';
 import * as hostReadiness from './host-readiness.js';
 import { collectHostReadinessTick } from './host-readiness-collector.js';
 import { readResourceLedger, recordHostReadinessHeartbeat, type HostReadinessHeartbeat } from './resource-ledger.js';
@@ -139,20 +139,18 @@ test('an older heartbeat arriving late cannot replace newer blocked readiness', 
   }
 });
 
-test('readHostReadiness reads simulated heartbeats from the Nexus resource ledger', () => {
+test('readHostReadiness ignores heartbeats without a world row', () => {
   const dir = mkdtempSync(join(tmpdir(), 'resource-host-readiness-reader-'));
   const path = join(dir, 'events.jsonl');
   try {
     recordHostReadinessHeartbeat(heartbeat('mshq', new Date().toISOString()), path);
-    expect(withLegacyLedgerPath(join(dir, 'missing-legacy.tsv'), () => readHostReadiness(path))).toMatchObject([
-      { host: 'mshq', grade: 'green', symbol: '🟢', verdict: 'READY' },
-    ]);
+    expect(withLegacyLedgerPath(join(dir, 'missing-legacy.tsv'), () => readHostReadiness(path))).toEqual([]);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test('legacy TSV remains visible until a newer resource-ledger heartbeat replaces it', () => {
+test('legacy TSV and heartbeats cannot manufacture world rows', () => {
   const dir = mkdtempSync(join(tmpdir(), 'resource-host-readiness-legacy-'));
   const path = join(dir, 'events.jsonl');
   const legacy = join(dir, 'host-readiness.tsv');
@@ -168,17 +166,13 @@ test('legacy TSV remains visible until a newer resource-ledger heartbeat replace
     ].join('\n'));
     recordHostReadinessHeartbeat(heartbeat('minih', heartbeatAt), path);
     recordHostReadinessHeartbeat(heartbeat('gcp2', heartbeatAt), path);
-    expect(withLegacyLedgerPath(legacy, () => readHostReadiness(path))).toMatchObject([
-      { host: 'minih', at: heartbeatAt, verdict: 'BLOCKED', failed: ['space', 'pods'] },
-      { host: 'mshq', at: legacyAt, verdict: 'UNMEASURED', reason: 'probe-unavailable' },
-      { host: 'gcp2', at: heartbeatAt, grade: 'green', verdict: 'READY' },
-    ]);
+    expect(withLegacyLedgerPath(legacy, () => readHostReadiness(path))).toEqual([]);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test('a newer failed probe overrides legacy READY and starts failure freshness at that tick', async () => {
+test('a failed probe stays diagnostic and starts failure freshness at that tick', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'resource-host-readiness-legacy-failure-'));
   const path = join(dir, 'events.jsonl');
   const legacy = join(dir, 'host-readiness.tsv');
@@ -193,9 +187,7 @@ test('a newer failed probe overrides legacy READY and starts failure freshness a
       run: () => ({ status: 255, stdout: '', stderr: 'unreachable' }),
       events: () => readResourceLedger(path), record: row => recordHostReadinessHeartbeat(row, path), now: () => tickAt });
     expect(result.unmeasured).toEqual(['msb1']);
-    expect(withLegacyLedgerPath(legacy, () => readHostReadiness(path))).toMatchObject([
-      { host: 'msb1', at: tickAt.toISOString(), freshness: 'unmeasured', verdict: 'UNMEASURED', reason: 'ssh-unavailable' },
-    ]);
+    expect(withLegacyLedgerPath(legacy, () => readHostReadiness(path))).toEqual([]);
     const latest = readResourceLedger(path).at(-1);
     expect(latest?.event === 'host-readiness-heartbeat' ? latest.heartbeat.freshnessAt : undefined).toBe(tickAt.toISOString());
   } finally { rmSync(dir, { recursive: true, force: true }); }
@@ -212,9 +204,7 @@ test('a recent successful sample cannot make a failed SSH or incomplete metrics 
       await collectHostReadinessTick({ hosts: () => [{ name: 'msb1', host: 'msb1' }],
         run: () => ({ status, stdout: '', stderr: status ? 'unreachable' : '' }),
         events: () => readResourceLedger(path), record: row => recordHostReadinessHeartbeat(row, path), now: () => tickAt });
-      expect(withLegacyLedgerPath(join(dir, 'missing.tsv'), () => readHostReadiness(path))).toMatchObject([
-        { host: 'msb1', at: tickAt.toISOString(), freshness: 'unmeasured', verdict: 'UNMEASURED', reason },
-      ]);
+      expect(withLegacyLedgerPath(join(dir, 'missing.tsv'), () => readHostReadiness(path))).toEqual([]);
       const latest = readResourceLedger(path).at(-1);
       expect(latest?.event === 'host-readiness-heartbeat' ? latest.heartbeat.sample : undefined).toBeUndefined();
     }

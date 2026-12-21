@@ -19,10 +19,22 @@ import type { WorldActor } from '../resource-ledger/world-types.js';
 import { diskHoldOf } from '../kit/reap/hand-wt-age.js';
 import { ps51Argv } from '../kit/win-ps/ps51.js';
 
-/** Paid VMs only as a last resort and never auto-started here (cloud set · the facts' `paid` flag is the routing truth).
+/** Paid VMs only as a last resort and never auto-started here — «paid» is the world ledger row's `paid` flag (resource facts),
+ *  never a host list in code (HOST-CLASS-FROM-LEDGER · 대표 12-21 07:3x: a fixed `PAID_HOSTS` list kept aws4·aws5 out of the budget).
  *  CLOUD-HQ-FORMAL (대표 12-03): the probe set and «which host is the HQ» come from resource facts (kit/resource-facts
  *  pulseProbeHosts · facts.hq), not from an office host list — office hosts are capacity hosts like any other. */
-export const PAID_HOSTS = ['aws1', 'aws2', 'gcp1', 'gcp2', 'gcp3'] as const;
+let paidCache: { at: number; paid: ReadonlySet<string> } | null = null;
+/** The ledger's paid hosts (resource facts · read at most once a minute · unreadable = none known). */
+function livePaidHosts(nowMs = Date.now()): ReadonlySet<string> {
+  if (paidCache && nowMs - paidCache.at < 60_000) return paidCache.paid;
+  let paid = new Set<string>();
+  try {
+    const rf = require('../kit/resource-facts/facts.js') as typeof import('../kit/resource-facts/facts.js');
+    paid = new Set(rf.resourceFacts().hosts.filter(h => h.paid === true).map(h => h.host.toLowerCase()));
+  } catch { /* facts unreadable: no host is known as paid */ }
+  paidCache = { at: nowMs, paid };
+  return paid;
+}
 // Headroom (load per core) = the guardian policy host_load_per_cpu_max (graphs/loop-agents/guardian/agent.yaml · def.ts gp()).
 
 export interface HostProbe { readonly factsOnly?: boolean; readonly host: string; readonly reachable: boolean; readonly load1: number | null; readonly ncpu: number | null; readonly reserved?: boolean; readonly paid?: boolean; readonly why?: string;
@@ -40,7 +52,11 @@ export interface HostProbe { readonly factsOnly?: boolean; readonly host: string
   readonly rawOutput?: Buffer;
 }
 export const ratio = (p: HostProbe): number => (p.load1 !== null && p.ncpu ? p.load1 / p.ncpu : Number.POSITIVE_INFINITY);
-export const isPaid = (host: string): boolean => (PAID_HOSTS as readonly string[]).includes(host);
+/** Is `host` a paid VM — by the ledger facts given, else the live resource facts. */
+export const isPaid = (host: string, facts?: readonly { readonly host: string; readonly paid?: boolean }[]): boolean => {
+  const key = host.slice(host.lastIndexOf('@') + 1).toLowerCase();
+  return facts ? facts.some(f => f.host.toLowerCase() === key && f.paid === true) : livePaidHosts().has(key);
+};
 
 /** Pure: the least-loaded usable host — local before paid, then lowest load/ncpu, then candidate order. */
 export function pickHost(probes: readonly HostProbe[], opts: { allowPaid?: boolean } = {}): { host: string | null; why: string; ranked: Array<{ host: string; ratio: number }> } {
@@ -206,12 +222,15 @@ export function leasesByHost(events: readonly ResourceLedgerEvent[]): Record<str
 /** Pure: the world-actor events the 임대관 appends for this pulse's probes (changed rows only). */
 export function hostFactsEvents(probes: readonly HostProbe[], actors: readonly Pick<WorldActor, 'id' | 'meta'>[], leases: Readonly<Record<string, number>>, now: Date, by = 'loop:guardian/lease', policy: AvailabilityPolicy = liveAvailabilityPolicy(), recovered = false): WorldActorEvent[] {
   const at = now.toISOString();
-  return probes.flatMap<WorldActorEvent>(p => {
+  // A batch can contain multiple probes for a host. Compare with the pending write too.
+  const current = new Map(actors.map(a => [a.id, a.meta]));
+  const rows: WorldActorEvent[] = [];
+  for (const p of probes) {
     // Match the registry owner (host wins over vm), including cloud rows outside legacy defaults.
-    const kind = actors.some(a => a.id === `host:${p.host}`) ? 'host'
-      : actors.some(a => a.id === `vm:${p.host}`) || (p.paid ?? isPaid(p.host)) ? 'vm' : 'host';
+    const kind = current.has(`host:${p.host}`) ? 'host'
+      : current.has(`vm:${p.host}`) || (p.paid ?? isPaid(p.host)) ? 'vm' : 'host';
     const id = `${kind}:${p.host}`;
-    const meta = actors.find(a => a.id === id)?.meta;
+    const meta = current.get(id);
     const prev = prevFacts(meta);
     // HAND-WORKTREE-AGE-HYGIENE: a host whose disk stayed under hand_wt_age.hold after the hand tree pass is reserved (out of
     // hand placement and pregate) until the same pass releases it — the maintenance window's note wins when both hold.
@@ -230,16 +249,27 @@ export function hostFactsEvents(probes: readonly HostProbe[], actors: readonly P
     const writeCapacity = capacityChanged(meta, capacity, at, by);
     // An observed probe used to append a world-actor row every pulse (hosts.ts observed ⇒ always write). Same facts and a
     // fresh heartbeat write nothing; a material change or a keepalive past FACTS_REFRESH_MS still writes one row.
+    const heartbeat = writeCapacity && capacity ? { capacity, lastHeartbeatAt: at, lastHeartbeatSource: by } : {};
+    let patch: Record<string, unknown>;
     if (p.factsOnly) {
-      if (!p.reachable || p.load1 === null || !p.ncpu) return [];
+      if (!p.reachable || p.load1 === null || !p.ncpu) continue;
+      // Reserved workers need not have a health field. Compare only what this writer owns.
       const { load1, ncpu, leases, factsAt, memAvailGb, diskFreeMb } = next;
-      return [{ event: 'world-actor' as const, at, by, actor: { id, kind, mode: 'owner' as const, host: p.host,
-        meta: { load1, ncpu, leases, factsAt, memAvailGb, diskFreeMb,
-          ...(capacity ? { capacity, lastHeartbeatAt: at, lastHeartbeatSource: by } : {}) } } }];
+      const measured = { load1, ncpu, leases, memAvailGb, diskFreeMb };
+      const age = now.getTime() - Date.parse(String(meta?.factsAt));
+      if (!writeCapacity && age >= 0 && age < FACTS_REFRESH_MS
+        && Object.entries(measured).every(([key, value]) => value === undefined || meta?.[key] === value)) continue;
+      patch = { ...measured, factsAt, ...heartbeat };
+    } else {
+      if (!factsChanged(prev, next) && !writeCapacity) continue;
+      patch = { ...next, ...heartbeat, ...(meta && 'diskFreeMb' in meta ? { diskFreeMb: next.diskFreeMb ?? null } : {}),
+        healthNote: next.healthNote ?? null, unreachableSince: next.unreachableSince ?? null };
     }
-    if (!factsChanged(prev, next) && !writeCapacity) return [];
-    return [{ event: 'world-actor' as const, at, by, actor: { id, kind, mode: 'owner' as const, registered: true, host: p.host, meta: { ...next, ...(writeCapacity && capacity ? { capacity, lastHeartbeatAt: at, lastHeartbeatSource: by } : {}), ...(meta && 'diskFreeMb' in meta ? { diskFreeMb: next.diskFreeMb ?? null } : {}), ...(next.healthNote ? {} : { healthNote: null }), ...(next.unreachableSince ? {} : { unreachableSince: null }) } } }];
-  });
+    current.set(id, { ...meta, ...patch });
+    rows.push({ event: 'world-actor', at, by, actor: { id, kind, mode: 'owner', host: p.host,
+      ...(p.factsOnly ? {} : { registered: true }), meta: patch } });
+  }
+  return rows;
 }
 
 /** Write the probes' facts. Recovery requires a confirmed ledger operation and propagates failures. */

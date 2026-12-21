@@ -20,3 +20,6 @@ cache_max: 3000
 # the local origin/main window the merged index reads (git log -n · then incremental <savedTip>..<tip>) — a PR older than it asks
 # GitHub (budgeted). #47923 r1: an unbounded log of the real repo is > 1 MiB.
 main_log_max_commits: 20000
+
+# REVIEW metadata aliases per GraphQL request, charged against reads_per_run.
+judge_batch_size: 100

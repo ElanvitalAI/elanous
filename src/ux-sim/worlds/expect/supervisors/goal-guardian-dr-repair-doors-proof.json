@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-GUARDIAN-DR-REPAIR-DOORS-PROOF": {
+      "expect": "green",
+      "reason": "DR RED rows run and verify guardian trigger repairs without OP mail.",
+      "greenSince": "SCENE-AUTHOR-D8C488616FD0D5DF2B17942A"
+    }
+  }
+}

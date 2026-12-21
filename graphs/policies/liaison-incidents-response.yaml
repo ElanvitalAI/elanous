@@ -11,7 +11,7 @@ kpi-drop:             # OP-TURN-KPI-FIRST (대표 12-02 21:4x) — 착지/h 또�
   match: '^kpi-drop(:|$)'   # (graphs/policies/throughput-targets.yaml drop · src/kit/kpi-drop) · 회복하면 자동 해소
   domain: ~                   # KPI 나무 뿌리 = OP 일급(KPI 정렬) — 단계 주인은 원인 후보로 듣는다
   owner: OP
-  subscribers: [TRAIN-MANAGER, JUDGE-BUTLER, DSP, BRD, GUARDIAN, COS, RUN-DOCTOR]   # RNR-REFRESH-1203: + COS(단계 상한) · RUN-DOCTOR(멈춘 손)
+  subscribers: [TRAIN-MANAGER, REVIEW-LOOP, DSP, BRD, GUARDIAN, COS, RUN-DOCTOR]   # RNR-REFRESH-1203: + COS(단계 상한) · RUN-DOCTOR(멈춘 손)
 loop-read-failure:
   match: '^subject-lost:'
   domain: ~

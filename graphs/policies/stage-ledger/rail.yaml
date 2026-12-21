@@ -14,7 +14,7 @@ title: 레일(설치·되돌림·self-update·update-all)
 owner: RELEASE-ROCKET            # liaison-map actor (발행) — the rail stage's one owner
 door: RELEASE-ROCKET             # one stage · one door · one owner
 liaison_stage: 레일               # graphs/policies/liaison-map.yaml kpi_tree stage
-subscribers: [RAIL-CANARY, OP]   # who hears the rail stage's incidents (liaison-map events rail-actor-missing)
+subscribers: [OP]   # who hears the rail stage's incidents (liaison-map events rail-actor-missing)
 # The paths that ask the door = which install door asked (the request's kind). The last row (no match) is the catch-all.
 #   rail        — `rail run -- <rail command>` (the rail wrappers rail-regular-2h · rail-now)
 #   install · self-update · rollback · catch-up · auto — `self-update` (--dev · plain · --rollback · --catch-up · --auto)

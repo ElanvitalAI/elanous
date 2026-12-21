@@ -1,3 +1,4 @@
+import { writeHostFacts } from '../../../guardian-agent/hosts.js';
 import { expect, spyOn, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -34,6 +35,7 @@ test('GOAL-JUDGE-VIA-FLEET-BODY-PROOF · fleet-only room, interrupted worker, fr
         addTags: ['role:hand', 'capability:userns'] }, { ledgerPath, now: new Date(now) });
       expect(result.result).toBe('applied');
     }
+    writeHostFacts(bodies.map(({host}) => ({ host, reachable: true, ncpu: 16, load1: 1, memAvailGb: 32, diskFreeMb: 60000 })), new Date(now), ledgerPath);
     const store = liveDeskStore(root);
     const kinds = loadJobKinds();
     const by = 'JUDGE-BUTLER';
@@ -74,7 +76,7 @@ test('GOAL-JUDGE-VIA-FLEET-BODY-PROOF · fleet-only room, interrupted worker, fr
     const queue = Array.from({ length: 300 }, (_, i) => ({ cell: 'cell-' + i, lane: 'evidence', since: new Date(now - i * 60_000).toISOString() }));
     for (const [i, { cell }] of queue.entries()) {
       if (i % 2) submit(store, kinds, { by, kind: 'e4-evidence', params: { cell, build: head, version: 'test' } }, now);
-      else submit(store, kinds, { by, kind: 'sim-scene', params: { cell, world: 'worker', scene: 'RTU-CACHE-LRU', pr: '1', head } }, now);
+      else submit(store, kinds, { by, kind: 'sim-scene', params: { cell, review_fleet: '1', world: 'worker', scene: 'RTU-CACHE-LRU', pr: '1', head } }, now);
     }
     const report = liveDispatch(root, now, boundary);
     expect(report.running).toBe(8);
@@ -82,6 +84,8 @@ test('GOAL-JUDGE-VIA-FLEET-BODY-PROOF · fleet-only room, interrupted worker, fr
     expect(report.launched.every(j => j.host?.startsWith('body-'))).toBe(true);
     expect(liveDispatch(root, now, boundary).launched).toHaveLength(0);
 
+    // Withdraw the measured bodies before observing unmet demand.
+    process.env.RESOURCE_FACTS_LEDGER = resourceLedgerPath(join(root, 'drained'));
     const home = join(root, 'loop-agents/judge-butler');
     mkdirSync(home, { recursive: true });
     const demand = (rows: typeof queue, at = now) => {

@@ -3,3 +3,5 @@ world: supervisors
 scenarios:
   - id: GOAL-CHILD-HARNESS-SALVAGE-PUSH-3-PROOF
     module: src/ux-sim/sim-world/supervisors/child-harness-salvage-push-3.ts
+  - id: CHILD-HARNESS-SALVAGE-PUSH-3
+    module: src/ux-sim/sim-world/supervisors/child-harness-salvage-push-3.ts

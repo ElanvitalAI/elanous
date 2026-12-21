@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-REPAIR-48631-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-20 REPAIR-48631",
+      "reason": "Two identical mail posts survive the window and KPI. Legacy idle state survives migration and a later empty result clears it before carry."
+    }
+  }
+}

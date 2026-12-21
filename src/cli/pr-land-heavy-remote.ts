@@ -10,7 +10,7 @@ import { decideWarmReuse, type WarmReuseEvidenceByConsumer, type WarmReuseSwitch
 import { buildLandWarmEvidence, type LandShadowSampleWindow } from './pr-land-pod-shadow-job.js';
 import { readWarmReuseEvidence, warmReuseEvidencePath, type WarmReuseEvidenceRow } from '../task-orchestrator/surfaces/warm-reuse-evidence.js';
 import { gatePlacement } from '../kit/gate-desk/placement.js';
-import { hostsFor } from '../kit/resource-facts/index.js';
+import { ledgerRemoteHosts } from '../self-implement/gate-remote.js';
 
 const SHA = /^[0-9a-f]{40}$/i;
 /** A full-gate host name the world ledger may name. Not a host list — the ledger is the list. */
@@ -18,7 +18,7 @@ const HOST_NAME = /^[\w.-]+$/;
 export type PrLandHeavyHost = string;
 /** Full-gate candidates, in ledger order. Empty = the ledger named none (honest unmeasured — no literal fallback). */
 export function fullGateHosts(): readonly PrLandHeavyHost[] {
-  return hostsFor('full-gate').filter((host) => HOST_NAME.test(host));
+  return ledgerRemoteHosts('full-gate').filter((host) => HOST_NAME.test(host));
 }
 /** Ledger candidates under the names existing callers import. Each call reads the ledger again — not a literal list. */
 export function PR_LAND_HEAVY_HOSTS(): readonly PrLandHeavyHost[] {
@@ -329,7 +329,7 @@ export function ensurePrLandHeavyRemote(input: HeavyRemoteInput, deps: HeavyRemo
     return { ok: false, source: 'unmeasured', reason: 'no-full-gate-host', elapsedMs: 0, evidencePath: path };
   }
   let selectedHost: PrLandHeavyHost | undefined;
-  const fallback = ledgerHosts.includes(settings.host)
+  const fallback = settings.host && ledgerHosts.includes(settings.host)
     ? [settings.host, ...ledgerHosts.filter((host) => host !== settings.host)]
     : ledgerHosts;
   wait: for (;;) {

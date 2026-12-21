@@ -30,3 +30,7 @@ supervisor:
   # The actions the supervisor can classify (with scope_verbs and confirm_verbs). Any other first word is
   # unclassifiable and never reaches the executor (fail-closed).
   action_verbs: [click, double_click, right_click, mouse_move, move, drag, scroll, type, press, key, hotkey, wait, observe]
+
+recipe_shoot:
+  login_re: '\b(log[ -]?in|sign[ -]?in)\b|로그인'
+  sensitive_field_re: 'one[ -]?time|verification code|recovery code|\botp\b|\bpin\b|cvv|cvc|card[ -]?number'

@@ -10,3 +10,10 @@ oauth:
   step_wait_ms: 1200
   # Clicks at most (and as many idle looks) before the page goes to the person.
   max_steps: 12
+  remote_callback:
+    lifetime_ms: 110000
+    connect_timeout_sec: 10
+    max_response_bytes: 16384
+    loopback_hosts: [localhost, 127.0.0.1]
+    human_markers: [captcha, password, 2-step, two-factor, verification code, security key]
+    approve_buttons: [Allow, Authorize, Continue, Accept]

@@ -5,17 +5,34 @@
 import { appendFileSync, mkdirSync, existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { elanousStateRoot } from '../../autopilot/state-paths.js';
+import { randomUUID } from 'node:crypto';
+import { STAGES } from './policy.js';
 import { expireFast } from './fast.js';
 import { stageWaitP50Map, type StageSlotsPolicy, type StageSlotsSnapshot } from './index.js';
-import { measureStageSlots, raiseLaneIncidents, raiseSilenceIncidents, recordAllocatorSignals, withTickReads, writeStageSlotsSnapshot } from './live.js';
+import { stageSlotsSnapshotPath, stageRunsPath, measureStageSlots, raiseLaneIncidents, raiseSilenceIncidents, recordAllocatorSignals, withTickReads, writeStageSlotsSnapshot } from './live.js';
 
-function stageOf(): string {
+function graphContext(): { input?: { stage?: string }; runId?: string } {
   try {
     const p = process.env.ELANOUS_GRAPH_CONTEXT;
-    if (!p || !existsSync(p)) return 'manual';
-    const ctx = JSON.parse(readFileSync(p, 'utf8')) as { input?: { stage?: string } };
-    return ctx.input?.stage ?? 'manual';
-  } catch { return 'manual'; }
+    if (!p || !existsSync(p)) return {};
+    return JSON.parse(readFileSync(p, 'utf8')) ?? {};
+  } catch { return {}; }
+}
+
+/** Publish only final, post-knob changes. A failed append fails the tick visibly. */
+export function publishStageSlots(snapshot: StageSlotsSnapshot, stage: string, actions: string[], runId: string, root?: string): boolean {
+  if (!writeStageSlotsSnapshot({ ...snapshot, stage, actions }, stageSlotsSnapshotPath(root))) return false;
+  if (stage !== 'live') return true;
+  const rows = STAGES.flatMap(key => {
+    const st = snapshot.stages[key];
+    if (!('prev' in st) || st.cap === st.prev) return [];
+    // Retain the decision inputs even after the rolling signal ledger trims this tick.
+    return [{ at: snapshot.at, previousTickAt: snapshot.previousTickAt, stage: key,
+      queueDepth: st.queueDepth, signalAgeMin: st.signalAgeMin, blocked: st.blocked,
+      slotsBefore: st.prev, slotsAfter: st.cap, reason: st.why, runId }];
+  });
+  if (rows.length) appendFileSync(stageRunsPath(root), rows.map(row => JSON.stringify(row) + '\n').join(''));
+  return true;
 }
 
 function knobGate(snapshot: StageSlotsSnapshot, policy: StageSlotsPolicy, actions: string[]): StageSlotsSnapshot {
@@ -37,7 +54,7 @@ function knobGate(snapshot: StageSlotsSnapshot, policy: StageSlotsPolicy, action
 
 /** One tick. STAGE-SLOTS-TICK-TIMEOUT-BUSY: every big ledger is read once (`reads`) and the time of each step is in the outcome
  *  (`stepMs` · `totalMs`) — a tick that nears its 240 s node budget names the step that spent it. */
-export function stageSlotsNodeTick(stage: string): Record<string, unknown> {
+export function stageSlotsNodeTick(stage: string, runId: string = graphContext().runId?.trim() || randomUUID()): Record<string, unknown> {
   const stepMs: Record<string, number> = {};
   const t0 = Date.now();
   const step = <T>(name: string, fn: () => T): T => { const s0 = Date.now(); try { return fn(); } finally { stepMs[name] = Date.now() - s0; } };
@@ -46,11 +63,17 @@ export function stageSlotsNodeTick(stage: string): Record<string, unknown> {
     const signals = stage === 'live' ? step('allocatorSignals', () => recordAllocatorSignals()) : [];
     // THROUGHPUT-FAST-MODE: a window past its end closes here (one `expired` ledger row) before the measure reads it.
     if (stage === 'live') { try { const x = step('expireFast', () => expireFast(elanousStateRoot(), new Date())); if (x) signals.push(x); } catch { /* the window check never stops the tick */ } }
-    const measured = step('measure', () => measureStageSlots());
+    const measured = step('measure', () => measureStageSlots({ recordQueues: stage === 'live' }));
     // KNOB-LEDGER (ELAN-V2 · knob.ts): live up-steps are knob rows · a frozen stage holds its cap ⊕ one Rx to the parent
     const m = stage === 'live' ? { ...measured, snapshot: step('knobGate', () => knobGate(measured.snapshot, measured.policy, signals)) } : measured;
     const actions = stage === 'live' ? step('incidents', () => [...signals, ...raiseLaneIncidents(m), ...raiseSilenceIncidents(m.snapshot)]) : [];
-    const wrote = step('write', () => writeStageSlotsSnapshot({ ...m.snapshot, stage, actions }));
+    if (stage === 'live') {
+      const { reconcileFixedJudges } = require('./fixed-judge.js') as typeof import('./fixed-judge.js');
+      try { actions.push(...step('fixedJudges', () => reconcileFixedJudges(elanousStateRoot(), Date.now(),
+        m.snapshot.stages.judge, m.policy.snapshotMaxAgeMin))); }
+      catch (error) { actions.push('Fixed judge reconciliation failed: ' + String(error)); }
+    }
+    const wrote = step('write', () => publishStageSlots(m.snapshot, stage, actions, runId));
     if (stage === 'live') {
       try {
         const dir = join(elanousStateRoot(), 'loop-agents', 'guardian');
@@ -68,7 +91,7 @@ export function stageSlotsNodeTick(stage: string): Record<string, unknown> {
   const review = m.snapshot.stages.review as { cap?: number; blocked?: string | null } | undefined;
   const release = m.snapshot.stages.release as { cap?: number; blocked?: string | null } | undefined;
   return {
-    outcome: wrote ? 'ok' : 'fail', stage, line: m.snapshot.line,
+    outcome: wrote ? 'ok' : 'fail', stage, runId, line: m.snapshot.line,
     landCap: land?.cap ?? null, blocked: land?.blocked ?? null,
     testCap: test?.cap ?? null, implCap: impl?.cap ?? null,
     reviewCap: review?.cap ?? null, reviewBlocked: review?.blocked ?? null,
@@ -80,6 +103,6 @@ export function stageSlotsNodeTick(stage: string): Record<string, unknown> {
 }
 
 if (import.meta.main) {
-  try { console.log(JSON.stringify(stageSlotsNodeTick(stageOf()))); }
+  try { console.log(JSON.stringify(stageSlotsNodeTick(graphContext().input?.stage ?? 'manual'))); }
   catch (e) { console.log(JSON.stringify({ outcome: 'error', error: e instanceof Error ? e.message : String(e) })); process.exitCode = 1; }
 }

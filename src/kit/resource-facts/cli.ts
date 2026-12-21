@@ -11,7 +11,19 @@ export function registerFactsSubcommands(world: Command): void {
   facts.command('get <key>').description('One fact by key (hosts.<purpose> · host.<name> · review.primary · caps.<name> · expiry.<name>[.epoch] · accounts.<provider> · retryHosts)')
     .option('--json').action(async (key: string, o: { json?: boolean }) => {
       const { resourceFacts } = await import('./facts.js'); const g = await import('./get.js');
-      const v = g.factGet(resourceFacts(), key);
+      if (key === 'hosts.mission-placement') {
+        const candidates = resourceFacts({ fresh: true }).hosts.filter(f => f.source === 'ledger').map(({ host }) => ({ host }));
+        const order = (await import('../gate-desk/placement.js')).gatePlacement()({
+          kind: 'mission', action: 'mission', purpose: 'ta-launch', candidates,
+        });
+        console.log(o.json ? JSON.stringify(order) : g.formatFact(order));
+        return;
+      }
+      const v = key === 'hosts.pregate-placement'
+        ? (await import('../gate-desk/placement.js')).gatePlacement()({
+          kind: 'res-pregate', purpose: 'pregate', candidates: [], worldGates: true,
+        })
+        : g.factGet(resourceFacts(), key);
       if (v === undefined) { console.error(`world facts get: unknown key ${key} (${g.FACT_KEYS_HELP})`); process.exitCode = 1; return; }
       console.log(o.json ? JSON.stringify(v) : g.formatFact(v));
     });

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GRANT-MESHY-IN-CODEX": {
+      "expect": "green",
+      "greenSince": "2026-12-20",
+      "reason": "One authorized Meshy call settles and delivers the kept GLB."
+    }
+  }
+}

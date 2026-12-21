@@ -696,6 +696,7 @@ export function runChatTurnObserver(
       );
       const status: 'done' | 'error' = ok ? 'done' : 'error';
       const sources = name === 'context_now' ? contextSources(rawOutput, Date.now()) : null;
+      const browser = browserFactsOf(name, rawOutput);
       if (idx === -1) {
         finalTextStart = textIdx === -1 ? 0 : (blocks[textIdx] as Extract<ChatBlock, { kind: 'text' }>).text.length;
         toolCount += 1;
@@ -708,6 +709,7 @@ export function runChatTurnObserver(
           endedAt: Date.now(),
           ...(summary !== undefined ? { summary } : {}),
           ...(sources !== null ? { sources } : {}),
+          ...(browser ? { browser } : {}),
         });
       } else {
         const prev = blocks[idx] as Extract<ChatBlock, { kind: 'tool_use' }>;
@@ -717,6 +719,7 @@ export function runChatTurnObserver(
           endedAt: Date.now(),
           ...(summary !== undefined ? { summary } : {}),
           ...(sources !== null ? { sources } : {}),
+          ...(browser ? { browser } : {}),
         };
         if (sources === null) delete updated.sources;
         blocks[idx] = updated;

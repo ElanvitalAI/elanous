@@ -465,6 +465,12 @@ export function createGoalContinue(deps: GoalContinueDeps): GoalContinueControll
   const check: GoalContinueController['check'] = () => {
     if (completedGoal) return { opened: false, reason: 'goal-completed' };
     if (!armed) return { opened: false, reason: 'not-armed' };
+    // The seat switch can change while a continuation waits for idle or a pacing retry.
+    if (!isEnabled()) {
+      armed = null;
+      log('tui.goal-continue', 'skipped', { reason: 'Disabled', seat: deps.seat });
+      return { opened: false, reason: 'Disabled' };
+    }
     const { tail, phrase, fingerprint, mode } = armed;
     // Under autopilot AUTO the no-progress rule decides first — the plan / seat-cap / same-reply limits ask a person and do not apply.
     const autopilot = autopilotOn();

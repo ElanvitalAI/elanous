@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CLAUDE-ACCOUNT-SWITCH-LEDGER-SYNC": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "A lost login during a probe closes supply with an unmeasured reason."
+    }
+  }
+}

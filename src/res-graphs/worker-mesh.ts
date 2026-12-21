@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { parse } from 'yaml';
+import { isSpotFact } from '../kit/resource-facts/spot-fact.js';
 import { resourceFacts } from '../kit/resource-facts/facts.js';
 import { HOST_ROLES, type HostRole, type ResourceFacts } from '../kit/resource-facts/types.js';
 import { readRemoteHosts } from '../nexus/host-registry/remote-hosts.js';
@@ -31,7 +32,7 @@ export function parseWorkerMeshPolicy(raw: unknown): WorkerMeshPolicy {
 /** Only healthy, non-HQ workers qualify. Spot workers consume these peers. */
 export function meshPeersFromWorld(roles: readonly string[], facts: Pick<ResourceFacts, 'hosts'> = resourceFacts()): string[] {
   return facts.hosts
-    .filter(h => h.health === 'healthy' && !h.hq && !h.host.startsWith('spot-') && h.roles.some(role => roles.includes(role)))
+    .filter(h => h.health === 'healthy' && !h.hq && !isSpotFact(h) && h.roles.some(role => roles.includes(role)))
     .map(h => h.host);
 }
 

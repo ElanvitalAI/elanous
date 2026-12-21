@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FU-RECOVERY-F4B00A0F49D045828A12-21": {
+      "expect": "green",
+      "reason": "Only outstanding eligible judge evidence requires room. Dispatch resumes when a worker returns.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

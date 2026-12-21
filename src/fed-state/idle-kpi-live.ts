@@ -21,52 +21,60 @@ export function readIdleCells(db: Database): NonNullable<IdleLiveInput['cells']>
   });
 }
 
-export async function observeIdleKpi(now: Date): Promise<IdleLiveResult | null> {
+export async function observeIdleKpi(now: Date, read = readIdleSnapshot): Promise<IdleLiveResult | null> {
   try {
-    const { federationPanesForPool } = await import('../els/federation-client.js');
-    const rows = await federationPanesForPool();
-    if (!rows) return null;
-    const panes: NonNullable<IdleLiveInput['panes']>[number][] = [];
-    for (const row of rows) {
-      const seat = paneSeatOf(row);
-      if (!seat) continue;
-      const status = row.status as { state?: unknown; since?: unknown } | undefined;
-      if (!status || typeof status.state !== 'string' || typeof status.since !== 'number' || !Number.isFinite(status.since)) return null;
-      panes.push({ seat, state: status.state, sinceMs: status.since });
-    }
-    const { releaseLedgerRoot, effectiveInstanceRoot } = await import('../instance/resolve.js');
-    const root = releaseLedgerRoot();
-    if (!existsSync(join(root, 'release', 'features.sqlite'))) return null;
-    const db = new Database(join(root, 'release', 'features.sqlite'), { readonly: true });
-    let cells: NonNullable<IdleLiveInput['cells']>;
-    try { cells = readIdleCells(db); } finally { db.close(); }
-    const { fileLeaseStore, writerLeaseSilenceMin } = await import('../nexus/cell-writer-lease.js');
-    const leasePath = join(effectiveInstanceRoot(), 'nexus', 'cell-writer-leases.jsonl');
-    // The shared reader deliberately skips malformed rows. That is unsafe for a KPI: a torn
-    // release/renewal could conceal a holder, so validate every row before accepting its result.
-    let lines: string[];
-    try { lines = readFileSync(leasePath, 'utf8').split('\n').filter(line => line.trim()); }
-    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; lines = []; }
-    for (const line of lines) JSON.parse(line);
-    const leases = fileLeaseStore(leasePath).read();
-    if (leases.length !== lines.length) return null;
-    const isHand = liveHandPredicate();
-    if (!isHand) return null;
-    const { liveWorkNextContext, liveWorkNext, liveWorkNextBoards } = await import('../kit/work-pull/board-walk-live.js');
-    const ctx = liveWorkNextContext(now.getTime());
-    if (ctx.pull.error) return null;
-    return classifyIdleLive({ panes, cells, leases, nowMs: now.getTime(), isHand, canon: liveSeatCanon(), leaseSilenceMin: writerLeaseSilenceMin(), hasWork: seat => {
-      try {
-        // These adapters otherwise turn unavailable sources into conservative empty/fallback
-        // values. Force the reads and check their explicit failure signals before a no-work answer.
-        if (!ctx.active() || !ctx.waitFacts() || !ctx.parkFacts()) return null;
-        if (!ctx.crossVersionStatus || !ctx.crossVersionStatusFailed) return null;
-        ctx.crossVersionStatus();
-        if (ctx.crossVersionStatusFailed()) return null;
-        for (const version of liveWorkNextBoards(seat, { ctx }).versions) ctx.cells(version);
-        const code = liveWorkNext(seat, { ctx, peek: true }).code;
-        return code === 0 || code === 4 ? true : code === 3 ? false : null;
-      } catch { return null; }
-    } });
+    const snapshot = await read(now);
+    return snapshot && classifyIdleLive(snapshot);
   } catch { return null; }
+}
+
+async function readIdleSnapshot(now: Date): Promise<IdleLiveInput | null> {
+  const { federationPanesForPool } = await import('../els/federation-client.js');
+  const rows = await federationPanesForPool();
+  if (!rows) return null;
+  const panes: NonNullable<IdleLiveInput['panes']>[number][] = [];
+  for (const row of rows) {
+    const seat = paneSeatOf(row);
+    if (!seat) continue;
+    const status = row.status as { state?: unknown; since?: unknown } | undefined;
+    if (!status || typeof status.state !== 'string' || typeof status.since !== 'number' || !Number.isFinite(status.since)) return null;
+    panes.push({ seat, state: status.state, sinceMs: status.since });
+  }
+  const { releaseLedgerRoot, effectiveInstanceRoot } = await import('../instance/resolve.js');
+  const root = releaseLedgerRoot();
+  if (!existsSync(join(root, 'release', 'features.sqlite'))) return null;
+  const db = new Database(join(root, 'release', 'features.sqlite'), { readonly: true });
+  let cells: NonNullable<IdleLiveInput['cells']>;
+  try { cells = readIdleCells(db); } finally { db.close(); }
+  const { isLease, cellWriterLeasePath, writerLeaseSilenceMin } = await import('../nexus/cell-writer-lease.js');
+  const leasePath = cellWriterLeasePath(effectiveInstanceRoot());
+  // Validate and classify the same snapshot, even if another writer appends mid-probe.
+  let history: string;
+  try { history = readFileSync(leasePath, 'utf8'); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; history = ''; }
+  const leases = [];
+  for (const line of history.split('\n')) {
+    if (!line.trim()) continue;
+    const row: unknown = JSON.parse(line);
+    if (!isLease(row)) return null;
+    leases.push(row);
+  }
+  const isHand = liveHandPredicate();
+  if (!isHand) return null;
+  const { liveWorkNextContext, liveWorkNext, liveWorkNextBoards } = await import('../kit/work-pull/board-walk-live.js');
+  const ctx = liveWorkNextContext(now.getTime());
+  if (ctx.pull.error) return null;
+  return { panes, cells, leases, nowMs: now.getTime(), isHand, canon: liveSeatCanon(), leaseSilenceMin: writerLeaseSilenceMin(), hasWork: seat => {
+    try {
+      // These adapters otherwise turn unavailable sources into conservative empty/fallback
+      // values. Force the reads and check their explicit failure signals before a no-work answer.
+      if (!ctx.active() || !ctx.waitFacts() || !ctx.parkFacts()) return null;
+      if (!ctx.crossVersionStatus || !ctx.crossVersionStatusFailed) return null;
+      ctx.crossVersionStatus();
+      if (ctx.crossVersionStatusFailed()) return null;
+      for (const version of liveWorkNextBoards(seat, { ctx }).versions) ctx.cells(version);
+      const code = liveWorkNext(seat, { ctx, peek: true }).code;
+      return code === 0 || code === 4 ? true : code === 3 ? false : null;
+    } catch { return null; }
+  } };
 }

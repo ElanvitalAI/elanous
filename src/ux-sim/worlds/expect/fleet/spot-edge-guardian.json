@@ -25,8 +25,9 @@
       "redReason": "the guardian retires an idle spot in the same tick the conductor places a batch on it — the batch is lost and placed again"
     },
     "fleet/SPOT-EDGE-N": {
-      "expect": "red",
-      "reason": "Known gap (cell SPOT-DRILL-RETIRE-UNKNOWN-HOST · GUARDIAN): drill-retire of a host the fleet ledger does not hold returns outcome ok with done [] and terminates nothing; a retired row is correctly never watched or retired again.",
+      "expect": "green",
+      "greenSince": "2026-12-20",
+      "reason": "GUARDIAN rejects manual retirement and leaves retired rows alone.",
       "redReason": "drill-retire of a host absent from the fleet ledger reports ok with nothing terminated"
     },
     "fleet/SPOT-EDGE-G": {

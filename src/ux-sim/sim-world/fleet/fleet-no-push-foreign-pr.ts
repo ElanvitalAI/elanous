@@ -30,7 +30,7 @@ export interface ForeignPrSceneResult {
 }
 
 function gitScene(root: string): ForeignPrSceneResult['git'] {
-  const env = { ...process.env, GIT_CONFIG_NOSYSTEM: '1' };
+  const env = { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: join(root, 'empty-gitconfig') };
   const run = (cwd: string, ...args: string[]): string => {
     const r = spawnSync('git', args, { cwd, encoding: 'utf8', env });
     if (r.status !== 0) throw new Error(`git ${args.join(' ')}: ${r.stderr}`);
@@ -95,7 +95,7 @@ function gitScene(root: string): ForeignPrSceneResult['git'] {
 }
 
 function conductorWorld(root: string, name: string, opts: { lane: string; branch?: string; labels?: string[] }) {
-  const dir = join(root, name);
+  const dir = join(root, name, 'loop-agents', 'fleet-conductor');
   mkdirSync(dir, { recursive: true });
   const now = new Date('2026-12-12T22:54:28Z');
   const policy = loadFleetConductorPolicy();

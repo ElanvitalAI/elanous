@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: TRAIN-MANAGER-NO-ACT-DOORS
+    module: src/ux-sim/sim-world/ops/train-manager-no-act-doors.ts

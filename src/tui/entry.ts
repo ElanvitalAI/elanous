@@ -376,9 +376,13 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
   const simWorld = simWorldId ? (await import('../ux-sim/world.js')).loadWorld(simWorldId) : null;
   const simWorldWatch = simWorld ? await import('../ux-sim/world-watch.js') : null;
   // A bare launch is a fresh human conversation. Automation CLIs share the
-  // active-session pointer, so only an explicit root --continue/--resume may
-  // attach an existing session here.
-  const requested = options.resumeSessionId;
+  // active-session pointer. Only a verified hand owner can also resume its own parked session.
+  const hand = seatDrive.decision?.mode === 'owner' && seatDrive.seat &&
+    (await import('../seat/hand-model-enforce.js')).isHandSeat(seatDrive.seat) ? seatDrive.seat : null;
+  const idle = hand ? await import('./hand-idle.js') : null;
+  const park = hand && idle ? idle.parkedSeat(sessionRoot(), hand) : null;
+  const requested = options.resumeSessionId ?? park?.resume(resolveSessionId);
+  let handQuietSince = Date.now();
   let id = requested ? resolveSessionId(requested) : null;
   if (requested && !id) throw new Error(`session not found: ${requested}`);
   // ELN-DEFUNCT-REAP (#40491 FU): snapshot & reap pre-execve or unowned <defunct> children by exact PID
@@ -556,6 +560,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
   const setBusy = (next: boolean): void => {
     if (busy === next) return;
     busy = next;
+    handQuietSince = Date.now();
     passiveIdle?.turn(next);
     if (!next) turnCompletedSinceBoot = true;
     // HUMAN-INPUT-FIRST ② — the handed-off person line is in the running turn now; the restart mirror lets it go.
@@ -1499,7 +1504,34 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
     } catch (error) { hqGateFacts = null; hqRestError(error); return false; }
   };
   let hqSweepRunning = false;
+  const parkKey: Key = { ...seatStopKey };
+  let parkAfter = Infinity, cpuTarget = Infinity, checkingPark = false;
+  let sampled = Date.now(), usage = process.cpuUsage();
+  const quietHand = () => !busy && !tuiClosed && !!id && !queue.count && !finishFirst.heldCount() &&
+    !backgroundRunning() && !deadWait.running() && !activeShellCapsules.size && !turnAutoRetry &&
+    !autopilot?.isActive() && isInternalWakeForeground() && !input.editor.text && !interviewDraftText() &&
+    !restoreDraft && !editingQueuedItem && !tuiPendingKeyCount() && !replay.length &&
+    Date.now() - Math.max(handQuietSince, tuiLastHumanKeyAt()) > parkAfter;
+  const checkPark = async () => {
+    if (!hand || !idle || checkingPark) return;
+    checkingPark = true;
+    try {
+      ({ ms: parkAfter, cpu: cpuTarget } = idle.handIdlePolicy());
+      const now = Date.now(), current = process.cpuUsage();
+      const cpu = (current.user + current.system - usage.user - usage.system) / ((now - sampled) * 10);
+      if (!busy && handQuietSince <= sampled && cpu >= cpuTarget)
+        debug.log('seat.drive', 'idle-high-cpu', { hand, cpu, cpuTarget, elapsedMs: now - sampled });
+      sampled = now; usage = current;
+      await idle.parkIdleHand({ quiet: quietHand, ms: parkAfter, now: Date.now, status: idle.paneStatus,
+        leaseFree: async () => remoteMail ? (await remoteMail.rest({ op: 'park-check' })) === true
+          : !process.env.ELANOUS_HQ_ELN && idle.leaseQuiet(hand, effectiveInstanceRoot()),
+        save: () => injectKey(parkKey),
+      });
+    } catch (error) { debug.log('seat.drive', 'park-refused', { hand, error: String(error) }); }
+    finally { checkingPark = false; }
+  };
   const handRaiseTick = setInterval(() => {
+    void checkPark();
     if (remoteMail) {
       if (hqSweepRunning) return;
       hqSweepRunning = true;
@@ -5256,6 +5288,13 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
       const replayed = replay.shift();
       const rawKey = replayed ?? await readKey();
       // Recheck at consumption: a person may have typed while the timeout was queued.
+      if (rawKey === parkKey) {
+        if (!park || !id || !quietHand()) continue;
+        try { park.save(id); }
+        catch (error) { debug.log('seat.drive', 'park-save-failed', { hand, error: String(error) }); continue; }
+        debug.log('seat.drive', 'idle-park', { hand, sessionId: id });
+        break;
+      }
       if (rawKey === passiveTimeoutKey && passiveIdle) {
         if (busy) continue; // turn completion rearms the timer
         if (input.editor.text.length || interviewDraftText() || restoreDraft || editingQueuedItem

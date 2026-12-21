@@ -1,6 +1,7 @@
+import { readFile } from 'node:fs/promises';
 // TRAIN-SOLO-TSC-ANY-CODE-ERROR — a one-car train red on a TS7053 its own change caused in a file it does not touch (a type ripple)
 // goes through the green-main probe to culprit at once: one build, no classify-red hold, no re-ride (12-16 #46892 rebuilt 4×).
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, appendFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { runLandTrain, type TrainPorts } from '../../../land-graph/train/body.js';
 import { intakeBlockers } from '../../../land-graph/train/green-intake.js';
@@ -19,14 +20,18 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     try {
       // failure paths: probe = how the green-main probe answers · holdWriteFails = the ledger refuses the train.hold row
       const ride = async (code: string, mainRed = false, probe: 'answer' | 'throw' | 'unmeasured' = 'answer', holdWriteFails = false) => {
+        const runRoot = mkdtempSync(join(root, 'r'));
+        const ledgerFile = join(runRoot, 'train-ledger.jsonl');
+        let builds = 0;
         let mainProbes = 0;
+        let holdAttempts = 0;
         let now = Date.UTC(2026, 11, 16, 1, 0);
         const ledger: Record<string, unknown>[] = [];
-        const car: Car = { pr: 46892, head: '0bd17f10c304', files: ['src/kit/studio-mcp/commands/gen3d.ts'], changedLines: 120, priorRefusals: 0, receipt: 'GREEN' };
+        const car: Car = { pr: 46892, head: '0bd17f10c304', files: probe === 'unmeasured' || code === 'TS5023' ? [FILE] : ['src/kit/studio-mcp/commands/gen3d.ts'], changedLines: 120, priorRefusals: 0, receipt: 'GREEN' };
         const ports: TrainPorts = {
           now: () => now,
           async main() { return 'main0'; },
-          async build(main, cars) { return { commit: `${main} ⊕ ${cars.map((c) => c.head).join('+')}`, merged: [...cars], conflicts: [] }; },
+          async build(main, cars) { builds++; return { commit: `${main} ⊕ ${cars.map((c) => c.head).join('+')}`, merged: [...cars], conflicts: [] }; },
           async check(_c, main, cars) {
             now += 1_000;
             if (!cars.length) mainProbes++;
@@ -37,14 +42,22 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
           },
           async land() { return { landed: true, detail: 'landed', mergeSha: 'm1' }; },
           ledger: (e) => {
+            if (e.event === 'train.hold') holdAttempts++;
             if (holdWriteFails && e.event === 'train.hold') throw new Error('ledger write failed');
-            ledger.push({ ...e, at: new Date(now).toISOString() });
+            const row = { ...e, at: new Date(now).toISOString() };
+            appendFileSync(ledgerFile, JSON.stringify(row) + '\n');
+            ledger.push(row);
           },
           predictor: () => ({ cars: {}, paths: {} }),
           freshness: { async inspect() { return { base: 'base', behind: 1, ageH: 1, conflict: false }; }, async pretsc() { return { verdict: 'green', detail: 'green' }; }, divert: () => {} },
         };
-        const result = await runLandTrain([car], ports, policy, { root: mkdtempSync(join(root, 'r')) });
-        return { status: result.status, ledger, culprits: result.culprits.map((c) => c.pr), mainProbes, holds: ledger.filter((e) => e.event === 'train.hold').length,
+        const result = await runLandTrain([car], ports, policy, { root: runRoot });
+        const trace = ledger.filter(e => ['train.check', 'train.main-probe', 'train.culprit'].includes(String(e.event)))
+          .map(e => e.event === 'train.main-probe' ? e.verdict : e.event);
+        return { status: result.status, ledger, ledgerFile, builds, mainProbes, holdAttempts, trace,
+          culpritHeads: ledger.filter(e => e.event === 'train.culprit').map(e => [e.pr, e.head]),
+          classifyHolds: ledger.filter(e => e.event === 'train.hold' && String(e.why).includes('classify-red')).length,
+          culprits: result.culprits.map((c) => c.pr), holds: ledger.filter((e) => e.event === 'train.hold').length,
           classify: ledger.filter((e) => e.event === 'train.classify').map((e) => `${String(e.by)}:${String(e.choice)}`) };
       };
       const ts7 = await ride('TS7053');
@@ -58,29 +71,33 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const holdLost = await ride('TS7053', false, 'unmeasured', true);
       // F3/F4 the culprit head never re-boards: the intake replay of the culprit's ledger (the serve sweep's own judge) refuses
       // the same head offered twice at once, and again after a restart that re-reads the ledger file; a new head is free.
-      const ledgerFile = join(root, 'train-ledger.jsonl');
-      writeFileSync(ledgerFile, ts7.ledger.map((e) => JSON.stringify(e)).join('\n') + '\n');
       const head = '0bd17f10c304';
       const receiptAt = Date.UTC(2026, 11, 16, 0, 30);
-      const concurrent = intakeBlockers(ts7.ledger.map((e) => JSON.stringify(e)).join('\n'), 3, [{ pr: 46892, head, receiptAt }, { pr: 46892, head, receiptAt }]);
-      const restarted = intakeBlockers(readFileSync(ledgerFile, 'utf8'), 3, [{ pr: 46892, head, receiptAt }]);
-      const newHead = intakeBlockers(readFileSync(ledgerFile, 'utf8'), 3, [{ pr: 46892, head: '1ce28a90d415', receiptAt }]);
+      const cap = policy.intake.greenReadmitCap!;
+      const replay = (log: string, offered: string) => intakeBlockers(log, cap, [{ pr: 46892, head: offered, receiptAt }]).has(46892);
+      // Independent reads keep two offers of the same PR from collapsing into one Map key.
+      const offer = async () => replay(await readFile(ts7.ledgerFile, 'utf8'), head);
+      const concurrent = await Promise.all([offer(), offer()]);
+      const restarted = replay(readFileSync(ts7.ledgerFile, 'utf8'), head);
+      const newHead = replay(readFileSync(ts7.ledgerFile, 'utf8'), '1ce28a90d415');
       const culpritRows = (r: { ledger: Record<string, unknown>[] }) => r.ledger.filter((e) => e.event === 'train.culprit').length;
-      const holdRows = (r: { ledger: Record<string, unknown>[] }) => r.ledger.filter((e) => e.event === 'train.hold').length;
-      const strip = ({ ledger: _l, ...rest }: { ledger: unknown[] } & Record<string, unknown>) => rest;
+      const strip = ({ ledger: _l, ledgerFile: _file, ...rest }: { ledger: unknown[] } & Record<string, unknown>) => rest;
       ctx.recorder.event('observed', { ts7: strip(ts7), ts18: strip(ts18), ts5: strip(ts5), shared: strip(shared),
         probeThrow: strip(probeThrow), probeUnmeasured: strip(probeUnmeasured), holdLost: strip(holdLost),
-        reride: { concurrent: [...concurrent.keys()], restarted: [...restarted.keys()], newHead: [...newHead.keys()] } });
+        reride: { concurrent, restarted, newHead, rides: [...concurrent, restarted].filter(blocked => !blocked).length } });
       const checks = [
-        { reason: 'solo TS7053 ripple did not probe main and blame the car without a hold', got: [ts7.mainProbes >= 1, ts7.culprits, ts7.holds, ts7.status], want: [true, [46892], 0, 'done'] },
-        { reason: 'solo TS18004 ripple (r1bd must) was not blamed on the car without a hold', got: [ts18.mainProbes >= 1, ts18.culprits, ts18.holds], want: [true, [46892], 0] },
-        { reason: 'a TS5xxx compiler-option error was blamed on the car', got: ts5.culprits, want: [] },
-        { reason: 'a TS7053 that is red on main too was blamed on the car', got: shared.culprits, want: [] },
-        { reason: 'a main probe that failed to read was taken for a green main', got: [probeThrow.culprits, culpritRows(probeThrow), probeThrow.status === 'done'], want: [[], 0, false] },
-        { reason: 'an unreadable main probe was taken for a green main', got: [probeUnmeasured.culprits, culpritRows(probeUnmeasured), holdRows(probeUnmeasured)], want: [[], 0, 1] },
-        { reason: 'a hold whose ledger row was not written was reported as a clean hold', got: [holdLost.status === 'done', holdRows(holdLost), holdLost.culprits], want: [false, 0, []] },
-        { reason: 'the culprit head re-boarded (concurrent offer · after restart) or a new head stayed blocked',
-          got: [culpritRows(ts7), concurrent.size, restarted.has(46892), newHead.size], want: [1, 1, true, 0] },
+        ...[ts7, ts18].map((r, i) => ({
+          reason: `solo ${i ? 'TS18004' : 'TS7053'} must be attributed immediately after green main`,
+          got: [r.builds, r.mainProbes, r.trace, r.culprits, r.culpritHeads, r.holds, r.status],
+          want: [1, 1, ['train.check', 'green', 'train.culprit'], [46892], [[46892, head]], 0, 'done'],
+        })),
+        { reason: 'compiler option blamed', got: [ts5.status, ts5.culprits, culpritRows(ts5)], want: ['done', [], 0] },
+        { reason: 'shared red blamed', got: [shared.trace, shared.culprits, shared.status], want: [['train.check', 'red'], [], 'done'] },
+        { reason: 'probe exception ignored', got: [probeThrow.mainProbes, probeThrow.culprits, culpritRows(probeThrow), probeThrow.status === 'done'], want: [1, [], 0, false] },
+        { reason: 'unreadable probe must hold', got: [probeUnmeasured.trace, probeUnmeasured.culprits, probeUnmeasured.holds, probeUnmeasured.classifyHolds, probeUnmeasured.status],
+          want: [['train.check', 'unmeasured'], [], 1, 1, 'done'] },
+        { reason: 'lost hold must fail', got: [holdLost.holdAttempts, holdLost.status, holdLost.holds, holdLost.culprits, culpritRows(holdLost)], want: [1, 'failed', 0, [], 0] },
+        { reason: 'only the culprit head must be blocked', got: [concurrent, restarted, newHead], want: [[true, true], true, false] },
       ];
       for (const c of checks) ctx.recorder.event('done-when', { ...c, pass: JSON.stringify(c.got) === JSON.stringify(c.want) });
       const failed = checks.find((c) => JSON.stringify(c.got) !== JSON.stringify(c.want));

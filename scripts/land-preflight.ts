@@ -61,23 +61,37 @@ printf '[land-preflight] PASS head=%s base=%s rules=%s catalog=%s test-interfere
 `;
 }
 
-function parseArgs(args: string[]): { host: string } {
-  let host = 'aws2';
+/** HOST-CLASS-FROM-LEDGER: where the preflight runs = the one placement door (resource facts · route purpose tsc · the same hosts the
+ *  land train's tsc shards use) — never a host named in code. A `--remote <host>` must pass that same door. Pure over `route`. */
+export function pickPreflightHost(given: string | null, route: { hosts(): string[]; allowed(host: string): { ok: boolean; why: string } | null }): string {
+  if (given) {
+    const e = route.allowed(given);
+    if (!e) throw new Error(`--remote ${given}: not in the world ledger`);
+    if (!e.ok) throw new Error(`--remote ${given}: not a tsc host (${e.why})`);
+    return given;
+  }
+  const host = route.hosts()[0];
+  if (!host) throw new Error('no tsc host is routable in the world ledger (resource facts · purpose tsc)');
+  return host;
+}
+
+export function parseArgs(args: string[]): { host: string | null } {
+  let host: string | null = null;
   for (let i = 0; i < args.length; i += 1) {
     if (args[i] === '--help' || args[i] === '-h') {
-      console.log('Usage: land-enqueue.sh preflight [--remote aws2]');
-      console.log('Runs rules-contract, conditional mock-scenario-catalog, existing return fixtures, command contract, and changed-file TSC sequentially on aws2.');
+      console.log('Usage: land-enqueue.sh preflight [--remote <tsc host>]');
+      console.log('Runs rules-contract, conditional mock-scenario-catalog, existing return fixtures, command contract, and changed-file TSC sequentially on a tsc host the world ledger routes (or the given one, if it is a routable tsc host).');
       process.exit(0);
     }
     if (args[i] === '--remote' && args[i + 1]) { host = args[++i]!; continue; }
     throw new Error(`unknown or incomplete argument: ${args[i] ?? ''}`);
   }
-  if (host !== 'aws2') throw new Error('land preflight currently allows only --remote aws2');
   return { host };
 }
 
 async function main(args: string[]): Promise<number> {
-  const { host } = parseArgs(args);
+  const rf = await import('../src/kit/resource-facts/route.js');
+  const host = pickPreflightHost(parseArgs(args).host, { hosts: () => rf.hostsFor('tsc'), allowed: h => rf.hostAllowed(h, 'tsc') });
   const repo = (await import('node:child_process')).execFileSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8' }).trim();
   const settings = resolveGateRemoteSettings(getUserConfig().gateRemote);
   const outcome = runOnRemote({

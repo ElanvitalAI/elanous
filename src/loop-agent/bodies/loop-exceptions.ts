@@ -44,6 +44,8 @@ export interface LoopFault {
   readonly node: string | null; readonly tail: string;
 }
 export interface LoopScan {
+  readonly storms?: import('../../kit/immune/retry-storm.js').StormResult[];
+  readonly stormError?: string;
   readonly total: number;
   /** Loops whose last fire is `exception`. */
   readonly faults: LoopFault[];
@@ -148,11 +150,11 @@ export function liveRailAt(stateRoot: string): number | null {
   return at.length ? Math.max(...at) : null;
 }
 
-export function liveLoopDeps(stateRoot: string, post: LoopExceptionDeps['post']): LoopExceptionDeps {
+export function liveLoopDeps(stateRoot: string, post: LoopExceptionDeps['post'], stormPost = post): LoopExceptionDeps {
   type Reg = typeof import('../../loops/trigger-registry.js');
   const reg = (): Reg => require('../../loops/trigger-registry.js') as Reg;
   return {
-    faults(_now) {
+    faults(now) {
       try {
         const r = reg(); const db = r.openTriggerRegistry(stateRoot);
         try {
@@ -164,7 +166,13 @@ export function liveLoopDeps(stateRoot: string, post: LoopExceptionDeps['post'])
             return { graphId: t.graphId, owner: t.owner, ...(t.supervisor ? { supervisor: t.supervisor } : {}), window: fire?.window ?? t.lastWindow ?? '', at: Date.parse(t.lastAt ?? '') || Date.now(),
               attempt: fire?.attempt ?? 0, runId, error: fire?.error ?? null, node: rf.node, tail: rf.tail || (fire?.error ?? '').trim() };
           });
-          return { total: rows.length, faults, status: Object.fromEntries(rows.map(t => [t.graphId, t.lastStatus ?? null])), retired: [...r.retiredTriggerIds(db)].sort() };
+          let storms: LoopScan['storms'];
+          let stormError: string | undefined;
+          try {
+            const { patrolRetryStorms } = require('../../kit/immune/retry-storm.js') as typeof import('../../kit/immune/retry-storm.js');
+            storms = patrolRetryStorms(stateRoot, now, rows, (id, limit) => r.listFires(db, id, limit), stormPost);
+          } catch (e) { stormError = e instanceof Error ? e.message : String(e); }
+          return { total: rows.length, faults, storms, stormError, status: Object.fromEntries(rows.map(t => [t.graphId, t.lastStatus ?? null])), retired: [...r.retiredTriggerIds(db)].sort() };
         } finally { db.close(); }
       } catch { return null; }
     },

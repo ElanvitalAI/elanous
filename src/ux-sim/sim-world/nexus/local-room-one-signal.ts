@@ -1,3 +1,4 @@
+import { FACTS_REFRESH_MS } from '../../../guardian-agent/hosts.js';
 import { strict as assert } from 'node:assert';
 import { runHostAvailabilityPulse } from '../../../kit/resource-facts/availability-pulse.js';
 import { resourceLedgerPath } from '../../../resource-ledger/resource-ledger.js';
@@ -22,8 +23,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const ports = { checkHq: () => null, poolSize: () => probes.length,
       publish: (event: string, data: Record<string, unknown>) => ctx.recorder.event(event, data), card: () => null };
     const path = resourceLedgerPath(ctx.universeRoot);
-    // Contract: a repeat observation within the five-minute freshness window must refresh the heartbeat.
-    const first = new Date(now.getTime() - 4 * 60_000);
+    // An unchanged observation refreshes the heartbeat at the keepalive boundary.
+    const first = new Date(now.getTime() - FACTS_REFRESH_MS);
     assert.equal(runHostAvailabilityPulse(probes, first, ctx.universeRoot, ports, path), probes.length);
     assert.equal(runHostAvailabilityPulse(probes, now, ctx.universeRoot, ports, path), probes.length);
     const cli = await simCli(['--config-dir', ctx.universeRoot, 'world', 'host', 'ls', '--all', '--json'], {

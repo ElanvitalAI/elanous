@@ -1,6 +1,8 @@
 schema: 1
 world: supervisors
 scenarios:
+  - id: GOAL-HETERO-M4-DONE-WHEN-PROOF
+    module: src/ux-sim/sim-world/supervisors/stage-elastic.ts
   - id: M4-ELASTIC-L1-PER-STAGE
     module: src/ux-sim/sim-world/supervisors/stage-elastic.ts
   - id: M4-ELASTIC-SHIFT-GATE-LAND

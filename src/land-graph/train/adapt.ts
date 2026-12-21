@@ -63,6 +63,13 @@ export function signalSince(s: Pick<TrainSituations, 'windowMin'>, nowMs: number
  *  whose time cannot be read · `revision` = keep only events stamped `rev: <revision>` — the checks the running code measured (12-06:
  *  checks of the old copied code, a Linux-only slot probe, were 90 % unmeasured; an old process still running after an install writes
  *  its own rev, so its checks never count for the new code). null = no revision filter. */
+/** TRAIN-PREEXISTING-RED-EXCLUDE (delta of #48797 · 12-21): the bundle commits a train found red because bare main itself
+ *  fails the same check (`train.main-red` · `commit`). Their checks, shards and flaky marks are main's red, never the train's
+ *  or the host's — they leave the flaky · unmeasured · host signals and the host red streak. */
+export function mainRedCommits(events: readonly Record<string, unknown>[]): Set<string> {
+  return new Set(events.flatMap(e => e.event === 'train.main-red' && typeof e.commit === 'string' && e.commit ? [e.commit] : []));
+}
+
 export function ledgerSignals(all: readonly Record<string, unknown>[], windowChecks: number, sinceMs: number | null = null, revision: string | null = null): LedgerSignals {
   const events = all.filter((e) => {
     if (revision !== null && e.rev !== revision) return false;
@@ -75,11 +82,14 @@ export function ledgerSignals(all: readonly Record<string, unknown>[], windowChe
   }
   if (seen < windowChecks) start = 0;
   const out: LedgerSignals = { checks: 0, mainRed: 0, flaky: 0, unmeasured: 0, hosts: {} };
+  const attributed = mainRedCommits(events);
   for (const e of events.slice(start)) {
+    if (e.event !== 'train.main-red' && typeof e.commit === 'string' && attributed.has(e.commit)) continue;
     if (e.event === 'train.check') { out.checks++; if (e.verdict === 'unmeasured') out.unmeasured++; }
     else if (e.event === 'train.main-red') out.mainRed++;
     else if (e.event === 'train.flaky') out.flaky++;
-    else if (e.event === 'train.shard' && typeof e.host === 'string' && (e.verdict === 'green' || e.verdict === 'red')) {
+    else if (e.event === 'train.shard' && typeof e.host === 'string' && e.host
+        && (e.verdict === 'green' || (e.hostFault !== false && (e.verdict === 'unmeasured' || e.verdict === 'preempted' || e.infra === true)))) {
       const h = (out.hosts[e.host] ??= { pass: 0, fail: 0 });
       if (e.verdict === 'green') h.pass++; else h.fail++;
     }
@@ -112,8 +122,8 @@ export function adaptPolicy(policy: LandTrainPolicy, signals: LedgerSignals, sit
       }
       continue;
     }
-    if (signals.checks < s.minSamples) continue;
-    const count = s.signal === 'main_red_rate' ? signals.mainRed : s.signal === 'flaky_rate' ? signals.flaky : signals.unmeasured;
+    if (s.signal === 'main_red_rate' || signals.checks < s.minSamples) continue;
+    const count = s.signal === 'flaky_rate' ? signals.flaky : signals.unmeasured;
     const rate = count / signals.checks;
     if (!holds(s, rate)) continue;
     for (const a of s.adjust) {

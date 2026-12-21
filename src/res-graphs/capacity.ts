@@ -13,7 +13,7 @@
  * Cloud spend (rate × ttl × count) must fit `--budget` or policy.cloudBudgetUsd, else the decision is `needs-ceo`
  * (a 대표 card, nothing started). Nothing fits → `refused` with the options that would make it fit.
  *
- * The host catalog = defaults below ⊕ `{root}/host-catalog.json` (discovered: ssh sysctl/proc, cloud type → specs
+ * The host catalog = active ledger members ⊕ `{root}/host-catalog.json` (discovered: ssh sysctl/proc, cloud type → specs
  * via cloud-vm.sh map) ⊕ `{root}/host-catalog.config.json` (hand overrides + policy). Planning is pure; discovery
  * and the lease write are separate so the sim world drives the planner on fixtures.
  */
@@ -34,7 +34,7 @@ export interface HostSpec {
   leasable?: boolean; notLeasableWhy?: string;
   /** 1-minute load average (discovered). */
   load1?: number | null;
-  source: 'default' | 'discovered' | 'config'; discoveredAt?: string | null;
+  source: 'ledger' | 'default' | 'discovered' | 'config'; discoveredAt?: string | null;
 }
 export interface CapacityPolicy {
   /** USD a single request may spend on cloud without a 대표 card. null = every cloud start is a card. */
@@ -42,12 +42,12 @@ export interface CapacityPolicy {
   /** Local/LAN host counts as busy above this load per cpu. */
   maxLoadPerCpu: number;
   /** Hosts that become release-only while the release reservation is active. */
-  releaseReservedHosts: string[];
+  releaseReservedHosts?: string[];
   /** RES-CATALOG-REGISTRY-FRESH: a load reading older than this is unknown, never «busy» · absent = the host-fact freshness of
    *  capacity routing (graphs/policies/land-checks-remote.yaml capacity.max_fact_age_min · kit/resource-facts/capacity). */
   loadMaxAgeMin?: number;
 }
-export const DEFAULT_POLICY: CapacityPolicy = { cloudBudgetUsd: null, maxLoadPerCpu: 0.8, releaseReservedHosts: ['msb1'] };
+export const DEFAULT_POLICY: CapacityPolicy = { cloudBudgetUsd: null, maxLoadPerCpu: 0.8 };
 
 /** Cloud instance type → specs (vendor sheets). Unknown types are skipped, never guessed. */
 export const INSTANCE_SPECS: Record<string, { ramGiB: number; cpu: number }> = {
@@ -56,16 +56,6 @@ export const INSTANCE_SPECS: Record<string, { ramGiB: number; cpu: number }> = {
   'n2-highmem-32': { ramGiB: 256, cpu: 32 }, 'n2-standard-8': { ramGiB: 32, cpu: 8 }, 'n2-standard-4': { ramGiB: 16, cpu: 4 },
   'e2-medium': { ramGiB: 4, cpu: 2 }, 'e2-small': { ramGiB: 2, cpu: 2 },
 };
-
-/** Defaults = measured 11-25 22:5x (ssh sysctl) and cloud-vm.sh map; discovery refreshes them. */
-export const DEFAULT_HOSTS: HostSpec[] = [
-  { host: 'msb1', kind: 'lan', ramGiB: 512, cpu: 32, ratePerHourUsd: 0, source: 'default' },
-  { host: 'minim5', kind: 'lan', ramGiB: 64, cpu: 18, ratePerHourUsd: 0, source: 'default' },
-  { host: 'aws1', kind: 'cloud', type: 'r8g.4xlarge', ramGiB: 128, cpu: 16, ratePerHourUsd: 1.13696, source: 'default' },
-  { host: 'aws2', kind: 'cloud', type: 'r8g.4xlarge', ramGiB: 128, cpu: 16, ratePerHourUsd: 1.13696, source: 'default' },
-  { host: 'gcp1', kind: 'cloud', type: 'n2-highmem-16', ramGiB: 128, cpu: 16, ratePerHourUsd: 1.345968, source: 'default' },
-  { host: 'gcp3', kind: 'cloud', type: 'n2-highmem-16', ramGiB: 128, cpu: 16, ratePerHourUsd: 1.345968, source: 'default' },
-];
 
 export interface CapacityRequest {
   ramGiB: number; cpu?: number | null; ttlMin: number; count: number; reason: string; requester: string;
@@ -96,18 +86,19 @@ export function parseSize(text: string | number): number {
   return n;
 }
 
-export function loadPolicy(root: string): CapacityPolicy {
+export function loadPolicy(root: string, world: ReadOptions = {}): CapacityPolicy & { releaseReservedHosts: string[] } {
   const cfg = readJson<{ policy?: Partial<CapacityPolicy> }>(configPath(root), {});
-  return { ...DEFAULT_POLICY, ...(cfg.policy ?? {}) };
+  const releaseReservedHosts = [...burstCatalogHosts(world).registry.values()].filter(h => h.tags?.includes('role:release-host')).map(h => h.host);
+  return { ...DEFAULT_POLICY, ...cfg.policy, releaseReservedHosts };
 }
 
 function burstCatalogHosts(options: ReadOptions) {
   const facts = resourceFacts({ ...options, fresh: true });
-  const registry = new Map([...facts.hosts, ...(facts.retiredHosts ?? [])]
-    .filter(h => h.source === 'ledger').map(h => [h.host, h]));
+  const registry = new Map(facts.hosts
+    .filter(h => h.source === 'ledger' && !h.hq).map(h => [h.host, h]));
   const eligible = new Set([...registry.values()].filter(h => h.state === 'active' && h.paid && !h.hq
     && (h.roles.includes('burst') || h.tags?.includes('role:burst')) && h.health !== 'unhealthy' && h.health !== 'reserved').map(h => h.host));
-  return { registry, eligible };
+  return { registry, eligible, readable: facts.registryRead };
 }
 
 /** The cache and config supply sizing. New cloud aliases require a world registry row. */
@@ -120,7 +111,7 @@ export function loadCatalog(root: string, world?: ReadOptions): HostSpec[] {
  * retired in the world registry — and «msb1: busy (load/cpu 0.83)» — health down since 13:31, the load a 12-01 discovery cache value):
  * a LAN/local host the world registry knows follows it — retired/removed leaves the catalog · down/unhealthy is unreachable (not
  * leasable · never «busy») · the guardian's fresh load replaces the cached one · a cached load older than loadMaxAgeMin is unknown.
- * A host the registry does not know keeps its cache/config row unchanged (tests · a host not registered yet) · discovery never writes
+ * Only active ledger rows enter discovery · discovery never writes
  * these registry-derived fields into the cache (a host the guardian brings back to ready is leasable on the next read).
  * 세 얼굴: 관측 = `eln res catalog` (why · load) / 판단 근거 = the registry row (state · registryHealth · load1/loadAt) / 수복과 인계 =
  * the guardian's health-tick writes the row back to ready → the host is leasable again on the next read.
@@ -133,7 +124,7 @@ export function withRegistryFacts(h: HostSpec, f: { state?: string; health?: str
   if (!f) return h;
   if (f.state && f.state !== 'active') return null;
   const badRegistry = ['down', 'unreachable', 'retired'].includes(f.registryHealth ?? '');
-  const down = f.health === 'unhealthy' || badRegistry;
+  const down = f.health === 'unhealthy' || f.health === 'reserved' || badRegistry;
   const load1 = typeof f.load1 === 'number' && fresh(f.loadAt) ? f.load1
     : h.load1 != null && !fresh(h.discoveredAt) ? null : h.load1;
   const why = badRegistry ? `registry health ${f.registryHealth}` : `health ${f.health}`;
@@ -149,21 +140,25 @@ export function catalogLoadMaxAgeMin(configured: number | undefined, policyMax: 
 
 function loadCatalogWithRegistry(root: string, { registry, eligible }: ReturnType<typeof burstCatalogHosts>, nowMs = Date.now(), facts = true): HostSpec[] {
   const cache = readJson<HostSpec[]>(catalogPath(root), []);
-  const cfg = readJson<{ hosts?: Array<Partial<HostSpec> & { host: string }> }>(configPath(root), {});
-  const byHost = new Map<string, HostSpec>(DEFAULT_HOSTS.map(h => [h.host, { ...h }]));
-  for (const h of cache) byHost.set(h.host, { ...(byHost.get(h.host) ?? {}), ...h });
-  for (const h of cfg.hosts ?? []) {
-    const base = byHost.get(h.host);
-    const merged = { ...(base ?? { kind: 'cloud', ramGiB: 0, cpu: 0, ratePerHourUsd: 0 }), ...h, source: 'config' } as HostSpec;
-    byHost.set(h.host, merged);
+  const cfg = readJson<{ policy?: CapacityPolicy; hosts?: Array<Partial<HostSpec> & { host: string }> }>(configPath(root), {});
+  const byHost = new Map(cache.map(h => [h.host, h]));
+  const maxAge = catalogLoadMaxAgeMin(cfg.policy?.loadMaxAgeMin);
+  const catalog: HostSpec[] = [];
+  for (const f of registry.values()) {
+    const host = f.host;
+    const cached = byHost.get(host);
+    const override = facts ? cfg.hosts?.find(h => h.host === host) : undefined;
+    const cloud = f.paid || cached?.kind === 'cloud' || override?.kind === 'cloud';
+    if (cloud && !eligible.has(host)) continue;
+    const cap = (facts ? f.guardian?.capacity : undefined) as { memGb?: number; cores?: number } | undefined;
+    const h: HostSpec = { ramGiB: cap?.memGb ?? 0, cpu: cap?.cores ?? (facts ? f.ncpu : null) ?? 0, ratePerHourUsd: 0,
+      source: 'ledger', ...cached, ...override, host, kind: cloud ? 'cloud' : 'lan' };
+    if (!facts) { catalog.push(h); continue; }
+    if (override) h.source = 'config';
+    if (!(h.ramGiB > 0 && h.cpu > 0) || (cloud && !(h.ratePerHourUsd > 0))) continue;
+    const row = withRegistryFacts(h, f, nowMs, maxAge);
+    if (row) catalog.push(row);
   }
-  // GUARDIAN-FULL-ELAN: a cloud host its provider no longer lists (kit/res-organs host-absent.json · the guardian's vm sub) is not
-  // leasable until it is listed again (12-03: a deleted VM stayed in the catalog and every burst request tried it).
-  const legacy = new Set(DEFAULT_HOSTS.map(h => h.host));
-  const maxAge = catalogLoadMaxAgeMin(loadPolicy(root).loadMaxAgeMin);
-  const catalog = [...byHost.values()].filter(h => h.kind !== 'cloud'
-    || (registry.has(h.host) ? eligible.has(h.host) : legacy.has(h.host)))
-    .flatMap(h => { if (!facts) return [h]; const r = withRegistryFacts(h, registry.get(h.host), nowMs, maxAge); return r ? [r] : []; });
   return withAbsentOverlay(catalog, readAbsent(root)).sort((a, b) => a.host.localeCompare(b.host));
 }
 
@@ -184,19 +179,13 @@ const defaultSh = (cmd: string, args: string[], timeoutMs: number) => {
 export function discoverCatalog(root: string, now: Date, deps: DiscoverDeps = {}): { hosts: HostSpec[]; failed: Rejection[] } {
   const sh = deps.sh ?? defaultSh; const seat = deps.seatState ?? join(process.env.HOME ?? '', 'elanous-hq', 'seat-state');
   const registry = burstCatalogHosts({ ...deps.worldFacts, now });
+  if (!registry.readable) return { hosts: [], failed: [{ host: "", why: "unmeasured: world ledger unreadable" }] };
   const current = loadCatalogWithRegistry(root, registry, now.getTime(), false); const failed: Rejection[] = []; const out: HostSpec[] = [];
   let mapRows: string[][] = []; let rateRows: string[][] = [];
   const map = sh(join(seat, 'OP', 'tools', 'cloud-vm.sh'), ['map'], 15_000);
   if (map.status === 0) mapRows = map.stdout.split('\n').filter(l => l && !l.startsWith('#')).map(l => l.split('\t'));
   try { rateRows = readFileSync(join(seat, 'OP', 'cloud-rates.tsv'), 'utf8').split('\n').map(l => l.split('\t')); } catch { /* keep defaults */ }
-  const known = new Set(current.map(h => h.host));
-  for (const host of registry.eligible) {
-    if (!known.has(host) && mapRows.some(row => row[0] === host)) {
-      current.push({ host, kind: 'cloud', ramGiB: 0, cpu: 0, ratePerHourUsd: 0, source: 'discovered' });
-    }
-  }
   for (const h of current) {
-    if (h.source === 'config') { out.push(h); continue; }
     if (h.kind === 'cloud') {
       const type = mapRows.find(c => c[0] === h.host)?.[4];
       const spec = type ? INSTANCE_SPECS[type] : undefined;
@@ -217,10 +206,8 @@ export function discoverCatalog(root: string, now: Date, deps: DiscoverDeps = {}
     out.push({ ...h, ramGiB: Math.round(mem! / 2 ** 30), cpu: cpu!, load1: Number.isFinite(load) ? load! : null,
       diskGiB: Number.isFinite(disk) ? Math.round(disk! / 2 ** 20) : null, source: 'discovered', discoveredAt: now.toISOString() });
   }
-  writeJson(catalogPath(root), out);   // raw sizing/probe rows only — the registry overlay is applied on read, never persisted
-  const maxAge = catalogLoadMaxAgeMin(loadPolicy(root).loadMaxAgeMin);
-  const shown = out.flatMap(h => { const r = withRegistryFacts(h, registry.registry.get(h.host), now.getTime(), maxAge); return r ? [r] : []; });
-  return { hosts: withAbsentOverlay(shown, readAbsent(root)), failed };
+  writeJson(catalogPath(root), out.filter(h => h.source !== 'ledger'));   // raw sizing/probe rows only — the registry overlay is applied on read, never persisted
+  return { hosts: loadCatalogWithRegistry(root, registry, now.getTime()), failed };
 }
 
 /** The planner: pure over catalog ⊕ lease/ready/reservation state. */
@@ -238,6 +225,7 @@ export function planCapacityWithState(req: CapacityRequest, _now: Date, catalog:
   if (!(req.count >= 1 && req.count <= 8)) throw new Error('count must be within 1..8');
   if (!req.reason.trim()) throw new Error('a capacity lease needs a reason');
   const reserved = new Set(rv?.active ? policy.releaseReservedHosts : []);
+  const notes = rv?.active && !reserved.size ? ['No role:release-host tag, no hosts reserved for release'] : [];
   const ok: Candidate[] = []; const rejected: Rejection[] = [];
   for (const h of catalog) {
     if (h.leasable === false) { rejected.push({ host: h.host, why: h.notLeasableWhy ?? 'not leasable' }); continue; }
@@ -265,12 +253,13 @@ export function planCapacityWithState(req: CapacityRequest, _now: Date, catalog:
       ...(req.count > 1 && ok.length ? [`take ${ok.length} now (--count ${ok.length})`] : []),
       `add a cloud type ≥ ${req.ramGiB} GB (e.g. ${suggestType(req.ramGiB)}) to cloud-vm.sh map — CEO card (new spend)`,
     ];
-    return { outcome: 'refused', reasons: [`nothing fits ${want}: ${ok.length}/${req.count} hosts available`], rejected, options };
+    return { outcome: 'refused', reasons: [...notes, `nothing fits ${want}: ${ok.length}/${req.count} hosts available`], rejected, options };
   }
   const picks = ok.slice(0, req.count);
   const estUsd = round2(picks.reduce((s, p) => s + p.rate * req.ttlMin / 60, 0));
   const budgetUsd = req.budgetUsd ?? policy.cloudBudgetUsd;
   const reasons = picks.map(p => `${p.host} ${p.spec.type ? `${p.spec.type} ` : ''}${p.spec.ramGiB} GB ${tierWhy(p)}${p.rate ? `, $${p.rate.toFixed(2)}/h` : ', $0'}`);
+  reasons.push(...notes);
   if (estUsd > 0 && (budgetUsd == null || estUsd > budgetUsd)) {
     const card = `[RES · CEO cost] ${want} → ${picks.map(p => p.host).join('+')} est $${estUsd.toFixed(2)} `
       + `(budget ${budgetUsd == null ? 'none' : `$${budgetUsd}`}) · reason: ${req.reason} · approve: eln res lease request --ram ${req.ramGiB}G --ttl ${fmtTtl(req.ttlMin)} --count ${req.count} --budget ${Math.ceil(estUsd)} --reason "${req.reason}"`;

@@ -1,7 +1,8 @@
 // FLEET-CONDUCTOR-AS-ELAN — focused tests: the pure verbs against the shipped policy (literal expectations) ⊕ the fleet scene
 // (graph file walked over the real node bodies with fake ports · src/ux-sim/sim-world/fleet/fleet-conductor-as-elan.ts).
+import { admittedWorkers } from '../../ux-sim/sim-world/fleet/admitted-workers.js';
 import { describe, expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { simWorldScenarios } from '../../ux-sim/sim-world/fleet/fleet-conductor-as-elan.js';
@@ -185,24 +186,24 @@ describe('fleet conductor verbs', () => {
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
-  test('FLEET-GATE-ROOM: a hot host (load/cpu ≥ placement.host_load_per_cpu_max) takes no batch — overflow goes to the cool (spot) host', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'fc-hot-'));
+  test('FLEET-GATE-ROOM: a hot host above shared capacity takes no batch — overflow goes to the cool (spot) host', () => {
+    const root = mkdtempSync(join(tmpdir(), 'fc-hot-'));
     try {
+      const dir = join(root, 'loop-agents', 'fleet-conductor'); mkdirSync(dir, { recursive: true });
       const goal = (id: string) => ({ id, version: '0.4.7', kind: 'implement', world: 'ops', priority: 'P0', title: 't', done: 'd', route: 'goal', why: 'w',
         status: 'verified', attempts: 0, at: '2026-12-06T03:00:00.000Z', triedHosts: [], goal: `g ${id}` });
       writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ goals: { A: goal('A'), B: goal('B') }, batches: {}, pregates: {} }));
       const launches: string[] = [];
       const load: Record<string, number | null> = { 'host-hot': 37 / 32, 'spot-x': 0.02, 'host-unknown': null };
-      const ports = { hosts: () => ['host-hot', 'spot-x', 'host-unknown'], loadPerCpu: (h: string) => load[h] ?? null, accountPin: () => ({ account: null, why: 'sim' }),
+      const ports = { hosts: admittedWorkers(Object.keys(load), load), accountPin: () => ({ account: null, why: 'sim' }),
         launch: (host: string) => { launches.push(host); return { ok: true, detail: 'launched' }; } } as unknown as ConductorPorts;
       const d = { now: new Date('2026-12-06T04:00:00.000Z'), dir, runId: 'r1', policy: { ...policy, placement: { ...policy.placement, batchGoalsUnmeasured: 1 } }, ports };
       nodePlace(d);
-      expect(launches).toEqual(['spot-x', 'host-unknown']);   // host-hot hot → skipped · unknown load = not refused on a guess
-      expect(policy.placement.hostLoadPerCpuMax).toBe(0.8);
+      expect(launches).toEqual(['spot-x']); // Missing facts queue too.
       writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ goals: { C: goal('C') }, batches: {}, pregates: {} }));
-      const allHot = { ...d, ports: { ...ports, hosts: () => ['host-hot'] } as ConductorPorts };
-      expect(nodePlace(allHot)).toMatchObject({ outcome: 'none', why: 'every free host is hot (load/cpu ≥ 0.8) — gate room kept' });
-    } finally { rmSync(dir, { recursive: true, force: true }); }
+      const allHot = { ...d, ports: { ...ports, hosts: admittedWorkers(['host-hot'], load) } as ConductorPorts };
+      expect(nodePlace(allHot)).toMatchObject({ outcome: 'none', why: 'no eligible fleet capacity' });
+    } finally { rmSync(root, { recursive: true, force: true }); }
   });
 
   test('pregate verdicts ⊕ next host ⊕ evidence line', () => {

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SMART-MERGE-SUCCESS-5PCT-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21 SMART-MERGE-SUCCESS-5PCT",
+      "reason": "Only a verified two-sided resolution moves the branch. Failure wakes repair with notes."
+    }
+  }
+}

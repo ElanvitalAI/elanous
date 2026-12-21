@@ -15,7 +15,7 @@ const detailOf = (script: string): Detail | null => {
 };
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
-  id: 'BROWSER-PAGE-CONTEXT-TO-CHAT',
+  id: 'BROWSER-PAGE-CONTEXT-TO-CHAT-DESKTOP',
   title: 'The person sends the shown page to the chat as one masked, bounded chip; agent tabs, passwords and stale pages send nothing',
   async run(ctx) {
     const failures: string[] = [];

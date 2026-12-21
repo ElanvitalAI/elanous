@@ -1,6 +1,7 @@
 // `eln loop agent list` · `eln loop agent <id> card|status|tick|voice|memory|knowhow|lesson|level|policy` — the generic doors of
 // every LOOP-AGENT v2 agent (내부 문서 `LOOP-AGENT`). memory/knowhow/lesson also work for the bespoke agents
 // (judge-butler) because they share the home <stateRoot>/loop-agents/<id>/.
+import { loopDirectoryId, organLabel } from './organ-id.js';
 import { stageLabel } from '../org/stage-label.js';
 import { spawnSync } from 'node:child_process';
 import { existsSync, readdirSync } from 'node:fs';
@@ -90,6 +91,7 @@ export function loopAgentRecall(query: string, limit = 8, stateRoot = liveStateR
 const DEFAULT_RETRO_H = 6; // 출처: 대표 11-27 «회고» 기본 6시간 (LOOP-AGENT-V3-SMART-2 policy retro_every_h 기본값)
 
 async function agentVerb(id: string, verb: string, args: string[], o: AgentOpts): Promise<void> {
+  id = loopDirectoryId(id);
   if (!CARD_ID_RE.test(id)) throw new Error(`bad loop agent id ${id}`);
   const stateRoot = liveStateRoot();
   const card = cardOrNull(id);
@@ -212,7 +214,7 @@ async function agentVerb(id: string, verb: string, args: string[], o: AgentOpts)
           });
           if (!rep.ok || !rep.entry) throw new Error(rep.error ?? 'disposition failed');
           const e = rep.entry;
-          print(rep, o.json, `${a.address}${e.dryRun ? ' [dry-run]' : ''} 처분 ${e.run} · 미읽음 ${e.beforeUnread}→${e.afterUnread} (상한 ${e.unreadCap}) · 처분 ${e.disposed.total} (정보성 ${e.disposed.infoAuto} · 목소리접힘 ${e.disposed.voiceFolded} · 만료 ${e.disposed.expired} · 같은꼴접기 ${e.disposed.foldedDuplicates} · 상한초과 ${e.disposed.capOverflow}) · 남김 ${e.kept.total} (요청 ${e.kept.requests} · ✋ ${e.kept.openHands} · 왕관 ${e.kept.crown}) · 삭제 0${e.undoCommand ? ` · 되돌리기: ${e.undoCommand}` : ''}`);
+          print(rep, o.json, `${organLabel(a.address)}${e.dryRun ? ' [dry-run]' : ''} 처분 ${e.run} · 미읽음 ${e.beforeUnread}→${e.afterUnread} (상한 ${e.unreadCap}) · 처분 ${e.disposed.total} (정보성 ${e.disposed.infoAuto} · 목소리접힘 ${e.disposed.voiceFolded} · 만료 ${e.disposed.expired} · 같은꼴접기 ${e.disposed.foldedDuplicates} · 상한초과 ${e.disposed.capOverflow}) · 남김 ${e.kept.total} (요청 ${e.kept.requests} · ✋ ${e.kept.openHands} · 왕관 ${e.kept.crown}) · 삭제 0${e.undoCommand ? ` · 되돌리기: ${e.undoCommand}` : ''}`);
           return;
         }
         if (args[0] === 'undo') {
@@ -235,7 +237,7 @@ async function agentVerb(id: string, verb: string, args: string[], o: AgentOpts)
         const runs = p.foldRuns(undoFile);
         const dispRuns = oi.readDispositionLedger(disposeLedgerFile);
         const v = { agent: id, address: a.address, aliases: a.aliases, l0: a.l0, space: a.space, unreadTotal, pending: pending.map(m => m.id), backlog: { total: backlog.length, info: backlog.filter(b => !b.question && !b.answered).length, answered: backlog.filter(b => b.answered).length, questions: backlog.filter(b => b.question && !b.answered).length }, runs, dispositions: dispRuns.slice(-5).map(r => ({ run: r.run, at: r.at, beforeUnread: r.beforeUnread, afterUnread: r.afterUnread, disposed: r.disposed.total })) };
-        print(v, o.json, [`${a.address}${a.aliases.length ? ` (옛 ${a.aliases.join(',')})` : ''} · L0 ${a.l0} · 공간 ${a.space} · 총 미읽음 ${unreadTotal} · 답할 우편 ${pending.length}${pending.length ? ` (${pending.slice(0, 8).map(id2 => `#${id2}`).join(' ')})` : ''}`,
+        print(v, o.json, [`${organLabel(a.address)}${a.aliases.length ? ` (옛 ${a.aliases.join(',')})` : ''} · L0 ${a.l0} · 공간 ${a.space} · 총 미읽음 ${unreadTotal} · 답할 우편 ${pending.length}${pending.length ? ` (${pending.slice(0, 8).map(id2 => `#${id2}`).join(' ')})` : ''}`,
           `창 밖 미읽음 ${v.backlog.total} = 정보성 ${v.backlog.info} · 답한 것 ${v.backlog.answered} · 질문 ${v.backlog.questions} — 다음 틱이 ≤${p.OWN_FOLD_MAX_PER_TICK} 접는다`,
           ...dispRuns.slice(-5).map(r => `  dispose ${r.run} ${r.at.slice(0, 16)} ${r.beforeUnread}→${r.afterUnread} (처분 ${r.disposed.total}) — 되돌리기: eln loop agent ${id} inbox undo ${r.run}`),
           ...runs.slice(-5).map(r => `  fold ${r.run} ${r.at.slice(0, 16)} seen ${r.seen} — 되돌리기: eln loop agent ${id} inbox undo ${r.run}`)].join('\n'));
@@ -480,7 +482,7 @@ export function registerAgentCommands(loop: Command): void {
           const root = (await import('./card.js')).cardsRoot();
           const ids = verb ? [verb] : readdirSync(root).filter(n => existsSync(join(root, n, 'agent.yaml'))).sort();
           const rows = ids.map(a => { const r = lintSupervisor(a, root, { parity: true }); return { id: a, present: r.present, ok: r.ok, errors: r.errors, warnings: r.warnings, overlay: r.overlay ?? null }; });
-          print(rows, o.json, rows.map(r => !r.present ? `${r.id}\t— no agent.yaml (v2 card only)` : [`${r.id}\t${r.ok ? 'ok' : 'REFUSED'}${r.overlay ? ` [overlay ${r.overlay.keys.join(',')}]` : ''}`, ...r.errors.map(e => `  ✘ ${e}`), ...r.warnings.map(w => `  ⚠ ${w}`)].join('\n')).join('\n') || 'no agent.yaml under graphs/loop-agents');
+          print(rows, o.json, rows.map(r => !r.present ? `${organLabel(r.id)}\t— no agent.yaml (v2 card only)` : [`${organLabel(r.id)}\t${r.ok ? 'ok' : 'REFUSED'}${r.overlay ? ` [overlay ${r.overlay.keys.join(',')}]` : ''}`, ...r.errors.map(e => `  ✘ ${e}`), ...r.warnings.map(w => `  ⚠ ${w}`)].join('\n')).join('\n') || 'no agent.yaml under graphs/loop-agents');
           if (rows.some(r => r.present && !r.ok) || (verb && !rows[0]?.present)) process.exitCode = 1;
           return;
         }
@@ -499,7 +501,7 @@ export function registerAgentCommands(loop: Command): void {
             writeFileSync(join(root, a, 'goal.yaml'), text);
             return { id: a, wrote: true, why: 'goal.yaml generated' };
           });
-          print(rows, o.json, rows.map(r => `${r.id}\t${r.wrote ? 'wrote' : 'skip'} — ${r.why}`).join('\n'));
+          print(rows, o.json, rows.map(r => `${organLabel(r.id)}\t${r.wrote ? 'wrote' : 'skip'} — ${r.why}`).join('\n'));
           if (rows.some(r => !r.wrote && r.why.startsWith('agent.yaml refused'))) process.exitCode = 1;
           return;
         }

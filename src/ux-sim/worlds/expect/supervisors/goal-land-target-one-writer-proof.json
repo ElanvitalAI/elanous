@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-TARGET-ONE-WRITER-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21 LAND-TARGET-ONE-WRITER",
+      "reason": "GUARDIAN and COS cannot override either target and renew the last OP decision even after expiry."
+    }
+  }
+}

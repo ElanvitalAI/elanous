@@ -12,6 +12,8 @@ export interface LaneHost {
   readonly capacity: number | null;
   /** Active host-slot leases. */
   readonly active: number;
+  readonly handActive?: number;
+  readonly testReserve?: number;
   /** The guardian's last 1-min load and core count for the host (world registry host facts) · absent / null = unmeasured. */
   readonly load1?: number | null;
   readonly ncpu?: number | null;
@@ -42,7 +44,7 @@ export const measuredRoom = (h: LaneHost, headroom: number | null, unmeasuredSha
 };
 
 /** The land slots one host gives: min(slots_per_host — or the measured room when the policy has none —, free host-slot leases). */
-type LaneRoomPolicy = Pick<RemoteLanePolicy, 'slotsPerHost'> & Partial<Pick<RemoteLanePolicy, 'headroom' | 'unmeasuredCpuShare' | 'unmeasuredSlotsPerHost' | 'roomBasis' | 'overloadLine'>>;
+type LaneRoomPolicy = Pick<RemoteLanePolicy, 'slotsPerHost'> & Partial<Pick<RemoteLanePolicy, 'headroom' | 'unmeasuredCpuShare' | 'unmeasuredSlotsPerHost' | 'roomBasis' | 'overloadLine'>> & { testReserve?: boolean };
 export const hostRoom = (h: LaneHost, p: LaneRoomPolicy): number => {
   if (!h.ok) return 0;
   const capacity = p.roomBasis === 'capacity' && typeof p.overloadLine === 'number' ? { overloadLine: p.overloadLine } : null;
@@ -51,7 +53,11 @@ export const hostRoom = (h: LaneHost, p: LaneRoomPolicy): number => {
     || typeof h.load1 !== 'number' || !Number.isFinite(h.load1);
   const per = p.slotsPerHost ?? (unmeasured ? p.unmeasuredSlotsPerHost ?? measured : measured);
   const overloadBound = capacity && typeof h.load1 === 'number' && typeof h.ncpu === 'number' && h.ncpu > 0 && h.load1 / h.ncpu > capacity.overloadLine ? 0 : per;
-  return Math.max(0, Math.min(per, overloadBound, h.capacity === null ? per : h.capacity - h.active));
+  const free = h.capacity === null ? per : h.capacity - h.active;
+  // Existing hand leases may predate the reserve. Only their share is reclaimed, never other consumers' slots.
+  const reserved = p.testReserve && !unmeasured && h.capacity !== null
+    ? Math.min(h.testReserve ?? 0, h.capacity - (h.active - (h.handActive ?? 0))) : 0;
+  return Math.max(0, Math.min(per, overloadBound, Math.max(free, reserved)));
 };
 
 /** Open the least busy hosts until their room covers `need` (at least min_open_hosts) · close the rest. Input order = registry priority (ties). */

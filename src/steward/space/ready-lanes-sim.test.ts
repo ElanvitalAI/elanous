@@ -185,9 +185,9 @@ describe('SIM STEWARD-READY-LANES — seeds 1 · 7 · 42 · 1127 · 2026', () =>
       expect(handStewardPairs(before.hands, before.cells, {}).map((p) => `${p.hand.seat}->${p.cell.id}`)).toEqual(['TC-H2->EVID-B', 'TC-H1->JUD-A', 'TC-H0->ROS-0']);
       w.withLanes = true;
       // `eln work next` claims coordinator-held (ladder depth 2) cells — the same board under TC: four claims in a row,
-      // P0 oldest first, JUD-A skipped; TC-W0's own lane-a cell does not hold WIP 1.
+      // P0 supply oldest first, both landed lanes skipped; TC-W0's own lane-a cell does not hold WIP 1.
       for (const c of w.board) if (c.owner?.startsWith('OP')) c.owner = 'TC';
-      expect(['TC-H2', 'TC-H1', 'TC-H0', 'TC-W0'].map((s) => claim(w, s))).toEqual(['EVID-B', ros[0], ros[1], ros[2]]);
+      expect(['TC-H2', 'TC-H1', 'TC-H0', 'TC-W0'].map((s) => claim(w, s))).toEqual([ros[0], ros[1], ros[2], ros[3] ?? 'code 3']);
       expect(w.board.find((c) => c.id === 'JUD-A')!.owner).toBe('TC');
     });
 
@@ -275,7 +275,8 @@ describe('SIM STEWARD-READY-LANES — seeds 1 · 7 · 42 · 1127 · 2026', () =>
       const scene = (): World => {
         const x = world(seed);
         x.idle = { 'TC-H0': 2 + x.b, 'TC-H1': 3 + x.b, 'TC-H2': null, 'TC-W0': null };
-        x.board.find((c) => c.id === 'EVID-B')!.owner = 'TC'; // a TC roster cell — `eln work next` claims coordinator-held cells
+        x.board.find((c) => c.id === 'EVID-B')!.owner = 'TC';
+        x.board.find((c) => c.id === x.rosterOldestFirst[0])!.owner = 'TC'; // a TC roster cell — `eln work next` claims coordinator-held cells
         return x;
       };
       const w = scene();
@@ -287,16 +288,16 @@ describe('SIM STEWARD-READY-LANES — seeds 1 · 7 · 42 · 1127 · 2026', () =>
       const b0 = runner(w0, `s4-0-${seed}`, LIVE, effectsFor(w0).effects).hq;
       expect(pairsOf(ticksA[0]!)).toEqual(['TC-H1->EVID-B', `TC-H0->${ros[0]}`]);
       expect(b0).toEqual(sorted(pairsOf(ticksA[0]!)));
-      // +5 min: TC-H2 pulls on its own and claims the top P0 cell (EVID-B), then works.
+      // +5 min: TC-H2 pulls on its own and claims the first fresh P0 cell, then works.
       w.now = NOW + 5 * ONE_MINUTE; w.idle['TC-H2'] = 1;
-      expect(claim(w, 'TC-H2')).toBe('EVID-B');
+      expect(claim(w, 'TC-H2')).toBe(ros[0]!);
       w.now = NOW + 10 * ONE_MINUTE; w.idle = { 'TC-H0': 12 + w.b, 'TC-H1': 13 + w.b, 'TC-H2': null, 'TC-W0': null };
       ticksA.push(hqA(w));
       // Tick 0 ran on the copy — its stored cooldowns are not part of this scene: a clean state root.
       rmSync(join(root, 'steward'), { recursive: true, force: true });
       const b1 = runner(w, `s4-1-${seed}`, LIVE, effectsFor(w).effects).hq;
-      // EVID-B (owner TC-H2 now) is nobody else's · the two free hands take the next roster cells, longest idle first.
-      expect(pairsOf(ticksA[1]!)).toEqual([`TC-H1->${ros[0]}`, `TC-H0->${ros[1]}`]);
+      // The steward still pairs evidence work, and skips the roster cell TC-H2 claimed.
+      expect(pairsOf(ticksA[1]!)).toEqual(['TC-H1->EVID-B', `TC-H0->${ros[1]}`]);
       expect(b1).toEqual(sorted(pairsOf(ticksA[1]!)));
     });
   }

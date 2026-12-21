@@ -7,6 +7,8 @@ targets:
   # Was 20 (CEO 11-22 «시간당 착지 20») — readers at 38–41/h read «on target» and stopped pushing supply (conductor 06:25 want 0 · deficit 0).
   lands_per_hour: 50   # 대표 12-06 12:1x · 12-07 00:0x «시간당 50 착지»
   greens_per_hour: 10  # CEO 11-22 «초록 10»
+  # BRD control target: one admitted working-board cell per idle fleet host.
+  pickable_per_idle: 1
 
 # THROUGHPUT-FAST-MODE (대표 12-01 18:2x «자동 계산으로 늘어나는 것 외에 사용자가 FAST 확장을 원하면 더 공격적으로 가야 합니다»).
 # `eln pulse fast --for <dur>` opens a window (kit/stage-slots/fast.ts · {stateRoot}/loop-agents/guardian/throughput-fast.json ·

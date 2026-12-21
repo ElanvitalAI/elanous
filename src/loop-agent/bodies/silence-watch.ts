@@ -47,7 +47,6 @@ import { MSG_SLA_ALERTS_SCHEMA, type MsgStore } from '../../msg/msg-store.js';
 import { pn } from '../policy-context.js';
 import { mayCloseNoticeFor, noticeReason, passiveStoredKinds } from '../../kit/mail-route/notice.js';
 import {
-  readMainRedSilence,
   readReleasePhaseSilence,
   type MainRedSilence,
   type ReleasePhaseSilence,
@@ -102,6 +101,7 @@ export interface SilenceDeps {
   /** SILENCE-WATCH-SOURCES: active release phase silence observation (null = absent/unknown). */
   releasePhase?(now: Date): ReleasePhaseSilence | null;
   /** SILENCE-WATCH-SOURCES: main branch red silence observation (null = absent/unknown). */
+  refreshMain?(): Promise<void>;
   mainRed?(now: Date): MainRedSilence | null;
 }
 
@@ -206,7 +206,7 @@ export function createBody(env: BodyEnv, deps: SilenceDeps = liveDeps(env.stateR
         summary: `${m.from} → ${m.to} · ${Math.round(m.ageMin)}분 무응답${m.reader === false ? ' · 읽는 몸 없음(24h)' : ''}${ctx.state.acted[redeliverKey(m.id)] ? ' · 재배달함' : ''}${m.answer ? ` · 원장 답: ${ANSWER_LINE[m.answer.why]}(${m.answer.cell})` : ''} · ${m.summary.slice(0, 60)}`, ageMin: m.ageMin })),
       ...(stalled ?? []).map(s => ({ id: s.name, kind: 'stalled-supervisor', summary: `감독자 정적 ${Math.round(s.ageMin)}분 · 재기동은 watchers-check 몫`, ageMin: s.ageMin })),
       ...(releasePhase?.silent ? [{ id: `release-phase:${releasePhase.version}:${releasePhase.phase}`, kind: 'release-phase-silent', summary: releasePhase.summary, ageMin: releasePhase.ageMin }] : []),
-      ...(mainRed?.silent ? [{ id: `main-red:${mainRed.head.slice(0, 12)}`, kind: 'main-red-silent', summary: mainRed.summary, ageMin: mainRed.ageMin }] : []),
+      ...(mainRed?.silent ? [{ id: `main-red:${mainRed.head.slice(0, 12)}`, kind: mainRed.status === 'stale' ? 'main-status-stale' : 'main-red-silent', summary: mainRed.summary, ageMin: mainRed.ageMin }] : []),
       // one subject per addressee — notices are not requests: never counted, rung or bounced (close-notice only)
       ...[...noticesByTo()].map(([to, ns]) => ({ id: `notice:${to}`, kind: 'mail-notice', summary: `${to} 앞 알림(회신 불필요) ${ns.length}통이 아직 요청처럼 열림 · 가장 오래된 ${Math.round(Math.max(...ns.map(n => n.ageMin)))}분`, ageMin: Math.max(...ns.map(n => n.ageMin)) })),
     ];
@@ -243,6 +243,8 @@ export function createBody(env: BodyEnv, deps: SilenceDeps = liveDeps(env.stateR
       else if (!ctx.state.acted[redeliverKey(m.id)]) ring.set(m.to, [...(ring.get(m.to) ?? []), m]);
     }
     return [
+      ...obs.subjects.filter(s => s.kind === 'main-status-stale' && deps.refreshMain)
+        .map(s => ({ action: 'main-verify', target: s.id, why: s.summary })),
       ...(deps.successionCards ? [{ action: 'succession-cards', target: 'requests', why: 'Check deadlines and recent rejections' }] : []),
       ...close.map(to => { const ns = noticesByTo().get(to) ?? []; return { action: 'close-notice', target: to, why: `${to} 앞 알림 ${ns.length}통은 회신을 기다리지 않는다(notice-policy · ${[...new Set(ns.map(n => n.reason))].slice(0, 2).join(' · ')}) — 요청 SLA 에서 닫는다` }; }),
       ...[...settle].map(([to, ms]) => ({ action: 'settle', target: to, why: `${to} 앞 ${ms.length}통은 칸 원장이 이미 답함(${ms.slice(0, 3).map(m => `#${m.id} ${m.cells![0]}`).join(' · ')}${ms.length > 3 ? ` 외 ${ms.length - 3}` : ''})` })),
@@ -259,6 +261,14 @@ export function createBody(env: BodyEnv, deps: SilenceDeps = liveDeps(env.stateR
   };
 
   const actions: AgentBody['actions'] = {
+    'main-verify': {
+      describe: 'Refresh stale main evidence through the shared verifier',
+      cooldownMin: () => 0,
+      async run() {
+        await deps.refreshMain!();
+        return { ok: true, line: 'Requested main verification' };
+      },
+    },
     'succession-cards': {
       describe: 'Route overdue requests and rejected receipts once per SLA ledger key',
       cooldownMin: () => 0, // The ledger deduplicates individual requests across ticks.
@@ -397,7 +407,7 @@ export function createBody(env: BodyEnv, deps: SilenceDeps = liveDeps(env.stateR
 }
 
 // ── live deps ────────────────────────────────────────────────────────────────────────────────────────────────────────
-export function liveDeps(stateRoot: string, address: string, storePath?: string, ladder?: Pick<FederationLadder, 'parentOf'>): SilenceDeps {
+export function liveDeps(stateRoot: string, address: string, storePath?: string, ladder?: Pick<FederationLadder, 'parentOf'>, mainTip?: () => string): SilenceDeps {
   type MsgMod = typeof import('../../msg/msg-store.js');
   const msgMod = (): MsgMod => require('../../msg/msg-store.js') as MsgMod;
   const withStore = <T>(fn: (s: import('../../msg/msg-store.js').MsgStore) => T): T | null => {
@@ -491,7 +501,19 @@ export function liveDeps(stateRoot: string, address: string, storePath?: string,
       try { const m = msgMod(); return (require('../../msg/seat-bell.js') as typeof import('../../msg/seat-bell.js')).ringSeatBell(storePath ?? m.defaultMsgStorePath(), to, msgId); } catch { return false; }
     },
     releasePhase: (now) => readReleasePhaseSilence(stateRoot, now),
-    mainRed: (now) => readMainRedSilence(stateRoot, now),
+    async refreshMain() {
+      const { refreshMain } = await import('../../land-graph/train/main-refresh.js');
+      const { mainVerifier } = await import('../../land-graph/train/live.js');
+      await refreshMain(stateRoot, mainVerifier(stateRoot, []));
+    },
+    mainRed: (now) => {
+      const { watchMainStatus } = require('../../land-graph/train/main-status.js') as typeof import('../../land-graph/train/main-status.js');
+      if (mainTip) return watchMainStatus(stateRoot, now, mainTip());
+      const { liveTrainRepo } = require('../../kit/host-paths/live.js') as typeof import('../../kit/host-paths/live.js');
+      const { runGitCommand } = require('../../git-fs/runner.js') as typeof import('../../git-fs/runner.js');
+      const tip = runGitCommand(liveTrainRepo(process.env), ['rev-parse', '--verify', 'origin/main']);
+      return watchMainStatus(stateRoot, now, tip.status === 0 ? tip.stdout.trim() : '');
+    },
     postedId: key => withStore(store => store.findByProvenanceKey(key)?.id ?? null),
     // Fallback only: the wiring should pass the runtime's ports.post. This builds the same live post port lazily.
     post: (key, to, body, kind) => {

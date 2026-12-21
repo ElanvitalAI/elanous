@@ -14,7 +14,7 @@
     "supervisors/RAIL-UPDATE-ALL-TIMEOUT-EVENT": {
       "expect": "green",
       "greenSince": "2026-12-17",
-      "reason": "The rail ledger closes the update-all request (result row, outcome lost) even though one remote host stayed silent."
+      "reason": "The rail ledger closes the update-all request (result row, outcome done) even though one remote host stayed silent."
     }
   }
 }

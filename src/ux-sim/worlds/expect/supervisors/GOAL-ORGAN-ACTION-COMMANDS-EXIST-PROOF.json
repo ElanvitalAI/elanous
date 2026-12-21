@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-ORGAN-ACTION-COMMANDS-EXIST-PROOF": {
+      "expect": "green",
+      "reason": "COS reads mail 401810, sees the cell lookup and refuses missing or retired verbs before execution.",
+      "greenSince": "2026-12-16"
+    }
+  }
+}

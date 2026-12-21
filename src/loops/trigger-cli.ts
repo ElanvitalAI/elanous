@@ -21,7 +21,7 @@ import { beatSafe } from '../kit/heartbeat/index.js';
 import { defaultConditionProbes, type ConditionProbes } from './trigger-conditions.js';
 import { liveOutcomeProbes } from './outcome-alarms.js';
 import { enterMailDoor } from '../kit/mail-door/index.js';
-import { listDueRetryWait, listFires, listOutcomes, listTriggers, openTriggerRegistry, promoteTrigger, readTriggerDecl, registerTrigger, retireTrigger, reviveTrigger, retryWindow, rollbackTrigger, detectorOwnerRefusal,
+import { changeTrigger, listDueRetryWait, listFires, listOutcomes, listTriggers, openTriggerRegistry, promoteTrigger, readTriggerDecl, registerTrigger, retireTrigger, reviveTrigger, retryWindow, rollbackTrigger, detectorOwnerRefusal,
   memoCaps, shippedTriggerFiles, tickTriggers, triggerDeclSha, triggerRegistryPolicyPath, triggerSourceIdentity, type TriggerLauncher, type TriggerRow, type TriggerTickDeps } from './trigger-registry.js';
 import { classifyReserve, loadRunTimeoutPolicy, pinnedGraphPath, triggerGroupSummary, pinRoot, runLaunchChild, spawnRunLaunch, stopActiveGraphNode, stopLaunch } from './trigger-launch.js';
 import { lastTriggerTickBeat, loadTriggerPulsePolicy, tickIsStale } from './trigger-pulse.js';
@@ -279,7 +279,7 @@ export function triggerRegistrationAnomalies(root: string, rows: readonly Pick<T
 }
 
 export function tickDeps(deps: TriggerCliDeps, root: string, stateRoot: string): TriggerTickDeps {
-  const load = tickLoadPolicy();
+  const load = tickLoadPolicy(undefined, { stateRoot });
   return {
     tickLimit: load.max,
     tickThink: {
@@ -287,6 +287,8 @@ export function tickDeps(deps: TriggerCliDeps, root: string, stateRoot: string):
       report: row => appendLoopLog(TRIGGER_TICK_LOOP_ID, JSON.stringify(row) + '\n', stateRoot),
     },
     tickStages: load.stages,
+    watchFacts: (now, registeredAt) => (require('./guardian-facts-watch.js') as typeof import('./guardian-facts-watch.js')).watchFacts(stateRoot, now, registeredAt),
+    saturation: load.saturation && { ...load.saturation, subject: TRIGGER_TICK_LOOP_ID },
     council: load.council,
     ...(deps.isolate === null ? {} : { isolate: deps.isolate ?? liveRowIsolate(root, stateRoot) }),
     now: deps.now ?? (() => new Date()),
@@ -387,7 +389,10 @@ export async function reconcileLoopTabs(root: string, stateRoot: string, opts: {
   let organs: import('../loop-agent/v3/organ-view.js').OrganViewDecl[] = [];
   try { if (opts.organViewPolicyPath !== null) organs = ov.loadOrganViewPolicy(opts.organViewPolicyPath ?? ov.organViewPolicyPath(root)); } catch (error) { process.stderr.write(`loop tabs: organ-view policy refused — ${error instanceof Error ? error.message : String(error)}\n`); }
   const agentDecls = readAgents(root);
-  const known = new Map(agentDecls.map((a) => [a.id, a.address]));
+  // LEAD-NAMES-CANONICAL (대표 12-21 08:3x): a loop view tab is titled by liaison-map's lead name (TRAIN-MANAGER → LAND · TC → «⭐ TC»)
+  const { elsLoopTabTitle, formerTitles } = await import('../loop-agent/organ-id.js');
+  const tabTitle = (address: string): string => { try { return elsLoopTabTitle(address); } catch { return address; } };
+  const known = new Map(agentDecls.map((a) => [a.id, tabTitle(a.address)]));
   for (const d of organs) known.set(ov.organViewTarget(d), ov.organTabTitle(d));
   // RNR-LEDGER-SYNC-TC-SPACE (대표 12-19 07:5x · 08:3x «중복된 원장은 제거»): where a view goes is DERIVED, never read from the cache —
   // a loop agent = its membership (liaison-map up → that coordinator's space · agent.yaml space only as an exception · src/kit/
@@ -412,6 +417,16 @@ export async function reconcileLoopTabs(root: string, stateRoot: string, opts: {
   const { parse: parseYaml } = await import('yaml');
   const liaisonReadable = (() => { try { const j = parseYaml(readFileSync(join(root, 'graphs', 'policies', 'liaison-map.yaml'), 'utf8')) as { actors?: unknown } | null; const a = j?.actors; return !!a && typeof a === 'object' && !Array.isArray(a) && Object.keys(a).length > 0; } catch { return false; } })();
   if (!liaisonReadable) process.stderr.write('loop tabs: graphs/policies/liaison-map.yaml unreadable or actors missing/empty/not a map — loop view tabs left as they are (membership cannot be derived)\n');
+  // HEAL-LOOP-BODY: opt-in loop views appear on HQ without a manual cache write; membership remains derived.
+  if (hqHere && liaisonReadable) {
+    const auto = parseYaml(readFileSync(opts.policyPath ?? loopTabsPolicyPath(root), 'utf8'))?.tabs?.auto_open ?? [];
+    if (!Array.isArray(auto) || auto.some((id: unknown) => typeof id !== 'string' || !known.has(id)))
+      throw Error('loop tabs: auto_open must name installed agents');
+    for (const agent of auto) if (!decls.some(t => t.agent === agent)) {
+      // Only into a space els has: a missing space opens nothing (the list tab's named error covers it).
+      const ws = memberSpace.get(agent); if (ws && workspaces.some((w) => w.name === ws || w.id === ws)) decls.push({ agent, ws });
+    }
+  }
   const loopViews = liaisonReadable ? lv.planLoopViewTabs(decls.filter((t) => !organTargets.has(t.agent)), { panes: rawPanes, workspaces }, known, { currentBin: bin }) : { open: [], close: [] };
   const organViews = lv.planLoopViewTabs(organDecls, { panes: localPanes, workspaces }, known, { currentBin: bin });
   if (!hqHere) {
@@ -432,6 +447,12 @@ export async function reconcileLoopTabs(root: string, stateRoot: string, opts: {
       viewDone.push(`open view ${one.title} in ${one.ws} ${r.status === 0 ? 'ok' : r.stderr.trim()}`);
     }
     // a kept organ tab still titled the old way («★ OP 엘란(기관)») takes the organ's plain name in place (tab id unchanged)
+    // LEAD-NAMES-CANONICAL: a kept loop view tab still titled by its old address takes the lead name in place (tab id unchanged · no close)
+    for (const a of agentDecls) {
+      const title = known.get(a.id);
+      const kept = title ? localPanes.find((p) => p.state !== 'exited' && lv.loopViewPaneAgent(p.command) === a.id && p.tab && p.title && p.title.trim() !== title && (() => { try { return formerTitles(a.address).includes(p.title!.trim()); } catch { return p.title!.trim() === a.address; } })() && !views.close.some((c) => c.tab === p.tab)) : undefined;
+      if (kept && title) { const r = els(['rename', 'tab', kept.tab!, title]); viewDone.push(`rename view ${a.id} → ${title} ${r.status === 0 ? 'ok' : r.stderr.trim()}`); }
+    }
     for (const d of organs) {
       const target = ov.organViewTarget(d); const title = ov.organTabTitle(d);
       const kept = localPanes.find((p) => p.state !== 'exited' && lv.loopViewPaneAgent(p.command) === target && p.tab && p.title && p.title.trim() !== title && !views.close.some((c) => c.tab === p.tab));
@@ -517,6 +538,14 @@ export function registerTriggerCommands(loop: Command, deps: TriggerCliDeps = {}
     // Do not use cronRepoRoot: it can substitute an unrelated checkout for the running package.
     return { root: currentTriggerRoot(resolve(deps.root ?? resolve(import.meta.dir, '../..'))), stateRoot: resolve(opts.stateRoot ?? deps.stateRoot ?? effectiveInstanceRoot()) };
   };
+  for (const field of ['owner', 'group'] as const) {
+    trigger.command(`set-${field} <id> <value>`).requiredOption('--by <seat>').requiredOption('--why <text>')
+      .option('--state-root <dir>').option('--json').action((id, value, opts) => handle(async () => {
+        const db = openTriggerRegistry(roots(opts).stateRoot);
+        try { await output(changeTrigger(db, id, field, value, opts.by, opts.why), !!opts.json); }
+        finally { db.close(); }
+      }));
+  }
   trigger.command('register [files...]').description('Register graph trigger declarations (batch --update includes embedded graph declarations)')
     .option('--update', 'Replace a changed declaration').option('--state-root <dir>').option('--json')
     .action((files: string[], opts: { update?: boolean; stateRoot?: string; json?: boolean }) => handle(async () => {
@@ -634,6 +663,7 @@ export function registerTriggerCommands(loop: Command, deps: TriggerCliDeps = {}
           let groups;
           try { groups = classifyReserve(loadRunTimeoutPolicy(), [], roots(opts).stateRoot).startRate?.groups; } catch (error) { groups = undefined; console.error(`group budget unread (budget and size shown as unknown): ${error instanceof Error ? error.message : String(error)}`); }
           const summary = triggerGroupSummary(listTriggers(db), groups);
+          if (!groups || summary.some(g => g.oversized)) process.exitCode = 1;
           if (opts.json) { await output(summary, true); return; }
           console.log('group\towners\tmembers\trunning\twaiting\tfailed\tbudget/window\tsize');
           for (const g of summary) console.log([g.group, g.owners.join(','), g.count, g.running, g.waiting, g.failed, g.budget ?? '—', !groups ? 'unknown' : g.oversized ? `over ${groups.sizeWarn} — split (loop.group)` : 'ok'].join('\t'));
@@ -981,7 +1011,7 @@ export function registerTriggerCommands(loop: Command, deps: TriggerCliDeps = {}
         const v = kv.slice(i + 1);
         const key = kv.slice(0, i);
         // Preserve text, including whitespace and all-digit commit hashes, until rail validation.
-        fields[key] = topic === 'rail.now' && ['why', 'actor', 'caller', 'hosts', 'expected_sha'].includes(key) ? v
+        fields[key] = topic === 'rail.now' && ['why', 'actor', 'caller', 'hosts', 'expected_sha', 'urgent_sha'].includes(key) ? v
           : v === 'true' ? true : v === 'false' ? false : v !== '' && Number.isFinite(Number(v)) ? Number(v) : v;
       }
       const ledger = triggerEventLedgerPath(stateRoot);

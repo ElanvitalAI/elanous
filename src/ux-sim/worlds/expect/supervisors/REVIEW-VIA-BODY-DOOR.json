@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REVIEW-VIA-BODY-DOOR": {
+      "expect": "green",
+      "greenSince": "2026-12-21 REVIEW-VIA-BODY-DOOR",
+      "reason": "Each body produces one standard review ledger result. Incomplete replies fail closed."
+    }
+  }
+}

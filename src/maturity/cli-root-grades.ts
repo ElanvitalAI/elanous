@@ -2,12 +2,13 @@ import type { Maturity } from './feature-maturity.js';
 
 /** Canonical CLI command names only. Aliases inherit their command's grade. */
 export const CLI_ROOT_GRADES = {
-  turn: 'beta', pulse: 'beta', brain: 'beta', grant: 'beta', ai: 'beta', phase: 'beta', 'ops-value': 'beta', risk: 'beta', coach: 'beta', op: 'beta', preview: 'beta', pty: 'beta', pane: 'beta', side: 'beta', input: 'beta', pr: 'beta', repo: 'beta', role: 'beta', machine: 'beta', image: 'beta', 'agent-env': 'beta', catalog: 'beta', app: 'beta', api: 'beta',
+  auth: 'beta',
+  turn: 'beta', pulse: 'beta', brain: 'beta', grant: 'beta', ai: 'beta', phase: 'beta', 'ops-value': 'beta', readiness: 'beta', fail: 'beta', risk: 'beta', coach: 'beta', op: 'beta', preview: 'beta', pty: 'beta', pane: 'beta', side: 'beta', input: 'beta', pr: 'beta', repo: 'beta', role: 'beta', machine: 'beta', image: 'beta', 'agent-env': 'beta', catalog: 'beta', app: 'beta', api: 'beta',
   cli: 'beta', where: 'stable', bench: 'beta', shadow: 'beta', llm: 'beta', storage: 'beta', leader: 'beta',
   pod: 'beta', browser: 'beta', questions: 'beta', usage: 'stable', runs: 'beta', live: 'beta',
   research: 'beta', release: 'beta', rfc: 'beta', know: 'beta', life: 'beta', freeze: 'beta', incident: 'beta', case: 'beta', herdr: 'beta', flow: 'beta', seat: 'beta', hq: 'beta', steward: 'beta', work: 'beta', fed: 'beta', 'world-phase': 'beta', pipeline: 'beta', qa: 'beta', hold: 'beta', coord: 'beta', context: 'beta', 'model-watch': 'beta', watch: 'beta', room: 'beta', artifacts: 'beta', organs: 'beta', world: 'beta', signal: 'beta', route: 'beta', job: 'beta', hand: 'beta', alloc: 'beta', policy: 'beta', doctor: 'stable',
   control: 'beta', resources: 'beta', train: 'beta', hooks: 'beta', setup: 'stable', start: 'stable',
-  grounding: 'beta', graph: 'beta', def: 'beta', loop: 'stable', land: 'beta', resource: 'beta', card: 'stable', 'launch-head': 'beta',
+  grounding: 'beta', graph: 'beta', def: 'beta', loop: 'stable', land: 'beta', 'land-graph': 'beta', resource: 'beta', card: 'stable', 'launch-head': 'beta',
   a2a: 'beta', plugin: 'stable', make: 'beta', skills: 'beta', connect: 'beta', import: 'beta',
   persona: 'beta', team: 'beta', 'team-set': 'beta', market: 'beta', directive: 'stable', connector: 'beta', storyboard: 'beta',
   python: 'beta', 'self-update': 'stable', rail: 'beta', 'measure-fabric-arc-ab': 'beta', mcp: 'beta',

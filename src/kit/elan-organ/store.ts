@@ -78,14 +78,26 @@ export async function runOrganTick(spec: OrganSpec, stateRoot: string, facts: Or
   const lock = attempt.value;
   try {
     const prev = readOrganState(stateRoot, spec.id);
+    if (deps.triggerWork && prev?.phase === 'active' &&
+        (prev.generationOwner || prev.liveUnits || prev.slots.some(s => s.status === 'running'))) {
+      throw new Error('Organ generation already in progress');
+    }
     if (expectedGeneration !== undefined && ((prev?.generation ?? 0) !== expectedGeneration || (expectedPhase !== undefined && (prev?.phase ?? 'dormant') !== expectedPhase))) throw new OrganGenerationFenced();
-    const r = await organTick(spec, prev, facts, readHandBoard(stateRoot), now, { ...deps, retryPolicy });
+    let r = await organTick(spec, prev, facts, readHandBoard(stateRoot), now, { ...deps, retryPolicy });
     writeJson(handBoardPath(stateRoot), r.board);
     const gen = r.note?.generation ?? r.state.generation;
     if (gen > 0) for (const m of r.moves) appendJsonl(organChannelPath(stateRoot, spec.id, gen), { at: now.toISOString(), organ: spec.id, ...m });
-    if (r.note) {
-      appendJsonl(organMemoryPath(stateRoot, spec.id), r.note);
-      rmSync(organChannelPath(stateRoot, spec.id, r.note.generation), { force: true });
+    const note = r.note;
+    if (note) {
+      if (facts.workResults && !note.unitsDone.length) {
+        const last = readOrganMemory(stateRoot, spec.id).at(-1);
+        if (last && !last.unitsDone.length && last.generation === gen - 1) {
+          r = { ...r, missing: [...r.missing, { kpi: 'organ_output', organ: spec.supervisor.ref,
+            why: `No output in generations ${last.generation} and ${gen}. Supervisor review required before retry.` }] };
+        }
+      }
+      appendJsonl(organMemoryPath(stateRoot, spec.id), note);
+      rmSync(organChannelPath(stateRoot, spec.id, note.generation), { force: true });
     }
     for (const m of missingRows(r)) appendJsonl(missingOrgansPath(stateRoot), { at: now.toISOString(), agent: `organ:${spec.id}`, ...m });
     if (r.state.phase === 'active' && facts.generationOwner) r.state.generationOwner = facts.generationOwner;

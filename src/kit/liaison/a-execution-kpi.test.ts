@@ -160,10 +160,10 @@ describe('RNR-A-EXECUTION-KPI — E4 synthetic 1h window correlation, classifica
     const retro = formatAExecutionRetroSection(kpi);
     expect(retro).toContain('## 매시 회고 · 책임자(A) 지시 이행률 (60분 창:');
     expect(retro).toContain('전체 이행률: 50.0% (2/4) · 유효분모 4 · 이행 2 · 미이행 2 · 대기 1 · 기한미도래 1 · 중복 1 · 관측불명 1');
-    const landing = '착지장 (LAND-LEAD)';
+    const landing = 'LAND';
     expect(retro).toContain(`${landing}: 이행률 0.0%`);
     expect(retro).toContain('GUARDIAN: 이행률 100.0%');
-    expect(retro).toContain('권한 밖(OP 발행 승인 필요): 1건 (RELEASE-ROCKET · 상관ID corr-4)');
+    expect(retro).toContain('권한 밖(OP 발행 승인 필요): 1건 (RELEASE · 상관ID corr-4)');
     expect(retro).toContain(`단순 접수만 존재(행동 사건 없음): 1건 (${landing} · 상관ID corr-3)`);
 
     const runCli = async (args: string[]) => {

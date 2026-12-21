@@ -23,6 +23,7 @@ const mins = (n: number): number => n * 60_000; // 출처: SI unit ms per minute
 const T0 = Date.parse('2026-12-08T10:20:00.000Z');
 const TRAIN_POLICY = parseLandTrainPolicy(readFileSync(join(import.meta.dir, '../../../graphs/policies/land-train.yaml'), 'utf8'));
 const REPAIR_POLICY = loadRepairPolicy()!;
+const PACKAGE_ROOT = join(import.meta.dir, '../../..');
 const OLD_HEAD = 'a'.repeat(40);
 const NEW_HEAD = 'b'.repeat(40);
 const UNREP_HEAD = 'c'.repeat(40);
@@ -168,7 +169,9 @@ describe('REPAIR-LANE-DIVERT-NOT-LOST', () => {
       postCard: async () => 'card-1',
       scheduleAction: async () => {},
       launcher: {
-        root,
+        // The launcher root is the pinned package root (versions/<sha>), not the state root: registerTrigger stores
+        // the graph path relative to the package (`graphs/landing/…`) and launch resolves it against this root.
+        root: PACKAGE_ROOT,
         timeouts: { defaultSec: 1200, perGraph: {}, lagWarnSec: 120, deferSec: 30, hqMax: 4 },
         start: async () => { triggerLaunched++; return { pid: 99999, pidStartedAt: new Date(clock).toISOString() }; },
         // Simulate lingering / uncollected PID even after run ledger became `done`.

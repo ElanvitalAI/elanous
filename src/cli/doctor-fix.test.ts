@@ -1059,7 +1059,7 @@ describe('applyGitInstall — pre-commands and waiting for the macOS installer',
   });
 });
 
-test('Windows without winget gates MinGit extraction on consent and SHA-256', async () => {
+test('Windows gates MinGit extraction on consent and SHA-256', async () => {
   const plan = gitInstallPlan({ platform: 'win32', has: () => false });
   expect(plan.command).toEqual(['tar.exe', '-xf']);
   const downloads: string[] = [];
@@ -1074,7 +1074,8 @@ test('Windows without winget gates MinGit extraction on consent and SHA-256', as
   expect(await applyGitInstall(plan, { ...deps, yes: true })).toEqual({
     ran: true, ok: false, detail: 'MinGit SHA-256 mismatch',
   });
-  expect(downloads).toEqual(['https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.2/MinGit-2.56.1.2-64-bit.zip']);
+  // One retry (DOCTOR-GIT-AUTO-INSTALL), and a mismatching archive is never extracted.
+  expect(downloads).toEqual(Array(2).fill('https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.2/MinGit-2.56.1.2-64-bit.zip'));
   expect(commands).toEqual([]);
 });
 

@@ -20,3 +20,7 @@ close_proposal:
   pr_age_days: 7
   # conflicting files the repair lane left (own-file hunks / structured conflict list) — at least this many → close proposal.
   conflict_files_min: 2
+
+# A semantic rework with no active author or repair lease goes to the fleet before considering closure.
+orphan_author:
+  inactive_hours: 24

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/GUARDIAN-HOST-FACTS-FRESHNESS": {
+      "expect": "green",
+      "greenSince": "2026-12-21 GUARDIAN-HOST-FACTS-FRESHNESS",
+      "reason": "Guardian detects stale and missing HQ facts, refreshes the ledger without changing health, and clears the incident on fresh observations."
+    }
+  }
+}

@@ -53,6 +53,8 @@ export interface OrganFacts {
   readonly members: Readonly<Record<string, MemberStatus>>;
   /** Brain headroom 0..1 by the same keys (captain election inside the task role). */
   readonly headroom?: Readonly<Record<string, number>>;
+  /** Completed outside the board lock, keyed by slot in the fenced generation. */
+  readonly workResults?: Readonly<Record<string, import('./graph.js').OrganWorkResult>>;
   /** The result of each slot's current verb stage this tick. */
   readonly stages?: Readonly<Record<string, 'done' | 'failed'>>;
   readonly failureReasons?: Readonly<Record<string, string>>;
@@ -104,6 +106,7 @@ export interface OrganState {
   lastProgressAt: string | null;
   lastTickAt: string | null;
   generationOwner?: OrganGenerationOwner;
+  lastEmptyGeneration?: number;
   stoppingReason?: string;
   stoppingSince?: string;
   runsUsed: number;
@@ -159,10 +162,9 @@ export interface OrganMemoryNote {
 }
 
 export interface OrganTickDeps {
+  /** Refuse to adopt an in-flight generation when claiming work under the board lock. */
+  readonly triggerWork?: boolean;
   readonly retryPolicy?: OrganRetryPolicy;
-  /** Run a slot's whole work as the organ graph (graph.ts runOrganWork — graph runner v2 · verb units · autopsy@1 · supervisor
-   *  ARG). Present = the tick does not walk verbs itself; absent (shadow) = stage reports from facts. */
-  work?(slot: { readonly organ: string; readonly slot: string; readonly units: readonly string[] }): Promise<import('./graph.js').OrganWorkResult>;
   /** The one assignment door (WORKER-UNIFY-ONE-DOOR): the organ asks for a body by NEED (isolation · verbs · the lease), never by
    *  body kind — the door picks subagent · child harness · Pod · hand tab · resident. Answers a body id or null (none fits). */
   /** A body · null (no body · the run is spent) · `{wait}` (the world host is busy now — no run spent, the units wait). */
@@ -222,6 +224,7 @@ const captainUp = (c: OrganCaptain | null, slots: readonly OrganSlot[], facts: O
 const who = (c: OrganCaptain | null): string => (c ? `${c.role}:${c.key}` : 'organ');
 
 export async function organTick(spec: OrganSpec, prev: OrganState | null, facts: OrganFacts, boardIn: HandBoard, now: Date, deps: OrganTickDeps = {}): Promise<OrganTickResult> {
+  if ('work' in deps) throw new Error('Organ work must run outside the tick');
   // Confirmed host failures override stale heartbeats; unknown hosts remain unobserved.
   const members = { ...facts.members }; const bodies = { ...facts.bodies };
   for (const [key, host] of Object.entries(facts.placement ?? {})) {
@@ -354,8 +357,9 @@ export async function organTick(spec: OrganSpec, prev: OrganState | null, facts:
   }
 
   // ── the work graph (graph runner v2) — one run per slot ──
-  if (deps.work) for (const s of st.slots.filter(x => x.status === 'running' && !x.run)) {
-    const r = await deps.work({ organ: spec.id, slot: s.id, units: s.units });
+  if (facts.workResults) for (const s of st.slots.filter(x => x.status === 'running' && !x.run)) {
+    const r = facts.workResults[s.id];
+    if (!r) continue;
     s.run = { runId: r.runId, outcome: r.outcome, edits: r.edits.length, supervisor: r.supervisor.acting };
     if (r.supervisor.fallback) mv({ kind: 'supervisor-fallback', by: 'captain', slot: s.id, why: r.supervisor.fallback });
     for (const e of r.edits) mv({ kind: 'arg-edit', by: e.by, slot: s.id, verb: e.node, why: `${e.reason} (${e.disposition})` });
@@ -367,6 +371,10 @@ export async function organTick(spec: OrganSpec, prev: OrganState | null, facts:
     s.status = 'failed';
     for (const id of s.units) if (!st.units[id]!.done) st.units[id]!.slot = null;
     releaseHand(s, `${s.id} ${r.outcome}`);
+    if (!shadow && (r.outcome === 'needs-human' || r.outcome === 'blocked' || !r.path.length)) {
+      st.stoppingReason = r.blockedWhy ?? `Graph ${r.runId} requires supervisor intervention (${r.outcome})`;
+      missing.push({ kpi: backlogKpi, organ: r.supervisor.acting, why: st.stoppingReason });
+    }
     if (r.outcome === 'blocked') missing.push({ kpi: backlogKpi, organ: 'arg-edit', why: r.blockedWhy ?? 'work graph blocked' });
   }
 
@@ -374,7 +382,9 @@ export async function organTick(spec: OrganSpec, prev: OrganState | null, facts:
   for (const s of st.slots.filter(x => x.status === 'running')) {
     const unitsDone = s.units.every(id => st.units[id]!.done);
     const waitingHand = handRole && facts.hands !== null && !s.hand;
-    const r = facts.stages?.[s.id];
+    // Graph results are terminal. A delayed stage report cannot advance the slot again.
+    // An unbound dev-mission slot has no live worker to report progress.
+    const r = s.run || (spec.id === 'dev-mission' && !s.body) ? undefined : facts.stages?.[s.id];
     if (r && !waitingHand) {
       const verb = spec.verbs[s.verb]!.verb;
       if (r === 'failed') {
@@ -534,6 +544,13 @@ export async function organTick(spec: OrganSpec, prev: OrganState | null, facts:
     lesson: `${done.length} done · ${left.length} left over ${st.runsUsed} task Elan run(s) · ${st.stats.resplits} resplit · ${st.stats.reelections} re-election · ${st.stats.handWaits} hand wait — ${reason}`,
   };
   const gen = st.generation;
+  if (spec.id === 'dev-mission' && !done.length && left.length) {
+    if (st.lastEmptyGeneration === gen - 1) {
+      missing.push({ kpi: backlogKpi, organ: spec.supervisor.ref,
+        why: `No completed units in generations ${gen - 1} and ${gen}. Inspect ${left.join(', ')} before retrying. ${reason}` });
+    }
+    st.lastEmptyGeneration = gen;
+  }
   Object.assign(st, dormantState(spec.id), { generation: gen, lastTickAt: nowIso });
   delete st.stoppingReason;
   delete st.stoppingSince;

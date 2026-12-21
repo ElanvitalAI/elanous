@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SPOT-ONBOARD-STEP-OBSERVE-AND-CAP-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21 SPOT-ONBOARD-STEP-OBSERVE-AND-CAP",
+      "reason": "Synthetic entry-point proof: shared cap, actuator deadline, bounded progress/error rows, asynchronous scale consumption. Post-install live catchup measurement remains unmeasured."
+    }
+  }
+}

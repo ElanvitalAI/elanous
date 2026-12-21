@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/SPOT-FORECAST-SERVABLE-DEMAND": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "A full relay prevents all 15 launches. Six shared slots admit two implementation workers without duplicate launches."
+    }
+  }
+}

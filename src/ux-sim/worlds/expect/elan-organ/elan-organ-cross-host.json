@@ -1,6 +1,11 @@
 {
   "schema": 1,
   "entries": {
+    "elan-organ/M5-CROSS-HOST-LEASE-RECLAIM": {
+      "expect": "green",
+      "reason": "One silent writer expires and its unit moves once to the surviving host despite an incomplete census.",
+      "greenSince": "2026-12-21"
+    },
     "elan-organ/ELAN-ORGAN-CROSS-HOST": {
       "expect": "green",
       "reason": "A host outage re-elects the captain and the assignment door replaces the failed writer lease while preserving healthy leases.",

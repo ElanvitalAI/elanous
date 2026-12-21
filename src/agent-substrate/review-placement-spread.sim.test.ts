@@ -1,8 +1,9 @@
+import { reviewWorld } from './review-placement.fixture.js';
 // REVIEW-PLACEMENT-SPREAD (12-07 01:2x P0) — literal scene: REVIEW-LOOP started 5–6 reviews in one tick; every one read the same
 // load1 (load lags a burst) and went to minim5, which the guardian then held at 2.02/cpu while msb1 sat at 0.40/cpu. The order now adds
 // the reviews this HQ already placed on a host (its own ssh processes ÷ review_cap) and skips a host whose placed reviews fill its cap.
 // No shadow mode.
-import { describe, expect, test } from 'bun:test';
+import { afterAll, describe, expect, test } from 'bun:test';
 import { decideReviewPlacement, placedReviewsByHost, type PlacementHost } from './review-placement.js';
 
 const base = { localHost: 'mshq', localCap: 0, env: {}, hostsTriedMax: 3 };
@@ -13,6 +14,7 @@ const hosts = (inflight: Record<string, number>): PlacementHost[] => [
   { host: 'mbp', cap: 9, load1: 21.8, ncpu: 18, inflight: inflight.mbp ?? 0 }, // 출처: #43218 12-07 01:0x HQ resource facts scene (POOL-CAPS review_cap · load1 · ncpu)
   { host: 'spot-aws-12062350-t7ah', cap: null, load1: 1.45, ncpu: 8 },
 ];
+afterAll(reviewWorld(hosts({})));
 const first = (inflight: Record<string, number>) => { const p = decideReviewPlacement({ ...base, hosts: hosts(inflight) }); return p.kind === 'remote' ? p.hosts[0] : p.kind; };
 
 describe('review placement spreads a burst', () => {

@@ -165,7 +165,8 @@ roles:
   - { match: { address: [OP, DIRECTOR, COS, GUARDIAN, TC] }, tier: brain-apex }   # DIRECTOR = the OP seat (SEAT-RENAME-DIRECTOR CEO 12-19)
   - { match: { address: [UX, MK, JUD, TC-ADV] }, tier: seat }
   # FED-AUDITOR · BOTTLENECK-DOCTOR (OP organ sensing members · judgement over the stage board) had no tier (lint «no tier»).
-  - { match: { address: [TRAIN-MANAGER, JUDGE-BUTLER, DSP, RUN-DOCTOR, BRD, RELEASE-ROCKET, FED-AUDITOR, BOTTLENECK-DOCTOR, TRIGGER-STEWARD, PR-LEAD, LAND-LEAD, FLEET-LEAD] }, tier: brain-high }   # *-LEAD = the stage-lead labels (same tier as TRAIN-MANAGER · DSP)
+  # GRD-SPACE-ORG-RENAME (대표 12-21): HEAL (resource/infra restore under GUARDIAN) = the same tier as its SW twin RUN-DOCTOR (RECOVERY).
+  - { match: { address: [TRAIN-MANAGER, JUDGE-BUTLER, DSP, RUN-DOCTOR, BRD, RELEASE-ROCKET, FED-AUDITOR, BOTTLENECK-DOCTOR, TRIGGER-STEWARD, PR-LEAD, LAND-LEAD, FLEET-LEAD, HEAL] }, tier: brain-high }   # *-LEAD = the stage-lead labels (same tier as TRAIN-MANAGER · DSP)
   - { match: { address: [REVIEW-LOOP, REVIEW-LEAD] }, tier: loop-super }   # REVIEW-LEAD = REVIEW-LOOP's lead label
   # GATE-DESK (LOOP-AGENT-V4-FANOUT · the guardian room's intake desk) — demand arithmetic ⊕ hysteresis ⊕ request rows, no judgement
   # (the guardian executes) → base loop.

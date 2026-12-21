@@ -534,7 +534,11 @@ export function ownInboxAgent(id: string, fallback: { address: string; l0: strin
     const { cardsRoot } = require('./card.js') as typeof import('./card.js');
     const own = require('../kit/supervisor-index/owners.js') as typeof import('../kit/supervisor-index/owners.js');
     const { loadOrgMap, DEFAULT_ORG } = require('../org/org-map.js') as typeof import('../org/org-map.js');
-    const agents = own.readAgents(resolve(cardsRoot(), '..', '..'));
+    // Every inbox tick reads the whole roster. Keep the standard parser for YAML Bun cannot parse.
+    const agents = own.readAgents(resolve(cardsRoot(), '..', '..'), text => {
+      try { return Bun.YAML.parse(text); }
+      catch { return (require('yaml') as typeof import('yaml')).parse(text); }
+    });
     const k = agents.findIndex(a => a.id === id);
     if (k < 0) return { address: fallback.address, aliases: [], l0: fallback.l0, space: fallback.l0 };
     let org = DEFAULT_ORG; try { org = loadOrgMap().org; } catch { org = DEFAULT_ORG; }
@@ -556,7 +560,10 @@ export function recipeVoiceMessage(m: VoiceMessage, dir?: string): VoiceMessage 
   } catch { return m; }
 }
 
-export async function liveOwnInboxPass(id: string, o: { stateRoot: string; now: Date; voice: (m: VoiceMessage) => Promise<OwnInboxVoice>; fallback: { address: string; l0: string }; max?: number; foldMax?: number; dbBusyMs?: number; phases?: PhaseClock; answerAfterId?: boolean; answerOnly?: boolean; acts?: boolean; /** DSP-INBOX-DEAD-SINCE-1213 sim switch — the pre-fix pager and no fold cursor (scenes prove the RED). */ legacyPager?: boolean; requestCells?: false; /** The runtime's L0 (the card's supervisor) — wins over the membership's. */ l0?: string; openStore?: () => { store: MsgStore; close(): void } }): Promise<OwnInboxPassReport | null> {
+export async function liveOwnInboxPass(id: string, o: { stateRoot: string; now: Date; voice: (m: VoiceMessage) => Promise<OwnInboxVoice>; fallback: { address: string; l0: string }; max?: number; foldMax?: number; dbBusyMs?: number; phases?: PhaseClock; answerAfterId?: boolean; answerOnly?: boolean; acts?: boolean; /** DSP-INBOX-DEAD-SINCE-1213 sim switch — the pre-fix pager and no fold cursor (scenes prove the RED). */ legacyPager?: boolean; requestCells?: false;
+  /** Substitute the command transport while retaining policy matching and receipt delivery. */
+  doorPorts?: import('../kit/mail-act-door/index.js').DoorPorts;
+  /** The runtime's L0 (the card's supervisor) — wins over the membership's. */ l0?: string; openStore?: () => { store: MsgStore; close(): void } }): Promise<OwnInboxPassReport | null> {
   try {
     if (!tickHasTime()) return null;
     const a = ownInboxAgent(id, o.fallback);
@@ -576,14 +583,18 @@ export async function liveOwnInboxPass(id: string, o: { stateRoot: string; now: 
       // GUARDIAN-CAPACITY-DOOR: the doors the agent declares (agent.yaml `doors:`) act on a ref-tagged mail before the voice
       const dk = require('../kit/mail-act-door/index.js') as typeof import('../kit/mail-act-door/index.js');
       const doors = o.acts === false ? [] : dk.agentDoors(id);
+      const rejectionReply = (m: Message) => {
+        // An unowned order can also name a valid lever. Never run it or let it hide the bad ref.
+        for (const ref of m.refs ?? []) {
+          const miss = dk.unmappedRef(doors, { refs: [ref] });
+          if (miss) return { reply: miss.reply, refs: [`msg:${m.id}`, `door:${miss.door.id}:unmapped`] };
+        }
+        return null;
+      };
       const argvDoor = doors.length ? async (m: Message) => {
         const match = dk.matchDoor(doors, { refs: m.refs ?? [] });
-        if (!match) {
-          // GUARDIAN-ACT-BODY: a ref in a door's namespace with no lever → «no act door» answered here, never the voice's «실행한다»
-          const miss = dk.unmappedRef(doors, { refs: m.refs ?? [] });
-          return miss ? { reply: miss.reply, refs: [`msg:${m.id}`, `door:${miss.door.id}:unmapped`] } : null;
-        }
-        const ports = (require('../kit/mail-act-door/live.js') as typeof import('../kit/mail-act-door/live.js')).liveDoorPorts({ agent: id, address: a.address, stateRoot: o.stateRoot, store, msgId: m.id });
+        if (!match) return rejectionReply(m);
+        const ports = o.doorPorts ?? (require('../kit/mail-act-door/live.js') as typeof import('../kit/mail-act-door/live.js')).liveDoorPorts({ agent: id, address: a.address, stateRoot: o.stateRoot, store, msgId: m.id });
         if (!ports) return null;
         const r = await dk.runDoor(match, { id: m.id, from: m.from, body: m.body, refs: m.refs ?? [] }, ports);
         return { reply: r.reply, refs: r.refs };
@@ -613,7 +624,7 @@ export async function liveOwnInboxPass(id: string, o: { stateRoot: string; now: 
         if (spread) return spread;
         return argvDoor ? await argvDoor(m) : null;
       } : undefined;
-      return await runOwnInboxPass({ address: a.address, aliases: a.aliases, l0: o.l0 ?? a.l0, space: a.space, store, stateRoot: o.stateRoot, now: o.now, voice: (m) => o.voice(recipeVoiceMessage(m)), ...(door ? { door } : {}),
+      return await runOwnInboxPass({ address: a.address, aliases: a.aliases, l0: o.l0 ?? a.l0, space: a.space, store, stateRoot: o.stateRoot, now: o.now, voice: (m) => o.voice(recipeVoiceMessage(m)), ...(door ? { door, rejectionReply } : {}),
         max: o.max, foldMax: o.foldMax, phases: o.phases, answerOnly: o.answerOnly,
         ...(o.answerAfterId ? { answerAfterId: true, answerCursorFile: join(agentHome(o.stateRoot, id), 'inbox-answer-after.cursor') }
           : o.answerOnly ? {} : { answerCursorFile: join(agentHome(o.stateRoot, id), 'inbox-answer.cursor') }),

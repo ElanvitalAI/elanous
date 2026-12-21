@@ -14,6 +14,7 @@ import { pregateRows } from './matching-table.js';
 import { liveStewardRequests, type StewardDeskSubmit, type StewardSentLookup } from './steward-live.js';
 
 export interface PregateSweepDeps {
+  readonly reserve?: (heads: import('./pregate-reservations.js').ReservedHead[]) => void;
   readonly prs: readonly PrIn[];
   readonly greenLanes: readonly string[];
   readonly knownSeats: ReadonlySet<string>;
@@ -40,6 +41,7 @@ export function runStewardPregateSweep(d: PregateSweepDeps): PregateSweepResult 
   const rows = pregateRows(d.prs, d.greenLanes, d.knownSeats);
   const submitted: Array<{ pr: number; head: string; by: string; key: string }> = [];
   const failed: Array<{ pr: number; why: string }> = [];
+  const unsubmitted: typeof rows[number][] = [];
   let reused = 0;
   let deferred = 0;
   // The desk outcome of the current row, read back from the wrapped door (requestPregate keeps its boolean contract).
@@ -58,7 +60,14 @@ export function runStewardPregateSweep(d: PregateSweepDeps): PregateSweepResult 
     const outcome = last as { key: string; reused: boolean; requeued: boolean; by: string } | null;
     if (outcome && !outcome.reused) submitted.push({ pr: row.pr, head: row.head, by: outcome.by, key: outcome.key });
     else if (outcome) reused += 1;
-    else failed.push({ pr: row.pr, why: lastError ?? 'no full head sha' });
+    else {
+      failed.push({ pr: row.pr, why: lastError ?? 'no full head sha' });
+      unsubmitted.push(row);
+    }
+  }
+  if (d.reserve) {
+    try { d.reserve(unsubmitted.concat(rows.slice(rows.length - deferred)).map(r => ({ pr: r.pr, head: r.headSha ?? '' }))); }
+    catch (error) { if (d.maxNew === 0) throw error; d.log?.('pregate-reservations-unwritten', { error: String(error) }); }
   }
   return { rows: rows.length, submitted, reused, failed, deferred };
 }
@@ -89,6 +98,7 @@ export interface PregateSweepIo {
   readGreenLanes(): Promise<readonly string[]>;
   knownSeats(): Promise<ReadonlySet<string>>;
   maxNew(): number;
+  readonly reserve?: PregateSweepDeps['reserve'];
   readonly desk: StewardDeskSubmit;
   readonly post?: PregateSweepDeps['post'];
   readonly sent?: StewardSentLookup;
@@ -112,6 +122,6 @@ export async function runPregateSweepIo(io: PregateSweepIo): Promise<PregateSwee
   try { maxNew = io.maxNew(); } catch (error) { unmeasured.push(`policy(${short(error)})`); }
   try { knownSeats = await io.knownSeats(); } catch (error) { io.log?.('steward-pregate-seats-unread', { error: short(error) }); }
   if (unmeasured.length) { io.log?.('steward-pregate-blind', { unmeasured }); return { ...blind, unmeasured }; }
-  const result = runStewardPregateSweep({ prs, greenLanes, knownSeats, desk: io.desk, maxNew, ...(io.post ? { post: io.post } : {}), ...(io.sent ? { sent: io.sent } : {}), ...(io.log ? { log: io.log } : {}) });
+  const result = runStewardPregateSweep({ prs, greenLanes, knownSeats, reserve: io.reserve, desk: io.desk, maxNew, ...(io.post ? { post: io.post } : {}), ...(io.sent ? { sent: io.sent } : {}), ...(io.log ? { log: io.log } : {}) });
   return { ...result, unmeasured };
 }

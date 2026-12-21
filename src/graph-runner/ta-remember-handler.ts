@@ -91,6 +91,8 @@ function parseRememberIntent(input: unknown): { ok: true; intent: ParsedRemember
  */
 export function createTaRememberHandler(deps: TaRememberHandlerDeps = {}): InProcessHandler {
   return async (context: InProcessHandlerContext): Promise<InProcessHandlerResult> => {
+    if (context.stateRoot && !deps.memory && !context.memory)
+      return { ok: false, outcome: 'failed', error: 'Remember requires a verified member session and bound memory' };
     const envelope = context.input as { ask?: unknown; context?: Record<string, unknown> } | null;
     const ctx = envelope?.context;
     const key = typeof ctx?.key === 'string' ? ctx.key.trim() : '';

@@ -64,6 +64,7 @@ else:
 `, { mode: 0o755 });
     // This fixture PR has no cell contract. Never invoke the real HQ CLI from a simulated universe.
     writeFileSync(join(bin, 'eln'), `#!/bin/sh
+if [ "$4" = "hosts.pregate-placement" ]; then echo '["'"$RES_ADMITTED_HOSTS"'"]'; exit 0; fi
 if [ "$1 $2 $3" = "work cell core-proof" ]; then exit 0; fi
 exit 1
 `, { mode: 0o755 });

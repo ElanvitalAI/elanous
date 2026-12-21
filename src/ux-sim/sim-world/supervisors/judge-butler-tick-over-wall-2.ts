@@ -84,8 +84,8 @@ async function leaseTick(root: string) {
     await judgeButlerTickWith({
       ...io,
       voiceLlm: () => null,
-      liveContext: (_now, opts) => {
-        const ctx = io.liveContext(now, {
+      liveContext: async (_now, opts) => {
+        const ctx = await io.liveContext(now, {
           ...opts,
           mark: (name, sub) => {
             if (name === 'collect.prep') prepStarted ??= performance.now();

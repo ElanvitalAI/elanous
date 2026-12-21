@@ -14,6 +14,14 @@ imports:
   - land-train-risk.yaml
   - land-train-check.yaml
 
+pre_rebase:
+  per_tick_max: 4  # shares the repair lane budget
+
+individual:
+  stall_min: 15
+  recovery_min: 5
+  train_only: 'vault|credential|(^|[-_./])auth|secrets?'
+
 train:
   max_cars: 8                   # normal-class train size cap (a car past this waits for the next train)
   target_green: 0.8             # Π p(car) of a train stays ≥ this (adaptive size · low-risk PRs ride long trains)
@@ -83,9 +91,9 @@ freshness:
 isolate:
   # Red train: eject the lowest-p car (only when it is riskier than the safest car), re-check the rest; equal risk or after
   # this many ejects without a green rest → split in halves.
-  max_ejects: 2
+  max_ejects: 0  # Attribute first, then bisect without guessing from risk.
   # TRAIN-BUNDLE-FIRST (대표 12-07 11:0x «한 번에 착지가 이뤄져야 하는데 그래서 속도가 안 난다»): train.jsonl 12-07 2h — 226 checks,
-  # 147 of one car · 127 red. A red bundle was halved serially until one car rode alone. Now a red train of ≥ prefix_min_cars checks
+  # 147 of one car · 127 red. A red bundle was halved serially until one car rode alone. An unattributed multi-shard RED of ≥ prefix_min_cars checks
   # its prefixes N/2, N/4 … 1 at once (each on its own pool hosts) and the longest GREEN prefix lands at once; the suspects between it
   # and the shortest red prefix are isolated further; the cars past it ride the next train. split = the v1 eject / halves only.
   mode: prefix
@@ -167,6 +175,7 @@ intake:
 # none of this PR's files since the guard» ⊕ merge · rc 76 = guard again (≤ reguard_max · cap 5) · then HOLD 75. The caller switches
 # (lock scope · parallel guards · the rollback switch) arrive with the caller PRs (B1 land-one · B2 train).
 land:
+  destructive_migration: '(^|/)(migrations?|schema)/.*(destructive|drop|truncate|purge|delete|reset|down)([._/-]|$)'
   reguard_max: 2
 
 # Car classes (12-04 lane dispatch.sh: ~90 lands/h). The first car of a train sets its class and size cap.

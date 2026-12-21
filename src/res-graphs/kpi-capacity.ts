@@ -122,6 +122,13 @@ export function bindingStage(f: CapacityFacts, pol: KpiCapacityPolicy): Binding 
   return best;
 }
 
+/** ACCEL-PIN-NO-SHORTEN: the FAST window in force = the later of the window file and the phase ledger's FAST phase (null = none). */
+export function longerFast(file: { until: string; by: string } | null, phase: { until: string; by: string } | null): { until: string; by: string } | null {
+  const pick = (x: { until: string; by: string } | null) => (x && Number.isFinite(Date.parse(x.until)) ? { until: x.until, by: x.by } : null);
+  const a = pick(file), b = pick(phase);
+  return a && b ? (Date.parse(b.until) > Date.parse(a.until) ? b : a) : a ?? b;
+}
+
 /** Minutes left on the FAST window (0 = none). */
 export const fastLeftMin = (f: CapacityFacts, now: Date): number => (f.fast ? Math.max(0, Math.round((Date.parse(f.fast.until) - now.getTime()) / MIN)) : 0);
 
@@ -393,6 +400,7 @@ export function liveDeps(ctx: NodeContext = {}): KpiCapacityDeps {
   const { effectiveInstanceRoot } = require('../instance/resolve.js') as typeof import('../instance/resolve.js');
   const live = require('../kit/stage-slots/live.js') as typeof import('../kit/stage-slots/live.js');
   const fastKit = require('../kit/stage-slots/fast.js') as typeof import('../kit/stage-slots/fast.js');
+  const phaseLive = require('../kit/op-phase/live.js') as typeof import('../kit/op-phase/live.js');
   const { spawnElanousSync } = require('../instance/spawn-elanous.js') as typeof import('../instance/spawn-elanous.js');
   /* eslint-enable @typescript-eslint/no-require-imports */
   const seatState = ctx.input?.vars?.seatState ?? process.env.ELANOUS_SEAT_STATE ?? seatStateRoot();
@@ -419,7 +427,8 @@ export function liveDeps(ctx: NodeContext = {}): KpiCapacityDeps {
         return Object.fromEntries(Object.entries(doc.stages ?? {}).flatMap(([s, v]) => (typeof v?.silence?.owner === 'string' ? [[s, v.silence.owner]] : [])));
       } catch { return {}; }
     },
-    fast: () => { const s = fastKit.activeFast(fastKit.readFastState(stateRoot), now.getTime()); return s ? { until: s.until, by: s.by } : null; },
+    // ACCEL-PIN-NO-SHORTEN: FAST is the phase now — the window file alone missed OP's long ACCEL hold and re-opened a 98-minute one
+    fast: () => longerFast(fastKit.activeFast(fastKit.readFastState(stateRoot), now.getTime()), phaseLive.liveFastFromPhase(stateRoot, now.getTime())),
     landRows: (sinceMs) => {
       const p = join(stateRoot, 'land-graph', 'ledger.jsonl');
       if (!existsSync(p)) return [];

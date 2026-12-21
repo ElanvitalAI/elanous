@@ -67,3 +67,16 @@ describe('recipe — ⛔ 「Claude 없이 도는 결정」의 장치', () => {
     expect(() => parseRecipe('{"questions":{"q":{"type":"noul","instructions":"i"}}}')).toThrow(RecipeError);
   });
 });
+
+test('recorded actions keep only stable targets and reject malformed layers before replay', () => {
+  expect(R({ steps: [
+    { layer: 'dom', target: { 'data-el': 'upload.attach', value: 'discard' } },
+    { layer: 'screen', target: 'choose-file', text: 'discard' },
+  ] }).steps).toEqual([
+    { layer: 'dom', target: { 'data-el': 'upload.attach' } },
+    { layer: 'screen', target: 'choose-file' },
+  ]);
+  for (const step of [null, { layer: 'other', target: 'x' }, { layer: 'dom', target: 'x' },
+    { layer: 'dom', target: { 'data-el': 'x"] *' } }, { layer: 'screen', target: '' }])
+    expect(() => R({ steps: [step] })).toThrow(RecipeError);
+});

@@ -6,7 +6,7 @@
 // Done when: security review PASS boards · FAIL blocks its head (LAND-TRAIN-HOLD-REVIEW-REQUIRED 12-05) · a real security-4 defect is a stacked-fix
 //            HOLD · a security car with no review door reaches the human node (the run ends awaiting approval) · a review with no
 //            verdict (reviewer down) is transport: the car parks with a backoff, no card (LAND-TRAIN-EDGE-HOLD-NO-HOTLOOP).
-// Done when: the train manager shrinks trains after main-red in the run ledger and moves shards off a failing host.
+// Done when: the train manager preserves train size after main-red in the run ledger and moves shards off a failing host.
 // Done when: train k+1's check starts on «main ⊕ k»; it is reused when k lands exactly, rebuilt when k is red (seeds 1..3).
 // Edge: a shard preempted on a spot host is unmeasured — cars go back, no culprit.
 // Done when: a 30-PR queue (2 bad · 2 flaky) lands as many, sooner, than the v1 path of the same graph (no brain · no speculation).
@@ -217,19 +217,18 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
   },
   {
     id: 'LAND-TRAIN-V2-ARG-SHRINK',
-    title: 'after main-red in the run ledger the train manager halves the train size and logs why',
+    title: 'after main-red in the run ledger the train keeps its full size',
     async run(ctx) {
-      // 10 recent checks, 3 of them main-red (0.3 ≥ 0.15) → train.max_cars 8 → 4
+      // 10 recent checks, 3 of them main-red (0.3 ≥ 0.15) → diagnostic only
       // timed on the sim clock (t = 0): the supervisor's window (train-situations window_min) reads only events it can place in time
       const history = [...Array.from({ length: 10 }, () => ({ event: 'train.check', verdict: 'red' })), ...Array.from({ length: 3 }, () => ({ event: 'train.main-red' }))].map((e) => ({ at: SIM_T0, ...e }));
       const queue = Array.from({ length: 8 }, (_, i) => car(1400 + i, [`src/as-${i}/a.ts`]));
       const { res, ledger } = await run(ctx, queue, { history });
       const firstTrain = res.trains[0]?.cars.length;
-      const adj = res.adjustments.find((a) => a.knob === 'train.max_cars');
-      ctx.recorder.event('arg-shrink', { adjustments: res.adjustments, firstTrain, logged: ledger.filter((e) => e.event === 'train.adapt').length });
-      if (res.status !== 'done' || !adj || adj.from !== 8 || adj.to !== 4 || adj.situation !== 'main-red-spike' || !adj.reason || firstTrain !== 4 || res.landed.length !== 8
-        || !ledger.some((e) => e.event === 'train.adapt' && e.knob === 'train.max_cars'))
-        return fail('no adaptation', 'train.max_cars 8→4 by main-red-spike (logged with a reason), first train 4 cars, 8 lands', { adjustments: res.adjustments, firstTrain, ...brief(res) });
+      ctx.recorder.event('main-red', { adjustments: res.adjustments, firstTrain });
+      if (res.status !== 'done' || res.adjustments.length || firstTrain !== 8 || res.landed.length !== 8
+        || ledger.some(e => e.event === 'train.adapt'))
+        return fail('main red slowed boarding', '8 cars, 8 lands, zero adjustments', { adjustments: res.adjustments, firstTrain, ...brief(res) });
       return { ok: true };
     },
   },
@@ -238,7 +237,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
     title: 'a host failing most shards in the run ledger is moved out of placement; flaky spike adds an eject',
     async run(ctx) {
       const history = [
-        ...Array.from({ length: 4 }, () => ({ event: 'train.shard', host: 'wk-a', verdict: 'red' })),
+        ...Array.from({ length: 4 }, () => ({ event: 'train.shard', host: 'wk-a', verdict: 'unmeasured' })),
         ...Array.from({ length: 4 }, () => ({ event: 'train.shard', host: 'wk-b', verdict: 'green' })),
         ...Array.from({ length: 5 }, () => ({ event: 'train.check', verdict: 'green' })), { event: 'train.flaky' }, { event: 'train.flaky' },
       ].map((e) => ({ at: SIM_T0, ...e }));

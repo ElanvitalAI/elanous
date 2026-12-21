@@ -9,10 +9,11 @@
 // guardian's reconcile tags it (cloud:<p> · billing:<x>) — the reader never guesses.
 // Design: ~/elanous-hq/seat-state/OP/HOST-SOURCE-ONE-LEDGER-1209.md (SCQA · reader map · migration order).
 
+import { capabilityView, type Evidence } from '../host-readiness/capability.js';
 export type HostProvider = string; // local · gcp · aws · azure · oracle · runpod · … (cloud:<p> tag) · unknown = untagged row
 export type HostLifecycle = 'owned' | 'on-demand' | 'spot' | 'pod' | 'unknown';
 export type HostHealthWord = 'healthy' | 'degraded' | 'unhealthy' | 'reserved' | 'unknown';
-export interface HostRow {
+export interface HostRow extends ReturnType<typeof capabilityView> {
   readonly v: 'host@1';
   readonly id: string;
   readonly provider: HostProvider;
@@ -24,8 +25,6 @@ export interface HostRow {
   /** The guardian's registry word (ready · onboarding · degraded · down · retired …) — null when the row has none. */
   readonly registryHealth: string | null;
   readonly state: 'active' | 'retired' | 'removed';
-  readonly roles: readonly string[];
-  readonly capabilities: readonly string[];
   readonly hq: boolean;
   /** Paid and approved to take work now (a paid row not approved is a stopped / unapproved VM — a lease can start it). */
   readonly serving: boolean;
@@ -40,7 +39,7 @@ export interface HostFilter { readonly provider?: string; readonly lifecycle?: H
 export interface HostSourceAdapter { rows(): readonly HostRow[] }
 
 /** The subset of a resource fact the adapter reads (kit/resource-facts types · kept structural so the door owns its own schema). */
-export interface FactLike {
+export interface FactLike extends Evidence {
   readonly host: string; readonly roles: readonly string[]; readonly paid: boolean; readonly paidApproved: boolean; readonly hq: boolean;
   readonly health: string; readonly source: string; readonly preemptible?: boolean; readonly tags?: readonly string[];
   readonly state?: 'active' | 'retired' | 'removed'; readonly registryHealth?: string; readonly loadAt?: string | null;
@@ -54,14 +53,15 @@ const HEALTH: ReadonlySet<string> = new Set(['healthy', 'degraded', 'unhealthy',
 export function hostRowOf(f: FactLike, costPerHourUsd: number | null = null): HostRow {
   const tags = f.tags ?? [];
   const g = f.guardian ?? {};
-  const billing = tagValue(tags, 'billing');
+  const raw = tagValue(tags, 'billing');
+  const billing = raw === 'ondemand' || raw === 'fixed' ? 'on-demand' : raw;
   const lifecycle: HostLifecycle = billing === 'pod' || billing === 'spot' || billing === 'owned' || billing === 'on-demand' ? billing
     : f.preemptible ? 'spot' : !f.paid ? 'owned' : f.paid ? 'on-demand' : 'unknown';
   const provider = tagValue(tags, 'cloud') ?? tagValue(tags, 'provider') ?? str(g.provider) ?? (lifecycle === 'owned' ? 'local' : 'unknown');
   return {
     v: 'host@1', id: f.host, provider, lifecycle, region: tagValue(tags, 'region') ?? str(g.region), providerRef: str(g.instanceId) ?? str(g.providerRef),
     costPerHourUsd, health: (HEALTH.has(f.health) ? f.health : 'unknown') as HostHealthWord, registryHealth: f.registryHealth ?? null,
-    state: f.state ?? 'active', roles: [...f.roles], capabilities: tags.filter((t) => t.startsWith('role:') || t.startsWith('cap:')).map((t) => t.slice(t.indexOf(':') + 1)),
+    state: f.state ?? 'active', ...capabilityView(f),
     hq: f.hq, serving: !f.paid || f.paidApproved, expiresAt: str(g.leaseEndsAt) ?? str(g.expiresAt), idleSince: str(g.idleSince),
     source: f.source === 'ledger' || f.source === 'policy' ? f.source : 'default', updatedAt: f.loadAt ?? null,
   };
@@ -71,7 +71,7 @@ export function hostRowOf(f: FactLike, costPerHourUsd: number | null = null): Ho
 export function filterHosts(rows: readonly HostRow[], q: HostFilter = {}): HostRow[] {
   return rows.filter((r) => (q.all || r.state === 'active') && (!q.ledgerOnly || r.source === 'ledger')
     && (!q.provider || r.provider === q.provider) && (!q.lifecycle || r.lifecycle === q.lifecycle)
-    && (!q.role || r.roles.includes(q.role) || r.capabilities.includes(q.role)))
+    && (!q.role || r.roles.includes(q.role)))
     .sort((a, b) => a.id.localeCompare(b.id));
 }
 
@@ -86,7 +86,7 @@ export function leaseCandidatesFor(rows: readonly HostRow[], role: string, held:
   const drop = (why: string) => { dropped[why] = (dropped[why] ?? 0) + 1; return false; };
   const candidates = rows.filter((r) => {
     if (r.state !== 'active' || r.hq) return false;
-    if (!(r.roles.includes(role) || r.roles.includes('burst'))) return false;
+    if (!(r.grants.includes(role) || r.grants.includes('burst'))) return false;
     if (r.lifecycle !== 'on-demand') return false;
     if (r.source !== 'ledger') return drop('원장 미등록(시드)');
     if (r.serving) return drop('이미 room');

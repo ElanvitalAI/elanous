@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/RESOURCE-READINESS-CONTRACT": {
+      "expect": "green",
+      "greenSince": "2026-12-21 RESOURCE-READINESS-CONTRACT",
+      "reason": "The real readiness probe on a sandbox checkout without git identity is judged by the contract's probe registry: the shipped resource-readiness.yaml keeps that host out of release-prepare and the fleet lane (ta-launch) while pregate still takes it; once identity is set every lane admits it; an installed elanous behind the HQ beyond the patch lag is out of the hand lane only. With the contract removed the same identity-less host is admitted to release-prepare (mutation RED)."
+    }
+  }
+}

@@ -32,7 +32,7 @@ sim_evidence:
   min_seeds: 5
   engines: [legacy, graph]
   pass_verdicts: [pass, promoted]
-  markers: ["시뮬", "시험 우주", "합성 사건", "합성 이벤트", "합성 주입", "sim world", "synthetic event"]
+  markers: ["시뮬", "시험 우주", "합성 사건", "합성 이벤트", "합성 주입", "sim world", "simkit", "sim scene", "synthetic event"]
   request:
     # SIM-RECEIPT-CARRY: the run id ends in the scene — one seed of two scenes used to collide («run already exists»)
     scene: "eln --test sim world run {world} --seed {seed} --engine both --only {scene} --run-id {pr}-{head12}-s{seed}-{scene}"
@@ -174,6 +174,12 @@ judge_llm:
   reasoning: medium
   timeout_ms: 90000
   forbid: ["glm", "zai", "z-ai", "zhipu"]
+
+# JUDGE-CACHE-MISS-UNCHANGED-HEAD (12-22): the butler's PR facts cache (src/kit/pr-facts/sign-cache.ts) outlives the tick process.
+# A merged PR whose landed head and land/review ledger rows did not change is served from it (receipt · security · review
+# refreshed by fleet jobs) and read fresh once per `inactive_refresh_ticks` sweep passes · 1 = every pass.
+pr_facts_cache:
+  inactive_refresh_ticks: 6
 
 # Default lifetime of newly created HOLDs; explicit TTLs remain supported (JUDGE-LOAD-REDUCTION §0b · J10).
 hold:

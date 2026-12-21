@@ -49,6 +49,28 @@ function oneButton() {
   return { state, driver };
 }
 
+test('unsupported capture cannot start even with a verified recipe', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'recipe-unit-'));
+  try {
+    const store = createRecipeStore(dir, KEY);
+    const request = { goal: 'g', target_app: 'A' };
+    const planner: RecipePlanner = async () => ({ ok: true, lines: ['click 2 3'] });
+    const deps = { store, driver: oneButton().driver, planner, now: Date.now, scenario: 'capture' };
+    expect((await runWithRecipe(request, deps)).recipeSaved).toBe(true);
+
+    const app = oneButton();
+    const events: string[] = [];
+    // A caller passing a stale capture option must not fall through to ordinary replay.
+    const stale = { ...deps, driver: app.driver, capture: {
+      ledger: { canWrite: () => true },
+      async read() { events.push('read'); return { loginScreen: true }; },
+    } };
+    expect(await runWithRecipe(request, stale)).toMatchObject({ outcome: 'rejected', modelCalls: 0 });
+    expect(events).toEqual([]);
+    expect(app.state.performed).toEqual([]);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('second run replays with zero planner calls; a non dry-run driver is refused before the planner', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'recipe-unit-'));
   try {
@@ -68,6 +90,26 @@ test('second run replays with zero planner calls; a non dry-run driver is refuse
     expect(refused.outcome).toBe('rejected');
     expect(plans).toBe(first.modelCalls);
     expect(store.reactions().map(r => r.path)).toEqual(['model', 'recipe']);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('recipe replay records a failed read-back after saving without retrying the action', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'recipe-unit-'));
+  try {
+    const store = createRecipeStore(dir, KEY);
+    const app = oneButton();
+    const result = await runWithRecipe({ goal: 'g', target_app: 'A' }, {
+      store: { ...store, save(recipe) {
+        if (!store.save(recipe)) return false;
+        writeFileSync(join(dir, `${recipe.key}.json`), '{}');
+        return true;
+      } },
+      driver: app.driver, planner: async () => ({ ok: true, lines: ['click 2 3'] }), now: () => 0, scenario: 's',
+    });
+    expect(result).toMatchObject({ outcome: 'failed', reason: 'recipe read-back failed', recipeSaved: false, modelCalls: 1 });
+    expect(result.recipe).toBeUndefined();
+    expect(app.state.performed).toEqual(['click 2 3']);
+    expect(store.reactions()).toMatchObject([{ outcome: 'failed', path: 'model', attempt: 1, revision: 0, modelCalls: 1 }]);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

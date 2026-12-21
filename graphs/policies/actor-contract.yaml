@@ -5,3 +5,5 @@ min_heartbeat_gap_sec: 1
 wake: on-demand
 # A live actor repeating the same state still refreshes its heartbeat after this many minutes (capped at half of stall_after_min).
 heartbeat_refresh_min: 5
+# Daily guardian write budget in bytes (RES-LEDGER-WRITE-ON-CHANGE).
+guardian_daily_bytes: 5000000

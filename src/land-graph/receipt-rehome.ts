@@ -23,6 +23,7 @@
 //   land-graph-rehome` / 판단 근거 = the guardian ledger (`eln world facts get host.<h>` · hosts.pregate) / 수복과 인계 = the desk
 //   job's own receipt (a GREEN dir with focused.raw) is read by the next tick; a failed job is the desk's retry (max_attempts) —
 //   after that the decision stays focused-unreadable and its RES card names the hosts.
+import { ReviewRefusal } from './train/review-split.js';
 import type { HostFact } from '../kit/resource-facts/types.js';
 
 export const HOST_UNAVAILABLE = 'host-unavailable';
@@ -71,20 +72,20 @@ export interface ReceiptRehome {
   /** The desk job for (pr, head) that is not terminal · null = none. */
   open(pr: number, head: string): RehomeJob | null;
   /** Submit (idempotent by the desk launchKey pr ⊕ head). `security` = the one security re-gate of this head (RECEIPT-SOURCE-REGATE). */
-  submit(pr: number, head: string, why: string, o?: { readonly security?: boolean; readonly supply?: boolean }): { key: string; reused: boolean; terminal: boolean; status: string; skip?: string };
+  submit(pr: number, head: string, why: string, o?: { readonly security?: boolean; readonly supply?: boolean; readonly train?: boolean }): { key: string; reused: boolean; terminal: boolean; status: string; skip?: string };
   /** This requester's terminal jobs not yet collected (collecting lets the desk gc them after keep_done_min). */
   collect(): RehomeJob[];
 }
 /** spent = the desk kept a terminal job for this head (done · or failed past max_attempts) and will not run it again. */
 export type RehomeAction = 'requested' | 'in-flight' | 'capped' | 'spent' | 'skipped' | 'not-stranded' | 'error';
-export interface RehomeOutcome { readonly pr: number; readonly head: string; readonly action: RehomeAction; readonly why: string; readonly key?: string }
+export interface RehomeOutcome { readonly reviewCore?: string[]; readonly pr: number; readonly head: string; readonly action: RehomeAction; readonly why: string; readonly key?: string }
 
 /** One head: reuse an open job; security repair explicitly needs a new receipt even if its host is available.
  *  LAND-30-RECEIPT-SUPPLY (대표 12-09 20:3x «왜 착지 30 을 못 가나»): `supplyWhy` = a ready (non-draft · base main) head with NO
  *  same-head receipt at all — 12-09 20:2x 173 of 381 open non-draft PRs had never been pregated (hand PRs opened ready without a
  *  pregate; the triage pregates drafts only) while the desk pregate lane ran 2 of 4 slots. The same one-job-per-head identity
  *  (spent after it) applies, so a RED or failed run is never re-submitted here. */
-export function rehomeOne(r: ReceiptRehome, pr: number, head: string, requestedThisTick: number, securityRepairWhy?: string, supplyWhy?: string): RehomeOutcome {
+export function rehomeOne(r: ReceiptRehome, pr: number, head: string, requestedThisTick: number, securityRepairWhy?: string, supplyWhy?: string, train = false): RehomeOutcome {
   try {
     const open = r.open(pr, head);
     if (open) return { pr, head, action: 'in-flight', why: `re-gate ${open.key} ${open.status}${open.host ? ` on ${open.host}` : ''}`, key: open.key };
@@ -93,12 +94,12 @@ export function rehomeOne(r: ReceiptRehome, pr: number, head: string, requestedT
     if (!s.stranded) return { pr, head, action: 'not-stranded', why: s.why };
     if (requestedThisTick >= r.perTickMax) return { pr, head, action: 'capped', why: `${s.why} · re-gate cap ${r.perTickMax}/tick reached · next tick` };
     const reason = securityRepairWhy !== undefined ? { security: true } : supplyWhy !== undefined ? { supply: true } : undefined;
-    const sub = r.submit(pr, head, s.why, reason);
+    const sub = r.submit(pr, head, s.why, train ? { ...reason, train } : reason);
     if (sub.skip) return { pr, head, action: 'skipped', why: sub.skip, key: sub.key };
     if (sub.reused && sub.terminal) return { pr, head, action: 'spent', why: `${s.why} · re-gate ${sub.key} already ${sub.status} (desk retries spent)`, key: sub.key };
     return { pr, head, action: sub.reused ? 'in-flight' : 'requested', why: `${s.why} · re-gate ${sub.key}${sub.reused ? ' (reused)' : ''}`, key: sub.key };
   } catch (e) {
-    return { pr, head, action: 'error', why: `re-gate failed: ${String(e instanceof Error ? e.message : e).slice(0, 160)}` };
+    return { pr, head, action: 'error', ...(e instanceof ReviewRefusal ? { reviewCore: e.core } : {}), why: `re-gate failed: ${String(e instanceof Error ? e.message : e).slice(0, 160)}` };
   }
 }
 
@@ -106,10 +107,10 @@ export function rehomeOne(r: ReceiptRehome, pr: number, head: string, requestedT
 /** Compare against current PR facts before entering the synchronous desk submission. */
 export async function rehomeCurrent(
   r: ReceiptRehome, pr: number, head: string, requestedThisTick: number, currentHead: () => Promise<string | null>,
-  securityRepairWhy?: string, supplyWhy?: string,
+  securityRepairWhy?: string, supplyWhy?: string, train = false,
 ): Promise<RehomeOutcome> {
   const current = await currentHead().catch(() => null);
   if (!current) return { pr, head, action: 'skipped', why: 'rehome-skip:head-unavailable' };
   if (current !== head) return { pr, head, action: 'skipped', why: 'rehome-skip:stale-head' };
-  return rehomeOne(r, pr, head, requestedThisTick, securityRepairWhy, supplyWhy);
+  return rehomeOne(r, pr, head, requestedThisTick, securityRepairWhy, supplyWhy, train);
 }

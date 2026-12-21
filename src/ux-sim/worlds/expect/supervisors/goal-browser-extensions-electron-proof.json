@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-BROWSER-EXTENSIONS-ELECTRON-PROOF": {
+      "expect": "green",
+      "reason": "Electron loads a verified CRX of the rank-1 allow-list extension (uBlock Origin Lite) and refuses a non-CRX, a package that unpacks past the cap, and a store id that is not on the allow list.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

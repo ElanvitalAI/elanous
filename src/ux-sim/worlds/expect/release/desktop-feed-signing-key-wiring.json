@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "release/DESKTOP-FEED-SIGNING-KEY-WIRING": {
+      "expect": "green",
+      "reason": "Missing keys defer only the feed with one issuance card. Only a trusted vault key can sign a publishable Windows pointer.",
+      "greenSince": "2026-12-21 DESKTOP-FEED-SIGNING-KEY-WIRING"
+    }
+  }
+}

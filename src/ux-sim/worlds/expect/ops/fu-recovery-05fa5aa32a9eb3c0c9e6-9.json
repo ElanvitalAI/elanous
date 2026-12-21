@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FU-RECOVERY-05FA5AA32A9EB3C0C9E6-9": {
+      "expect": "green",
+      "reason": "Only identical train batches can yield opposing host votes.",
+      "greenSince": "2026-12-21 FU-RECOVERY-05FA5AA32A9EB3C0C9E6-9"
+    }
+  }
+}

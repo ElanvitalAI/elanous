@@ -1,3 +1,4 @@
+import { organLabel } from '../loop-agent/organ-id.js';
 import { routeAtEntrance } from '../kit/mail-route/entrance.js';
 import { postUpwardStatus, readUpwardMailPolicy } from '../kit/mail-route/upward-mail.js';
 import { handAskReference } from '../kit/mail-route/hand-dedupe.js';
@@ -727,7 +728,7 @@ export function registerMsgCommands(program: Command, deps: MsgCliDeps = {}): vo
           ...(seam?.observationRoot ? { observationRoot: seam.observationRoot } : {}) });
       } finally { store.close(); }
       emit({ agentReply: { address, requestId: request.id, ...result } }, json,
-        () => out.log(`자동 답 ${result.replyId === null ? '없음' : `#${result.replyId}`} (${address} → ${request.from})${result.posted ? '' : ' — 이미 있음'}`));
+        () => out.log(`자동 답 ${result.replyId === null ? '없음' : `#${result.replyId}`} (${address} → ${organLabel(request.from)})${result.posted ? '' : ' — 이미 있음'}`));
     } catch (error) {
       out.error(`msg: 자동 답 실패: ${error instanceof Error ? error.message : String(error)}`);
     }
@@ -1047,6 +1048,11 @@ export function registerMsgCommands(program: Command, deps: MsgCliDeps = {}): vo
         stored = landed;
       }
       const decided = gate as ReturnType<typeof gatePost> | null;
+      if (decided?.action === 'context') {
+        emit({ bus: decided.receipt.id, space: decided.receipt.space, to }, opts.json,
+          () => out.log(`msg post: context saved on bus ${decided.receipt.id} in ${decided.receipt.space} for ${to}`));
+        return;
+      }
       if (decided?.action === 'refuse') throw new Error(decided.error);
       if (decided?.action === 'divert') {
         const receipt = decided.ledger === 'coach-note' ? { receipt: 'coach-note 로 전달됨' } : {};
@@ -1057,12 +1063,12 @@ export function registerMsgCommands(program: Command, deps: MsgCliDeps = {}): vo
       if (stored === null) throw new Error('msg post: nothing stored');
       if ('consumed' in stored) {
         const outcome = stored;
-        emit(outcome, opts.json, () => out.log(`msg post: ${outcome.from} → ${outcome.to} · ${outcome.consumed}`));
+        emit(outcome, opts.json, () => out.log(`msg post: ${organLabel(outcome.from)} → ${organLabel(outcome.to)} · ${outcome.consumed}`));
         return;
       }
       const posted: Message = stored;
       // MAIL-DEAD-ADDRESS-GUARD — the address book moved it (an old address → its answering party): say so once.
-      if (posted.to !== canonicalMessageAddress(envelope.to) && (posted.refs ?? []).some(r => r.startsWith('forwarded-from:'))) out.error(`msg post: ${envelope.to} → forwarded to ${posted.to} (address book)`);
+      if (posted.to !== canonicalMessageAddress(envelope.to) && (posted.refs ?? []).some(r => r.startsWith('forwarded-from:'))) out.error(`msg post: ${envelope.to} → forwarded to ${organLabel(posted.to)} (address book)`);
       // Only a durable row carrying this exact link can promote the ledger's words into OP memory.
       // Origin-key replays may return a different prior message; digests/diversions are not posts.
       const verifiedId = crownRefs.find(ref => ref.startsWith('crown-directive:'))?.slice('crown-directive:'.length);
@@ -1386,7 +1392,7 @@ export function registerMsgCommands(program: Command, deps: MsgCliDeps = {}): vo
         // MSG-RECEIPT-IMPLIES-ACK ③ — backfill for mail decided before a terminal receipt implied the ack.
         const { ids, inputs } = withStore(store => { const acked = store.ackReceipted(to); return { ids: acked, inputs: ackDigestInputs(store, to, acked) }; });
         const recorded = await digestOf(inputs);
-        emit({ recipient: to, receipted: ids.length, ids, ...digestJson(recorded) }, opts.json, () => out.log(`${to} acknowledged ${ids.length} receipted message${ids.length === 1 ? '' : 's'}${ids.length === 0 ? '' : `: #${ids.join(' #')}`}`));
+        emit({ recipient: to, receipted: ids.length, ids, ...digestJson(recorded) }, opts.json, () => out.log(`${organLabel(to)} acknowledged ${ids.length} receipted message${ids.length === 1 ? '' : 's'}${ids.length === 0 ? '' : `: #${ids.join(' #')}`}`));
         printDigest(recorded);
         return;
       }
@@ -1406,7 +1412,7 @@ export function registerMsgCommands(program: Command, deps: MsgCliDeps = {}): vo
           }
         });
         const recorded = await digestOf(inputs);
-        emit(ids.length === 1 ? { recipient: to, id: ids[0], status: 'acked' } : { recipient: to, ids, status: 'acked', ...digestJson(recorded) }, opts.json, () => out.log(`${to} acknowledged #${ids.join(' #')}`));
+        emit(ids.length === 1 ? { recipient: to, id: ids[0], status: 'acked' } : { recipient: to, ids, status: 'acked', ...digestJson(recorded) }, opts.json, () => out.log(`${organLabel(to)} acknowledged #${ids.join(' #')}`));
         printDigest(recorded);
         return;
       }
@@ -1419,7 +1425,7 @@ export function registerMsgCommands(program: Command, deps: MsgCliDeps = {}): vo
         return { acknowledged: moved, inputs: ackDigestInputs(store, to, passing) };
       });
       const recorded = await digestOf(inputs);
-      emit({ recipient: to, through: acknowledged, ...digestJson(recorded) }, opts.json, () => out.log(`${to} acknowledged through #${acknowledged}`));
+      emit({ recipient: to, through: acknowledged, ...digestJson(recorded) }, opts.json, () => out.log(`${organLabel(to)} acknowledged through #${acknowledged}`));
       printDigest(recorded);
     })());
 
@@ -1471,7 +1477,7 @@ export function registerMsgCommands(program: Command, deps: MsgCliDeps = {}): vo
       });
       emit(rows, opts.json, () => {
         if (!rows.length) out.log('No unread messages.');
-        for (const row of rows) out.log(`${row.recipient}: ${row.count} unread`);
+        for (const row of rows) out.log(`${organLabel(row.recipient)}: ${row.count} unread`);
       });
     })());
 
@@ -1484,7 +1490,7 @@ export function registerMsgCommands(program: Command, deps: MsgCliDeps = {}): vo
       const rows = withStore(store => store.listReaderHeld({ ...(owner ? { owner } : {}), limit }));
       emit(rows, opts.json, () => {
         if (!rows.length) out.log('No held mail.');
-        for (const r of rows) out.log(`#${r.id} ${r.createdAt.slice(0, 16)} ${r.from} → ${r.to} (owner ${r.owner}${r.door ? ` · ${r.door}` : ''}${r.digestId ? ` · digest #${r.digestId}` : ''}) ${r.body.replace(/\s+/gu, ' ').slice(0, 160)}`);
+        for (const r of rows) out.log(`#${r.id} ${r.createdAt.slice(0, 16)} ${organLabel(r.from)} → ${organLabel(r.to)} (owner ${organLabel(r.owner)}${r.door ? ` · ${r.door}` : ''}${r.digestId ? ` · digest #${r.digestId}` : ''}) ${r.body.replace(/\s+/gu, ' ').slice(0, 160)}`);
       });
     })());
 
@@ -1522,7 +1528,7 @@ export function registerMsgCommands(program: Command, deps: MsgCliDeps = {}): vo
         if (!filtered.length) { out.log('No unread mailboxes.'); return; }
         out.log(`recipients: ${rows.totals.recipients} unread: ${rows.totals.unread}`);
         for (const row of filtered) {
-          out.log(`${row.recipient}: unread=${row.unread}${row.orphan ? ' [orphan]' : ''} unsupervised=${row.counts.unsupervised} superseded=${row.counts.superseded} expired=${row.counts.expired} request=${row.counts.request} decision=${row.counts.decision} alert=${row.counts.alert} report=${row.counts.report} digest=${row.counts.digest}`);
+          out.log(`${organLabel(row.recipient)}: unread=${row.unread}${row.orphan ? ' [orphan]' : ''} unsupervised=${row.counts.unsupervised} superseded=${row.counts.superseded} expired=${row.counts.expired} request=${row.counts.request} decision=${row.counts.decision} alert=${row.counts.alert} report=${row.counts.report} digest=${row.counts.digest}`);
         }
       });
     })());

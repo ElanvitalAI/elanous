@@ -62,6 +62,7 @@ describe('PREGATE-LIGHT-RATCHET-PARITY — single always-ratchets definition', (
       'src/self-implement/graph-engine-map.test.ts',
       'src/self-implement/elanous-tui-spawn-identity.test.ts',
       'apps/pwa/src/components/shell/sidebar-nav-items.test.ts',
+      'apps/desktop/test/electron-builder-studio-mcp.test.ts',
     ]);
 
     const tsResolved = resolveAlwaysRatchetTests(REPO);
@@ -80,6 +81,7 @@ describe('PREGATE-LIGHT-RATCHET-PARITY — single always-ratchets definition', (
     expect(tsResolved).toContain('src/self-implement/graph-engine-map.test.ts');
     expect(tsResolved).toContain('src/self-implement/elanous-tui-spawn-identity.test.ts');
     expect(tsResolved).toContain('apps/pwa/src/components/shell/sidebar-nav-items.test.ts');
+    expect(tsResolved).toContain('apps/desktop/test/electron-builder-studio-mcp.test.ts');
 
     const pyResolved = resolveWithPregatePython(REPO);
     expect(pyResolved).toEqual(tsResolved);

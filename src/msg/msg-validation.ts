@@ -30,6 +30,12 @@ export function validateTaskResult(input: unknown): TaskResultEnvelope | undefin
   };
 }
 
+export function judgeOrderCell(refs: readonly string[], body: string): string | undefined {
+  const cell = refs.find(ref => ref.startsWith('cell:'))?.slice(5);
+  if (cell) return cell;
+  return /\bcell:([\w.-]+)/iu.exec(body)?.[1] ?? /\b[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+\b/u.exec(body)?.[0];
+}
+
 export function validateMessageEnvelope(input: unknown): MessageEnvelope {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('message must be an object');
   const record = input as Record<string, unknown>;
@@ -67,6 +73,14 @@ export function validateMessageEnvelope(input: unknown): MessageEnvelope {
       : (Array.isArray(record.refs) ? record.refs : [record.refs]).map(item => String(item)).filter(item => item.trim() !== '')),
     ...(rawIntent !== undefined && rawIntent !== intent ? [`intent:${rawIntent}`] : []),
   ];
+  // Index body-only sign requests by cell too, so a later coded retry finds their receipt.
+  if (kind === 'request' && refs.includes('act:judge-sign') && !refs.some(ref => ref.startsWith('cell:'))) {
+    const cell = judgeOrderCell(refs, record.body);
+    if (cell) refs.push(`cell:${cell}`);
+  }
+  // The merged lead shares a mailbox. Preserve the intended voice before losing the alias.
+  if (/^(?:(?:loop|seat):)?judge-butler$/i.test(String(record.to).trim()) && to !== 'JUDGE-BUTLER'
+      && !refs.includes('act:judge-sign') && !refs.includes('voice:judge-butler')) refs.push('voice:judge-butler');
   if (record.deadlineAt !== undefined && (typeof record.deadlineAt !== 'string' || !Number.isFinite(Date.parse(record.deadlineAt)))) throw new Error('deadlineAt must be an ISO timestamp');
   if (record.needsAck !== undefined && typeof record.needsAck !== 'boolean') throw new Error('needsAck must be a boolean');
   // MSG-FILTERS-RELAX: no length cap on the completion condition; an empty one is the same as none.

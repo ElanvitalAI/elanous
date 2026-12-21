@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { accountPinFor, batchHostFromFact, loadFleetConductorPolicy } from '../../../kit/fleet-conductor/graph-nodes.js';
@@ -8,6 +8,7 @@ import { resolveFacts } from '../../../kit/resource-facts/index.js';
 import { decideOwner, loadRepairOwnerPolicy } from '../../../land-graph/review-reject-owner.js';
 import { repairAttemptOf, ROUND_FREE } from '../../../land-graph/repair-attempt.js';
 import { batchNeedsPrAccess, batchRemoteRoom, liveBatchRemote } from '../../../worker/fleet-batch-remote.js';
+import { withRemoteBatchRunRecord } from '../../../worker/fleet-batch-run-record.js';
 import { loadFleetBatchPolicy, runFleetBatch } from '../../../worker/fleet-batch.js';
 import { realChildHarnessHost } from '../../../worker/fleet-child-harness.js';
 import { liveRelayPolicy, relayBrainFor } from '../../../llm/brain-relay/policy.js';
@@ -28,12 +29,18 @@ export async function runCli() {
   realChildHarnessHost.start = (argv, cwd, env) => {
     assert(!Object.keys({ ...process.env, ...env }).some(k => /^(GH_|GITHUB_)/.test(k)));
     assert.equal(env.ELANOUS_LLM_MODEL, process.env.EXPECTED_MODEL);
-    if (!process.env.ELANOUS_REPAIR_HEAD) {
-      assert(!process.env.ELANOUS_CAPSULE_SHIP);
+    if (!process.env.ELANOUS_CAPSULE_SHIP) {
+      assert(argv.includes('--open-pr'));
       return start(['echo', '{"stage":"no-changes","ok":true}'], cwd, env);
     }
     assert.equal(process.env.ELANOUS_CAPSULE_SHIP, 'hq');
-    assert(argv.includes('--no-open-pr') && argv.includes('capsule-base/' + process.env.ELANOUS_REPAIR_HEAD));
+    assert(argv.includes('--no-open-pr') && !argv.includes('--open-pr'));
+    if (!process.env.ELANOUS_REPAIR_HEAD) {
+      return start(['sh', '-ec', `echo implemented > repair.txt
+grep -q implemented repair.txt
+echo '{"stage":"worktree-completed","ok":true}'`], cwd, env);
+    }
+    assert(argv.includes('capsule-base/' + process.env.ELANOUS_REPAIR_HEAD));
     assert.equal(git(cwd, 'rev-parse', 'HEAD'), process.env.ELANOUS_REPAIR_HEAD);
     const scope = JSON.parse(readFileSync(join(env.TMPDIR!, 'repair-gate.json'), 'utf8'));
     assert.equal(scope.base, git(cwd, 'rev-parse', 'main'));
@@ -89,6 +96,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       assert.deepEqual(Object.keys(remoteRoom.slots), ['spot'], JSON.stringify(remoteRoom));
       const p = loadFleetConductorPolicy();
       const hop = join(root, 'hop');
+      const ghTrap = join(root, 'unexpected-gh');
+      writeFileSync(join(root, 'gh'), `#!/bin/sh\ntouch "${ghTrap}"\nexit 1\n`, { mode: 0o700 });
       writeFileSync(hop, '#!/bin/sh\nfor cmd do :; done\nexec sh -c "$cmd"\n', { mode: 0o700 });
       writeFileSync(join(root, 'eln'), `#!/bin/sh\ntee "${root}/wire" | "${process.execPath}" "${root}/cli.ts" "$@"\n`, { mode: 0o700 });
       writeFileSync(join(root, 'cli.ts'), `import { runCli } from ${JSON.stringify(import.meta.path)}; await runCli();`);
@@ -105,11 +114,17 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         }
         const original = tip();
         let moved = '';
-        const remote = liveBatchRemote(origin, 30_000, {
+        const calls: string[][] = [];
+        const remote = withRemoteBatchRunRecord(liveBatchRemote(origin, 30_000, {
           policy: { ...p, placement: { ...p.placement, remoteRepo: spot }, ship: { ...p.ship, gitSsh: hop } },
           repoDir: spot, artifactRoot: root,
           pin: () => accountPinFor(true, p.placement.account, provider => ({ verdict: 'picked', provider, account: null, model: brain.model, why: 'sim' }),
             undefined, { url: 'http://hq', backend: relay.slice(3), why: 'sim' }),
+          gh(args) {
+            calls.push(args);
+            return { ok: true, exitCode: 0, maybeTruncated: false, stderr: Buffer.alloc(0),
+              stdout: Buffer.from(args[1] === 'list' ? '[]' : 'https://example.invalid/pull/73') };
+          },
           readPr: () => ({ base: git(repo, 'rev-parse', 'main'), branch: 'topic', head: tip(), state: 'OPEN', crossRepository: false }),
           exec(argv) {
             const script = argv.at(-1)!.replace('bash -lc', 'bash -c').replace(/ &\nbatch=[\s\S]*/, "'");
@@ -124,6 +139,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
             const capacity = batchHostFromFact(fact);
             assert(capacity);
             const child = spawn('sh', ['-c', script], { env: { NODE_ENV: 'test' as const, HOME: root,
+              ...(fact.preemptible ? { GH_TOKEN: 'trap', GITHUB_TOKEN: 'trap' } : {}),
               SIM_BATCH_HOST: JSON.stringify(capacity), EXPECTED_MODEL: fact.preemptible ? relay : direct.brainEnv.ELANOUS_LLM_MODEL,
               ELANOUS_BRAIN_RELAY_TOKEN: 'synthetic', PATH: root + ':' + process.env.PATH }, stdio: 'pipe' });
             if (script.includes('--goals-file')) {
@@ -132,23 +148,36 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
             }
             return child;
           },
-        }, { facts, repo, runId: 'sim' });
+        }, { facts, repo, runId: 'sim', shipSpots: true }), { runId: 'sim', originHost: 'hq', ledgerDir: root });
+        const never = async (): Promise<never> => { throw new Error('local execution'); };
+        const common = { kind: 'child-harness' as const, policy, remote, spotHost: (host: string) => facts.hosts.some(f => f.host === host && !!f.preemptible),
+          host: { hostname: 'hq', cpus: 16, load1: 0, totalRamMb: 65536, freeRamMb: 32768 }, hqHost: 'hq', hqIdentity: 'hq' as const,
+          fleet: { spawn: never, collect: never, stop: never }, sleep: async () => {} };
         if (move === 'stable') {
           const ordinary = { ...goals[0]!, pr: undefined, id: 'ordinary', contract: { ...contract, goal: 'ordinary' } };
-          for (const host of ['hand', 'spot']) {
-            const result = await remote.run(host, ordinary);
-            assert(result.state === 'finished');
-            assert.equal(result.envelope.state, 'done', result.envelope.summary);
-            assert.deepEqual(wire().brainEnv, host === 'hand' ? direct.brainEnv : undefined);
-            assert.equal(wire().brainReceipt, host === 'hand' ? direct.brainReceipt : undefined);
-            assert.equal(result.envelope.goal, ordinary.goal);
-            assert(!result.envelope.summary.includes('CAPSULE_SHIP'));
-          }
+          const hand = await remote.run('hand', ordinary);
+          assert(hand.state === 'finished', JSON.stringify(hand));
+          assert.equal(hand.envelope.state, 'done', hand.envelope.summary);
+          assert.deepEqual(wire().brainEnv, direct.brainEnv);
+          assert.equal(wire().brainReceipt, direct.brainReceipt);
+          assert(!hand.envelope.summary.includes('CAPSULE_SHIP'));
+          const room = batchRemoteRoom('hq', policy, { ...options, facts, prAccess: batchNeedsPrAccess([ordinary]) });
+          const implemented = await runFleetBatch({ ...common, goals: [ordinary], remoteRoom: room });
+          const result = implemented.envelopes[0]!;
+          assert.equal(result.state, 'done', result.summary);
+          assert(!wire().brainEnv && !wire().brainReceipt);
+          assert.deepEqual(calls.map(a => a[1]), ['list', 'create']);
+          const create = calls[1]!;
+          assert(create.includes('--draft'));
+          const branch = create[create.indexOf('--head') + 1]!;
+          const head = git(origin, 'rev-parse', branch);
+          assert.equal(git(spot, 'rev-parse', branch), head);
+          assert.equal(git(origin, 'show', branch + ':repair.txt'), 'implemented');
+          assert(result.summary.includes('CHILD_RESULT ordinary pr=73 head=' + head));
+          ctx.recorder.event('spot.implementation', { state: result.state });
         }
-        const never = async (): Promise<never> => { throw new Error('local execution'); };
-        const batch = await runFleetBatch({ goals, kind: 'child-harness', policy, remoteRoom, remote,
-          host: { hostname: 'hq', cpus: 16, load1: 0, totalRamMb: 65536, freeRamMb: 32768 }, hqHost: 'hq', hqIdentity: 'hq',
-          fleet: { spawn: never, collect: never, stop: never }, sleep: async () => {} });
+        const batch = await runFleetBatch({ ...common, goals, remoteRoom });
+        assert.equal(calls.length, move === 'stable' ? 2 : 0);
         assert(output, batch.envelopes[0]?.summary);
         assert(!wire().brainEnv && !wire().brainReceipt);
         const envelope = JSON.parse(output).envelopes[0];
@@ -180,6 +209,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
           assert(tip().startsWith(attempt.newHead!));
         }
       }
+      assert(!existsSync(ghTrap), 'worker attempted a GitHub call');
       return { ok: true };
     } finally { rmSync(root, { recursive: true, force: true }); }
   },

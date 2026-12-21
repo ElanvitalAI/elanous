@@ -3,7 +3,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { debug } from '../src/debug/log.js';
 import { effectiveInstanceRoot } from '../src/instance/resolve.js';
-import { GATE_REMOTE_DEFAULTS, gateRemoteHostCap, isValidGateHost, resolveGateRemoteSettings, runOnRemote, type ExecResult, type RemoteRunOptions, type RemoteRunOutcome } from '../src/self-implement/gate-remote.js';
+import { placementRemoteHosts, GATE_REMOTE_DEFAULTS, gateRemoteHostCap, isValidGateHost, resolveGateRemoteSettings, runOnRemote, type ExecResult, type RemoteRunOptions, type RemoteRunOutcome } from '../src/self-implement/gate-remote.js';
 import { getUserConfig } from '../src/user-config.js';
 import { parseTypecheckErrors, tscEnv } from '../src/typecheck-ratchet.js';
 import { compareDiagnostics, normalizeDiagnostics, type NormalizedDiagnostic } from './tsc-baseline-comparison.js';
@@ -31,6 +31,7 @@ export interface SafetyNetDeps {
   compare?: typeof compareDiagnostics;
   exists?: (path: string) => boolean;
   instanceRoot?: () => string;
+  candidates?: () => string[];
   settings?: () => ReturnType<typeof resolveGateRemoteSettings>;
   now?: () => number;
   observed?: (entry: { commit: string; outcome: SafetyNetEntry['outcome']; total: number; added: number; removed: number; ms: number; host: string }) => void;
@@ -95,8 +96,8 @@ export async function runSafetyNet(repo: string, argv: readonly string[] = [], d
   const exists = deps.exists ?? existsSync;
   const root = deps.instanceRoot?.() ?? effectiveInstanceRoot();
   const settings = deps.settings?.() ?? (input.local ? GATE_REMOTE_DEFAULTS : resolveGateRemoteSettings(getUserConfig().gateRemote));
-  const host = input.local ? 'local' : (input.host ?? settings.host ?? GATE_REMOTE_DEFAULTS.host);
-  if (host !== 'local' && !isValidGateHost(host)) throw new Error(`invalid gateRemote host: ${host}`);
+  const hosts = input.local || input.host ? [] : deps.candidates?.() ?? placementRemoteHosts('tsc', 'tsc-main-safety-net');
+  const host = input.local ? 'local' : input.host ?? (settings.host && hosts.includes(settings.host) ? settings.host : hosts[0]) ?? '';
   const ledger = resolve(input.ledger ?? join(root, 'tsc-safety-net', 'ledger.jsonl'));
   const worktree = join(root, 'tsc-safety-net', 'worktree');
   const started = (deps.now ?? Date.now)();
@@ -115,6 +116,7 @@ export async function runSafetyNet(repo: string, argv: readonly string[] = [], d
     return result;
   };
   try {
+    if (!isValidGateHost(host)) throw new Error('no routable tsc host');
     checked(['fetch', 'origin', '+refs/heads/main:refs/remotes/origin/main'], repo);
     commit = checked(['rev-parse', '--verify', 'origin/main^{commit}'], repo).stdout.trim();
     if (!COMMIT.test(commit)) throw new Error('origin/main did not resolve to a commit');

@@ -1,3 +1,4 @@
+import { organId, loopDirectoryId } from '../loop-agent/organ-id.js';
 import { registeredSeats } from '../seat-address/seat-address.js';
 import { LOOP_AGENT_SEATS } from '../msg/msg-store.js';
 import { V2_AGENT_SEATS } from '../loop-agent/seats.js';
@@ -53,7 +54,7 @@ export function parsePaneMessageAddress(address: string): PaneMessageAddress | n
     ?? /^([A-Za-z0-9_.-]+:p[0-9]+)$/i.exec(raw);
   if (pane) return { kind: 'pane', paneId: pane[1]! };
   const seatPane = /^([A-Za-z][A-Za-z0-9_-]{0,63})\/([A-Za-z0-9_.-]+)$/.exec(raw);
-  if (seatPane) return { kind: 'seat-pane', seat: seatPane[1]!.toUpperCase(), pane: seatPane[2]! };
+  if (seatPane) return { kind: 'seat-pane', seat: organId(seatPane[1]!), pane: seatPane[2]! };
   return null;
 }
 
@@ -65,7 +66,7 @@ export function loopMessageRoute(id: string): { msgAddress: string | null; reply
 
 /** The declared table row for one canonical address — a loop body or a seat — or null when unlisted. */
 export function messageRouteFor(address: string): { msgAddress: string; replyBody: LoopReplyBody; wake?: MessageWake; wakeFrom?: 'host' } | null {
-  const name = address.trim().toUpperCase();
+  const name = organId(address);
   // ALIAS-OWNER-WAKE (OP 12-10): an alias row in the mail book (src/kit/mail-door/addresses.yaml `forward:` — the one place) is
   // read and woken as its owner — the store already moves the post there; route/wake used to answer the dead body's cron.
   const owner = aliasOwnerOf(name);
@@ -95,7 +96,7 @@ export function noReplyBodyNotice(address: string): string | null {
 /** `loop:` is not yet a message address, so the normal address validator still rejects it. */
 export function unsupportedLoopAddressNotice(address: string): string | null {
   if (!/^loop:/i.test(address.trim())) return null;
-  const id = address.trim().slice(5).toLowerCase();
+  const id = loopDirectoryId(address.trim().slice(5).toLowerCase());
   if (Object.hasOwn(LOOP_AGENT_SEATS, id)) return null; // an addressable loop agent (msg-store LOOP_AGENT_SEATS)
   if (Object.hasOwn(V2_AGENT_SEATS, id)) return null; // a v2 supervisor (src/loop-agent/seats.ts)
   const route = loopMessageRoute(id);

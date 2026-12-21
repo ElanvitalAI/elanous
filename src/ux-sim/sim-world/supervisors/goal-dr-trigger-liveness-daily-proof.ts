@@ -1,7 +1,6 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { doorContext, type DoorPorts } from '../../../hq/dr-failover-door.js';
-import { drLivenessMain, type GetMe } from '../../../hq/dr-failover-liveness.js';
+import { drFailoverDoorMain, DR_DOOR_POLICY, GOLDEN_POLICY_PATH, loadDoorPolicy, type DoorPorts } from '../../../hq/dr-failover-door.js';
 import { kst, loadDrLadderPolicy } from '../../../hq/dr-ladder.js';
 import type { SimWorldScenario, SimWorldScenarioContext } from '../types.js';
 
@@ -10,6 +9,7 @@ const T = 1_800_000_000;
 const iso = (secAgo: number) => new Date((T - secAgo) * 1000).toISOString().replace(/\.\d{3}Z$/, 'Z');
 
 interface Break {
+  unreadable?: string; json?: boolean;
   ladderAgeMin?: number; ladderProbes?: string; pollerInactive?: boolean; getMeFails?: boolean; vm?: string; hold?: boolean;
   goldenAgeH?: number; tailAgeMin?: number; credAgeMin?: number; standbyViewMin?: number; tailnetPeers?: string[]; noSystemctl?: boolean; noGcloud?: boolean;
 }
@@ -26,13 +26,20 @@ function world(home: string, b: Break = {}) {
       obs: { hq: { host: b.ladderProbes ?? 'office-hq' }, standby: { ping: true, viewAgeSec: (b.standbyViewMin ?? 5) * 60 } } }),
     JSON.stringify({ at: kst(T).full, source: 'live', runner: 'crown-button', decision: 'x' }),   // not a ladder row
   ].join('\n') + '\n');
-  const calls: string[][] = []; const sent: string[] = [];
+  const calls: string[][] = []; const receipts: { messageId: number; text: string }[] = [];
   const peers = (b.tailnetPeers ?? [`${lp.promotion.cloudTarget}`, `${lp.promotion.cloudTarget}-w1`, 'office-hq'])
     .reduce<Record<string, unknown>>((acc, n, i) => { acc[`k${i}`] = { HostName: n, DNSName: `${n}.tn.example.`, Online: false }; return acc; }, {});
   const ports: DoorPorts = {
     now: () => T, home, env: {},
-    readText: (path) => readFileSync(path, 'utf8'),
-    send: async (text) => { sent.push(text); return { sent: true }; },
+    readText: (path) => {
+      if (path === b.unreadable || (b.unreadable === 'ladder' && path === join(dr, 'ledger.jsonl'))) throw new Error('read denied');
+      return readFileSync(path, 'utf8');
+    },
+    getMe: async () => ({ ok: !b.getMeFails }),
+    send: async text => {
+      const messageId = receipts.push({ messageId: receipts.length + 1, text });
+      return { sent: true, messageId };
+    },
     run: (cmd, args) => {
       calls.push([cmd, ...args]);
       if (cmd === 'tailscale' && args[0] === 'status') return { status: 0, stdout: JSON.stringify({ BackendState: 'Running', MagicDNSSuffix: 'tn.example', Peer: peers }), stderr: '' };
@@ -47,13 +54,10 @@ function world(home: string, b: Break = {}) {
       return { status: 1, stdout: '', stderr: 'unexpected' };
     },
   };
-  const getMe: GetMe = async () => (b.getMeFails ? { ok: false, why: 'telegram 401 Unauthorized' } : { ok: true });
   const lines: string[] = [];
-  const { c, configDir, observe } = doorContext(['--config-dir', cfg], ports, (l) => lines.push(l));
-  const run = (argv: string[] = ['liveness']) => drLivenessMain(argv, c, configDir, observe, getMe);
-  return { home, calls, sent, lines, run, dr };
+  const run = () => drFailoverDoorMain(['liveness', '--config-dir', cfg, ...(b.json ? ['--json'] : [])], ports, l => lines.push(l));
+  return { calls, receipts, lines, run, dr };
 }
-
 
 async function run(ctx: SimWorldScenarioContext) {
   const scenes: [string, Break][] = [
@@ -63,7 +67,16 @@ async function run(ctx: SimWorldScenarioContext) {
     ['cred-bundle', { credAgeMin: 180 }], ['standby-view', { standbyViewMin: 90 }],
     ['tailnet-name', { tailnetPeers: [lp.promotion.cloudTarget, `${lp.promotion.cloudTarget}-stage-1797381052-71863`, `${lp.promotion.cloudTarget}-w1`] }],
   ];
-  const cases: [string, Break, string[]][] = [['green', {}, []], ...scenes.map(([id, b]): [string, Break, string[]] => [id, b, [id]]), ['unmeasured', { noSystemctl: true, noGcloud: true }, []]];
+  const limit = loadDoorPolicy().liveness.ladderMaxAgeMin;
+  const cases: [string, Break, string[]][] = [['green', {}, []], ...scenes.map(([id, b]): [string, Break, string[]] => [id, b, [id]]),
+    ['at-limit', { ladderAgeMin: limit, json: true }, []],
+    ['over-limit', { ladderAgeMin: limit + 1 / 60 }, ['ladder-fresh']],
+    ['getMe', { getMeFails: true }, ['bot-poller']],
+    ['door-policy', { unreadable: DR_DOOR_POLICY, json: true }, []],
+    ['golden-policy', { unreadable: GOLDEN_POLICY_PATH }, []],
+    ['ladder-path', { unreadable: 'ladder' }, []],
+    ['unmeasured', { noSystemctl: true, noGcloud: true }, []],
+  ];
   const observations = [];
   for (const [name, broken, expected] of cases) {
     const w = world(join(ctx.universeRoot, name), broken);
@@ -72,14 +85,23 @@ async function run(ctx: SimWorldScenarioContext) {
     const r = JSON.parse(rows[0]!);
     const unsafe = w.calls.filter(c => c[0] === 'python3' || (c[0] === 'gcloud' && c.includes('start')));
     const unmeasured = r.rings.filter((x: { state: string }) => x.state === 'unmeasured').map((x: { id: string }) => x.id);
-    const ok = rows.length === 1 && r.rings.length === 9 && JSON.stringify(r.broken) === JSON.stringify(expected)
-      && rc === (name === 'green' ? 0 : 1) && r.ok === (name === 'green') && w.sent.length === (expected.length ? 1 : 0)
-      && (expected.length ? w.sent[0].includes(expected[0]!) && r.card?.sent === true : r.card === null)
-      && (name !== 'green' || r.rings.every((x: { state: string }) => x.state === 'ok'))
-      && (name !== 'unmeasured' || ['bot-poller', 'door-dry-run', 'golden', 'backup', 'cred-bundle'].every(id => unmeasured.includes(id)))
+    const green = name === 'green' || name === 'at-limit';
+    const missing = name === 'door-policy' ? scenes.map(([id]) => id)
+      : name === 'golden-policy' ? ['golden'] : name === 'ladder-path' ? ['ladder-fresh', 'ladder-probes-holder', 'standby-view']
+      : name === 'unmeasured' ? ['bot-poller', 'door-dry-run', 'golden', 'backup', 'cred-bundle'] : [];
+    const receipt = w.receipts[0];
+    if (receipt) ctx.recorder.event('dr.trigger-liveness.received', { name, ...receipt });
+    const ok = rows.length === 1 && JSON.stringify(r.rings.map((x: { id: string }) => x.id)) === JSON.stringify(scenes.map(([id]) => id))
+      && JSON.stringify(r.broken) === JSON.stringify(expected) && JSON.stringify(unmeasured) === JSON.stringify(missing)
+      && w.lines.length === 1 && w.lines[0] === (broken.json ? rows[0] : r.summary)
+      && r.summary.includes(green ? '9/9 ok' : missing.length ? 'unmeasured' : 'BROKEN')
+      && r.command.includes('dr-failover-door.ts liveness')
+      && rc === (green ? 0 : 1) && r.ok === green && w.receipts.length === (green ? 0 : 1)
+      && (green ? r.card === null : r.card?.sent === true && receipt && receipt.messageId === r.card.messageId
+        && [...expected, ...missing].every(id => receipt.text.includes(`• ${id}:`)))
       && unsafe.length === 0 && readdirSync(join(w.dr, 'decisions')).length === 0
       && !existsSync(join(w.dr, 'failover-request.json'));
-    const obs = { name, rc, broken: r.broken, unmeasured, cards: w.sent.length, ledgerRows: rows.length, unsafe, ok };
+    const obs = { name, rc, broken: r.broken, unmeasured, cards: w.receipts.length, ledgerRows: rows.length, unsafe, ok };
     observations.push(obs); ctx.recorder.event('dr.trigger-liveness.case', obs);
   }
   return observations.every(x => x.ok) ? { ok: true as const } : { ok: false as const, reason: 'dr-trigger-liveness-mismatch', diff: JSON.stringify(observations.filter(x => !x.ok)) };

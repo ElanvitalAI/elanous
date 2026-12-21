@@ -6,29 +6,32 @@ import { decideCapacity, parseCapacityPolicy, type RequestRow } from '../kit/gat
 import { openTriggerRegistry, readTriggerDecl, registerTrigger, tickTriggers } from '../loops/trigger-registry.js';
 import { spotWorld } from '../ux-sim/sim-world/fleet/guardian-spot-workers.js';
 import { parse } from 'yaml';
+import { readResBudget } from '../res-graphs/spend.js';
 import { wakeSpotWorkers } from '../kit/gate-desk/spot-wake.js';
 
 const repo = resolve(import.meta.dir, '../..');
-// the canonical monthly cap and rate (gate-pool-elastic.yaml monthly_budget · NUMGUARD: no copied bound in the fixture)
-const MONTH = (parse(readFileSync(join(repo, 'graphs/policies/gate-pool-elastic.yaml'), 'utf8')) as { monthly_budget: { cap_krw: number; krw_per_usd: number } }).monthly_budget;
+const cap = parse(readFileSync(join(repo, 'graphs/loop-agents/gate-desk/agent.yaml'), 'utf8')).phase.knobs.scale_slots_max.ACCEL as number;
+const MONTH = readResBudget()!;
 const graph = 'guardian-spot-workers';
 const now = new Date('2026-12-15T01:00:00Z'); // outside the graph's cron minute
 const cleanup: Array<() => void> = [];
 afterEach(() => { for (const f of cleanup.splice(0)) f(); });
 
-function scene(needSlots: number, monthSpendUsd = 0, quota = 100) {
+function scene(needSlots: number, monthSpendUsd = 0, quota = 100, full = false) {
   const root = mkdtempSync(join(tmpdir(), 'guardian-standing-'));
   const req: RequestRow = { v: 1, id: 'desk-1', type: 'request', kind: 'scale-up', at: '2026-12-15T00:59:00Z',
     by: 'GATE-DESK', why: 'queue', lane: 'test-run', slots: 3, ttlMin: 10, expiresAt: '2026-12-15T01:09:00Z',
     reason: { queued: 30, oldestAgeMin: 5, estMin: 3, targetMin: 10, running: 0, room: 0, needSlots } };
-  const answer = decideCapacity({ rows: [req], nowMs: now.getTime(), planCapSlots: 27,
+  const answer = decideCapacity({ rows: [req], nowMs: now.getTime(), planCapSlots: cap,
     policy: parseCapacityPolicy(readFileSync(join(repo, 'graphs/policies/job-kinds.yaml'), 'utf8')),
-    candidates: [], leases: [], failures: [], spend: { estKrw: 0, capKrw: MONTH.cap_krw, usdKrw: MONTH.krw_per_usd } },
+    candidates: [], leases: [], failures: [], spend: { estKrw: 0, capKrw: MONTH.monthlyCapKrw, usdKrw: MONTH.usdKrw } },
   { requestLease: () => { throw Error('unexpected lease'); }, releaseLease: () => {}, card: () => 'unexpected' });
   const op: string[] = [];
-  const w = spotWorld(root, { now, monthSpendUsd, monthlyKrw: 5600000, // looser than res-budget so only the canonical cap can block
+  const w = spotWorld(root, { now, monthSpendUsd, monthlyKrw: MONTH.monthlyCapKrw * 2, // looser than res-budget so only the canonical cap can block
     quotaAvailable: () => quota,
-    deskRows: () => [req, ...answer.rows], askOp: (_, detail) => op.push(detail) });
+    deskRows: () => full ? [req, ...answer.rows, { ...answer.room, lanes: {
+      [req.lane]: [{ host: req.id, leaseId: 'occupied', slots: cap, freeSlots: 0, grantedAt: req.at, expiresAt: null }],
+    } }] : [req, ...answer.rows], askOp: (_, detail) => op.push(detail) });
   cleanup.push(() => { w.restoreEnv(); rmSync(root, { recursive: true, force: true }); });
   return { root, w, op, answer };
 }
@@ -59,11 +62,11 @@ test('no candidate → pulse wakes the real trigger → one guarded spot launch 
     expect(w.calls.filter(x => x.startsWith('launch:'))).toHaveLength(1);
     expect(op).toEqual([]);
   } finally { db.close(); }
-});
+}, 30_000);
 
-for (const [need, spend, reason] of [[28, 0, 'scale_slots_max'], [3, 3100, 'budget']] as const) {
+for (const [need, spend, reason] of [[3, 0, 'scale_slots_max'], [3, MONTH.monthlyCapKrw / MONTH.usdKrw + 1, 'budget']] as const) {
   test(`outside standing approval: ${reason} → OP, no launch`, async () => {
-    const { w, op } = scene(need, spend);
+    const { w, op } = scene(need, spend, 100, reason === 'scale_slots_max');
     expect(await w.walk(graph)).toEqual(['facts', 'guard', 'report', 'done']);
     expect(op).toHaveLength(1);
     expect(op[0]).toContain(reason);
@@ -83,7 +86,7 @@ test('zero need and quota exhaustion do not ask OP or start a worker', async () 
 });
 
 test('the offer itself pushes projected spend over res-budget → OP before the actuator', async () => {
-  const { w, op } = scene(3, 2999);
+  const { w, op } = scene(3, MONTH.monthlyCapKrw / MONTH.usdKrw - 1);
   expect(await w.walk(graph)).toEqual(['facts', 'guard', 'launch', 'report', 'done']);
   expect(w.calls.some(x => x.startsWith('launch:'))).toBe(false);
   expect(op).toHaveLength(1);
@@ -91,10 +94,10 @@ test('the offer itself pushes projected spend over res-budget → OP before the 
 });
 
 test('the ACCEL limit is inclusive and the launch wave remains step bounded', async () => {
-  const { w, op } = scene(27);
+  const { w, op } = scene(cap);
   expect((await w.walk(graph)).slice(0, 3)).toEqual(['facts', 'guard', 'launch']);
   const n = w.calls.filter(x => x.startsWith('launch:')).length;
   expect(n).toBeGreaterThan(0);
-  expect(n).toBeLessThanOrEqual(Math.min(9, w.deps().policy.scaleUp.stepMax));
+  expect(n).toBeLessThanOrEqual(Math.min(Math.floor(cap / w.deps().policy.demand.slotsPerWorker), w.deps().policy.scaleUp.stepMax));
   expect(op).toEqual([]);
 });

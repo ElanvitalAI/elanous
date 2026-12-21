@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GUARDIAN-ACT-BODY, module: src/ux-sim/sim-world/supervisors/GUARDIAN-ACT-BODY.ts }

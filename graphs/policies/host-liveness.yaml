@@ -164,3 +164,9 @@ host_heal_act:
   delegate_due_min: 30               # RES has this long to bring the alias TCP back; the guardian verifies every tick meanwhile
   verify_after_min: 2                # verify-pending: the reconnect is judged by the alias TCP self-probe of a tick this long after it (no sleep in the pulse)
   cannot: 'reboot · power · tailnet login · OS update · process kill — the guardian never does these (a person or the owner device)'
+
+# Synthetic incident for the supervisors pack. Only the simulated SSH transport sees this address.
+host_heal_scene:
+  host: sim-darwin-host
+  lan: '192.168.7.25'
+  at: '2026-12-17T16:27:00.000Z'

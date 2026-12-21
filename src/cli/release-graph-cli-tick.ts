@@ -3,6 +3,9 @@ import type { Command } from 'commander';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { readSchedule } from '../release-loop/feature-store.js';
+import { opsNumber } from '../kit/ops-values/reader.js';
+import { claimScheduledGraphAction } from '../release-loop/scheduled-graph-claim.js';
+import { utcIso } from '../release-loop/release-schedule.js';
 import { dispatchScheduledGraph } from '../release-loop/scheduled-graph-dispatch.js';
 import {
   createRun, hasWouldRunSteps, listRuns, loadRun, partitionReleaseRuns, readLedger,
@@ -74,7 +77,7 @@ export function recordReleaseStageSignal(
 
 /** One scheduler step. All side effects are supplied by the caller for isolated tests. */
 export async function scheduleGraphTick(input: {
-  stateRoot: string; version?: string; d: ExecDeps;
+  stateRoot: string; version?: string; d: Pick<ExecDeps, 'mode' | 'now' | 'post'>;
   schedule: (version: string) => ReturnType<typeof readSchedule>;
 }): Promise<string> {
   const { stateRoot, version, d } = input;
@@ -89,19 +92,30 @@ export async function scheduleGraphTick(input: {
       return 'red';
     }
   }
+  const now = d.now();
+  const claimPath = join(stateRoot, 'release-graph', 'schedule-claims.sqlite');
   const outcome = await dispatchScheduledGraph({
-    mode: 'live', version, now: d.now(), hasRun,
-    schedule, claimPath: join(stateRoot, 'release-graph', 'schedule-claims.sqlite'),
+    mode: 'live', version, now, hasRun, schedule, claimPath,
     red: async (v, reason) => { d.post('OP', 'alert', `🔴 release graph ${v}: ${reason}`); },
     // RELEASE-CUT-TRIGGER-OWNER: this tick is the release manager's countdown executor (graphs/release-rocket · supervised by
     // loop:release-rocket) — a run it opens at the cut time is the release manager's, recorded as such.
     create: async (v, clock) => { createRun(stateRoot, { version: v, quick: true, clock, profile: 'quick-surgery', by: 'release-rocket' }, d.now()); },
   });
-  if (outcome === 'already-claimed' && !loadRun(stateRoot, version)) {
-    d.post('OP', 'alert', `🔴 release graph ${version}: creation claim exists without a run; reconcile before retry`);
-    return 'red';
-  }
-  return outcome;
+  // Creation remains due at cut. Report a late first observation even when this tick repaired it.
+  if (!schedule || (outcome !== 'done' && outcome !== 'already-claimed')) return outcome;
+  if (outcome === 'already-claimed' && loadRun(stateRoot, version)) return outcome;
+  const cutAt = utcIso(schedule.cutAt);
+  const graceMs = opsNumber('release-cadence.yaml#primary.no_run_grace_minutes', stateRoot) * 60_000;
+  if (now.getTime() <= Date.parse(cutAt) + graceMs) return outcome;
+
+  const reason = outcome === 'done'
+    ? 'no run after cut grace period; created the missing run'
+    : 'creation claim exists without a run after cut grace period; reconcile before retry';
+  const alert = await claimScheduledGraphAction({
+    path: claimPath, version, cutAt, phase: 'no-run-alert',
+    run: async () => { d.post('OP', 'alert', `🔴 release graph ${version}: ${reason}`); },
+  });
+  return alert === 'done' ? 'red' : outcome;
 }
 
 export function registerGraphTick(

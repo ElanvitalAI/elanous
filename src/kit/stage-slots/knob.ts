@@ -129,29 +129,42 @@ export function validateStageSlotsOverride(value: unknown, policy: StageSlotsPol
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('invalid override');
   const r = value as StageSlotsOverride;
   if ((r.actor !== 'OP' && r.actor !== 'GUARDIAN') || !STAGES.includes(r.stage) || !policy.stages[r.stage] || typeof r.reason !== 'string' || !r.reason.trim()) throw new Error('invalid actor, stage or reason');
+  if (typeof r.at !== 'string' || typeof r.expiresAt !== 'string') throw new Error('invalid override timestamps');
   const start = Date.parse(r.at), end = Date.parse(r.expiresAt);
   if (!Number.isFinite(start) || !Number.isFinite(end) || start > now.getTime() || end <= now.getTime() || end <= start) throw new Error('invalid override expiry');
   if (r.floor === undefined && r.stepDown === undefined && r.ghMinShareLeft === undefined) throw new Error('empty override');
-  if (r.floor !== undefined && (!Number.isInteger(r.floor) || r.floor < 0 || r.floor > policy.stages[r.stage]!.ceiling)) throw new Error('invalid floor');
-  if (r.stepDown !== undefined && r.stepDown !== null && (!Number.isInteger(r.stepDown) || r.stepDown < 1)) throw new Error('invalid stepDown');
+  if (r.floor !== undefined && (!Number.isSafeInteger(r.floor) || r.floor < 0 || r.floor > policy.stages[r.stage]!.ceiling)) throw new Error('invalid floor');
+  if (r.stepDown !== undefined && r.stepDown !== null && (!Number.isSafeInteger(r.stepDown) || r.stepDown < 1)) throw new Error('invalid stepDown');
   if (r.ghMinShareLeft !== undefined && (!Number.isFinite(r.ghMinShareLeft) || r.ghMinShareLeft < 0 || r.ghMinShareLeft > 1)) throw new Error('invalid gh budget');
   return r;
 }
 
 /** Latest valid decision per stage wins as a whole; expiration restores the base policy. */
-export function applyStageSlotsOverrides(policy: StageSlotsPolicy, ledger: readonly unknown[], now: Date): StageSlotsPolicy {
+export function applyStageSlotsOverrides(policy: StageSlotsPolicy, ledger: readonly unknown[], now: Date, ceilings: Partial<Record<Stage, number>> = {}): StageSlotsPolicy {
   const latest = new Map<Stage, StageSlotsOverride>();
   for (const value of ledger) {
     try {
-      const r = validateStageSlotsOverride(value, policy, now);
+      // Select the winner before checking expiry. A shorter replacement must never revive an older decision.
+      const at = new Date((value as StageSlotsOverride).at);
+      if (!Number.isFinite(at.getTime()) || at > now) continue;
+      const r = validateStageSlotsOverride(value, policy, at);
       const previous = latest.get(r.stage);
       if (!previous || Date.parse(r.at) >= Date.parse(previous.at)) latest.set(r.stage, r);
-    } catch { /* malformed, future and expired decisions have no effect */ }
+    } catch { /* malformed and future decisions have no effect */ }
   }
   const stages = { ...policy.stages };
   for (const [stage, r] of latest) {
+    if (Date.parse(r.expiresAt) <= now.getTime()) continue;
     const base = stages[stage]!;
-    stages[stage] = { ...base, ...(r.floor !== undefined ? { floor: r.floor } : {}), ...(r.stepDown !== undefined ? { stepDown: r.stepDown } : {}), ...(r.ghMinShareLeft !== undefined ? { ghMinShareLeft: r.ghMinShareLeft } : {}) };
+    // A raised floor must not make the allocator discard a lower, valid phase ceiling.
+    const knob = ceilings[stage];
+    const ceiling = knob !== undefined && knob >= base.floor ? Math.floor(knob) : base.ceiling;
+    stages[stage] = {
+      ...base,
+      ...(r.floor !== undefined && { floor: Math.min(r.floor, ceiling) }),
+      ...(r.stepDown !== undefined && { stepDown: r.stepDown }),
+      ...(r.ghMinShareLeft !== undefined && { ghMinShareLeft: r.ghMinShareLeft }),
+    };
   }
   return { ...policy, stages };
 }

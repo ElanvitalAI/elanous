@@ -1,0 +1,26 @@
+graph_id: union-scale-out
+version: 1
+entry_node: aggregate
+terminal_nodes: [done, failed]
+nodes:
+  - node_id: aggregate
+    kind: subgraph
+    call: aggregate@1
+    recipe: none
+    max_visits: 1
+    budget: { inner_steps: 2 }
+    contract: { inputs: [ask, context, prior], tools: none, outputs: [result, evidence] }
+  - node_id: receipt
+    kind: kit:receipt
+    recipe: none
+    max_visits: 1
+    input:
+      action: append
+      ledgerPath: '$input.context.ledger'
+      status: PASS
+      details: { goal: '$input.ask', parts: '$input.context.parts' }
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+edges:
+  - { from: aggregate, on: outcome, map: { done: receipt, conflict: failed, needs-human: failed } }
+  - { from: receipt, on: outcome, map: { ok: done, fail: failed } }

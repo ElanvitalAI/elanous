@@ -3,15 +3,17 @@
 // with its file list, an old PR with many conflicting files becomes one close-proposal card. No shadow mode: the scenes run
 // tickLand live (fake GitHub) and the repair lane on real temp git. Expectations are literals.
 import { afterEach, describe, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { livePrAgingPolicy } from '../kit/pr-aging/index.js';
 import { GitWorld } from '../kit/smart-merge/fixture.js';
-import { appendRepairRow, repairPr, type RepairPolicy } from '../kit/smart-merge/repair-lane.js';
+import { appendRepairRow, loadRepairPolicy, repairPr, type RepairPolicy } from '../kit/smart-merge/repair-lane.js';
 import { conflictFilesOf, loadConflictRoutePolicy, parseConflictRoutePolicy, routeConflict, type ConflictRoutePolicy } from './conflict-route.js';
 import { finishKindFor } from './finisher.js';
 import { decide, readLedger, tickLand, type Facts, type LandDeps, type PrInfo, type Receipt } from './land-graph.js';
 import type { RepairCellPolicy } from './repair-cell.js';
+import { simWorldScenarios } from '../ux-sim/sim-world/supervisors/GOAL-ORPHAN-AUTHOR-SEMANTIC-CONFLICT-ROUTE-PROOF.js';
 
 const dirs: string[] = [];
 const tmp = (p: string) => { const d = mkdtempSync(join(tmpdir(), p)); dirs.push(d); return d; };
@@ -32,7 +34,7 @@ const ROUTE: ConflictRoutePolicy = { closeProposal: { prAgeDays: 7, conflictFile
 
 describe('policy · pure helpers', () => {
   test('the repo policy loads: 7 days · 2 files', () => {
-    expect(loadConflictRoutePolicy()).toEqual({ closeProposal: { prAgeDays: 7, conflictFilesMin: 2 } });
+    expect(loadConflictRoutePolicy()).toEqual({ orphanAuthor: { inactiveHours: 24 }, closeProposal: { prAgeDays: 7, conflictFilesMin: 2 } });
     expect(() => parseConflictRoutePolicy('version: 1\nclose_proposal:\n  pr_age_days: 0\n  conflict_files_min: 2\n')).toThrow('pr_age_days');
     expect(() => parseConflictRoutePolicy('version: 1\n')).toThrow('close_proposal');
   });
@@ -54,11 +56,11 @@ describe('policy · pure helpers', () => {
 });
 
 describe('① a same-head RED stopped at merge-main is a conflict for the autofix lane, not «no receipt»', () => {
-  test('decide → refuse pregate-red «merge-main=1» · finisher kind refresh (smart-merge) · cross-repo → none', () => {
+  test('decide → refuse merge-conflict · finisher kind refresh (smart-merge) · cross-repo → none', () => {
     const pr = mk(42757);
     const f: Facts = { pr, receipt: mergeMainRed(42757, pr.head), olderReceiptHead: null, focused: null, hold: null, security: [], landedBefore: false, org: { path: ORG } };
     const d = decide(f);
-    expect([d.action, d.cls, d.why]).toEqual(['refuse', 'pregate-red', 'pregate RED: merge-main=1']);
+    expect([d.action, d.cls, d.why]).toEqual(['refuse', 'merge-conflict', 'pregate merge-main conflict (refresh needed)']);
     expect(finishKindFor(d.cls, { redSteps: ['merge-main'] })).toBe('refresh');
     expect(finishKindFor(d.cls, { redSteps: ['merge-main'], crossRepo: true })).toBeNull();
   });
@@ -73,13 +75,22 @@ describe('② the repair lane on real git: ledger-only conflict settles · code 
     const w = new GitWorld({ 'README.md': 'hello\n', 'bun.lock': 'lock v0\n', 'src/own/f.ts': 'export const f = 0;\n' });
     worlds.push(w);
     const head = w.onBranch('f', { 'bun.lock': 'lock pr\n', 'src/own/f.ts': 'export const f = 1;\n' }, 'pr: own change', 'main');
-    w.onMain({ 'bun.lock': 'lock main\n' });
+    w.onMain({ 'bun.lock': 'lock pr\nlock main\n' });
     const o = lane(w, head);
-    expect(o.result).toBe('repaired');
+    expect(o.result, o.why).toBe('repaired');
     expect(o.resolved).toEqual(['bun.lock:repair-take-main']);
     expect(o.newHead).toBe(w.remoteHead('f'));
     expect(w.landRun(['merge-base', '--is-ancestor', head, o.newHead!]).status).toBe(0);
-    expect(w.landRun(['show', `${o.newHead}:bun.lock`]).stdout).toBe('lock main\n');
+    expect(w.landRun(['show', `${o.newHead}:bun.lock`]).stdout).toBe('lock pr\nlock main\n');
+  });
+  test('the guard refuses a lockfile resolution that would discard the PR hunk', () => {
+    const w = new GitWorld({ 'bun.lock': 'lock v0\n', 'src/own/f.ts': 'export const f = 0;\n' });
+    worlds.push(w);
+    const head = w.onBranch('f', { 'bun.lock': 'lock pr\n', 'src/own/f.ts': 'export const f = 1;\n' }, 'pr', 'main');
+    w.onMain({ 'bun.lock': 'lock main\n' });
+    const o = lane(w, head);
+    expect([o.result, o.why]).toEqual(['failed', 'REFUSE own-hunk-lost: bun.lock:1 — nothing pushed']);
+    expect(w.remoteHead('f')).toBe(head);
   });
   test('the same line of an own code file changed on both sides → rework · conflictFilesOf names that file · nothing pushed', () => {
     const w = new GitWorld({ 'README.md': 'hello\n', 'src/own/f.ts': 'export const f = 0;\n' });
@@ -115,7 +126,7 @@ describe('③ land graph (live): a rework head is merge-conflict — repair cell
   test('young PR · 2 code files → skip merge-conflict · LAND-REPAIR cell names the files · status row · no close card', async () => {
     const p = mk(41743, { createdAt: '2026-12-02T00:00:00Z' });
     const w = world([p]);
-    appendRepairRow(w.stateRoot, { at: '2026-12-04T23:00:00Z', pr: 41743, head: p.head, result: 'rework', why: '369 behind main · normal · own-file hunks left: src/task-orchestrator/priority.ts, src/tui/core/queue.ts' });
+    appendRepairRow(w.stateRoot, { at: '2026-12-04T23:00:00Z', pr: 41743, head: p.head, result: 'rework', engineHash: loadRepairPolicy()!.engineHash!, why: '369 behind main · normal · own-file hunks left: src/task-orchestrator/priority.ts, src/tui/core/queue.ts' });
     const r = await w.tick();
     const dec = r.decisions.find(x => x.pr === 41743)!;
     expect([dec.action, dec.cls, dec.next?.action]).toEqual(['skip', 'merge-conflict', 'rework the semantic conflict (repair lane case · LAND-REPAIR cell)']);
@@ -133,7 +144,7 @@ describe('③ land graph (live): a rework head is merge-conflict — repair cell
   test('23-day-old PR · 3 code files → one close-proposal card (author ⊕ landing owner) · aging row · no repair cell · once', async () => {
     const p = mk(40974, { createdAt: '2026-11-12T00:00:00Z', author: 'MK' });
     const w = world([p]);
-    appendRepairRow(w.stateRoot, { at: '2026-12-04T23:00:00Z', pr: 40974, head: p.head, result: 'rework', why: '823 behind main · normal · own-file hunks left: scripts/train/legacy/train-manager.py, src/loops/orchestrator/resync-shadow.ts, src/self-implement/l8-merge-queue.ts' });
+    appendRepairRow(w.stateRoot, { at: '2026-12-04T23:00:00Z', pr: 40974, head: p.head, result: 'rework', engineHash: loadRepairPolicy()!.engineHash!, why: '823 behind main · normal · own-file hunks left: scripts/train/legacy/train-manager.py, src/loops/orchestrator/resync-shadow.ts, src/self-implement/l8-merge-queue.ts' });
     const r = await w.tick();
     const dec = r.decisions.find(x => x.pr === 40974)!;
     expect([dec.action, dec.cls, dec.next?.owner, dec.next?.action]).toEqual(['skip', 'merge-conflict', 'TC', 'close proposal (old PR · code conflicts)']);
@@ -147,14 +158,65 @@ describe('③ land graph (live): a rework head is merge-conflict — repair cell
     expect(w.ledger().filter(x => x.event === 'aging').length).toBe(1);
   });
 
-  test('a head with no repair row yet stays on the RED path: refuse pregate-red · the finisher refresh (smart-merge) runs it (no cell, no card)', async () => {
+  test('a head with no repair row yet stays on the RED path: refuse merge-conflict · the finisher refresh (smart-merge) runs it (no cell, no card)', async () => {
     const p = mk(42757);
     const w = world([p]);
     const r = await w.tick();
     const dec = r.decisions.find(x => x.pr === 42757)!;
-    expect([dec.action, dec.cls, dec.next?.owner, dec.next?.action]).toEqual(['refuse', 'pregate-red', 'land-graph', 'finisher refresh']);
+    expect([dec.action, dec.cls, dec.next?.owner, dec.next?.action]).toEqual(['refuse', 'merge-conflict', 'land-graph', 'finisher refresh']);
     expect(w.refreshed).toEqual([42757]);
     expect(w.cells).toEqual([]);
     expect(w.mail.filter(m => m.body.includes('닫기 제안'))).toEqual([]);
   });
+});
+
+test('orphaned semantic conflict must be promoted instead of proposed for closing', () => {
+  const result = routeConflict({ files: ['src/a.ts', 'src/b.ts'], createdAt: '2026-11-12T00:00:00Z', nowMs: NOW,
+    orphan: { lastPushAt: '2026-12-01T00:00:00Z', lease: 'absent' } },
+    { ...ROUTE, orphanAuthor: { inactiveHours: 24 } });
+  expect(result.kind).toBe('rebuild-goal');
+  for (const orphan of [{ lastPushAt: 'invalid', lease: 'absent' }, { lastPushAt: '2026-12-01T00:00:00Z', lease: 'active' }] as const) {
+    expect(routeConflict({ files: ['src/a.ts'], nowMs: NOW, orphan }, { ...ROUTE, orphanAuthor: { inactiveHours: 24 } }).kind).toBe('repair-cell');
+  }
+});
+
+test('live tick promotes an inactive orphan once and respects current writer leases and recent activity', async () => {
+  const old = { createdAt: '2026-11-12T00:00:00Z', updatedAt: '2026-12-04T00:00:00Z', author: 'MK' };
+  const prs = [mk(48145, old), mk(48146, { ...old, author: 'UX' }),
+    mk(48147, { ...old, updatedAt: '2026-12-04T00:00:01Z' }), mk(48148, old)];
+  const w = world(prs);
+  w.d.conflictRoute = loadConflictRoutePolicy();
+  w.d.prAging = livePrAgingPolicy();
+  w.d.headTimes = heads => new Map(heads.map(h => [h, Date.parse(old.createdAt)]));
+  w.d.redSteps = () => ['merge-main'];
+  mkdirSync(join(w.stateRoot, 'nexus'), { recursive: true });
+  const lease = { version: '0.4.20', startedAt: '2026-12-04T23:59:59Z', endedAt: null, lastReceiptAt: null };
+  writeFileSync(join(w.stateRoot, 'nexus', 'cell-writer-leases.jsonl'), [
+    JSON.stringify({ ...lease, seat: 'UX', cell: 'FEATURE' }),
+    JSON.stringify({ ...lease, seat: 'OP', cell: 'LAND-REPAIR-48148' }),
+  ].join('\n'));
+  for (const pr of prs) appendRepairRow(w.stateRoot, { at: '2026-12-04T23:00:00Z', pr: pr.number, head: pr.head,
+    engineHash: loadRepairPolicy()!.engineHash!, result: 'rework', why: 'own-file hunks left: src/a.ts, src/b.ts' });
+  await w.tick();
+  for (const [i, pr] of prs.entries()) prs[i] = { ...pr, draft: true };
+  const second = await w.tick();
+  expect(second.aging?.some(a => a.pr === 48146 && a.stage === 'close-proposal')).toBe(true);
+  expect(w.mail.filter(m => m.body.includes('닫기 제안] #48145 '))).toEqual([]);
+  expect(w.cells.map(c => c.id)).toEqual(['LAND-REPAIR-48145']);
+  expect(w.cells[0]!.body).toContain('Rebuild on main and preserve both changes: src/a.ts, src/b.ts');
+  expect(w.cells[0]!.body).not.toContain('the author is the only repairer');
+  expect(w.cells[0]!.body).toContain('next: Rebuild on main');
+  expect(w.cells[0]!.body).not.toContain('next: check out');
+  expect(w.ledger().filter(x => x.pr === 48145 && x.event === 'aging')).toEqual([]);
+  expect(w.ledger().filter(x => x.pr === 48145 && x.event === 'decision').map(x => x.next?.owner)).toEqual(['TC']);
+});
+
+test('live tick upgrades the existing author cell once at the inactivity boundary', async () => {
+  const scene = simWorldScenarios[0]!;
+  const universeRoot = mkdtempSync(join(process.cwd(), '.orphan-board-'));
+  dirs.push(universeRoot);
+  expect(await scene.run({
+    universeRoot, world: 'supervisors', scenarioId: scene.id, seed: 1, engine: 'graph',
+    recorder: { event: () => {} }, random: () => 0.5, device: () => { throw new Error('unexpected device'); },
+  } as unknown as Parameters<typeof scene.run>[0])).toEqual({ ok: true });
 });

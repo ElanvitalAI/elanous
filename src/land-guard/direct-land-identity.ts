@@ -14,7 +14,9 @@
  *   ledger / 판단 근거 = graphs/policies/land-review-hold.yaml `identity:` (carry switches) ⊕ git / 수복과 인계 = no carry → the
  *   preflights run (receipt) · a carried HOLD → STOP to TRAIN-MANAGER (the graph's incident edge).
  */
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { FAST_CHECKS, heavyReason, inCut } from '../land-graph/train/fast-lane.js';
+import { parseLandTrainPolicy } from '../land-graph/train/plan.js';
+import { existsSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { gitAt } from '../git-fs/smart-run.js';
 import { createReceiptIdentity, loadReceiptIdentityPolicy, type IdentityMatch, type ReceiptKind, type RecordedPatchId } from '../kit/receipt-identity/index.js';
@@ -82,6 +84,20 @@ export function runCli(argv: readonly string[], deps?: IdentityDeps): number {
     let r: unknown;
     try { r = JSON.parse(readFileSync(a, 'utf8')) as unknown; } catch { return 3; }
     const res = batchReceiptCarries(r, pr, head, main, 5400, d); // Source: TRAIN-LIGHT 90-min receipt window (op-direct-land-v2.sh 11-23)
+    const train = r as Record<string, any> | null;
+    if (train?.checks === FAST_CHECKS) {
+      const root = process.env.OPS_STATE_ROOT, run = process.env.OPS_RUN_DIR;
+      const paths = gitAt(repo)(['diff', '--name-only', '--no-renames', '-z', main + '...' + head]);
+      const policy = parseLandTrainPolicy(readFileSync(join(import.meta.dir, '../../graphs/policies/land-train.yaml'), 'utf8'));
+      if (!root || !run || !res.ok || train.by !== 'land-train' || train.main !== main || train.prs?.[pr] !== head ||
+          !SHA40.test(train.commit) || realpathSync(a) !== join(realpathSync(root), 'land-graph', 'train-receipts', train.commit.slice(0, 12) + '.json') ||
+          paths.status !== 0 || heavyReason(paths.stdout.split('\0').filter(Boolean), policy, inCut(root, new Date()))) {
+        process.stdout.write('HOLD fast receipt invalid or stale. Reboard on current main.\n');
+        return 75;
+      }
+      writeFileSync(join(run, 'fast-verified'), main);
+      return 0;
+    }
     if (!res.ok) { process.stdout.write(`batch-receipt none (${res.why})\n`); return 3; }
     process.stdout.write(`OK batch-preflight receipt=${a} via=${res.via} (ratchet·tsc·isolation = 합본 1회)\n`);
     return 0;

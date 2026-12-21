@@ -92,11 +92,11 @@ function capsuleHasRelayToken(host: string, onHq: boolean): boolean {
   }
 }
 
-export function liveRelayPinFacts(body?: { kind: string; onHq: boolean; host: string }): RelayPinFacts {
+export function liveRelayPinFacts(body?: { kind: string; onHq: boolean; host: string; gateway?: boolean }): RelayPinFacts {
   let text: string | null = null;
   try { text = readFileSync(relayUrlFile(), 'utf8'); } catch { text = null; }
   const r = readRelayUrl(text, pidAlive);
-  const hasToken = body ? () => capsuleHasRelayToken(body.host, body.onHq) : undefined;
+  const hasToken = body && !body.gateway ? () => capsuleHasRelayToken(body.host, body.onHq) : undefined;
   const { livePacing, llmMixPath } = require('../../kit/resource-facts/llm-mix.js') as typeof import('../../kit/resource-facts/llm-mix.js');
   const { llmPackDir } = require('../../kit/resource-facts/llm-pack.js') as typeof import('../../kit/resource-facts/llm-pack.js');
   const packDir = llmPackDir();

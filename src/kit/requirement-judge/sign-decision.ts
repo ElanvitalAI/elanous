@@ -115,8 +115,15 @@ export interface AssessDeps {
 /** doneCriterion ⊕ evidence → the sign decision. Precondition: the baseline holds (judgeCell said «sign»). Never throws. */
 export async function assessCriterionForSign(input: AssessInput, deps: AssessDeps = {}): Promise<SignDecision> {
   if (input.settlement) {
-    const result = settledFromContract(input.settlement.contract, input.settlement.evidence);
-    if (!result.settled) return { sign: false, why: result.next ?? 'Contract proof is incomplete', cited: [] };
+    const { contract, evidence } = input.settlement;
+    const result = settledFromContract(contract, evidence);
+    // Only declared scenes are required. Keep proof, review and security checks on every declared row.
+    const green = [...evidence.passedProofs].some(key => /^(sim|synthetic):/.test(key));
+    const remaining = result.missing.filter(slot => !green || !(slot === 'universe' && !contract.universe?.length ||
+      slot === 'edges' && !contract.edges.length || slot === 'sim' && !contract.sim));
+    if (green && !remaining.length) return { sign: true, basis: 'criterion', note: '', semantic: 'Required scenes passed',
+      notes: [], policyVersion: (deps.policy ?? loadJudgingSignPolicy()).version };
+    if (!result.settled) return { sign: false, why: remaining[0] === result.missing[0] ? result.next! : 'Complete ' + remaining[0], cited: [] };
   }
   const policy = deps.policy ?? loadJudgingSignPolicy();
   const decompose = 'decompose' in deps ? deps.decompose : (id: string, c: string) => decomposeDoneCriterion(id, c);

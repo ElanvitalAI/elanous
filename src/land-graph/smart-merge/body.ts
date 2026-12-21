@@ -8,14 +8,18 @@
 //          verify verdict (markers · revert guard · move-aware stale-base · checks) and the ARG adapt facts · 수복과 인계 =
 //          known patterns by code → intent context from the supervisors who know the work (req/v1 · bounded) → LLM hunk resolver
 //          with both sides' intent (brain fallback) → the owning supervisor's «main · pr · combine» when the LLM still drops main
-//          lines → one follow-up edit on a red tsc/test → one LLM retry with the error → autopsy@1 → lesson → 대표 card (last).
+//          lines → one follow-up edit on a red tsc/test → one LLM retry with the error → autopsy@1 → lesson → repair (security-4 only → card).
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync, appendFileSync, statSync, mkdtempSync, renameSync } from 'node:fs';
 import { parse as parseYaml } from 'yaml';
 import { resolutionPatch, type ResolutionPatch } from '../../kit/smart-merge/api.js';
-import { join, resolve } from 'node:path';
+import { security4Hits } from '../../judge-butler/done-when.js';
+import { appendRepairRow, noteRepairWake } from '../../kit/smart-merge/repair-lane.js';
+import { findConflictHunks } from '../../autopilot/build/llm-conflict-merge.js';
+import { dirname, join, resolve } from 'node:path';
 import { defaultProductionInProcessHandlers, type InProcessHandler, type InProcessHandlerResult } from '../../graph-runner/in-process-registry.js';
 import { gitAt, SMART_MERGE_IDENTITY, type GitRun } from '../../git-fs/smart-run.js';
 import { hasLadderConflictMarkers } from '../../kit/smart-merge/conflict-markers.js';
+import { ledgerMaps } from '../../kit/smart-merge/registry-merge.js';
 import { NO_RERERE_ARGS, RERERE_ARGS, runLadderSync, unmergedPaths, type LlmResolve } from '../../kit/smart-merge/conflict-ladder.js';
 import { revertGuard } from '../../kit/smart-merge/revert-guard.js';
 import { validSyntax } from '../../kit/smart-merge/syntax-check.js';
@@ -65,7 +69,7 @@ export interface SmartMergeEnv {
   landDir: string;
   known: KnownPatterns;
   generators: Generator[];
-  /** Explicit opt-in for callers that need a refreshed PR branch. */
+  /** Override graph publication for receipt-only board composition. */
   pushToPr?: boolean;
 }
 
@@ -74,7 +78,7 @@ export interface SmartMergeRunResult {
   path: string[];
   runId?: string;
   pr: number;
-  outcome: 'merged' | 'up-to-date' | 'queued' | 'card' | 'gone' | 'unstarted';
+  outcome: 'merged' | 'up-to-date' | 'queued' | 'card' | 'aside' | 'gone' | 'unstarted';
   headBefore?: string;
   headAfter?: string;
   receiptPath?: string;
@@ -243,18 +247,27 @@ export function smartMergeHandlers(pr: number, env: SmartMergeEnv, b: SmartMerge
   };
 
   /** Both sides' intent for the LLM: the PR body, its own commit subjects, the main commits that touched the file, the verify error. */
-  const contextFor = (path: string): string => {
+  const contextFor = (path: string, text: string): string => {
     const t = st.target!;
     const own = git()(['log', '--no-merges', '--format=- %s', `${mainRef()}..${t.head}`]).stdout.trim();
     const theirs = git()(['log', `-${policy.llm.contextMainCommits}`, '--no-merges', '--format=- %s', `${st.mergeBase}..${mainRef()}`, '--', path]).stdout.trim();
+    const budget = Math.floor(policy.llm.contextMaxChars / 5);
+    const lines = text.split('\n');
+    const hunks = (findConflictHunks(text) ?? []).map(({ start, end }) => {
+      const block = lines.slice(start + 1, end);
+      const split = block.indexOf('=======');
+      const ours = block.slice(0, split).join('\n').split('|||||||')[0]!;
+      return `L${start + 1} PR: ${ours.slice(0, budget / 3)} | main: ${block.slice(split + 1).join('\n').slice(0, budget / 3)}`;
+    });
     const parts = [
-      `PR #${t.pr} (ours = the PR branch) — intent:`, t.body.trim().slice(0, policy.llm.contextMaxChars / 2),
-      'PR commits:', own || '(none)',
-      `main commits touching ${path} since the merge base (theirs = main) — keep their change too:`, theirs || '(none)',
+      `PR #${t.pr} (ours = the PR branch) — intent:`, t.body.trim().slice(0, budget),
+      `Conflicting hunks in ${path}:`, hunks.join('\n').slice(0, budget),
+      st.intent.slice(0, budget),
+      ...(st.verifyError ? ['The previous resolution failed verification — fix this:', st.verifyError.slice(0, budget)] : []),
       'Resolve hunk by hunk so BOTH changes survive. Never take one side wholesale.',
-      ...(st.intent ? [st.intent] : []),
       ...(st.owner?.verdict === 'combine' ? [`The owning supervisor (${st.owner.from}) says how to combine — follow it:`, st.owner.how] : []),
-      ...(st.verifyError ? ['The previous resolution failed verification — fix this:', st.verifyError.slice(0, 1500)] : []),
+      `main commits touching ${path} since the merge base (theirs = main) — keep their change too:`, theirs || '(none)',
+      'PR commits:', own || '(none)',
     ];
     return parts.join('\n').slice(0, policy.llm.contextMaxChars);
   };
@@ -296,11 +309,11 @@ export function smartMergeHandlers(pr: number, env: SmartMergeEnv, b: SmartMerge
         const rule = policy.arg.rules.find((r) => r.id === id);
         if (rule?.probeEveryMin === undefined || takeProbeSlot(lockDir(env), id, `#${pr}`, b.now(), rule.probeEveryMin * 60_000)) continue;
         plan.probes = plan.probes.filter((x) => x !== id); plan.fired.push(id);
-        if (rule.action === 'skip-llm') plan.skipLlm = true;
+        if (rule.action === 'observe-llm') plan.lowLlmSuccess = true;
         if (rule.action === 'known-to-llm') plan.knownToLlm = true;
       }
       debug.log('smart-merge-graph', 'adapt', { pr, fired: plan.fired, probes: plan.probes, serialize: plan.serialize, hotBusy });
-      return ok({ hot_busy: hotBusy, held_by: heldBy, serialize: plan.serialize.length, skip_llm: plan.skipLlm, known_to_llm: plan.knownToLlm, fired: plan.fired.join(','), probes: plan.probes.join(',') });
+      return ok({ hot_busy: hotBusy, held_by: heldBy, serialize: plan.serialize.length, low_llm_success: plan.lowLlmSuccess, known_to_llm: plan.knownToLlm, fired: plan.fired.join(','), probes: plan.probes.join(',') });
     },
 
     'smart-merge-merge': async () => {
@@ -308,8 +321,12 @@ export function smartMergeHandlers(pr: number, env: SmartMergeEnv, b: SmartMerge
       const main = fetchMain();
       if (!main) return fail('fetch-failed', 'git fetch main failed');
       // a retry after a RED verify starts again from the PR head (the LLM gets the error in its context)
-      const retry = !!st.verifyError && st.llmTries > 0;
-      if (retry) { st.firstVerifyError ??= st.verifyError; git()(['merge', '--abort']); git()(['reset', '-q', '--hard', t.head]); }
+      const retry = !!st.verifyError;
+      if (retry) {
+        st.firstVerifyError ??= st.verifyError;
+        if (git()(['reset', '-q', '--hard', t.head]).status !== 0) return fail('reset-failed', 'Cannot restart from PR head');
+        st.resolutions = st.resolutions.filter(r => r.ok === false);
+      }
       st.main = main;
       const headNow = rev('HEAD');
       st.mergeBase = git()(['merge-base', headNow, main]).stdout.trim();
@@ -339,9 +356,10 @@ export function smartMergeHandlers(pr: number, env: SmartMergeEnv, b: SmartMerge
 
     'smart-merge-known': async () => {
       const wt = st.worktree!;
-      const skipKnown = st.adapt?.knownToLlm === true;
+      // retry after a refused verify / knownToLlm → straight to the LLM, except policy ledgers (by-key merge only · never an LLM)
+      const skipKnown = (!!st.verifyError || st.adapt?.knownToLlm === true) && !st.conflicted.some(path => ledgerMaps(path).length);
       const regen = new Set<string>();
-      if (!skipKnown) {
+      {
         for (const path of [...st.conflicted]) {
           const kind = knownKind(path, env.known);
           if (kind !== 'lockfile' && kind !== 'generated') continue;
@@ -352,7 +370,9 @@ export function smartMergeHandlers(pr: number, env: SmartMergeEnv, b: SmartMerge
           }
         }
         // registry / JSON / append-only / import lists: the kit's structural ladder (by key · union · never an LLM)
-        const ladder = runLadderSync(git(), wt);
+        const ladder: ReturnType<typeof runLadderSync> = skipKnown ? { resolved: [], remaining: [] } : runLadderSync(git(), wt);
+        const aside = ladder.remaining.find(f => ledgerMaps(f.path).length);
+        if (aside) return fail('merge-conflict', `${aside.path} · ${aside.clash?.keys.join(', ') ?? 'unverified ledger merge'}`);
         for (const r of ladder.resolved) if (!st.resolutions.some((x) => x.path === r.path)) st.resolutions.push({ path: r.path, type: `known:${r.rule}`, ok: true });
         for (const g of env.generators.filter((x) => regen.has(x.name))) {
           const r = b.exec(g.run, wt);
@@ -362,9 +382,8 @@ export function smartMergeHandlers(pr: number, env: SmartMergeEnv, b: SmartMerge
       }
       const left = unmergedPaths(git());
       st.conflicted = left;
-      if (left.length && st.adapt?.skipLlm) { st.failure = { cls: 'merge-conflict', detail: `ARG skip-llm (the LLM resolver's success rate is under the policy floor) · ${left.join(', ')}` }; st.unresolved = [...left]; }
       if (!left.length && !commitMerge(`Merge ${env.mainBranch} into #${pr} (smart-merge-graph · known patterns)`)) return fail('commit-failed', 'merge commit failed');
-      return ok({ left: left.length, skip_llm: st.adapt?.skipLlm === true, resolved: st.resolutions.filter((r) => r.type.startsWith('known')).length });
+      return ok({ left: left.length, resolved: st.resolutions.filter((r) => r.type.startsWith('known')).length });
     },
 
     'smart-merge-llm': async () => {
@@ -390,7 +409,7 @@ export function smartMergeHandlers(pr: number, env: SmartMergeEnv, b: SmartMerge
           const brain = b.brain(name, [path]);
           if (!brain) { tried.push(`${name}=unavailable`); continue; }
           let out: string;
-          try { out = await brain(path, text, wt, withRefusal(contextFor(path))); } catch (e) { tried.push(`${name}=${(e as Error).message.slice(0, 60)}`); continue; }
+          try { out = await brain(path, text, wt, withRefusal(contextFor(path, text))); } catch (e) { tried.push(`${name}=${(e as Error).message.slice(0, 60)}`); continue; }
           // never «take ours» (or theirs) wholesale: one side's copy drops the other side's change
           const wholesale = (ours.status === 0 && out === ours.stdout && ours.stdout !== theirs.stdout) || (theirs.status === 0 && out === theirs.stdout && ours.stdout !== theirs.stdout);
           if (!out.trim() || hasLadderConflictMarkers(out) || !validSyntax(path, out) || wholesale) { tried.push(`${name}=${wholesale ? 'one-side' : 'invalid'}`); continue; }
@@ -431,7 +450,7 @@ export function smartMergeHandlers(pr: number, env: SmartMergeEnv, b: SmartMerge
       if (b.intent) {
         try { asked = await b.intent({ pr, head: t.head, branch: t.branch, body: t.body, files, waitMs: policy.intent.waitS * 1000 }); } catch (e) { debug.log('smart-merge-graph', 'intent-failed', { pr, err: String(e) }); }
       }
-      answers.push(...asked);
+      answers.unshift(...asked);
       st.intentFrom = asked.map((a) => a.from);
       st.intent = intentBlock(answers, policy.intent.maxChars);
       return ok({ answers: asked.length, silent: asked.length === 0 });
@@ -499,11 +518,13 @@ export function smartMergeHandlers(pr: number, env: SmartMergeEnv, b: SmartMerge
       const r = detectStaleBaseRevert(wt, st.main!, 'HEAD', { declared: parseDeclaredRemovals(t.body), nowSec: Math.floor(b.now() / 1000) });
       st.moved = r.moved?.length ?? 0;
       if (r.ok) return ok({ hits: 0, moved: st.moved });
-      const ownTouched = new Set(git()(['log', '--no-merges', '--name-only', '--format=', `${st.main}..${t.head}`]).stdout.split('\n').filter(Boolean));
+      const log = git()(['log', '--no-merges', '--name-only', '--format=', `${st.main}..${t.head}`]);
+      if (log.status !== 0) return fail('stale-base-revert', 'Cannot identify PR-owned files');
+      const ownTouched = new Set(log.stdout.split('\n').filter(Boolean));
       const restorable = [...new Set(r.hits.map((h) => h.file))].filter((f) => !ownTouched.has(f));
       const genuine = r.hits.filter((h) => ownTouched.has(h.file));
       for (const f of restorable) {
-        git()(['checkout', st.main!, '--', f]);
+        if (git()(['checkout', st.main!, '--', f]).status !== 0) return fail('restore-failed', f);
         st.resolutions.push({ path: f, type: 'restore', ok: true });
       }
       if (restorable.length && !commitMerge(`fix: restore main's lines of ${restorable.join(', ')} dropped by a stale main merge (#${pr} · smart-merge-graph)`)) return fail('commit-failed', 'restore commit failed');
@@ -517,7 +538,8 @@ export function smartMergeHandlers(pr: number, env: SmartMergeEnv, b: SmartMerge
       const errors: string[] = [];
       const markers = addedMarkerFiles(git(), st.main!, head);
       if (policy.verify.conflictMarkers && markers.length) errors.push(`conflict markers in ${markers.join(', ')}`);
-      const g = revertGuard(git(), { mainRef: st.main!, result: head, ownBase: st.ownBase!, ownHead: t.head, minLines: policy.verify.revertGuardMinLines });
+      const restored = st.resolutions.filter(r => r.type === 'restore').map(r => r.path);
+      const g = revertGuard(git(), { mainRef: st.main!, result: head, restored, ownBase: st.ownBase!, ownHead: t.head, minLines: policy.verify.revertGuardMinLines });
       // restored files are main's own lines — the guard compares against the PR's own change, which never removed them
       if (!g.ok) errors.push(g.card ?? 'revert guard refused');
       if (policy.verify.staleBase) {
@@ -525,20 +547,25 @@ export function smartMergeHandlers(pr: number, env: SmartMergeEnv, b: SmartMerge
         if (!s.ok) errors.push(s.card ?? 'stale-base-revert');
       }
       if (!errors.length) {
-        const changed = git()(['diff', '--name-only', st.main!, head]).stdout.split('\n').filter(Boolean);
-        const risky = new Set([...st.resolutions.map((r) => r.path).filter((p) => p !== '*'), ...st.shared.map((s) => s.file)]);
-        const files = changed.filter((f) => risky.has(f) || st.state === 'clean' || st.state === 'risk');
-        const c = await b.checks({ worktree: wt, pr, commit: head, main: st.main!, files });
+        const diff = git()(['diff', '--name-only', '-z', st.main!, head]);
+        if (diff.status !== 0) return fail('checks-unmeasured', 'Cannot enumerate changed files');
+        const changed = diff.stdout.split('\0').filter(Boolean);
+        const c = await b.checks({ worktree: wt, pr, commit: head, main: st.main!, files: changed });
         st.checks = c.verdict === 'red' ? 'skipped' : c.verdict; st.checksDetail = c.detail;
+        if (c.verdict === 'unmeasured') return fail('checks-unmeasured', c.detail);
         if (c.verdict === 'red') errors.push(c.detail);
       }
       if (!errors.length) { st.verifyError = undefined; return ok({ verdict: 'green', checks: st.checks }); }
       st.verifyError = errors.join('\n');
       const llmUsed = st.resolutions.some((r) => r.type === 'llm' && r.ok);
       // a red tsc / focused test after a clean resolution (no marker · no revert) → one small follow-up edit first
+      if (!st.llmTries && !st.firstVerifyError && st.state === 'conflict' && st.resolutions.some(r => r.type.startsWith('known:') && r.ok)) {
+        for (const r of st.resolutions) if (r.type.startsWith('known:')) r.ok = false;
+        return ok({ verdict: 'red', retry_llm: true, detail: st.verifyError }, 'red');
+      }
       const fixupReady = !!b.fixup && !st.fixupTried && !markers.length && g.ok && !/stale-base/.test(st.verifyError) && st.resolutions.some((r) => r.ok !== false && r.type !== 'clean');
       if (fixupReady) return ok({ verdict: 'red', fixup_ready: true, retry_llm: false, detail: st.verifyError.slice(0, 500) }, 'red');
-      const retry = llmUsed && st.llmTries <= policy.merge.llmRetries && st.adapt?.skipLlm !== true;
+      const retry = llmUsed && st.llmTries <= policy.merge.llmRetries;
       if (!retry) st.failure = { cls: markers.length ? 'conflict-markers' : /stale-base/.test(st.verifyError) ? 'stale-base-revert' : /revert-guard/.test(st.verifyError) ? 'revert-guard' : 'verify-red',
         detail: [st.verifyError.slice(0, 2000), ...(st.firstVerifyError && st.firstVerifyError !== st.verifyError ? ['first attempt:', st.firstVerifyError.slice(0, 1500)] : [])].join('\n') };
       // the LLM's resolutions are thrown away for the retry: the merge restarts from the PR head with the error in context
@@ -606,7 +633,7 @@ export function smartMergeHandlers(pr: number, env: SmartMergeEnv, b: SmartMerge
 
     'smart-merge-failure': async () => {
       const f = st.failure ?? { cls: 'unknown', detail: 'no failure detail' };
-      st.outcome = 'card';
+      st.outcome = 'aside';
       // the death row autopsy@1 classifies (land-refused · its class) — never a guess: unknown → needs-human
       return ok({ cls: f.cls, death: { kind: 'land-refused', cls: f.cls, text: f.detail.slice(0, 1000), ref: `#${pr}`, at: new Date(b.now()).toISOString() }, ask: `smart-merge #${pr} ${f.cls}` });
     },
@@ -620,7 +647,7 @@ export function smartMergeHandlers(pr: number, env: SmartMergeEnv, b: SmartMerge
       st.autopsy = route;
       const files = [...new Set([...st.conflicted, ...st.resolutions.filter((r) => r.ok === false).map((r) => r.path)])].slice(0, 4);
       const prescription: Record<string, string> = {
-        'merge-conflict': 'the hunks need the author: both sides changed the same lines with different intent — serialize this file (ARG hot-file) and ask the PR author',
+        'merge-conflict': 'Review the rejected hunks and resolver notes in the repair lane',
         'conflict-markers': 'a head carried marker lines — the child commit path now refuses staged markers (seams.commitWorktree); re-run the merge',
         'stale-base-revert': 'the PR\'s own commits removed lines main still owns — declare 의도된 삭제 or restore them; untouched files are restored by the graph',
         'verify-red': 'the merged result fails typecheck/tests — the conflict was semantic; the author reworks on the new main',
@@ -631,12 +658,26 @@ export function smartMergeHandlers(pr: number, env: SmartMergeEnv, b: SmartMerge
         key: `smart-merge:${f.cls}:${files.join(',')}`,
         title: `smart-merge ${f.cls}${files.length ? ` · ${files.join(' ')}` : ''}`,
         situation: `#${pr} ${f.detail.split('\n')[0]?.slice(0, 200) ?? ''} (autopsy → ${route})`,
-        prescription: prescription[f.cls] ?? `autopsy route ${route} — see the card`,
+        prescription: prescription[f.cls] ?? `autopsy route ${route} — see the repair ledger`,
       });
       return ok({ route });
     },
 
+    'smart-merge-handoff': async () => {
+      const paths = [...st.conflicted, ...st.headMarkers, ...st.resolutions.map(r => r.path)];
+      const hits = security4Hits(paths);
+      if (hits.length) return ok({ hits }, 'security');
+      const root = dirname(env.landDir);
+      const f = st.failure ?? { cls: 'unknown', detail: 'No resolver detail' };
+      const ref = { at: new Date(b.now()).toISOString(), pr, head: st.target!.head };
+      const why = `smart-merge ${f.cls}: ${f.detail}\n${paths.join(', ')}`.slice(0, policy.intent.maxChars);
+      appendRepairRow(root, { ...ref, result: 'failed', why });
+      noteRepairWake(root, { ...ref, freshness: true });
+      return ok({ cls: f.cls, head: ref.head });
+    },
+
     'smart-merge-card': async () => {
+      st.outcome = 'card';
       const f = st.failure ?? { cls: 'unknown', detail: '' };
       b.card({ pr, head: st.target?.head ?? '', cls: f.cls, detail: f.detail.slice(0, 3000), owner: policy.card.ownerFallback, severity: policy.card.severity, by: policy.card.by });
       return ok({ cls: f.cls });
@@ -671,11 +712,15 @@ export async function runSmartMergeGraph(pr: number, env: SmartMergeEnv, b: Smar
   }
   const row: LedgerRow & Record<string, unknown> = {
     at: b.now(), pr, outcome: st.outcome, conflictFiles: [...new Set([...st.resolutions.filter((r) => r.type !== 'clean' && r.type !== 'restore').map((r) => r.path), ...st.conflicted])],
-    resolutions: st.resolutions.filter((r) => r.type !== 'clean' || r.ok).map((r) => ({ type: (r.type.startsWith('known') ? 'known' : r.type.startsWith('owner') ? 'owner' : r.type) as LedgerRow['resolutions'][number]['type'], ok: r.ok !== false && st.outcome !== 'card' })),
+    resolutions: st.resolutions.filter((r) => r.type !== 'clean' || r.ok).map((r) => ({ type: (r.type.startsWith('known') ? 'known' : r.type.startsWith('owner') ? 'owner' : r.type) as LedgerRow['resolutions'][number]['type'], ok: r.ok !== false && !!st.receipt })),
     state: st.state, cls: st.failure?.cls, headBefore: st.target?.head, headAfter: st.receipt?.headAfter, runId: state.runId,
     resolver: policy.llm.resolver, intentFrom: st.intentFrom, ...(st.ownerAsked ? { owner: st.owner ? `${st.owner.verdict}:${st.owner.from}` : 'silent' } : {}),
   };
   if (st.outcome !== 'queued' && st.outcome !== 'gone') {
+    const recent = readLedger(env).filter(r => r.at >= row.at - policy.arg.windowH * 3600_000);
+    recent.push(row);
+    const merged = recent.filter(r => r.outcome === 'merged').length;
+    row.kpi = { key: 'auto-merge success ratio', value: merged / recent.length, merged, runs: recent.length, target: policy.autoMergeTarget };
     mkdirSync(env.landDir, { recursive: true });
     appendFileSync(ledgerPath(env), `${JSON.stringify(row)}\n`);
   }

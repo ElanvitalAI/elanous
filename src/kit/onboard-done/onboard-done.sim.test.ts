@@ -30,11 +30,11 @@ test('onboard.done parses from the live spot-workers policy · relay never asks 
   expect(onboardRequires('relay', 'bun', d)).toBe(true);
 });
 
-test('relay | permanent is decided by the policy selector (preemptible · billing tag · name prefix), not by a host literal', () => {
+test('relay | permanent is decided by the policy selector (preemptible · billing tag), not by a host literal', () => {
   const d = loadOnboardDone(join(REPO, 'graphs/policies/guardian-spot-workers.yaml'));
   expect(onboardKindOf({ host: 'vm-x', preemptible: true }, d).kind).toBe('relay');
   expect(onboardKindOf({ host: 'vm-y', tags: ['billing:spot'] }, d).kind).toBe('relay');
-  expect(onboardKindOf({ host: 'spot-aws-1' }, d).kind).toBe('relay');
+  expect(onboardKindOf({ host: 'spot-aws-1' }, d).kind).toBe('permanent');
   expect(onboardKindOf({ host: 'owned-1', tags: ['billing:owned'] }, d).kind).toBe('permanent');
 });
 

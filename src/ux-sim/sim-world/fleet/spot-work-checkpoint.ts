@@ -39,7 +39,7 @@ export interface SpotCheckpointRun {
 
 interface World { readonly universe: string; readonly origin: string; readonly spot: string; readonly next: string; readonly hq: string }
 
-function makeWorld(universe: string): World {
+export function makeWorld(universe: string): World {
   const origin = join(universe, 'origin.git'); const spot = join(universe, 'spot-fleet-repo'); const next = join(universe, 'next-fleet-repo'); const hq = join(universe, 'hq');
   mkdirSync(origin, { recursive: true }); git(origin, ['init', '-q', '--bare', '-b', 'main']);
   const seed = join(universe, 'seed'); mkdirSync(seed, { recursive: true }); git(seed, ['init', '-q', '-b', 'main']);

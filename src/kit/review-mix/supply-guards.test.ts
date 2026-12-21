@@ -86,7 +86,7 @@ describe('should · stale window · placement refusal · end to end', () => {
   test('the adaptive live decision (shipped policy): supply line · a Claude account with room is chosen · basis row written', () => {
     const root = mkdtempSync(join(tmpdir(), 'supply-live-')); dirs.push(root);
     const sample = (account: string, used: number): FuelSample => ({ account, at: NOW, status: 'allowed', overage: false, windows: { seven_day: { used, resetsAt: NOW + 100 * H, status: 'allowed' } } });
-    const deps = { stateRoot: root, now: NOW, loggedIn: () => true, codexLevel: () => 'L0' as const, grokUsable: () => true, geminiBlocked: () => null, failing: () => ({}),
+    const deps = { stateRoot: root, now: NOW, loggedIn: () => true, identity: (home: string) => ({ email: 'fixture@example.test', orgId: home }), codexLevel: () => 'L0' as const, grokUsable: () => true, geminiBlocked: () => null, failing: () => ({}),
       probe: (account: string) => sample(account, account === 'default' ? 0.25 : 0.95),
       paceRows: () => [{ id: 'openai-codex:default', usedPercent: 20, capPercent: 100, endMs: NOW + 100 * H }, { id: 'agy:Gemini Models', usedPercent: 5, capPercent: 95, endMs: NOW + 80 * H }, // 출처: #47055 review.yaml adaptive / scene value
         { id: 'grok:default', usedPercent: 20, capPercent: 80, endMs: NOW + 40 * H }] }; // 출처: #47055 review.yaml adaptive / scene value

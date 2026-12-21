@@ -36,7 +36,7 @@ export function computePrFacts(git: GitRun, i: PrFactsInput, upstream?: string):
   return result;
 }
 
-if (import.meta.main) {
+if (import.meta.main) void (async () => {
   try {
     const input = prFactsJobInput(JSON.parse(process.argv[2] ?? '{}'));
     if (!input) throw new Error('Invalid PR facts inputs');
@@ -48,10 +48,14 @@ if (import.meta.main) {
     const identity = process.env.ELANOUS_GATE_REPOSITORY_IDENTITY;
     const upstream = identity && !identity.includes('://') ? `https://${identity}` : identity;
     const result = computePrFacts(git, input, upstream);
+    if (input.factsToken) {
+      const { collectFleetFacts } = await import('./fleet.js');
+      result.signing = await collectFleetFacts(input.pr, input.head, JSON.parse(JSON.parse(process.argv[2]!).sources), root);
+    }
     const reasons = ['Measured PR-own diff against the requested main commit', ...(result.receiptDelta ? [result.receiptDelta.line] : [])];
     console.log([PR_FACTS_BEGIN, JSON.stringify({ inputFp: makeInputFp(input), result, reasons }), PR_FACTS_END].join('\n'));
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));
     process.exitCode = 1;
   }
-}
+})();

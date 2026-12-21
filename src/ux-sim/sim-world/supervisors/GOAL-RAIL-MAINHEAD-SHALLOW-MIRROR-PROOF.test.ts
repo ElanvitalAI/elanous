@@ -31,7 +31,7 @@ test('C1 shallow mirror below the boundary still dispatches the fetched ops land
   expect(git(repo, 'rev-parse', '--is-shallow-repository')).toBe('true');
   expect(runGitCommand(repo, ['merge-base', local, origin], {}).status).toBe(1);
   expect(s.facts()).toMatchObject({ 'rail.mainSha': head, 'rail.opsAhead': true, 'rail.installPending': true });
-  expect(await s.tick(policy.debounce_min)).toBe(1);
+  expect(await s.tick(policy.spacing_min)).toBe(1);
   expect(s.decisions()).toEqual(['auto']);
   expect(s.calls.map(c => c.sha)).toEqual([head]);
   expect(git(repo, 'rev-parse', local)).toBe(stale);

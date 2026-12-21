@@ -8,6 +8,7 @@
 //   (desired delegated ⊕ op-card ⊕ verify ⊕ escalation · ./delegate.ts · COS-CALIBRATE-AUTO-ADOPT) · anyone reading the ledger after
 //   `until` (expired, once).
 import { createHash } from 'node:crypto';
+import { withOpsValues } from '../ops-values/reader.js';
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { parse } from 'yaml';
@@ -58,17 +59,50 @@ export function readRows(stateRoot = elanousStateRoot()): PhaseRow[] {
   const p = phaseLedgerPath(stateRoot);
   return cached(`rows:${p}`, p, () => (existsSync(p) ? parseLedger(readFileSync(p, 'utf8')) : []));
 }
-export function appendRow(stateRoot: string, row: PhaseRow): void {
+export function appendRow(stateRoot: string, row: DesiredRow, mode?: 'renew' | 'shorten'): DesiredRow;
+export function appendRow(stateRoot: string, row: PhaseRow): PhaseRow;
+export function appendRow(stateRoot: string, entry: PhaseRow, mode?: 'renew' | 'shorten'): PhaseRow {
   const p = phaseLedgerPath(stateRoot);
-  if (row.type === 'desired') {
-    const { open } = desiredWindow(readRows(stateRoot), Date.parse(row.at));
-    // Renewals keep the underlying window without reviving the writer's own old target.
-    const priorDesiredId = open?.by === row.by ? open.priorDesiredId : open?.id;
-    if (priorDesiredId) row = { ...row, priorDesiredId };
-  }
   mkdirSync(dirname(p), { recursive: true });
-  appendFileSync(p, `${JSON.stringify(row)}\n`);
-  memo.delete(`rows:${p}`);
+  const write = (entry: PhaseRow) => {
+    appendFileSync(p, `${JSON.stringify(entry)}\n`);
+    memo.delete(`rows:${p}`);
+    return entry;
+  };
+  if (entry.type !== 'desired') return write(entry);
+
+  // A renewal can read the old targets before OP commits a correction. Serialize
+  // desired writes and resolve both the predecessor and targets from the same fresh ledger.
+  return withFileLockSync(p + '.desired.lock', () => {
+    let row = entry;
+    memo.delete(`rows:${p}`);
+    const rows = readRows(stateRoot);
+    const policy = livePhasePolicy();
+    const { open } = desiredWindow(rows, Date.parse(row.at));
+    const shorter = open && open.phase === row.phase && row.until !== null
+      && (open.until === null || Date.parse(row.until) < Date.parse(open.until));
+    let priorDesiredId = open?.by === row.by ? open.priorDesiredId : open?.id;
+    if (mode === 'shorten') {
+      if (!process.stdin.isTTY || row.by !== policy.decider || !row.why.trim()) {
+        throw new Error('--shorten requires an interactive decider and a reason (--why)');
+      }
+      if (!shorter) throw new Error('--shorten requires an earlier end for the active phase');
+      // End the displaced chain here, or a different writer's longer pin revives at expiry.
+      priorDesiredId = undefined;
+      row = { ...row, shortenedFrom: { id: open.id, until: open.until } };
+    } else if (shorter) {
+      write({ v: 1, type: 'refusal', decision: 'refused', id: rowId('refusal', row.at, row.id),
+        at: row.at, by: row.by, why: 'Shortening the active phase requires --shorten', breaches: [],
+        request: { phase: row.phase, by: row.by, why: row.why, until: row.until, keptUntil: open.until,
+          desiredId: open.id, calibration: row.calibration } });
+      // A redundant renewal must not displace the pin or reset its knobs.
+      if (mode === 'renew' && row.by !== policy.decider) return open;
+      row = { ...row, until: open.until, expiresAt: open.until };
+    }
+    const targets = row.by === policy.decider ? row.targets
+      : policy.phases[row.phase]?.targets ?? deciderTargets(rows, policy) ?? standingTargets();
+    return write({ ...row, targets, priorDesiredId });
+  }, { breakDeadHolder: true });
 }
 
 // ── agent.yaml phase blocks ⊕ every agent's base policies ────────────────────────────────────────────────────────────────
@@ -166,11 +200,11 @@ export function liveFastFromPhase(stateRoot = elanousStateRoot(), now = Date.now
 
 // ── budget caps (the human-owned files) ──────────────────────────────────────────────────────────────────────────────────
 
-export function liveCaps(policy: PhasePolicy, root = repoRoot()): Record<string, { value: number | null; source: string }> {
+export function liveCaps(policy: PhasePolicy, root = repoRoot(), stateRoot?: string): Record<string, { value: number | null; source: string }> {
   const out: Record<string, { value: number | null; source: string }> = {};
   for (const c of policy.budgetCaps) {
     const source = `${c.file} ${c.path.join('.')}`;
-    try { out[c.key] = { value: pick(parse(readFileSync(join(root, c.file), 'utf8')), c.path), source }; } catch { out[c.key] = { value: null, source: `${source} (못 읽음)` }; }
+    try { out[c.key] = { value: pick(withOpsValues(c.file.replace('graphs/policies/', ''), parse(readFileSync(join(root, c.file), 'utf8')), { stateRoot }), c.path), source }; } catch { out[c.key] = { value: null, source: `${source} (못 읽음)` }; }
   }
   return out;
 }
@@ -183,13 +217,18 @@ export function liveVerdicts(stateRoot = elanousStateRoot(), max = 200): Verdict
   if (!existsSync(p)) return [];
   const out: VerdictRow[] = [];
   for (const l of readFileSync(p, 'utf8').trim().split('\n').slice(-2000)) {
-    try { const r = JSON.parse(l) as Record<string, unknown>; if (typeof r.verdict === 'string' && typeof r.at === 'string') out.push({ at: r.at, verdict: r.verdict, lands: typeof r.lands === 'number' ? r.lands : null, greens: typeof r.greens === 'number' ? r.greens : null }); } catch { /* torn */ }
+    try { const r = JSON.parse(l) as Record<string, unknown>; if (typeof r.verdict === 'string' && typeof r.at === 'string') out.push({ at: r.at, verdict: r.verdict, landedByLane: r.landedByLane as VerdictRow['landedByLane'], lands: typeof r.lands === 'number' ? r.lands : null, greens: typeof r.greens === 'number' ? r.greens : null }); } catch { /* torn */ }
+  }
+  // Do not average legacy PR-only counts into the first corrected calibration.
+  const first = out.findIndex(v => v.landedByLane);
+  if (first >= 0) {
+    for (let i = 0; i < first; i++) out[i] = { ...out[i]!, lands: null };
   }
   return out.slice(-max);
 }
 export function measuredOf(v: readonly VerdictRow[]): Measured {
   const l = v.at(-1);
-  return l ? { lands: l.lands, greens: l.greens, verdict: l.verdict, at: l.at } : { lands: null, greens: null, verdict: null, at: null };
+  return l ? { landedByLane: l.landedByLane, lands: l.lands, greens: l.greens, verdict: l.verdict, at: l.at } : { lands: null, greens: null, verdict: null, at: null };
 }
 
 // ── the shared tick hook: overlay → (tick) → observed ⊕ capacity rows ──────────────────────────────────────────────────────
@@ -345,7 +384,7 @@ export function resourcePlanRow(stateRoot: string, now: Date): ResourcePlanRow {
       capacity[`${a}.${f}`] = xs.length ? Math.round(xs.reduce((s, x) => s + x, 0) / xs.length * 10) / 10 : null;
     }
   }
-  const caps = liveCaps(policy);
+  const caps = liveCaps(policy, repoRoot(), stateRoot);
   const cost: Record<string, number | string | null> = {};
   for (const [k, c] of Object.entries(caps)) { cost[`${k}_cap`] = c.value; cost[`${k}_ask`] = (active.budgets as Record<string, number | undefined>)[k] ?? null; }
   cost.spend_forecast = null; // 후속: res spend / OR 사용 원장 이동평균 (정교화는 후속 칸)
@@ -520,7 +559,7 @@ const knobsAfter = (rec: CalibrationRow, active: ActivePhase): Record<string, Re
 };
 
 export function adoptCalibration(stateRoot: string, id: string, by: string, now: Date): DesiredRow {
-  const { policy, active, rows } = liveActive(stateRoot, now.getTime());
+  const { active, rows } = liveActive(stateRoot, now.getTime());
   const rec = rows.find((r): r is CalibrationRow => r.type === 'calibration' && r.id === id && r.decision === 'recommended');
   if (!rec) throw new Error(`보정 ${id} 없음(recommended 행)`);
   const best = rec.plans?.find(p => p.name === rec.best);
@@ -530,9 +569,7 @@ export function adoptCalibration(stateRoot: string, id: string, by: string, now:
   const knobs = knobsAfter(rec, active);
   const row: DesiredRow = { v: 1, id: rowId('desired', at, 'cal'), type: 'desired', at, by, why: `보정 ${id} 채택 — ${rec.why}`.slice(0, 600), phase: active.phase, targets: rec.targets ?? active.targets,
     budgets: active.budgets, until: active.until, expiresAt: active.until, knobs, decision: 'approved', calibration: id };
-  appendRow(stateRoot, row);
-  void policy;
-  return row;
+  return appendRow(stateRoot, row);
 }
 
 /** OP rejects a calibration. Inside the reject window → COS never adopts it · after a delegated adoption of it is in force → the
@@ -615,10 +652,10 @@ export function adoptDelegated(stateRoot: string, rec: CalibrationRow, route: Ro
   const row: DesiredRow = { v: 1, id: rowId('desired', at, 'auto'), type: 'desired', at, by: policy.calibrator, why: `보정 ${rec.id} 위임 채택(CEO 12-02 서명 상한 안) — ${route.why} · ${rec.why}`.slice(0, 600),
     phase: active.phase, targets: active.targets, budgets: active.budgets, until: active.until, expiresAt: active.until, knobs: knobsAfter(rec, active), decision: 'approved', calibration: rec.id,
     delegated: true, of: rec.id, revert, priorKnobs: active.knobs, predict: { baseline, floor, verifyAt, bestLands: best?.lands.mean ?? null, bestGreens: best?.greens.mean ?? null } };
-  appendRow(stateRoot, row);
+  const committed = appendRow(stateRoot, row);
   const body = `ℹ [COS 보정 자동 적용 · 정보 · 회신 불필요] ${rec.id} → ${row.id}\n무엇: ${fmtDiff(rec)}\n왜: ${route.why} · ${rec.why.slice(0, 240)}\n시뮬 예측: ${predLine(rec)} · 실측 기준 착지 ${baseline.lands ?? '?'} 초록 ${baseline.greens ?? '?'} → 하한 착지 ${floor.lands ?? '-'} 초록 ${floor.greens ?? '-'}(${verifyAt.slice(11, 16)}Z 검증 · 하한 미달 시 교란 요인 확인 후 되돌림 또는 재측정)\n되돌리기: ${revert}`;
   opCard(stateRoot, { kind: 'info', of: rec.id, key: `op-phase-adopted:${rec.id}`, sig: diffSig(rec), body, refs: [`op-phase:${rec.id}`, `op-phase:${row.id}`] }, now, deps);
-  return row;
+  return committed;
 }
 
 /** Undo one delegated adoption: the prior knobs (same phase · targets · until) by `by` ⊕ verify «reverted». */
@@ -626,11 +663,11 @@ function revertDelegated(stateRoot: string, d: DesiredRow, by: string, why: stri
   const at = now.toISOString();
   const row: DesiredRow = { v: 1, id: rowId('desired', at, 'rev'), type: 'desired', at, by, why: `되돌림 ${d.id}(보정 ${d.of}) — ${why}`.slice(0, 600), phase: d.phase, targets: d.targets, budgets: d.budgets,
     until: d.until, expiresAt: d.until, knobs: d.priorKnobs ?? {}, decision: 'approved', ...(d.of ? { calibration: d.of } : {}), revertOf: d.id };
-  appendRow(stateRoot, row);
+  const committed = appendRow(stateRoot, row);
   const rec = readRows(stateRoot).find((r): r is CalibrationRow => r.type === 'calibration' && r.id === d.of);
   const v: VerifyRow = { v: 1, id: rowId('verify', at, 'rev'), type: 'verify', at, by, why, of: d.id, calibration: d.of ?? '', sig: rec ? diffSig(rec) : '', verdict: 'reverted', after: after ?? { lands: null, greens: null }, floor: d.predict?.floor ?? { lands: null, greens: null } };
   appendRow(stateRoot, v);
-  return row;
+  return committed;
 }
 
 /** One pass of the delegation duties (called from cosTick · never throws past a line). */

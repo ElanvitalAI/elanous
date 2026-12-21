@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-TICK-FINISHER-BUDGET-SIGNAL-FU-PROOF": {
+      "expect": "green",
+      "reason": "A completed landing is signalled once even at expiry, and repair reads stop at the shared deadline.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

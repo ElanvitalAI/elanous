@@ -22,6 +22,8 @@ import { RelayAdmission, type AdmitRefusal } from './admission.js';
 import { REVIEW_RELAY_CAPSULE_PREFIX, type RelayPolicy } from './policy.js';
 
 export const BRAIN_RELAY_PATH = '/v1/brain/relay';
+export const PREGATE_PULL_PATH = `${BRAIN_RELAY_PATH}/pregate/pull`;
+export const PREGATE_RECEIPT_PATH = `${BRAIN_RELAY_PATH}/pregate/receipt`;
 const CAPSULE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,95}$/;
 
 export type RelayOutcome = 'ok' | 'refused' | 'error' | 'aborted' | 'timeout' | 'closed';
@@ -64,6 +66,14 @@ export interface BrainRelayDeps {
   record(row: RelayAuditRow): void;
   shipMission?(peer: string, body: Record<string, unknown>, signal: AbortSignal): Promise<
     { ok: true; head: string; url: string } | { ok: false; code: string; status: number; detail?: string }>;
+  spotNotice?(peer: string, body: Record<string, unknown>, signal: AbortSignal): Promise<
+    { ok: true } | { ok: false; code: string; status: number }>;
+  pullPregateEnvelope?(peer: string, body: Record<string, unknown>, signal: AbortSignal): Promise<
+    { ok: true; envelope: import('../../kit/gate-desk/pull.js').PregatePullEnvelope | null }
+    | { ok: false; code: string; status: number; detail?: string }>;
+  uploadPregateReceipt?(peer: string, body: Record<string, unknown>, signal: AbortSignal): Promise<
+    { ok: true; already: boolean; collected: boolean; status?: string }
+    | { ok: false; code: string; status: number; detail?: string }>;
   now?: () => number;
 }
 
@@ -162,8 +172,37 @@ export function makeBrainRelayHandler(deps: BrainRelayDeps): { handle(request: R
     const capsuleKey = `${peer}/${capsule}`;
     const sessionKey = relaySessionId(peer, capsule, conversation);
 
-    if (deps.draining?.() && !parkedLeases.has(sessionKey) && url.pathname !== `${BRAIN_RELAY_PATH}/close`)
+    if (url.pathname === `${BRAIN_RELAY_PATH}/spot` && deps.spotNotice) {
+      const result = await deps.spotNotice(peer, body, request.signal).catch(() => null);
+      if (!result) return refuse('spot-drain-failed', 503, capsule);
+      return result.ok ? json(result) : refuse(result.code, result.status, capsule);
+    }
+    if (deps.draining?.() && !parkedLeases.has(sessionKey) && url.pathname !== `${BRAIN_RELAY_PATH}/close` && url.pathname !== PREGATE_RECEIPT_PATH)
       return refuse('draining', 503, capsule);
+    if (url.pathname === PREGATE_PULL_PATH) {
+      if (!deps.pullPregateEnvelope) return refuse('not-found', 404, capsule);
+      if (!deps.policy().enabled) return refuse('disabled', 503, capsule);
+      let result: Awaited<ReturnType<NonNullable<BrainRelayDeps['pullPregateEnvelope']>>>;
+      try { result = await deps.pullPregateEnvelope(peer, body, request.signal); }
+      catch { result = { ok: false, code: 'pregate-pull-failed', status: 502 }; }
+      const detail = !result.ok && result.detail ? { detail: result.detail } : {};
+      deps.record({ ...base, backend: null, ref: null, outcome: result.ok ? 'ok' : 'error',
+        code: result.ok ? (result.envelope ? 'pregate-envelope-claimed' : 'pregate-pull-idle') : result.code, ms: now() - started, ...detail });
+      return result.ok ? json({ envelope: result.envelope }) : json({ error: { code: result.code, ...detail } }, result.status);
+    }
+    if (url.pathname === PREGATE_RECEIPT_PATH) {
+      if (!deps.uploadPregateReceipt) return refuse('not-found', 404, capsule);
+      if (!deps.policy().enabled) return refuse('disabled', 503, capsule);
+      let result: Awaited<ReturnType<NonNullable<BrainRelayDeps['uploadPregateReceipt']>>>;
+      try { result = await deps.uploadPregateReceipt(peer, body, request.signal); }
+      catch { result = { ok: false, code: 'pregate-receipt-failed', status: 502 }; }
+      const detail = !result.ok && result.detail ? { detail: result.detail } : {};
+      deps.record({ ...base, backend: null, ref: null, outcome: result.ok ? 'ok' : 'error',
+        code: result.ok ? (result.already ? 'pregate-receipt-already' : 'pregate-receipt-accepted') : result.code, ms: now() - started, ...detail });
+      return result.ok
+        ? json({ ok: true, already: result.already, collected: result.collected, ...(result.status ? { status: result.status } : {}) })
+        : json({ error: { code: result.code, ...detail } }, result.status);
+    }
     if (url.pathname === `${BRAIN_RELAY_PATH}/ship-mission`) {
       if (!deps.shipMission) return refuse('not-found', 404, capsule);
       if (!deps.policy().enabled) return refuse('disabled', 503, capsule);

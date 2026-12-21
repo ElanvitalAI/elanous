@@ -25,7 +25,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       ...Array.from({ length: 41 }, (_, i) => ({ t: 4, from: 'MK', to: 'OP', verb: 'mail', subject: `mail-${i}` })),
       ...Array.from({ length: 40 }, (_, i) => ({ t: 5, from: 'MK', to: 'OP', verb: 'mail', subject: `mail-${i}` })),
     ];
-    const ticks = Array.from({ length: 6 }, () => ({ wake: false, measures: { readyToClaimPerH: 9 } }));
+    const ticks = Array.from({ length: 6 }, () => ({ wake: false, measures: { readyToClaimPerH: 9, pickablePerIdle: 0.2 } }));
 
     // Give the runner a separate checkout view whose only policy change is in its YAML file.
     const repoRoot = join(ctx.universeRoot, 'policy-variant');

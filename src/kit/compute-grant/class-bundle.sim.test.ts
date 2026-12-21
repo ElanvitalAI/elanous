@@ -13,7 +13,7 @@ import { makeGrantRelay } from './relay.js';
 import { GrantStore } from './store.js';
 import { runSimWorlds } from '../../ux-sim/sim-world/kernel.js';
 
-async function exercise(edge?: 'full' | 'expired' | 'setup', endByGrant?: boolean) {
+async function exercise(edge?: 'full' | 'expired' | 'setup' | 'recovery' | 'cli', endByGrant?: boolean) {
   const root = mkdtempSync(join(tmpdir(), 'class-bundle-'));
   try { return await exerciseClassBundle(root, edge, endByGrant); }
   finally { rmSync(root, { recursive: true, force: true }); }
@@ -26,6 +26,23 @@ test('one public code returns three seats and ends them by code', async () => {
     providers: ['openrouter', 'meshy', 'runpod'], firstSeats: 3, missing: [],
     sameSeats: true, ended: true, badgesWithdrawn: true, runsRefused: true,
     keyWasLive: true, keysDisabled: true, lateRefused: true,
+  });
+});
+
+test('grant class --with meshy,runpod issues one redeemable bundle using the default relay', async () => {
+  expect(await exercise('cli', true)).toMatchObject({
+    firstSeats: 3, providers: [shipped.classDefaultProvider, 'meshy', 'runpod'], missing: [],
+    sameSeats: true, keyWasLive: true, keysDisabled: true, ended: true,
+    badgesWithdrawn: true, runsRefused: true, restarted: [true, true, true], lateRefused: true,
+  });
+}, 60_000);
+
+test('failed writes preserve all seats or none, concurrent devices cannot split them, and end survives restart', async () => {
+  expect(await exercise('recovery')).toMatchObject({
+    residual: [0, 0, 0], competitor: 'seats-full', concurrentCounts: [1, 1, 1],
+    firstSeats: 3, retryCounts: [1, 1, 1], preserved: ['openrouter', 'meshy', 'runpod'],
+    sameSeats: true, providers: ['openrouter', 'meshy', 'runpod'], ended: true,
+    runsRefused: true, restarted: [true, true, true], lateRefused: true,
   });
 });
 

@@ -1,3 +1,4 @@
+import { argAdjustmentPolicy, withArgNodeAdjustments, verifyArgAdjustment, type ArgNodeAdjustment, type ArgThroughput } from './arg-node-adjustment.js';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { dirname, resolve } from 'node:path';
@@ -38,6 +39,7 @@ export type ArgVerb = 'observe' | 'propose' | 'validate' | 'apply' | 'verify' | 
 export type ArgOperation = 'reroute' | 'rewire-edge' | 'add-node' | 'repair' | 'hitl'
   | 'skip-node' | 'gate-waiver' | 'regression-response' | 'emergency-release';
 export type ArgEffect =
+  | ArgNodeAdjustment
   | { readonly kind: 'retry-edge'; readonly from: string; readonly to: string; readonly triggerEvent: string; readonly rationale: string }
   | { readonly kind: 'skip-node'; readonly nodeId: string; readonly bypassTo: string; readonly rationale: string; readonly impactScope: readonly string[] }
   | { readonly kind: 'rewire-edge'; readonly from: string; readonly on: string; readonly previousTo: string; readonly to: string; readonly rationale: string }
@@ -70,6 +72,7 @@ const effectOperation = (effect: ArgEffect, requestedOperation?: ArgOperation): 
     return requestedOperation === 'rewire-edge' ? 'rewire-edge' : 'reroute';
   }
   if (effect.kind === 'vocabulary' && typeof effect.term === 'string' && effect.term.trim()) return 'reroute';
+  if (effect.kind === 'clone-node') return 'add-node';
   if (effect.kind === 'node' && typeof effect.nodeId === 'string' && effect.nodeId.trim()) return 'add-node';
   if (effect.kind === 'repair' && typeof effect.nodeId === 'string' && effect.nodeId.trim()) return 'repair';
   if (effect.kind === 'hitl' && typeof effect.decisionId === 'string' && effect.decisionId.trim()) return 'hitl';
@@ -81,6 +84,7 @@ const effectOperation = (effect: ArgEffect, requestedOperation?: ArgOperation): 
 export interface ArgStepResult {
   readonly outcome: 'ok' | 'fail' | 'novel' | 'reuse' | 'input_required' | 'rollback_required';
   readonly evidence: string;
+  readonly throughput?: ArgThroughput;
   /** Apply must advance exactly one revision; rollback must restore the prior revision. */
   readonly graphRevision?: number;
   /** Propose must disclose the exact effect before apply is allowed. */
@@ -88,6 +92,8 @@ export interface ArgStepResult {
 }
 export type ArgSupervisorPorts = Readonly<Record<'observe' | 'propose' | 'validate' | 'verify',
   (context: {
+    /** Verification must stop execution when its measurement deadline expires. */
+    readonly signal?: AbortSignal;
     readonly effect?: ArgEffect;
     readonly proposal?: ArgOpenProposal;
     readonly decision?: ArgOpenDecision;
@@ -97,7 +103,7 @@ export type ArgSupervisorPorts = Readonly<Record<'observe' | 'propose' | 'valida
   /** Only persistence is injected. The supervisor itself mutates a bounded state shape. */
   readonly persist?: () => void | Promise<void>;
 };
-export type ArgMutationState = Pick<GraphRunState, 'graphRevision' | 'adaptiveGraphEdges' | 'adaptiveGraphVocabulary' | 'adaptiveSkippedNodes' | 'adaptiveRewiredEdges' | 'effectiveCap'>;
+export type ArgMutationState = Pick<GraphRunState, 'graphRevision' | 'adaptiveGraphEdges' | 'adaptiveGraphVocabulary' | 'adaptiveSkippedNodes' | 'adaptiveRewiredEdges' | 'adaptiveNodeAdjustments' | 'effectiveCap'>;
 
 /** ARG-EFFECT-SKIP-REWIRE: pure run-scoped graph transformer applying `skip-node` and `rewire-edge` effects. */
 export function applyAdaptiveSkipAndRewire(
@@ -257,6 +263,7 @@ export async function runArgSupervisorTick(request: ArgSupervisorTickRequest): P
     graphRevision: request.graphRevision,
     adaptiveGraphEdges: [] as NonNullable<ArgMutationState['adaptiveGraphEdges']>,
     adaptiveGraphVocabulary: [] as NonNullable<ArgMutationState['adaptiveGraphVocabulary']>,
+    adaptiveNodeAdjustments: [] as NonNullable<ArgMutationState['adaptiveNodeAdjustments']>,
     adaptiveSkippedNodes: [] as NonNullable<ArgMutationState['adaptiveSkippedNodes']>,
     adaptiveRewiredEdges: [] as NonNullable<ArgMutationState['adaptiveRewiredEdges']>,
   };
@@ -299,6 +306,7 @@ export async function runArgSupervisorTick(request: ArgSupervisorTickRequest): P
       request.mutableState.adaptiveGraphVocabulary = [...initialState.adaptiveGraphVocabulary];
       request.mutableState.adaptiveSkippedNodes = [...initialState.adaptiveSkippedNodes];
       request.mutableState.adaptiveRewiredEdges = [...initialState.adaptiveRewiredEdges];
+      request.mutableState.adaptiveNodeAdjustments = [...initialState.adaptiveNodeAdjustments];
       restoreOverlay();
       try { await request.ports.persist?.(); }
       catch (error) {
@@ -313,7 +321,13 @@ export async function runArgSupervisorTick(request: ArgSupervisorTickRequest): P
       const cap = request.mutableState.effectiveCap;
       if (cap !== undefined && (![0, 1, 2, 3].includes(cap) || !capChangeAllowed(cap, CAP_REQUIREMENT.structureAppend)))
         return { outcome: 'input_required', evidence: `cap L${cap} forbids ARG ${effect.kind} (L${CAP_REQUIREMENT.structureAppend} required)` };
-      if (effect.kind === 'retry-edge') {
+      if (effect.kind === 'clone-node') {
+        const edits = [...(request.mutableState.adaptiveNodeAdjustments ?? []), effect];
+        if (edits.length > argAdjustmentPolicy().maxAddedNodes)
+          return { outcome: 'input_required', evidence: 'ARG node budget exhausted; approve additional capacity' };
+        withArgNodeAdjustments(applyAdaptiveSkipAndRewire(target.template!, request.mutableState), edits);
+        request.mutableState.adaptiveNodeAdjustments = edits;
+      } else if (effect.kind === 'retry-edge') {
         const edges = request.mutableState.adaptiveGraphEdges ?? [];
         if (edges.some(edge => edge.eventId === request.gateEventId && edge.subscriberId === identity))
           return { outcome: 'fail', evidence: 'retry edge already installed' };
@@ -425,6 +439,7 @@ export async function runArgSupervisorTick(request: ArgSupervisorTickRequest): P
       appendFileSync(ledgerPath, JSON.stringify({ supervisorId: identity, targetGraphId: request.targetGraphId,
         targetRunId: request.targetRunId, gateEventId: request.gateEventId, verb,
         outcome: result.outcome, evidence: result.evidence, beforeRevision,
+        ...(result.throughput ? { throughput: result.throughput } : {}),
         graphRevision: durabilityUnknown ? null : revision,
         ...(knowhowClauseIds.length > 0 ? { knowhowClauseIds } : {}),
         ...(durabilityUnknown ? { durability: 'unknown' } : {}) }) + '\n');
@@ -513,6 +528,7 @@ export async function runArgSupervisorTick(request: ArgSupervisorTickRequest): P
       graphRevision: request.mutableState.graphRevision ?? request.graphRevision,
       adaptiveGraphEdges: [...(request.mutableState.adaptiveGraphEdges ?? [])],
       adaptiveGraphVocabulary: [...(request.mutableState.adaptiveGraphVocabulary ?? [])],
+      adaptiveNodeAdjustments: [...(request.mutableState.adaptiveNodeAdjustments ?? [])],
       adaptiveSkippedNodes: [...(request.mutableState.adaptiveSkippedNodes ?? [])],
       adaptiveRewiredEdges: [...(request.mutableState.adaptiveRewiredEdges ?? [])],
     };
@@ -571,6 +587,8 @@ export async function runArgSupervisorTick(request: ArgSupervisorTickRequest): P
             ? { outcome: 'reuse', evidence: `existing run-local vocabulary reused: ${plannedEffect.term}` }
           : verb === 'apply' ? await apply(plannedEffect!)
             : verb === 'rollback' ? await restore()
+            : verb === 'verify' && plannedEffect?.kind === 'clone-node'
+              ? await verifyArgAdjustment(signal => request.ports.verify({ effect: plannedEffect, signal }))
             : await runWithIncidentClaim(activeClaim.claimToken, () => request.ports[verb]!({
             ...(plannedEffect ? { effect: plannedEffect } : {}),
             ...(openProposal ? { proposal: openProposal } : {}),
@@ -607,7 +625,8 @@ export async function runArgSupervisorTick(request: ArgSupervisorTickRequest): P
       }
       try { await writeDecision(verb, result, beforeRevision); }
       catch (error) {
-        const changed = request.mutableState.graphRevision !== initialState.graphRevision ||
+        const changed = JSON.stringify(request.mutableState.adaptiveNodeAdjustments ?? []) !== JSON.stringify(initialState.adaptiveNodeAdjustments) ||
+          request.mutableState.graphRevision !== initialState.graphRevision ||
           JSON.stringify(request.mutableState.adaptiveGraphEdges ?? []) !== JSON.stringify(initialState.adaptiveGraphEdges) ||
           JSON.stringify(request.mutableState.adaptiveGraphVocabulary ?? []) !== JSON.stringify(initialState.adaptiveGraphVocabulary) ||
           JSON.stringify(request.mutableState.adaptiveSkippedNodes ?? []) !== JSON.stringify(initialState.adaptiveSkippedNodes) ||

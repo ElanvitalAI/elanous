@@ -6,7 +6,7 @@
 #
 # Stages, in the order they will be wired (each a small PR). `wired: false` = not connected yet — no values, no shadow: the
 # stage is simply not allocated by this graph today (its old fixed number keeps working where it lives).
-# Stage aliases (no extra stages added under `stages:`): `gate=test` (`stages.test`) · `authoring=author` (`stages.author`).
+# Author is displayed as authoring.
 stages:
   # 착지 (land graph · src/land-graph) — LIVE. Signal = one row per land tick (waiting for a slot · same-file conflict
   # refusals · landed). Before this the count was the fixed config land.graph.slots (4 → 8 by hand at 20:59, 19 waiting).
@@ -92,7 +92,7 @@ stages:
       unmeasured_cpu_share: 0.25
       min_open_hosts: 1
       incident_severity: P2
-  # 테스트 (pregate host slots · RES/tools/pregate least-loaded host · alias gate=test) — LIVE (STAGE-SLOTS-BY-PRESSURE).
+  # 테스트 (pregate host slots · RES/tools/pregate least-loaded host) — LIVE (STAGE-SLOTS-BY-PRESSURE).
   # LAND-30-RECEIPT-SUPPLY (대표 12-09 20:3x «왜 착지 30 을 못 가나»): floor 1 → 6 · start 4 → 6. 6 is the cap that ran clean all day
   # (conflict 0/6); 12-09 08:32Z the cap sat at 1 with pregates waiting and 20:2x a 2 → 62 pregate backlog met cap 4 (guardian
   # clamp) while 12 slots of open host room idled. The 14:xx hand edit of the installed file (floor 6) was wiped by the rail — this
@@ -162,6 +162,9 @@ stages:
   # ledger (src/agent-substrate/review-runner-guard.ts) — it reads this cap when the snapshot is fresh, else bounded start below.
   review:
     wired: true
+    # R1 bodies per review window. At the wait target a partial batch also gets a body.
+    # 30 waiting / 6 bodies in the M4 scene. Lease expiry follows review signal freshness.
+    fleet: { job_kind: review-r1, reviews_per_body: 5, k_max: 8 }
     # Source: 11-30 operational baseline · ceiling 8 = 2 halves × 4.
     start: 2
     floor: 1
@@ -228,6 +231,59 @@ stages:
     silence: { incident_after_min: 30, owner: DSP, severity: P3 }
     behind_target: { target: lands_per_hour, gap_ratio: 0.5, wait_per_slot_up: 1 }
 
+  judge:
+    wired: true
+    ceiling: 8
+    scaler_owner: REVIEW-LOOP
+    fleet: { job_kind: judge-evidence }
+    demand: { queue: butler, wait_p50: since }
+  repair:
+    wired: true
+    ceiling: 8
+    scaler_owner: RUN-DOCTOR
+    fleet: { job_kind: land-repair }
+    demand: { queue: fleet, wait_p50: at }
+  cheap-check:
+    wired: true
+    ceiling: 8
+    scaler_owner: GATE-DESK
+    fleet: { job_kind: cheap-check }
+    demand: { queue: desk, wait_p50: queuedAt }
+  cleanup:
+    wired: true
+    ceiling: 4
+    scaler_owner: RUN-DOCTOR
+    fleet: { job_kind: cleanup }
+    demand: { queue: fleet, wait_p50: at }
+  gate:
+    wired: true
+    ceiling: 12
+    scaler_owner: GATE-DESK
+    fleet: { job_kind: pregate-light }
+    demand: { queue: desk, wait_p50: queuedAt }
+  rail:
+    wired: true
+    ceiling: 4
+    scaler_owner: RELEASE-ROCKET
+    fleet: { job_kind: rail }
+    demand: { queue: install, wait_p50: requestedAt }
+
+# Complete queue snapshots resize on the first tick. Start with one body,
+# then one per waiting item, bounded by each lane's ops-value ceiling.
+queue_defaults:
+  start: 1
+  wait_per_slot_up: 1
+  sustain_min: 0
+  cooldown_min: 0
+  signal_max_age_min: 15
+  conflict_classes: []
+  conflict_window_min: 30
+  conflict_min_attempts: 1
+  conflict_rate_down: 1
+  gh_min_share_left: 0
+  silence: { incident_after_min: 30, severity: P3 }
+  behind_target: { target: lands_per_hour, gap_ratio: 0.5, wait_per_slot_up: 1 }
+
 # Default maximum signal age (minutes) before a stage blocks cap updates as stale-signal (stages may declare tighter limits).
 signal_max_age_min: 15
 # The guardian's snapshot: a consumer reads it only when fresh (else its own fixed fallback, said in its line).
@@ -236,3 +292,22 @@ snapshot_max_age_min: 15
 kpi_window_min: 60
 # The signal ledger keeps at most this many rows (oldest dropped on append).
 signals_keep_rows: 2000
+
+# Pipeline reporting names.
+table:
+  window_days: 7
+  names: { author: authoring }
+
+# Evidence body allocation is shared by the desk and the stage table. Signing remains fenced.
+# One body per four fresh cells; at the wait target, one per cell, bounded by measured room.
+judge_evidence:
+  start: 8 # Prior evidence admission when the source is missing/stale; never interpreted as an empty queue.
+  per_host: 4 # Existing judge body flock share.
+  max_bodies: 80
+  cells_per_body: 4
+  wait_target_min: 10
+  signal_max_age_min: 15
+
+# Protect one quarter of test-capable host slots from hand leases (8 slots → 2).
+test_run:
+  reserved_share: 0.25

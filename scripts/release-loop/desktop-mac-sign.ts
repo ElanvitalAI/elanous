@@ -140,6 +140,18 @@ export function probeMacSigning(signing: MacSigning, policy: MacSignPolicy, run:
   const keychain = resolveSigningKeychainPath(signing.keychainPath);
   const listed = run('security', ['find-identity', '-v', '-p', 'codesigning', keychain], undefined, timeoutMs);
   if (listed.status !== 0 || !signingIdentityInKeychain(`${listed.stdout}\n${listed.stderr}`, signing.identity)) {
+    // A background security session can omit an untrusted identity from -v. The full listing
+    // is diagnostic only. Never log certificate names, hashes, paths or raw command output.
+    const all = run('security', ['find-identity', '-p', 'codesigning', keychain], undefined, timeoutMs);
+    const check = `check ${policy.keychain_secret}`;
+    if (listed.status !== 0 || all.status !== 0) {
+      throw new Error(`Mac signing probe failed: find-identity failed (valid=${listed.status}, all=${all.status}) — ${check}`);
+    }
+    const match = `${all.stdout}\n${all.stderr}`.split(/\r?\n/u).find(line => signingIdentityInKeychain(line, signing.identity));
+    if (match) {
+      const reason = match.slice(match.lastIndexOf('"') + 1).match(/\bCSSMERR_[A-Z0-9_]+\b/u)?.[0];
+      throw new Error(`Mac signing probe failed: identity present but not valid for codesigning${reason ? ` (${reason})` : ''} — ${check}`);
+    }
     throw new Error(`Mac signing probe failed: the identity is not in the signing keychain — check ${policy.keychain_secret}`);
   }
   mkdirSync(scratchDir, { recursive: true });

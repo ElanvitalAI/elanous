@@ -90,7 +90,7 @@ describe('shipped policy and phase blocks', () => {
   test('budget caps come from the human files', () => {
     const caps = liveCaps(livePhasePolicy());
     expect(caps.or_usd_day!.value).toBe(300); // 출처: 내부 문서 `OP-PHASE` §6
-    expect(caps.vm_krw_month!.value).toBe(4200000); // 출처: graphs/policies/res-budget.yaml monthly_cap_krw (CEO 12-19)
+    expect(caps.vm_krw_month!.value).toBe(5600000); // 출처: graphs/policies/res-budget.yaml monthly_cap_krw (CEO 12-19)
     expect(caps.hands_usd_day!.value).toBe(1200); // 출처: burst-actuators.yaml hand_pool.budget_usd_per_day · 대표 12-10 21:0x 상향
   });
 });
@@ -390,6 +390,19 @@ describe('PHASE-TARGET-CARRY — an automatic re-open carries the decider target
     appendRow(root, g.row);
     // 08:32Z 꼴: OP 창(120분) 지난 뒤 GUARDIAN 창 안 — 목표 30 그대로
     expect(liveTargetsInForce(standingTargets(), root, T0 + 125 * MIN)).toEqual({ landsPerHour: 30, greensPerHour: 10 });
+  });
+
+  test('a delayed renewal returns and stores the decision made after it was prepared', () => {
+    set('ACCEL', { land: 30, green: 12 });
+    const renewal = decideSet({ phase: 'ACCEL', budgets: {}, by: 'COS', why: 'Renew', untilMs: T0 + 180 * MIN },
+      livePhasePolicy(), standingTargets(), {}, new Date(T0 + MIN), liveDeciderTargets(root));
+    if (!renewal.ok) throw new Error(renewal.error);
+    expect(renewal.row.targets).toEqual({ landsPerHour: 30, greensPerHour: 12 });
+    set('ACCEL', { land: 50, green: 16, untilMs: T0 + 120 * MIN }, T0 + 2 * MIN);
+    const saved = appendRow(root, renewal.row);
+    expect(saved.targets).toEqual({ landsPerHour: 50, greensPerHour: 16 });
+    expect(rows().at(-1)).toEqual(saved);
+    expect(liveTargetsInForce(standingTargets(), root, T0 + 120 * MIN)).toEqual(saved.targets);
   });
 
   test('automatic explicit numbers are refused · the decider takes standing · phase-owned targets are never carried', () => {

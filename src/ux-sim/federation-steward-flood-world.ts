@@ -198,6 +198,7 @@ export async function runFloodArm(arm: FloodArm, world: FloodWorld, deps: { stor
         }
         return;
       }
+      if (gate.action !== 'post') throw new Error('Seat flood simulation unexpectedly routed organ context');
       env = gate.envelope;
     }
     const id = writeRow(env);

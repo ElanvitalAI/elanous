@@ -1,6 +1,7 @@
 // Keep the Node YAML codec lazy. The sandboxed preload shares the pure model
 // but cannot load the codec's process module.
 const yaml = (): typeof import('yaml') => require('yaml');
+import motion from '../../../graphs/policies/onboarding-motion.yaml';
 import raw from '../../../graphs/policies/atelier-storyboard.yaml';
 import higgsfield from '../../../graphs/policies/higgsfield.yaml';
 import providers from '../../../graphs/policies/provider-pick.yaml';
@@ -27,6 +28,7 @@ export type Take = Engine & {
   note: string;
 };
 export type Shot = {
+  capture?: { recipeKey?: string; reasons: string[] };
   id: string;
   dur_s: number;
   camera: Camera;
@@ -147,6 +149,11 @@ export function parseShotlist(input: unknown): { ok: true; value: Shotlist } | {
       )
         bad('action');
       if (!Array.isArray(shot.refs) || shot.refs.length !== 1 || shot.refs[0] !== 'prod') bad('refs');
+      if (shot.capture !== undefined) {
+        const c = shot.capture;
+        if (!c || (c.recipeKey !== undefined && !/^recipe-[0-9a-f]+$/.test(c.recipeKey)) ||
+            !Array.isArray(c.reasons) || !c.reasons.every(r => typeof r === 'string' && r.trim())) bad('capture');
+      }
       if (!engine(shot.pick)) bad('pick.provider');
       if (shot.pick?.capability !== 'video.shot' || shot.pick.model !== null || !price(shot.pick.est_usd)) bad('pick');
       const takes = new Set<string>();
@@ -221,6 +228,7 @@ export function estimate(source: string, seconds: number, rate?: number | null) 
 export function totals(list: Shot[]) {
   return list.reduce(
     (sum, s) => {
+      if (s.capture) return sum;
       if (s.pick.est_usd === null) sum.unknown++;
       else sum.usd += s.pick.est_usd;
       return sum;
@@ -268,4 +276,17 @@ export function toEdl(board: Shotlist, fps = policy.fps) {
       ];
     }),
   ].join('\r\n');
+}
+
+export type OnboardingTopic = 'install' | 'signup' | 'chat';
+export function onboardingShots(topic: OnboardingTopic, approvalAt?: number) {
+  const seconds = Math.max(1, Math.min(policy.default_seconds, motion.seconds_per_shot));
+  const captions: string[] = motion.recipes[topic];
+  const list = captions.map((caption) => ({ caption, seconds, status: 'recorded' }));
+  if (approvalAt !== undefined) {
+    if (topic !== 'install' || !Number.isInteger(approvalAt) || approvalAt < 1 || approvalAt >= list.length)
+      throw Error('Invalid secure desktop cut');
+    list.splice(approvalAt, 0, { caption: 'Approve the Windows prompt once', seconds, status: 'needs-human' });
+  }
+  return list;
 }

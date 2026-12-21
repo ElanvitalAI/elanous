@@ -231,6 +231,8 @@ describe('RAIL-PIN-DESIRED-SHA · exact SHA pinning, concurrent lock & DESIRED.p
         ['zsh', 'rail-now.sh'],
         {
           stateRoot,
+          // The host installation is outside this temporary repository's history.
+          installedCommit: () => null,
           env: { ELANOUS_ACTOR: 'OP', ELANOUS_WHY: 'rail:test' },
           err: (l) => errs.push(l),
           spawn: (_argv, childEnv) => {
@@ -272,7 +274,7 @@ describe('RAIL-PIN-DESIRED-SHA · exact SHA pinning, concurrent lock & DESIRED.p
 
       const rcFail = await railLedgerRun(
         ['zsh', 'rail-now.sh'],
-        { stateRoot, env: { ELANOUS_ACTOR: 'OP', ELANOUS_WHY: 'rail:fail' }, err: (l) => errs.push(l), spawn: () => 1 },
+        { stateRoot, installedCommit: () => c1, env: { ELANOUS_ACTOR: 'OP', ELANOUS_WHY: 'rail:fail' }, err: (l) => errs.push(l), spawn: () => 1 },
         { railDir, pinRepo: repo, rollbackOnFail: true },
       );
       expect(rcFail).toBe(1);
@@ -283,7 +285,7 @@ describe('RAIL-PIN-DESIRED-SHA · exact SHA pinning, concurrent lock & DESIRED.p
       let retries = 0;
       const retry = await railLedgerRun(
         ['zsh', 'rail-now.sh'],
-        { stateRoot, env: { ELANOUS_ACTOR: 'OP', ELANOUS_WHY: 'rail:retry' }, err: l => errs.push(l),
+        { stateRoot, installedCommit: () => c1, env: { ELANOUS_ACTOR: 'OP', ELANOUS_WHY: 'rail:retry' }, err: l => errs.push(l),
           spawn: () => { retries++; return 0; } },
         { railDir, pinRepo: repo, rollbackOnFail: true },
       );

@@ -251,12 +251,11 @@ export interface GroupBudget {
   sizeWarn: number;
 }
 
-export function triggerGroupOf(row: { group?: string; owner: string }): string {
-  return (row.group ?? row.owner).trim().toUpperCase();
-}
+import { startGroup } from './trigger-accountability.js';
+export const triggerGroupOf = startGroup;
 
 export function groupBudgetOf(g: GroupBudget, group: string): number {
-  return g.perGroup[group] ?? g.defaultBudget;
+  return Math.min(g.range[1], Math.max(g.range[0], g.perGroup[group.toUpperCase()] ?? g.defaultBudget));
 }
 
 const ANY_GROUP = '*';
@@ -294,10 +293,10 @@ export function dropGroupStart(db: Database, runId: string): void {
 
 export interface TriggerGroupRow { group: string; owners: string[]; count: number; running: number; waiting: number; failed: number; budget: number | null; oversized: boolean }
 
-export function triggerGroupSummary(rows: readonly { graphId: string; group?: string; owner: string; stage: string; lastStatus: string | null }[], groups?: GroupBudget): TriggerGroupRow[] {
+export function triggerGroupSummary(rows: readonly { graphId: string; group?: string; owner: string; supervisor?: string; condition?: unknown; stage: string; lastStatus: string | null }[], groups?: GroupBudget): TriggerGroupRow[] {
   const by = new Map<string, TriggerGroupRow>();
   for (const r of rows) {
-    if (r.stage === 'retired') continue;
+    if (r.stage === 'retired' || r.condition) continue;
     const g = triggerGroupOf(r);
     const row = by.get(g) ?? { group: g, owners: [], count: 0, running: 0, waiting: 0, failed: 0, budget: groups ? groupBudgetOf(groups, g) : null, oversized: false };
     if (!row.owners.includes(r.owner)) row.owners.push(r.owner);
@@ -1060,6 +1059,29 @@ export function stopLaunch(
 }
 
 // ── child body ───────────────────────────────────────────────────────────────────────────────────────────────────────
+export type TriggerBrain = (prompt: string) => Promise<string>;
+
+/** The brain door `eln graph run` uses (cli/workflow → llm routing · no model pinned here) · null when it cannot load. */
+export async function defaultTriggerBrain(): Promise<TriggerBrain | null> {
+  try {
+    const { buildCliWorkflowDeps } = await import('../cli/workflow.js');
+    const deps = buildCliWorkflowDeps();
+    return prompt => deps.callLLM({ prompt });
+  } catch (error) {
+    debug.log('loops.trigger-launch', 'brain-door-unavailable', { error: String(error) }, { level: 'warn' });
+    return null;
+  }
+}
+
+/** Node ids of a graph file that call an LLM themselves: prompt · classify · decision with `mode: llm`. Unreadable file → []. */
+export function graphLlmNodes(graphPath: string): string[] {
+  try {
+    const doc = parseYaml(readFileSync(graphPath, 'utf8')) as { nodes?: Array<{ node_id?: string; kind?: string; decision?: { mode?: string } }> };
+    return (doc?.nodes ?? []).filter(n => n && (n.kind === 'prompt' || n.kind === 'classify' || (n.kind === 'decision' && n.decision?.mode === 'llm')))
+      .map(n => String(n.node_id ?? '?'));
+  } catch { return []; }
+}
+
 /**
  * `eln loop trigger run-launch <runId>`: read the launch row, run the graph in this process, report done/failed on the row.
  * The tick that launched it is long gone; the next tick reads the row (collect).
@@ -1072,6 +1094,7 @@ export async function runLaunchChild(
   stateRoot: string,
   run?: (graphPath: string, input: unknown, runId: string, signal?: AbortSignal) => Promise<{ status: string; error?: string }>,
   now = () => new Date(),
+  brain: () => Promise<TriggerBrain | null> = defaultTriggerBrain,
 ): Promise<{ status: string; error?: string }> {
   const launch = readLaunch(db, runId);
   if (!launch) throw new Error(`no launch row for run ${runId}`);
@@ -1087,6 +1110,17 @@ export async function runLaunchChild(
   try {
     if (!existsSync(launch.graphPath)) throw new Error(`graph file missing: ${launch.graphPath}`);
     const input = JSON.parse(launch.inputJson) as unknown;
+    // GRAPH-TRIGGER-LLM-INJECT: a trigger-launched run gets the same brain door as `eln graph run` (deps.callLLM). A graph whose
+    // own nodes need an LLM and no door resolves is refused before start — a failed launch the tick turns into an exception card.
+    const llmNodes = run ? [] : graphLlmNodes(launch.graphPath);
+    const door = llmNodes.length ? await brain() : undefined;
+    if (llmNodes.length && !door) throw new Error(`refused before start: LLM nodes [${llmNodes.join(', ')}] but no brain door (deps.callLLM) resolved`);
+    let lazy: Promise<TriggerBrain | null> | undefined;
+    const callLLM: TriggerBrain = door ?? (async prompt => {
+      const resolved = await (lazy ??= brain());
+      if (!resolved) throw new Error('no brain door (deps.callLLM) resolved for a trigger run');
+      return resolved(prompt);
+    });
     result = await (run ?? (async (graphPath, inp, id, signal) => {
       const { runGraph } = await import('../graph-runner/runner.js');
       const state = await runGraph(graphPath, {
@@ -1094,7 +1128,7 @@ export async function runLaunchChild(
         runId: id,
         quiet: true,
         ...(signal ? { signal } : {}),
-        deps: { root: stateRoot },
+        deps: { root: stateRoot, callLLM },
       });
       try {
         const { triggerDeclDefaults } = await import('./trigger-registry.js');

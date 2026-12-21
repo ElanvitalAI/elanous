@@ -1102,10 +1102,18 @@ const PTY_MANIFEST_OUTPUT_RETRY_MS = 100;
 const PTY_CONTROL_POLL_MS = 25;
 let _ptyHeartbeatTimer: ReturnType<typeof setInterval> | null = null;
 let _ptyControlTimer: ReturnType<typeof setInterval> | null = null;
-const holderControlIds = new Set<string>();
+const holderControlIds = new Set<string | symbol>();
 let stopHolderControl: (() => void) | undefined;
 
-function stopHolderControlIfIdle(id: string): void {
+/** Foreground TUIs share the per-owner wake inode with any els holder in this process. */
+export function watchTuiControl(): () => void {
+  const id = Symbol('tui');
+  stopHolderControl ??= watchPtyControlRequests(getPtyControlTarget, requestPtyTakeover);
+  holderControlIds.add(id);
+  return () => stopHolderControlIfIdle(id);
+}
+
+function stopHolderControlIfIdle(id: string | symbol): void {
   if (!holderControlIds.delete(id) || holderControlIds.size > 0) return;
   stopHolderControl?.();
   stopHolderControl = undefined;

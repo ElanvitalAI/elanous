@@ -57,6 +57,7 @@ telegram:
 
 paths:
   # Relative to the control host's HOME. The decision directory is the hand-off to the promotion graph (INTERFACES §3).
+  liveness_ledger: liveness.jsonl  # keep receipt routing available when the door policy cannot load
   state_dir: .elanous-hq/dr
   decisions_dir: .elanous-hq/dr/decisions
   hold: .elanous-hq/dr/hold

@@ -11,6 +11,7 @@ import { draining, recordFact, relayBuild } from './resident.js';
 import { dirname, join } from 'node:path';
 import { debug } from '../../debug/log.js';
 import { makeMissionShipper } from './mission-shipping.js';
+import { makePregatePullHandlers } from './pregate-pull.js';
 import { RelayAdmission } from './admission.js';
 import { liveRelayPolicy, liveRelayRef, type RelayPolicy } from './policy.js';
 import { makeBrainRelayHandler, tailnetAddress, type RelayAuditRow } from './server.js';
@@ -102,6 +103,7 @@ export async function startBrainRelay(o: ServeOptions = {}): Promise<{ url: stri
     endSession: (sid, reason) => endAcpParkedForSession(sid, reason),
     record: (row) => appendRelayAudit(row),
     shipMission: makeMissionShipper(),
+    ...makePregatePullHandlers(),
   });
   const port = o.port ?? policy().listenPort;
   // Bind to this host's tailnet interface address only (never 0.0.0.0): a packet that reaches the socket came over the tailnet,

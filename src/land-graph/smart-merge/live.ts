@@ -94,7 +94,7 @@ export function liveBoundaries(o: LiveBoundaryOpts, policy: SmartMergeGraphPolic
         const line = out.split('\n').filter((l) => l.startsWith('TSC_PREFLIGHT')).at(-1) ?? out.split('\n').at(-1) ?? '';
         details.push(line);
         if (/result=failed|result=conflict/.test(line)) return { verdict: 'red', detail: out.slice(-1500) };
-        if (r.status !== 0) unmeasured = true;
+        if (r.status !== 0 || !/^TSC_PREFLIGHT result=passed\b/.test(line)) unmeasured = true;
       }
       if (policy.verify.focusedTests !== 'off') {
         // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -154,15 +154,6 @@ export function liveBoundaries(o: LiveBoundaryOpts, policy: SmartMergeGraphPolic
       asked.forEach((a, i) => { if (a) answers.push({ from: policy.intent.ask[i]!, text: a }); });
       return answers;
     },
-    async askOwner(q) {
-      const cell = prCell(q.pr, q.head, q.branch, q.body, q.files);
-      const to = cell?.owner ? `seat:${cell.owner}` : policy.owner.fallback;
-      const question = [`#${q.pr} @${q.head.slice(0, 12)}: the merge with main cannot be resolved without dropping main's lines in ${q.files.join(', ')}.`,
-        q.detail.slice(0, 800), q.intent ? `Intent so far:\n${q.intent.slice(0, 1200)}` : '',
-        'Reply with ONE of: «main» (main wins the conflicting hunks) · «pr» (the PR wins them) · «combine <how to combine>».'].filter(Boolean).join('\n');
-      const a = await askSupervisor(o.stateRoot, policy.intent.from, to, q.pr, q.head, question, q.waitMs);
-      return a ? { from: to, text: a } : null;
-    },
     async fixup(q) {
       const llm = doorLlm(policy);
       if (!llm) return null;
@@ -182,7 +173,7 @@ function doorLlm(policy: SmartMergeGraphPolicy): import('../../loop-agent/role-l
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const rl = require('../../loop-agent/role-llm.js') as typeof import('../../loop-agent/role-llm.js');
   const id = policy.intent.from.replace(/^loop:/, '').replace(/@\d+$/, '');
-  try { return rl.agentVoiceLlm({ id, voice: { role: 'coordinator' } }, { site: 'smart-merge-graph', timeoutMs: 600_000 }).llm; } catch { return null; }
+  try { return rl.agentVoiceLlm({ id, voice: { role: 'coordinator' } }, { site: 'smart-merge-graph', purpose: 'brain', timeoutMs: 600_000 }).llm; } catch { return null; }
 }
 
 /** `door` brain: the hunk resolver through the brain door — the whole file back, markers gone, both sides kept. */

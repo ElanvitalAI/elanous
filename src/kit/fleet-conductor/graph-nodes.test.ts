@@ -1,3 +1,4 @@
+import { admittedWorkers } from '../../ux-sim/sim-world/fleet/admitted-workers.js';
 import { appendHarvestRow, harvestPaths, parseHarvestRoutePolicy } from '../fleet-harvest-route/index.js';
 import { runDoor } from '../fleet-harvest-route/door.js';
 import { harvestProof } from '../../ux-sim/sim-world/supervisors/GOAL-FLEET-HARVEST-ROUTE-1-REWORK-PROOF.js';
@@ -262,10 +263,9 @@ test('places two implementation goals on idle spots and three repairs locally in
       runId: 'run-mixed-tick',
       policy,
       ports: mkPorts({
-        hosts: () => ['local-1', ...spotNames],
+        hosts: admittedWorkers(['local-1', ...spotNames]),
         preemptible: (h) => h.startsWith('spot-'),
         batchHost: (h) => hostFacts1[h] ?? null,
-        loadPerCpu: () => 0,
         launch: (host: string, _b: string, goals: readonly BatchGoalRow[]) => {
           launched1.push({ host, goals: goals.map(g => g.id) });
           return { ok: true, detail: 'launched' };
@@ -313,10 +313,9 @@ test('places two implementation goals on idle spots and three repairs locally in
       runId: 'run-no-idle-spot',
       policy,
       ports: mkPorts({
-        hosts: () => ['local-1', 'local-2', 'spot-held', 'spot-busy', 'spot-hot'],
+        hosts: admittedWorkers(['local-1', 'local-2', 'spot-held', 'spot-busy', 'spot-hot'], { 'spot-hot': 1 }),
         preemptible: (h) => h.startsWith('spot-'),
         batchHost: (h) => hostFacts2[h] ?? null,
-        loadPerCpu: (h) => (h === 'spot-hot' ? policy.placement.hostLoadPerCpuMax : 0),
       }),
     };
     write(dir2, {
@@ -350,10 +349,9 @@ test('places two implementation goals on idle spots and three repairs locally in
       runId: 'run-spot-spillover',
       policy,
       ports: mkPorts({
-        hosts: () => ['local-1', 'spot-fail'],
+        hosts: admittedWorkers(['local-1', 'spot-fail']),
         preemptible: (h) => h.startsWith('spot-'),
         batchHost: (h) => measuredHost(h, coresPerBatch, 1),
-        loadPerCpu: () => 0,
         launch: (host: string) => {
           tried3.push(host);
           return host === 'spot-fail' ? { ok: false, detail: 'ssh connection refused' } : { ok: true, detail: 'launched' };
@@ -380,10 +378,9 @@ test('places two implementation goals on idle spots and three repairs locally in
       runId: 'run-running-spot-with-room',
       policy,
       ports: mkPorts({
-        hosts: () => ['local-1', 'spot-running'],
+        hosts: admittedWorkers(['local-1', 'spot-running']),
         preemptible: (h) => h.startsWith('spot-'),
         batchHost: (h) => hostFacts4[h] ?? null,
-        loadPerCpu: () => 0,
         launch: (host: string, _b: string, goals: readonly BatchGoalRow[]) => {
           launched4.push({ host, goals: goals.map(g => g.id) });
           return { ok: true, detail: 'launched' };

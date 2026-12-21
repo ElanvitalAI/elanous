@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"supervisors/GOAL-MAIN-RED-AUTO-RECOVER-PROOF":{"expect":"green","greenSince":"2026-12-20","reason":"Confirmed main ratchet failure prefers its repair and dispatches once when missing."}}}

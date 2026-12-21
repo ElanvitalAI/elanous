@@ -101,7 +101,7 @@ export interface ThroughputSnapshot {
   readonly supplyVersion?: { readonly version: string; readonly reason: string; readonly line: string };
   readonly targets: { readonly landsPerH: number; readonly greensPerH: number };
   /** Squash merges on origin/main in the last hour (all paths: land graph · direct · train). null = unmeasured. */
-  readonly landsLastHour: number | null;
+  readonly landedByLane?: import('../fed-state/main-landings.js').LandingLanes; readonly landsLastHour: number | null;
   /** The land graph's own lands in the last hour (ledger `landed`). */
   readonly graphLandsLastHour: number | null;
   readonly greensLastHour: number | null;

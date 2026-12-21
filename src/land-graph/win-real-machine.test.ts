@@ -5,8 +5,14 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createLiveReviewHold } from './review-hold.js';
+import { landTrainPolicyPath } from './train/live.js';
 import { winPolicy, winStore } from './win-real-machine.js';
 import { winPolicy as directWinPolicy } from './win-real-machine-policy.js';
+
+test('land train policy path accepts POSIX and Windows graph paths', () => {
+  expect(landTrainPolicyPath('/repo/graphs/land/train.yaml')).toBe('/repo/graphs/policies/land-train.yaml');
+  expect(landTrainPolicyPath('C:\\repo\\graphs\\land\\train.yaml')).toBe('C:\\repo\\graphs/policies/land-train.yaml');
+});
 
 test('legacy policy export shares the extracted cached policy', () => {
   expect(winPolicy).toBe(directWinPolicy);
@@ -16,12 +22,12 @@ test('legacy policy export shares the extracted cached policy', () => {
 const head = 'a'.repeat(40);
 const pr = { number: 123, head, title: 'native', files: ['scripts/win/install.ps1'] };
 
-test('live admission holds Windows without a receipt', () => {
+test('live admission queues Windows checks without a receipt', () => {
   const root = mkdtempSync(join(tmpdir(), 'win-gate-'));
   try {
     const gate = createLiveReviewHold({ stateRoot: root, configRoot: root, accept: () => true,
       postLand: () => true, nowIso: () => '2026-12-15T13:25:00Z', carries: () => ({ same: false, unmeasured: false, reason: 'changed' }) });
-    expect(gate.admission(pr, null, null)).toEqual({ admit: false, cls: 'held', why: 'win-real-machine-missing' });
+    expect(gate.admission(pr, null, null)).toMatchObject({ admit: true });
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
@@ -134,14 +140,14 @@ test('Windows product paths outside platform and desktop adapters', () => fixtur
   ]) expect(store.decide({ ...pr, files: [path] }), path).toBe('missing');
 }));
 
-test('same head orders explicit hold, pending review, then machine receipt', () => fixture((_, root) => {
+test('same head orders explicit hold, pending review, then admission', () => fixture((_, root) => {
   let now = '2027-01-01T00:00:00Z';
   const gate = createLiveReviewHold({ stateRoot: root, configRoot: root, accept: () => true, postLand: () => true,
     nowIso: () => now, carries: () => ({ same: false, unmeasured: false, reason: 'changed' }) });
   expect(gate.admission(pr, null, 'stop')).toMatchObject({ cls: 'held', why: expect.stringContaining('stop') });
-  expect(gate.admission(pr, null, null)).toMatchObject({ cls: 'review-required', boardingHold: 'win-real-machine-missing' });
+  expect(gate.admission(pr, null, null)).toMatchObject({ cls: 'review-required' });
   now = '2026-12-15T13:25:00Z';
-  expect(gate.admission(pr, null, null)).toMatchObject({ cls: 'held', why: 'win-real-machine-missing' });
+  expect(gate.admission(pr, null, null)).toMatchObject({ admit: true });
 }));
 
 test('main Windows inventory stays gated without receipts', () => fixture(store => {

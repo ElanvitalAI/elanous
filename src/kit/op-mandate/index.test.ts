@@ -207,7 +207,7 @@ test('CEO tick reports the first observed stop cause for both R&R organs', async
       severity: 1, owner: 'RUN-DOCTOR', cause: 'tick timeout 600000ms SIGTERM',
     });
     expect(rows.find(row => row.key === 'elans-down:JUDGE-BUTLER')).toMatchObject({
-      severity: 1, owner: 'JUDGE-BUTLER', cause: 'worker exited with code 1',
+      severity: 1, owner: 'REVIEW-LOOP', cause: 'worker exited with code 1',
     });
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

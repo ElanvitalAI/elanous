@@ -535,6 +535,8 @@ async function buildClientFromTransport(
     async close() {
       if (!alive) return;
       alive = false;
+      // Browser-level CDP belongs to this producer. Ask Chrome to unwind its renderers before the child fallback.
+      if (!meta.directPage) { try { await send('Browser.close'); } catch { /* the socket may close first */ } }
       try { transport.close(); } catch { /* ignore */ }
       meta.onClose();
     },

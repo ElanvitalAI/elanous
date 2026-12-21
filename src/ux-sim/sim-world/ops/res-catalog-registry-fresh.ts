@@ -4,7 +4,7 @@
 // Replay over an isolated world ledger (writeHost · the registry's write door) ⊕ the 12-01 cache file → the real loadCatalog →
 // planCapacity (the lease request's planner) → discoverCatalog (cache refresh) → a guardian ready write → loadCatalog again:
 //   C1 — the sold host leaves the catalog · the dead host is «unreachable (registry health down)» · nothing reads «busy»
-//   E1 — a host the registry does not know keeps its cached row unchanged · discovery persists no registry-derived field · ready = leasable
+//   E1 — a host absent from the registry leaves the catalog · discovery persists no registry-derived field · ready = leasable
 //   U1 — every read goes through the catalog and planner entry points over the isolated ledger
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -49,7 +49,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       ctx.recorder.event('res.catalog-registry', measured);
       const dead = measured.rejected.find(r => r.host === 'lan-dead');
       const ok = writes.every(x => x === 'applied') && !measured.hosts.includes('lan-sold') && dead?.why === 'unreachable (registry health down)'
-        && !measured.rejected.some(r => /busy/u.test(r.why)) && measured.unregistered === 2 && measured.cachedDead === null
+        && !measured.rejected.some(r => /busy/u.test(r.why)) && !measured.hosts.includes('lan-unregistered') && measured.cachedDead === null
         && back === 'applied' && measured.afterLeasable !== false;
       return ok ? { ok: true } : { ok: false, diff: JSON.stringify(measured) };
     } finally { rmSync(dir, { recursive: true, force: true }); }

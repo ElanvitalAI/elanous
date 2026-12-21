@@ -28,6 +28,13 @@ describe('eln land direct lease routing', () => {
       expect(invocations[0]?.key).toBe(`land-direct:45224:${head}`);
     });
   }
+  test('a train batch receipt makes each boarding a new launch (a re-boarded car never replays the failed run)', () => {
+    const keys: string[] = [];
+    const deps = { lease: () => valid, host: () => 'minih', run: (_p: Record<string, string>, key: string) => { keys.push(key); return 0; } };
+    directLand({ ...input, batchReceipt: '/s/land-graph/train-receipts/0123456789ab.json' }, deps);
+    directLand({ ...input, batchReceipt: '/s/land-graph/train-receipts/ba9876543210.json' }, deps);
+    expect(keys).toEqual([`land-direct:45224:${head}:0123456789ab`, `land-direct:45224:${head}:ba9876543210`]);
+  });
   test('non-holder receives a one-line route without running the graph', () => {
     let calls = 0;
     const result = directLand(input, { lease: () => valid, host: () => 'mbp', run: () => { calls++; return 0; } });

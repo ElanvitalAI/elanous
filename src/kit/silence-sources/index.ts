@@ -78,7 +78,7 @@ export interface MainRedState {
 
 export interface MainRedSilence {
   readonly source: 'main-red';
-  readonly status: 'green' | 'red';
+  readonly status: 'green' | 'red' | 'stale';
   readonly head: string;
   readonly ageMin: number;
   readonly silent: boolean;

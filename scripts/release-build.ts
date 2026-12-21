@@ -5,10 +5,12 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameS
 import { join, resolve } from 'node:path';
 import { packPwaOutput } from './lib/pack-pwa-output.js';
 
+const checkoutRoot = resolve(import.meta.dir, '..');
+
 /** The always-ratchets suite runs this in its existing checkout, before a land. */
 export function runReleaseLandGate(run: (args: string[]) => { status: number | null; error?: Error } =
-  (args) => spawnSync('bun', args, { stdio: 'inherit' })): void {
-  const build = JSON.parse(readFileSync(join(import.meta.dir, '..', 'package.json'), 'utf8')).scripts.build as string;
+  (args) => spawnSync('bun', args, { cwd: checkoutRoot, stdio: 'inherit' })): void {
+  const build = JSON.parse(readFileSync(join(checkoutRoot, 'package.json'), 'utf8')).scripts.build as string;
   const bundle = build.split(' && ').filter(step => step.startsWith('bun build ')).map(step => step.slice(4).split(' '));
   if (!bundle.length) throw new Error('release land gate unmeasured: no bun build steps');
   for (const args of [...bundle, ['run', 'scripts/ci-daemon-port-gate.ts']]) {

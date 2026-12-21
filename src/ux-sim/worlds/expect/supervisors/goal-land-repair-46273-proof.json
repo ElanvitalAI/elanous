@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-46273-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "The CLI-issued link authenticates through the relay. The land tick rejects stale receipts, failing tests and merge conflicts before admitting a clean head."
+    }
+  }
+}

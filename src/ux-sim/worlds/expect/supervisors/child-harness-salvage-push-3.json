@@ -5,6 +5,11 @@
       "expect": "green",
       "reason": "Fleet collection hands off salvage drafts and preserves terminal registry bindings across restart.",
       "greenSince": "2026-12-19"
+    },
+    "supervisors/CHILD-HARNESS-SALVAGE-PUSH-3": {
+      "expect": "green",
+      "reason": "Pack exits exercise missing-artifact rejection and same-session tool-cap continuation through fleet spawn.",
+      "greenSince": "2026-12-21"
     }
   }
 }

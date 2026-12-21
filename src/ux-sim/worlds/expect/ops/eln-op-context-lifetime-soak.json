@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/ELN-OP-CONTEXT-LIFETIME-SOAK": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "48 Next TUI turns stay within 400,000 characters per POST. Hourly compaction preserves repeated requests and retires replies outside each configured tail."
+    }
+  }
+}

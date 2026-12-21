@@ -1,3 +1,5 @@
+import { createBrowserRecipeProvider, type BrowserRecipeHost } from './browser-recipe.js';
+export type { BrowserRecipeHost } from './browser-recipe.js';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -64,7 +66,8 @@ export interface ComputerUseTransport {
 export interface ComputerUseHost {
   gateway: { key: string; baseUrl: string; model: string };
   policy: { timeoutMs: number; pollMs: number };
-  bind(request: Fields, signal: AbortSignal): Promise<{
+  nativeExecution?: boolean;
+  bind(request: Fields, signal: AbortSignal, execution?: 'drive' | 'background'): Promise<{
     revision: string; protocolVersion: number; created: unknown;
     targetApp: string; confirmations: boolean; capture: string;
     commands(taskId: number): Promise<readonly unknown[]>;
@@ -104,17 +107,23 @@ function unpack(reply: McpToolCallResult): Fields {
   return value;
 }
 
-export function createComputerUseProvider(host?: ComputerUseHost): GraphCapabilityProvider {
+export function createComputerUseProvider(host?: ComputerUseHost | BrowserRecipeHost): GraphCapabilityProvider {
+  if (!host || !('recipe' in host)) return standardProvider(host);
+  return createBrowserRecipeProvider(host);
+}
+
+function standardProvider(host?: ComputerUseHost): GraphCapabilityProvider {
   return async ({ nodeInput, input, signal, graphId, runId, nodeId }) => {
     const startedAt = new Date().toISOString();
     const request = nodeInput ?? input;
+    let execution: 'drive' | 'background' | undefined;
     const lines: string[] = [];
     // Only expose the bounded recipe protocol, never arbitrary brain command IDs.
     const recipeIds: (string | null)[] = [];
     const frameHashes: string[] = [];
     const finish = (outcome: 'rejected' | 'needs-human' | 'failed' | 'done', stopReason: string,
       supervision?: Fields) => {
-      const evidence = { mode: 'dry-run', confirmations: true,
+      const evidence = { mode: execution ?? 'dry-run', confirmations: true,
         confirmationsOverridden: record(request) && request.confirmations === false,
         lines, frameHashes, stopReason, startedAt, endedAt: new Date().toISOString(),
         ...(supervision && { supervisor: supervision }) };
@@ -126,8 +135,11 @@ export function createComputerUseProvider(host?: ComputerUseHost): GraphCapabili
       // Execution modes need a writable screen ledger ⊕ the supervisor elan ⊕ an input engine.
       const gate = computerUseExecutionGate({
         ledger: host?.screenLedger, supervisor: host?.supervisor, inputEngine: host?.inputEngine });
-      // With all three present the execution path itself arrives with RTCU-NATIVE-EXECUTE-THROUGH-GATE.
-      return finish('rejected', gate.open ? 'execution path arrives with RTCU-NATIVE-EXECUTE-THROUGH-GATE' : gate.reason);
+      if (!gate.open) return finish('rejected', gate.reason);
+      if (!host?.nativeExecution || (request.mode !== 'drive' && request.mode !== 'background'))
+        return finish('rejected', 'native execution unavailable');
+      // The brain only plans. The client hand alone receives the requested execution mode.
+      execution = request.mode;
     }
     const { goal, target_app, irreversible = [] } = request;
     if (typeof goal !== 'string' || !goal.trim() || typeof target_app !== 'string' || !target_app.trim()
@@ -202,7 +214,7 @@ export function createComputerUseProvider(host?: ComputerUseHost): GraphCapabili
     const run = async () => {
       abort.throwIfAborted();
       const transportBegan = clockNow();
-      const binding = host.bind(create, abort);
+      const binding = host.bind(create, abort, execution);
       binding.then(late => { if (abort.aborted && !session) return late.close(); }).catch(() => {});
       session = await wait(binding);
       const { created } = session;
@@ -264,13 +276,14 @@ export function createComputerUseProvider(host?: ComputerUseHost): GraphCapabili
           if (!cmd.line.trim() || /[\r\n]/.test(cmd.line)) return decision('failed', 'invalid command line');
           // Plan → supervisor verdict → single delivery. A command the supervisor stops or cannot judge never
           // reaches the executor; the stop also sends freefall_stop while the task runs.
-          const verdict = watch(() => supervisor.command(cmd));
+          const next = { ...cmd };
+          const verdict = watch(() => supervisor.command(next, execution && { mode: execution, signal: abort }));
           if (verdict) return halt(verdict);
           recipeIds.push(cmd.cmd_id.startsWith('recipe:')
             ? (/^recipe:(tail|restate):[1-9]\d{0,15}$/.test(cmd.cmd_id) ? cmd.cmd_id : 'invalid') : null);
-          lines.push(redactSecretText(cmd.line.replaceAll(key, '[redacted]')));
+          lines.push(execution ? '[supervised action]' : redactSecretText(cmd.line.replaceAll(key, '[redacted]')));
           // The run's abort signal (caller · host deadline · supervisor deadline) cancels the execution itself.
-          inflight = bound.execute({ ...cmd }, abort);
+          inflight = bound.execute(next, abort);
           const outcome = await wait(inflight);
           if (!record(outcome) || outcome.ok !== true) return decision('failed', 'command failed');
         }
@@ -334,7 +347,7 @@ export function createComputerUseProvider(host?: ComputerUseHost): GraphCapabili
   };
 }
 
-export function createComputerUseCapabilityRegistry(host?: ComputerUseHost, base = emptyGraphCapabilityRegistry()) {
+export function createComputerUseCapabilityRegistry(host?: ComputerUseHost | BrowserRecipeHost, base = emptyGraphCapabilityRegistry()) {
   const id = 'computer-use.run@1';
   const registry = registerGraphCapabilityContract(base, {
     id, input: { type: 'object' }, output: { type: 'object', required: ['outcome', 'lines'] },

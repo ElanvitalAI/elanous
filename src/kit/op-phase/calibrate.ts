@@ -14,7 +14,7 @@ import { diffSig } from './delegate.js';
 const MIN = 60_000; // not-policy: one minute in ms (unit conversion)
 
 /** One hourly verdict row of the throughput controller ({stateRoot}/loops/throughput-controller.jsonl · rows with `verdict`). */
-export interface VerdictRow { readonly at: string; readonly verdict: string; readonly lands: number | null; readonly greens: number | null }
+export interface VerdictRow { readonly at: string; readonly verdict: string; readonly landedByLane?: import('../../fed-state/main-landings.js').LandingLanes; readonly lands: number | null; readonly greens: number | null }
 export type Knobs = Record<string, Record<string, number>>;
 
 export interface CalibrateInput {
@@ -131,6 +131,8 @@ export function calibrate(i: CalibrateInput): CalibrateOut {
     { name: '목표 착지/h · 초록/h', value: `${active.targets.landsPerHour} · ${active.targets.greensPerHour}`, source: active.desiredId ? i.sources.ledger : 'graphs/policies/throughput-targets.yaml' },
     { name: '실측 착지/h · 초록/h', value: `${measuredLands ?? '?'} · ${measuredGreens ?? '?'} (최근 ${recent.length}행 평균)`, source: i.sources.verdicts },
   ];
+  const lanes = recent.at(-1)?.landedByLane;
+  if (lanes) facts.push({ name: 'Latest hour by lane', value: Object.entries(lanes).map(([lane, n]) => lane + ' ' + n).join(' · '), source: i.sources.verdicts });
   // capacity (상시 공개) — the newest row per actor
   for (const s of i.subs) {
     const c = [...i.rows].reverse().find(r => r.type === 'capacity' && r.actor === s.actor);

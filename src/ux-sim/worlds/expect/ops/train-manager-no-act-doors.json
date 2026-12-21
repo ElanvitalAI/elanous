@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/TRAIN-MANAGER-NO-ACT-DOORS": {
+      "expect": "green",
+      "greenSince": "2026-12-21 TRAIN-MANAGER-NO-ACT-DOORS",
+      "reason": "An owned repair order ticks only landing-repair and returns a receipt. Missing and foreign action refs are refused."
+    }
+  }
+}

@@ -1,4 +1,5 @@
 import { readOpenPrSnapshotFile } from '../../kit/gh-governor/open-pr-snapshot.js';
+import { authorFields, authorRatioLine, authorSource, reviewAuthors } from '../../kit/review-mix/author.js';
 import { liveGhGovernorPolicy } from '../../kit/gh-governor/index.js';
 import { indexPregateReceiptDirs } from '../../kit/receipt/index.js';
 import { livePullPolicy, readRoster, rosterRank } from '../../kit/work-pull/index.js';
@@ -24,6 +25,7 @@ import { readReviewProof, reviewScenePass } from '../../kit/review-loop/proof.js
 //          the other half · no result in no_result_min → stop that pid · reviewer failures → retry budget then L0 incident.
 //          Expiry or a newer same-head train ask resets the budget; <home>/journal records each reset.
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { fleetResult, liveFleetRoom, pressure, reviewFleet } from '../../kit/review-loop/fleet.js';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
@@ -102,6 +104,7 @@ function reviewTickLimit(env: BodyEnv): { count: number; source: string } {
 }
 
 export interface ReviewLoopDeps {
+  fleetRoom?: typeof liveFleetRoom;
   production?(now: number, minutes: number): ReviewProduction | null;
   nowMs?(): number;
   sameIdentity?(pr: number, oldHead: string, newHead: string, verdict?: string, repo?: string): boolean;
@@ -142,7 +145,7 @@ export interface ReviewLoopDeps {
   alive(pid: number): boolean;
   logTail(path: string): string;
   /** Acquire one slot and start the review detached · the slot token and child pid, or why not. */
-  start(pr: number, head: string, reviewer: Reviewer, log: string, opts?: { scope?: string; authorFamilies?: readonly string[]; full?: boolean; trainRepo?: string }): { ok: true; token: string | null; pid: number } | { ok: false; why: string };
+  start(pr: number, head: string, reviewer: Reviewer, log: string, opts?: { fleetHost?: string; scope?: string; authorFamilies?: readonly string[]; full?: boolean; trainRepo?: string }): { ok: true; token: string | null; pid: number } | { ok: false; why: string };
   /** Release a slot (outcome recorded by the ledger). */
   release(token: string | null, outcome: Record<string, unknown>): void;
   /** Keep a running review's slot fresh (the ledger reclaims a holder silent for 15 min). */
@@ -157,12 +160,15 @@ export interface ReviewLoopDeps {
 export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveReviewLoopDeps(env)): AgentBody {
   const home = agentHome(env.stateRoot, env.card.id);
   const nowMs = deps.nowMs ?? Date.now;
+  let fleet: ReturnType<typeof reviewFleet>;
+  const scale = () => fleet?.needsAct ? [{ action: 'fleet-scale', target: 'queues', why: fleet.why }] : [];
   let directionsDue = false;
   let actionLimit = 0;
   let attempted = 0;
   let wall: TickBudget<string[]> = tickBudget('budget_sec', {});
   let phaseMs = { observe: 0, budgetWaits: 0, plan: 0, start: 0, reclaim: 0 };
   let startMin = 0;
+  let fleetStarts = 0;
   let started = 0;
   let settleMin = 0;
   let settleRoomMs = 0;
@@ -193,12 +199,14 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
   const observe = async (ctx: Pick<BodyCtx, 'now'> & Partial<Pick<BodyCtx, 'state'>>): Promise<ElanObservation> => {
     const startedMs = nowMs();
     steps = [];
+    fleet = undefined;
     directionsDue = false;
     slotReclaimPlan = null;
     const limit = reviewTickLimit(env);
     actionLimit = limit.count;
     attempted = 0;
     phaseMs = { observe: 0, budgetWaits: 0, plan: 0, start: 0, reclaim: 0 };
+    fleetStarts = 0;
     started = 0;
     deferredMaintenance.clear();
     let tickPolicy: TickBudgetPolicy;
@@ -247,6 +255,7 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
     try { green = deps.proactiveGreenWaits?.(ctx.now.getTime()) ?? []; }
     catch (error) { greenError = String(error); }
     if (!rows && !judgeWaits.length && !trainWaits.length && !p0Waits.length && !green.length) {
+      if (deps.fleetRoom) fleet = reviewFleet(env.stateRoot, ctx.now.getTime(), null, 0, deps.fleetRoom);
       phaseMs.observe = nowMs() - startedMs;
       return { phaseMs, kpi: null, subjects: [], facts: ['착지 그래프 원장을 읽지 못했다 — review-required 목록 없음', ...(greenError ? [greenError] : [])], unreadable: 'land-graph ledger unreadable (src/loop-agent/v3/review-loop-kind.ts observe)' };
     }
@@ -370,9 +379,19 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
     const stuckNotDead = (plan.stuck ?? []).filter(s => !deadWaits.some(w => runKey(w.pr, w.head, ids.identityKey(w.pr, w.head, w.trainRepo)) === s.target)).length;
     const baseWaiting = plan.waiting + unread.length + badResult.length + deferredWaits.length - deadWaiting - stuckNotDead;
     const reclaimNeeded = free === 0 && running === 0 && baseWaiting > 0 && Boolean(deps.reclaimSlots);
+    const waiting = waits.filter(w => !st.runs.some(r => r.pr === w.pr && r.head === w.head) && !results.get(runKey(w.pr, w.head)));
+    if (deps.fleetRoom) {
+      const starts = plan.steps.filter(s => s.action === 'review').slice(0, Math.min(actionLimit, free ?? 0));
+      fleet = reviewFleet(env.stateRoot, ctx.now.getTime(), waiting.filter(w => !w.scope), blockedWaits.length,
+        deps.fleetRoom, starts.filter(s => !s.scope).length);
+    }
+    if (fleet?.r1) startMin = Math.max(startMin, Math.min(actionLimit - settleMin - 1, fleet.reviewHosts.length));
     const stepLimit = actionLimit - Number(reclaimNeeded);
     // The planner also counts slots a settle would release. Only already available slots can start before maintenance.
-    const availableStarts = new Set(plan.steps.filter(s => s.action === 'review').slice(0, free ?? 0));
+    // FU-RECOVERY-98F7731B2FC7D707F353-20: a hot queue starts on fleet bodies only while the fleet has room — with none, the failure
+    // is reported by fleet-scale and local free slots still start reviews (holding them all let the wait grow past 100 min).
+    let bodies = fleet?.overdue && fleet.reviewHosts.length ? fleet.reviewHosts.length : Infinity;
+    const availableStarts = new Set(plan.steps.filter(s => s.action === 'review' && (s.scope || bodies-- > 0)).slice(0, free ?? 0));
     const reserved: Step[] = [...availableStarts].slice(0, startMin);
     const reservedSettles: Step[] = plan.steps.filter(s => s.action === 'settle')
       .slice(0, Math.min(settleMin, Math.max(0, stepLimit - reserved.length)));
@@ -395,7 +414,7 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
     const reviewWaiting = baseWaiting + deferredStarts.length;
     // REVIEW-WAIT-COUNT-MISMATCH: the ONE wait split the guardian's stage signal reads (supply = reviewable · blocked = held by this loop)
     const split = reviewWaitSplit(plan, [...deferredWaits, ...deferredStarts, ...badResult, ...unread]);
-    const kpi = { ...production, review_waiting: reviewWaiting, review_dead_rows: deadWaiting, review_stuck: stuckWaiting, running, cap: free === null ? null : free + running, at: ctx.now.toISOString(), split };
+    const kpi = { ...production, review_queue_depth: waiting.length, review_wait_p50_min: pressure(waiting, ctx.now.getTime()), review_waiting: reviewWaiting, review_dead_rows: deadWaiting, review_stuck: stuckWaiting, running, cap: free === null ? null : free + running, at: ctx.now.toISOString(), split };
     // REVIEW-LOOP-OBSERVE-NO-LOST-UPDATE (12-09 measured: observe ran 20–38 min, then wrote back the WHOLE state it read at its start —
     // the runs another tick had recorded in between (10 reviews started 09:36) vanished, their slots stayed held by a dead pid, and
     // nothing could settle or release them). Observe writes only what it decided (KPI · new incidents · retry resets) onto a fresh read.
@@ -438,6 +457,7 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
     const choices: PlannedAction[] = steps.map(s => ({ action: s.action, target: s.target, why: s.why }));
     directionsDue = !!deps.directRounds && existsSync(join(env.stateRoot, 'review-results'));
     if (directionsDue) choices.splice(startMin, 0, direction);
+    choices.unshift(...scale());
     const organChoices: PlannedAction[] = [];
     for (const w of overCapWaits) {
       if (steps.some(s => s.action === 'over-cap-note' && s.pr === w.pr && s.head === w.head)) continue;
@@ -563,6 +583,7 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
         `틱 행동 상한 ${actionLimit} (${limit.source}) · 예산 이월 ${plan.steps.length - steps.length}`,
         ...(budget.backPressure ? [budget.backPressure] : []),
         ...(queueUnreadable ? ['착지 열차 큐를 읽지 못했다 — 이번 틱은 기존 리뷰 대기 순서를 사용'] : []),
+        ...(deps.authorFamilies ? [authorRatioLine(planWaits.filter(needsAuthor).map(families))] : []),
         ...plan.lines.slice(0, 8),
       ],
       ...(plan.incidents.length ? { incidents: plan.incidents.map(x => ({ key: x.key, owner: env.card.supervisor, detail: x.detail, severity: 'P2', refs: [x.key] })) } : {}),
@@ -573,6 +594,7 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
 
   const direction = { action: 'review-direction', target: 'open', why: 'Check open review rounds and retry queued decisions' };
   const plan: AgentBody['plan'] = (): PlannedAction[] => [
+    ...scale(),
     ...steps.slice(0, startMin).map(s => ({ action: s.action, target: s.target, why: s.why })),
     ...(directionsDue ? [direction] : []),
     ...steps.slice(startMin).map(s => ({ action: s.action, target: s.target, why: s.why })),
@@ -630,6 +652,13 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
     return true;
   };
   const actions: HandlerTable<typeof REVIEW_HANDLERS> = {
+    'fleet-scale': {
+      describe: 'Dispatch eligible judge evidence and report unavailable fleet capacity',
+      async run(target) {
+        if (!fleet || target !== 'queues') return { ok: false, line: 'No fleet demand' };
+        return { ok: true, line: fleet.why + ', judge goals launched ' + await fleet.act() };
+      },
+    },
     'review-direction': {
       describe: 'Decide open review rounds and follow up stalled repairs',
       async run(target, ctx) {
@@ -647,10 +676,12 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
         const knownFamilies = authorFamiliesOf(cand);
         const fams = confirmAuthor(cand, Boolean(s) && started < startMin);
         if (fams === null) return { ok: false, deferred: true, line: `#${cand.pr} 작성자 계열 미확인 — 다음 틱` };
-        const reviewer = knownFamilies === undefined && fams !== undefined
+        const proactive = waits.some(w => w.proactive && w.pr === cand.pr && w.head === cand.head);
+        const initialReviewer = !proactive && knownFamilies === undefined && fams !== undefined
           ? pickReviewer(deps.decide(cand.pr, fams), overloadedNow(readReviewLoopState(home), reviewLoopPolicy(pn), ctx.now)).reviewer
           : cand.reviewer;
-        if (!reviewer) return { ok: false, deferred: true, line: `#${cand.pr} 독립 리뷰어 없음 — 다음 틱` };
+        if (!initialReviewer) return { ok: false, deferred: true, line: `#${cand.pr} 독립 리뷰어 없음 — 다음 틱` };
+        let reviewer = initialReviewer;
         const at = ctx.now.toISOString();
         let freed = 0;
         // Both planned and recovery starts reserve the key through spawn and publication.
@@ -683,8 +714,11 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
             return { held: `${target} 이미 리뷰 진행 중` };
           }
           if (!s && (deps.freeSlots(false) ?? 0) <= 0) return null;
-          // Only after pace, author independence, tick budget and the crossed-tick lock.
-          if (waits.some(w => w.proactive && w.pr === cand.pr && w.head === cand.head)) {
+          if (proactive) {
+            // An earlier start in this batch may have consumed the last pace allowance.
+            const pick = pickReviewer(deps.decide(cand.pr, fams), overloadedNow(st, limits, ctx.now));
+            if (!pick.reviewer) return { held: `#${cand.pr} GREEN review deferred until a reviewer is available` };
+            reviewer = pick.reviewer;
             if ((deps.freeSlots(false) ?? 0) <= 0) return { held: 'GREEN review slot unavailable' };
             const rio = liveReviewIo(env.stateRoot);
             const ask = rio && requestReview(rio, { pr: cand.pr, head: cand.head, actor: env.card.address,
@@ -696,14 +730,17 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
           mkdirSync(join(home, 'runs'), { recursive: true });
           const log = join(home, 'runs', `${target.replace('@', '-')}-${ctx.now.getTime()}.log`);
           const full = (st.fullNext ?? []).includes(target);
-          const r = deps.start(cand.pr, cand.head, reviewer, log, { ...(cand.trainRepo ? { trainRepo: cand.trainRepo } : {}), ...(cand.scope ? { scope: cand.scope } : {}), ...(fams !== undefined ? { authorFamilies: fams } : {}), ...(full ? { full: true } : {}) });
+          const fleetHost = !cand.scope ? fleet?.reviewHosts[fleetStarts] : undefined;
+          if (!cand.scope && fleet?.overdue && fleet.reviewHosts.length && !fleetHost) return { held: 'Fleet capacity exhausted' };
+          const r = deps.start(cand.pr, cand.head, reviewer, log, { fleetHost, ...(cand.trainRepo ? { trainRepo: cand.trainRepo } : {}), ...(cand.scope ? { scope: cand.scope } : {}), ...(fams !== undefined ? { authorFamilies: fams } : {}), ...(full ? { full: true } : {}) });
           if (!r.ok) return s ? { held: `#${cand.pr} 리뷰 시작 안 함 — ${r.why} (다음 틱)` } : null;
           if (!s) {
             delete st.retries[target];
             if (st.retryFailedAt) delete st.retryFailedAt[target];
           }
           const attempt = (st.retryFailedAt?.[target] ? st.retries[target] ?? 0 : 0) + 1;
-          st.runs.push({ pr: cand.pr, head: cand.head, runKey: target, reviewer, token: r.token, pid: r.pid, startedAt: at, attempt, log, ...(cand.scope ? { scope: cand.scope } : {}), ...(cand.trainRepo ? { trainRepo: cand.trainRepo } : {}), ...(full ? { full: true } : {}) });
+          if (fleetHost) fleetStarts++;
+          st.runs.push({ ...(fleetHost ? { fleet: true } : {}), pr: cand.pr, head: cand.head, runKey: target, reviewer, token: r.token, pid: r.pid, startedAt: at, attempt, log, ...(cand.scope ? { scope: cand.scope } : {}), ...(cand.trainRepo ? { trainRepo: cand.trainRepo } : {}), ...(full ? { full: true } : {}) });
           st.picks.push({ at, pr: cand.pr, reviewer });
           writeReviewLoopState(home, st);
           return { r, attempt };
@@ -764,6 +801,7 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
           return { ok: false, deferred: true, line: `${target} pid ${run.pid} 종료 미확인 — 슬롯 유지 · 다음 틱 재시도` };
         }
         deps.release(run.token, { by: `loop:${env.card.id}`, state: s.state, reviewer: run.reviewer });
+        if (run.fleet) fleetResult(env.stateRoot, ctx.now.getTime(), s.state === 'done' && !!resultOf(run.pr, run.head));
         st.runs = st.runs.filter(r => r !== run);
         let line: string;
         if (s.state === 'done') {
@@ -1099,6 +1137,7 @@ export function liveReviewLoopDeps(env: BodyEnv, io: ReviewLoopLiveIo = {}): Rev
           : identity.same(oldHead, newHead).same;
       } catch { return false; }
     },
+    fleetRoom: io.reviewCap ? undefined : liveFleetRoom,
     production: (now, minutes) => readProduction(resultsDir(), io.greenDir ?? liveGreenDir(seatStateRoot()), now, minutes),
     landRows() {
       const p = join(env.stateRoot, 'land-graph', 'ledger.jsonl');
@@ -1262,13 +1301,13 @@ export function liveReviewLoopDeps(env: BodyEnv, io: ReviewLoopLiveIo = {}): Rev
       // A failed read or an unreadable policy = null → the loop holds that PR this tick (fail closed), never «unknown author».
       const home = agentHome(env.stateRoot, env.card.id); const cacheFile = join(home, 'pr-authors.json');
       const key = `${pr}@${head.slice(0, 12)}`;
-      let cache: Record<string, { branch: string; commits: string }> = {};
+      let cache: Record<string, ReturnType<typeof authorSource>> = {};
       try { cache = JSON.parse(readFileSync(cacheFile, 'utf8')) as typeof cache; } catch { cache = {}; }
       let src = cache[key];
-      if (!src) {
+      if (!src?.cells) {
         const { ghInvocation } = require('../../cli/land-graph-cli.js') as typeof import('../../cli/land-graph-cli.js');
         const repo = resolveRepo(trainRepo);
-        const inv = ghInvocation(['pr', 'view', String(pr), '--json', 'headRefName,commits'], repo);
+        const inv = ghInvocation(['pr', 'view', String(pr), '--json', authorFields], repo);
         const ghOpts = {
           ...(inv.cwd ? { cwd: inv.cwd } : {}),
           ...(timeoutMs === undefined ? {} : { timeoutMs }),
@@ -1279,8 +1318,8 @@ export function liveReviewLoopDeps(env: BodyEnv, io: ReviewLoopLiveIo = {}): Rev
           : (require('../../git-fs/gh-cli.js') as typeof import('../../git-fs/gh-cli.js')).runGhCliWithResult(inv.args, ghOpts);
         if (!r.ok) return null;
         try {
-          const j = JSON.parse(String(r.stdout ?? '')) as { headRefName?: string; commits?: Array<{ messageHeadline?: string; messageBody?: string }> };
-          src = { branch: String(j.headRefName ?? ''), commits: (j.commits ?? []).map(c => `${c.messageHeadline ?? ''}\n${c.messageBody ?? ''}`).join('\n').slice(0, 20_000) };
+          src = authorSource(String(r.stdout ?? ''));
+          src.head = head;
         } catch { return null; }
         cache[key] = src;
         try {
@@ -1288,8 +1327,8 @@ export function liveReviewLoopDeps(env: BodyEnv, io: ReviewLoopLiveIo = {}): Rev
           writeFileSync(tmp, JSON.stringify(Object.fromEntries(Object.entries(cache).slice(-300)))); renameSync(tmp, cacheFile);
         } catch { /* next tick re-reads */ }
       }
-      const { authorFamilies, loadReviewMixPolicy } = require('../../kit/review-mix/index.js') as typeof import('../../kit/review-mix/index.js');
-      try { return authorFamilies(src, loadReviewMixPolicy()); } catch { return null; }
+      const { loadReviewMixPolicy } = require('../../kit/review-mix/index.js') as typeof import('../../kit/review-mix/index.js');
+      try { return reviewAuthors(env.stateRoot, pr, src, loadReviewMixPolicy()); } catch { return null; }
     },
     freeSlots(reclaimStale = true) {
       const cap = capNow(); if (cap === null) return null;
@@ -1357,7 +1396,7 @@ export function liveReviewLoopDeps(env: BodyEnv, io: ReviewLoopLiveIo = {}): Rev
           detached: true,
           stdio: ['ignore', fd, fd] as ['ignore', number, number],
           ...(repo.root ? { cwd: repo.root } : {}),
-          env: { ...process.env, ...extraEnv, ...(repo.slug ? { GH_REPO: repo.slug } : {}), ELANOUS_REVIEW_SLOT_TOKEN: a.token, ELANOUS_REVIEW_LOOP_HEAD: head, [REVIEW_LOOP_MIX_ENV]: '1' },
+          env: { ...process.env, ...extraEnv, ...(opts?.fleetHost ? { ELANOUS_REVIEW_FLEET_HOST: opts.fleetHost } : {}), ...(repo.slug ? { GH_REPO: repo.slug } : {}), ELANOUS_REVIEW_SLOT_TOKEN: a.token, ELANOUS_REVIEW_LOOP_HEAD: head, [REVIEW_LOOP_MIX_ENV]: '1' },
         };
         const child = io.spawnReview
           ? io.spawnReview(['self', 'review', String(pr), '--json', ...args], spawnOpts)

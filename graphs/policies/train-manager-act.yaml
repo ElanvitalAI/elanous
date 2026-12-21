@@ -1,0 +1,19 @@
+# TRAIN-MANAGER uses the refusal taxonomy; these are execution limits and doors.
+period_min: 60
+top_n: 5
+per_tick: 5
+door_timeout_sec: 60
+spike_ratio: 2
+spike_min: 10
+routes:
+  receipt: { door: re-pregate, owner: GATE }
+  judge: { door: judge-request, owner: REVIEW }
+  host: { door: fail-host, owner: GUARDIAN }
+  review: { door: review-request, owner: REVIEW }
+  code: { door: fail-repair, owner: RECOVERY }
+  land: { door: fail-repair, owner: RECOVERY }
+  unknown: { door: fail-repair, owner: RECOVERY }
+codes:
+  stale-head: { door: train-drop, owner: LAND }
+  train.check:red: { door: bisect, owner: LAND }
+  train.conflict: { door: bisect, owner: LAND }

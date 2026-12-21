@@ -1,0 +1,15 @@
+graph_id: heal-agent
+version: 1
+supervisors:
+  - { ref: 'loop:heal@1', role: primary, scope: run, authority: [repair, hitl] }
+loop: { from_agent: heal }
+entry_node: restore
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: restore, kind: agent, recipe: 'cmd:heal-tick', max_visits: 1 }
+  - { node_id: sanity, kind: agent, recipe: 'cmd:guardian-host-sanity', max_visits: 1 }
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+edges:
+  - { from: restore, on: outcome, map: { ok: sanity, fail: failed, error: failed } }
+  - { from: sanity, on: outcome, map: { ok: done, fail: failed, error: failed } }

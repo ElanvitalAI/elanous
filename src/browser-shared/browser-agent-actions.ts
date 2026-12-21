@@ -5,6 +5,8 @@
 // Shared by the desktop browser (apps/desktop) and the companion hub (src/browser-companion) — lives under src/ so the
 // published package carries it (ELANOUS-BROWSER-EXT-COMPANION packaging P0 · 0.4.5).
 
+import { formAnnotation } from './browser-form.js';
+import { permitsNavigation, handoffRequired } from './page-trust.js';
 import { CLICK_KIND_EXPRESSION, decideReversibility, type ClickKind } from '../harness/browser-act-reversibility.js';
 import type { CursorPreview, CursorStatus, CursorTarget } from './browser-agent-cursor.js';
 import { pickDesignLines, type PickSource, type PickStyles } from './browser-element-pick.js';
@@ -86,7 +88,7 @@ async function locate(
   /** mark: remember this element under `key` · check: report whether the element is still the one remembered (and forget it). */
   identity?: { mark?: string; check?: string },
   beforeEvaluate?: () => void,
-): Promise<CursorTarget & { type: string; editable: boolean; kind?: ClickKind; page?: string; vw?: number; vh?: number; same?: boolean }> {
+): Promise<CursorTarget & { type: string; editable: boolean; kind?: ClickKind; page?: string; href?: string; download?: boolean; vw?: number; vh?: number; same?: boolean }> {
   const expression = `(() => {
     const selector = ${JSON.stringify(selector)};
     const el = document.querySelector(${JSON.stringify(selector)}) || (${findTarget})(selector);
@@ -111,7 +113,9 @@ async function locate(
     const element = el;
     const kind = ${CLICK_KIND_EXPRESSION};
     const label = (el.getAttribute('aria-label') || el.labels?.[0]?.innerText || el.innerText || (tag === 'a' || tag === 'button' ? el.textContent : '') || el.getAttribute('placeholder') || selector).replace(/\\s+/g, ' ').trim();
-    return { x, y, w: r.width, h: r.height, label, kind, page: location.href, vw: innerWidth, vh: innerHeight, same,
+    const link = el.closest('a[href],area[href]');
+    const href = link?.href ?? (el.form ? (el.hasAttribute('formaction') ? el.formAction : el.form.action) : undefined);
+    return { href, download: link?.hasAttribute('download'), x, y, w: r.width, h: r.height, label, kind, page: location.href, vw: innerWidth, vh: innerHeight, same,
       type: (el.getAttribute('type') || '').toLowerCase(),
       editable: tag === 'input' || tag === 'textarea' || el.isContentEditable };
   })()`;
@@ -146,7 +150,7 @@ async function assertSameTarget(
 ): Promise<void> {
   const current = await locate(cdp, selector, 0, sleep, now, false, at.mark ? { check: at.mark } : undefined).catch(() => undefined);
   // Same element (not merely a look-alike re-rendered in its place), same page, same place.
-  if (!current || (at.mark && current.same !== true) || current.page !== at.page || current.kind !== at.kind || current.label !== at.label || current.type !== at.type || current.editable !== at.editable || current.x !== at.x || current.y !== at.y) {
+  if (!current || (at.mark && current.same !== true) || current.href !== at.href || current.download !== at.download || current.page !== at.page || current.kind !== at.kind || current.label !== at.label || current.type !== at.type || current.editable !== at.editable || current.x !== at.x || current.y !== at.y) {
     throw new BrowserActionError('refused', `The target changed before ${verb}. Take a new snapshot.`);
   }
 }
@@ -171,6 +175,9 @@ export async function clickAction(
   const selector = requireSelector(args.selector);
   const mark = limits.preview ? targetMark() : undefined;
   const at = { ...(await locate(cdp, selector, limits.actionTimeoutMs, sleep, now, true, mark ? { mark } : undefined)), mark };
+  if (at.download || (at.href !== undefined && !permitsNavigation(at.page ?? '', at.href))) {
+    throw new BrowserActionError('refused', handoffRequired);
+  }
   const paused = Boolean(limits.confirm && !decideReversibility({ kind: at.kind, policy: 'navigation-only' }).allowed);
   const cursor = await previewTarget(limits, 'click', at, paused);
   if (limits.preview) await assertSameTarget(cdp, selector, at, 'clicking', sleep, now);
@@ -198,6 +205,9 @@ export async function typeAction(
   if (at.type === 'password') throw new BrowserActionError('refused', 'typing into a password field is not allowed; ask the person to sign in');
   if (!at.editable) throw new BrowserActionError('bad-request', `${selector} is not a text field`);
   const submit = args.submit === true;
+  if (submit && at.href !== undefined && !permitsNavigation(at.page ?? '', at.href)) {
+    throw new BrowserActionError('refused', handoffRequired);
+  }
   const paused = Boolean(limits.confirm && submit);
   const cursor = await previewTarget(limits, 'type', at, paused);
   if (limits.preview) await assertSameTarget(cdp, selector, at, 'typing', sleep, now);
@@ -328,6 +338,7 @@ export async function evaluateAction(
 }
 
 interface AxNode {
+  backendDOMNodeId?: number;
   nodeId: string;
   ignored?: boolean;
   role?: { value?: unknown };
@@ -345,12 +356,12 @@ const FIELD_ROLES = new Set(['textbox', 'searchbox', 'combobox', 'spinbutton']);
 export async function snapshotAction(
   cdp: Cdp,
   limits: Pick<ActionLimits, 'snapshotMaxLines' | 'snapshotLineChars'>,
-): Promise<{ snapshot: string; lines: number; truncated: boolean }> {
+): Promise<{ trust: 'untrusted'; snapshot: string; lines: number; truncated: boolean }> {
   const res = await cdp('Accessibility.getFullAXTree', {});
   const nodes = (res.nodes as AxNode[] | undefined) ?? [];
   const byId = new Map(nodes.map((n) => [n.nodeId, n]));
   const roots = nodes.filter((n) => !n.parentId || !byId.has(n.parentId));
-  const out: string[] = [];
+  const out: Array<string | Promise<string>> = [];
   let truncated = false;
   const visit = (node: AxNode, depth: number): void => {
     if (out.length >= limits.snapshotMaxLines) { truncated = true; return; }
@@ -362,9 +373,13 @@ export async function snapshotAction(
       const flags = (node.properties ?? [])
         .filter((p) => ['focused', 'checked', 'disabled', 'expanded', 'selected'].includes(p.name) && p.value?.value === true)
         .map((p) => p.name);
-      let line = `${'  '.repeat(depth)}${role === 'StaticText' ? 'text' : role}${name ? ` "${name}"` : ''}${flags.length ? ` [${flags.join(',')}]` : ''}`;
-      if (line.length > limits.snapshotLineChars) line = `${line.slice(0, limits.snapshotLineChars - 1)}…`;
-      out.push(line);
+      const format = (prefix = '') => {
+        const line = `${'  '.repeat(depth)}${prefix}${role === 'StaticText' ? 'text' : role}${name ? ` "${name}"` : ''}${flags.length ? ` [${flags.join(',')}]` : ''}`;
+        return line.length > limits.snapshotLineChars ? `${line.slice(0, limits.snapshotLineChars - 1)}…` : line;
+      };
+      out.push(FIELD_ROLES.has(role) && node.backendDOMNodeId
+        ? formAnnotation(cdp, node.backendDOMNodeId, node.nodeId, name).then(format)
+        : format());
       nextDepth = depth + 1;
     }
     if (FIELD_ROLES.has(role)) return;
@@ -374,7 +389,8 @@ export async function snapshotAction(
     }
   };
   for (const root of roots) visit(root, 0);
-  return { snapshot: out.join('\n'), lines: out.length, truncated };
+  const lines = await Promise.all(out);
+  return { trust: 'untrusted', snapshot: lines.join('\n'), lines: lines.length, truncated };
 }
 
 export async function screenshotAction(cdp: Cdp): Promise<{ mediaType: 'image/png'; dataB64: string }> {

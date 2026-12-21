@@ -1,7 +1,8 @@
+import { isSpotFact } from '../resource-facts/spot-fact.js';
 import { gp } from '../../guardian-agent/def.js';
-import { eligibility, resourceFacts, KNOB, resolveKnob } from '../resource-facts/index.js';
+import { hostsFor, resourceFacts, KNOB, resolveKnob } from '../resource-facts/index.js';
 import type { HostFact } from '../resource-facts/types.js';
-import { matchesHand, type HandSpawnPolicy } from './index.js';
+import { matchesHand, validHost, type HandSpawnPolicy } from './index.js';
 import type { SpawnDeps, SpawnOptions, SpawnResult } from './live.js';
 
 type Cap = HandSpawnPolicy['hostCap'];
@@ -25,6 +26,7 @@ export function rankHands(hosts: readonly string[], facts: readonly HostFact[], 
   const refused: string[] = [];
   const ranked = hosts.flatMap(host => {
     const no = (why: string) => { refused.push(host + ' · ' + why); return []; };
+    if (!validHost(host)) return no('not a host name');
     const f = facts.find(row => row.host === host);
     const age = now - Date.parse(f?.loadAt ?? '');
     if (!f?.ncpu || !Number.isFinite(f.ncpu) || f.ncpu < 1 || f.load1 == null || !Number.isFinite(f.load1) || f.load1 < 0 || !(age >= 0 && age <= cap.maxAgeMs))
@@ -32,9 +34,6 @@ export function rankHands(hosts: readonly string[], facts: readonly HostFact[], 
     const load = f.load1 / f.ncpu;
     const line = resolveKnob(f, KNOB.loadLine, limit).value;
     if (load > line) return no(`load/core ${load.toFixed(2)} > ${line}`);
-    const allowed = eligibility(f.tags?.includes('role:hand') && !f.roles.includes('hand')
-      ? { ...f, roles: [...f.roles, 'hand'] } : f, 'hand-placement');
-    if (!allowed.ok) return no(allowed.why);
     const reserved = gate(f) ? cap.gateReserve : 0;
     const perCore = gate(f) ? Math.min(1 - reserved, cap.perCore) : cap.perCore;
     const max = Math.min(cap.hosts[host]?.max ?? cap.max, cap.max, Math.floor(f.ncpu * perCore));
@@ -46,21 +45,40 @@ export function rankHands(hosts: readonly string[], facts: readonly HostFact[], 
   return { ranked, refused };
 }
 
+export function handCandidates(facts: readonly HostFact[], requested?: string) {
+  const hosts = facts.filter(f => f.source === 'ledger' && !f.hq && (!requested || f.host === requested));
+  const refused: string[] = [];
+  const eligible = hostsFor('hand-placement', {
+    facts: { hosts },
+    onIneligible: ({ host, fact, why }) => {
+      if (requested || fact.roles.includes('hand') || fact.tags?.includes('role:hand')) refused.push(host + ' · ' + why);
+    },
+  });
+  if (requested && !hosts.length) refused.push(requested + (facts.some(f => f.host === requested && f.hq)
+    ? ' · HQ is reserved' : ' · not active in the world ledger'));
+  // A capacity override cannot substitute for the spot image proof and lease grant.
+  return { eligible: eligible.filter(host => {
+    const fact = hosts.find(f => f.host === host)!;
+    if (!isSpotFact(fact) || fact.roles.includes('hand')) return true;
+    refused.push(host + ' · missing ledger hand role');
+    return false;
+  }), refused };
+}
+
 export async function placeSpawn(opts: SpawnOptions, policy: HandSpawnPolicy, facts: readonly HostFact[],
-  deps: Pick<SpawnDeps, 'panes' | 'federation' | 'now'>, open: (opts: SpawnOptions, policy: HandSpawnPolicy) => Promise<SpawnResult>): Promise<SpawnResult> {
-  const { federationHosts } = await import('./live.js');
-  const declared = federationHosts(deps.federation.read());
-  const panes = await deps.panes();
-  const hosts = opts.host ? [opts.host].filter(h => declared.has(h)) : [...declared];
-  const { ranked, refused } = rankHands(hosts, facts, distinctPanes(panes ?? []), policy.hostCap, deps.now());
+  deps: Pick<SpawnDeps, 'panes' | 'now'>, open: (opts: SpawnOptions, policy: HandSpawnPolicy) => Promise<SpawnResult>): Promise<SpawnResult> {
+  const { eligible, refused } = handCandidates(facts, opts.host);
+  const panes = eligible.length ? await deps.panes() : [];
+  const { ranked, refused: capacity } = rankHands(eligible, facts, distinctPanes(panes ?? []), policy.hostCap, deps.now());
+  refused.push(...capacity);
   if (panes) for (const { host, max, why, perCore } of ranked) {
     // Carry the reserve through the second pane census and memory check after SSH.
     const hostCap = { ...policy.hostCap, perCore, hosts: { ...policy.hostCap.hosts, [host]: { max } } };
-    const result = await open({ ...opts, host }, { ...policy, hostCap });
+    const result = await open({ ...opts, host, spot: isSpotFact(facts.find(f => f.host === host)!) }, { ...policy, hostCap });
     if (!opts.host && result.outcome === 'refused' && !result.address) { refused.push(result.line); continue; }
     return { ...result, line: result.line + ' · ' + why };
   }
-  const why = !panes ? 'live els panes unavailable' : refused.join(' | ') || 'no declared host';
+  const why = !panes ? 'live els panes unavailable' : refused.join(' | ') || 'no eligible hand host in the world ledger';
   return { host: opts.host, model: opts.model, outcome: 'refused', steps: [], notes: [], refusals: [why], line: 'refused · ' + why };
 }
 

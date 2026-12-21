@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/JUDGE-DOORS-ELASTIC-CAPS": {
+      "expect": "green",
+      "reason": "Synthetic judge ticks and self-breach events exercise elastic sign and supply budgets with idle and occupied runners.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

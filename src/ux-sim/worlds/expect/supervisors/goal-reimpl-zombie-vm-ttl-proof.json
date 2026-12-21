@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-REIMPL-ZOMBIE-VM-TTL-PROOF": {
+      "expect": "green",
+      "reason": "The guardian retires unused and failed spots at TTL, rechecks work and records cloud refusal.",
+      "greenSince": "2026-12-20"
+    }
+  }
+}

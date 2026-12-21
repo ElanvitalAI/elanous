@@ -810,21 +810,23 @@ test('decision bus and notice run after lock release and three competing decisio
   const stateDir = root();
   let store: DecisionLedger;
   let others: string[] = [];
-  let observed = false;
+  const tracked: RaiseInput = { ...base, raisedBy: { ...base.raisedBy, track: 'UX' } };
+  const busLocks: boolean[] = [];
   const noticeLocks: boolean[] = [];
   store = new DecisionLedger({ stateDir, resolveVersion: versions,
-    pointToBus: (entry) => {
-      expect(existsSync(`${store.path}.lock`)).toBe(false);
-      if (!observed) {
-        observed = true;
+    pointToBus: () => {
+      busLocks.push(existsSync(`${store.path}.lock`));
+      if (busLocks.length === 1) {
         for (const id of others) store.decide(id, 'a', { kind: 'human' });
       }
     },
     postDecisionNotice: () => { noticeLocks.push(existsSync(`${store.path}.lock`)); return 1; },
   });
-  const first = store.raise(base);
-  others = [store.raise(base).id, store.raise(base).id];
-  store.decide(first.id, 'a', { kind: 'human' });
+  const first = store.raise(tracked);
+  others = [store.raise(tracked).id, store.raise(tracked).id];
+  const result = store.decideWithDelivery(first.id, 'a', { kind: 'human' });
+  expect(result.notice).toMatchObject({ status: 'sent', seat: 'UX' });
+  expect(busLocks).toEqual([false, false, false]);
   expect(store.list({ status: 'decided' })).toHaveLength(3);
   expect(noticeLocks).toEqual([false, false, false]);
 });
@@ -836,21 +838,56 @@ test('retry deliveries run outside ledger lock and permit reentrant ledger write
   writePendingQuestion(createPendingQuestion(id, { questions: [{ id: 'scope', header: 'Scope', question: 'Choose.', options: [
     { label: 'Publish', description: 'Now' }, { label: 'Hold', description: 'Later' },
   ] }] }, undefined, {}, { surface: 'file', delivery: 'file', expiresAt: '2099-10-01T01:00:00.000Z' }), { root: () => stateDir });
-  let enabled = false;
-  const observations: boolean[] = [];
-  let store: DecisionLedger;
-  store = new DecisionLedger({ stateDir, resolveVersion: versions,
+  const noticeLocks: boolean[] = [];
+  const answerLocks: boolean[] = [];
+  const store = new DecisionLedger({ stateDir, resolveVersion: versions,
     pointToBus: () => {},
-    postDecisionNotice: () => { if (enabled) { observations.push(existsSync(`${store.path}.lock`)); store.raise(base); } return 1; },
-    writeAnswer: (answer, deps) => { if (!enabled) throw new Error('retry'); observations.push(existsSync(`${store.path}.lock`)); store.raise(base); writePendingQuestionAnswer(answer, deps); },
+    postDecisionNotice: () => {
+      noticeLocks.push(existsSync(`${store.path}.lock`));
+      if (noticeLocks.length > 1) store.raise(base);
+      return 1;
+    },
+    writeAnswer: (answer, deps) => {
+      answerLocks.push(existsSync(`${store.path}.lock`));
+      if (answerLocks.length === 1) throw new Error('retry');
+      store.raise(base);
+      writePendingQuestionAnswer(answer, deps);
+    },
   });
-  const entry = store.raise({ ...base, resume: { questionId: id } });
-  store.decideWithDelivery(entry.id, 'a', { kind: 'human' });
-  enabled = true;
+  const entry = store.raise({ ...base, raisedBy: { ...base.raisedBy, track: 'UX' }, resume: { questionId: id } });
+  const initial = store.decideWithDelivery(entry.id, 'a', { kind: 'human' });
+  expect(initial.notice).toMatchObject({ status: 'sent', seat: 'UX' });
+  expect(initial.delivery).toMatchObject({ ok: false, reason: 'retry' });
+  expect(noticeLocks).toEqual([false]);
+  expect(answerLocks).toEqual([false]);
   expect(store.retryNotice(entry.id).status).toBe('sent');
   expect(store.retryAnswer(entry.id).status).toBe('decided');
-  expect(observations).toEqual([false, false]);
+  expect(noticeLocks).toEqual([false, false]);
+  expect(answerLocks).toEqual([false, false]);
   expect(store.list({ status: 'all' })).toHaveLength(3);
+});
+
+test('decideWithDelivery permits a nested decision to publish the same question first', () => {
+  const stateDir = root();
+  const questionId = 'auq:nested:abcde';
+  writePendingQuestion(createPendingQuestion(questionId, { questions: [{ id: 'scope', header: 'Scope', question: 'Choose.', options: [
+    { label: 'Publish', description: 'Now' }, { label: 'Hold', description: 'Later' },
+  ] }] }, undefined, {}, { surface: 'file', delivery: 'file', expiresAt: '2099-10-01T01:00:00.000Z' }), { root: () => stateDir });
+  const options = { stateDir, resolveVersion: versions, pointToBus: () => {}, postDecisionNotice: () => 1 };
+  const inner = new DecisionLedger(options);
+  const input = { ...base, resume: { questionId } };
+  const second = inner.raise(input);
+  const deliveries: unknown[] = [];
+  const outer = new DecisionLedger({ ...options, writeAnswer: (answer, deps) => {
+    deliveries.push(inner.decideWithDelivery(second.id, 'b', { kind: 'human' }).delivery);
+    writePendingQuestionAnswer(answer, deps);
+  } });
+  const result = outer.decideWithDelivery(outer.raise(input).id, 'a', { kind: 'human' });
+  expect(deliveries).toEqual([{ ok: true, questionId }]);
+  expect(result.delivery).toEqual({ ok: false, questionId, reason: 'pending question already answered differently' });
+  const saved = readPendingQuestionAnswer(questionId, { root: () => stateDir });
+  expect(saved.ok && saved.answer?.result.answers.scope).toBe('b) Hold');
+  expect(outer.list({ status: 'decided' })).toHaveLength(2);
 });
 
 test('two processes competing to answer one question cannot overwrite the winner', async () => {

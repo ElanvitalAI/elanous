@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-OVERLAP-MAP-INPUTS-FLEET-PR-PROOF
+    module: src/ux-sim/sim-world/supervisors/goal-overlap-map-inputs-fleet-pr-proof.ts

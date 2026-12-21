@@ -29,6 +29,8 @@ const WEB_ADDRESS = new RegExp(
 export function isBrowserOpenRequest(text: string | undefined): boolean {
   const line = text?.trim() ?? '';
   if (!line) return false;
+  // An explicit browser destination takes precedence over a follow-up lookup on that page.
+  if (WEB_ADDRESS.test(line) && /^(?:please\s+)?(?:browse\s+(?:to\s+)?https?:\/\/|(?:open|visit|navigate to)\s+\S+\s+in (?:the |my )?(?:side |desktop )?browser\b|브라우저에서\s+\S+\s*열어)/iu.test(line)) return true;
   if (!(OPEN_VERB_KO.test(line) || OPEN_VERB_EN.test(line))) return false;
   if (LOOKUP_VERB.test(line)) return false;
   return WEB_ADDRESS.test(line) || SITE_NOUN.test(line);

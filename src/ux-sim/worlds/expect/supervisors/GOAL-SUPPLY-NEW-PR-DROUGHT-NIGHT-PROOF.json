@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SUPPLY-NEW-PR-DROUGHT-NIGHT-PROOF": {
+      "expect": "green",
+      "reason": "DSP minutes distinguish claims and staffing from distinct PR handoffs, clearing only when output reaches the landing target.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

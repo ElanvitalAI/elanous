@@ -143,7 +143,7 @@ export function spotWorld(universe: string, o: Opts = {}) {
     },
   });
   /** Walks one graph from its entry with the product node bodies; returns the node path. */
-  async function walk(name: 'guardian-spot-workers' | 'guardian-spot-watch', d = deps()): Promise<string[]> {
+  async function walk(name: 'guardian-spot-workers' | 'guardian-spot-watch' | 'warm-pool-keeper', d = deps()): Promise<string[]> {
     const g = graphOf(name); const path: string[] = []; const visits: Record<string, number> = {};
     let node = g.entry_node;
     while (!g.terminal_nodes.includes(node)) {
@@ -331,17 +331,17 @@ export const spotWorkerScenarios: readonly SimWorldScenario[] = [
   },
   {
     id: 'SPOT-NO-STOCK-FALLBACK',
-    title: 'Every spot offer out of stock (and gcp unpriced) → the on-demand offer within budget, in the same run',
+    title: 'Every spot offer out of stock (and gcp unpriced) → defer without buying fixed capacity',
     run: ({ universeRoot }) => scene(universeRoot, { stock: { 'aws-spot-r8g-2xl-c': 'nostock', 'aws-spot-r8g-2xl-a': 'nostock', 'aws-spot-r8g-2xl-b': 'nostock' } }, async (w) => {
       w.setPressure(true);
       const path = await w.walk('guardian-spot-workers');
       const live = w.fleet().workers.filter(x => x.state === 'ready');
       const skips = w.events().filter(e => e.kind === 'offer-skip').map(e => e.id);
       return verdict(
-        eq('path', path, ['facts', 'guard', 'decide', 'launch', 'join', 'onboard', 'report', 'done']),
-        eq('launch order', w.calls.filter(c => c.startsWith('launch:')).map(c => c.split(':')[2]), ['aws-spot-r8g-2xl-c', 'aws-spot-r8g-2xl-a', 'aws-spot-r8g-2xl-b', 'aws-od-r8g-2xl-b']),
+        eq('path', path, ['facts', 'guard', 'decide', 'launch', 'report', 'done']),
+        eq('launch order', w.calls.filter(c => c.startsWith('launch:')).map(c => c.split(':')[2]), ['aws-spot-r8g-2xl-c', 'aws-spot-r8g-2xl-a', 'aws-spot-r8g-2xl-b']),
         eq('gcp skipped (no live price · no table rate)', skips, ['gcp-spot-c2d-16-b', 'gcp-spot-c2d-16-c']),
-        eq('on-demand worker', live.map(x => [x.market, x.hourlyUsd]), [['on-demand', 0.56848]]),
+        eq('no worker', live, []),
       );
     }),
   },
@@ -386,7 +386,7 @@ export const spotWorkerScenarios: readonly SimWorldScenario[] = [
   },
   {
     id: 'SPOT-MASS-PREEMPTION',
-    title: 'Two spot workers taken back by the cloud inside 30 min → both gone facts · spot held · the next launch is on-demand',
+    title: 'Two spot workers taken back by the cloud inside 30 min → both gone facts · spot held · no fixed purchase',
     run: ({ universeRoot }) => scene(universeRoot, {}, async (w) => {
       w.setPressure(true);
       await w.walk('guardian-spot-workers');
@@ -400,7 +400,7 @@ export const spotWorkerScenarios: readonly SimWorldScenario[] = [
       const facts = first.map(h => existsSync(join(w.root, 'going-away', `${h}.json`)));
       const gone = w.fleet().workers.filter(x => x.state === 'gone').map(x => x.host);
       w.tick(1); w.setPressure(true);
-      await w.walk('guardian-spot-workers');  // the mass hold sends the launch to the on-demand fallback
+      await w.walk('guardian-spot-workers');
       const firstAttempt = w.now.toISOString();
       w.tick(21); w.setPressure(true);
       await w.walk('guardian-spot-workers');
@@ -414,7 +414,7 @@ export const spotWorkerScenarios: readonly SimWorldScenario[] = [
         eq('gone', gone, ['spot-aws-sim-1', 'spot-aws-sim-2']),
         eq('spot held at first attempt', held(firstAttempt), expectedHeld),
         eq('spot held at retry', held(w.now.toISOString()), expectedHeld),
-        eq('next launch on-demand', [last.market, last.state], ['on-demand', 'ready']),
+        eq('no new worker', [last.market, last.state], ['spot', 'gone']),
       );
     }),
   },

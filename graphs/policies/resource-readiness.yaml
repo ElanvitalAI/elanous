@@ -1,0 +1,188 @@
+# RESOURCE-READINESS-CONTRACT (P0 · 대표 12-21 07:3x «신병 준비 완료 기준 · 계약이니 YAML» · 07:4x «자원별로 투입 준비 완료 기준» · «네 그렇게 해주세요»)
+#
+# S: 12-20~21 밤 — git 신원 없는 새 스팟이 발행 준비·함대 후보로 들어가 커밋에서 죽었다 · 판 뒤처진 손이 옛 코드로 일했다. 준비 점검
+#    (host-readiness · 5분 크론)은 node·bun·체크아웃·디스크만 재고 «이 역할에 필요한 것» 은 묻지 않았다.
+# C: 준비 기준이 자원 종류·역할마다 다른데 정본이 없었다 — 배치 문마다 다르게 걸렀다(또는 안 걸렀다).
+# Q: 어떤 자원이 어느 배치 문의 후보가 되려면 무엇을 통과해야 하나?
+# A: 이 파일 하나(선언만) — kind 마다 검사 id · 통과 기준 · 실패 사유 · 이 결과를 읽는 배치 문(lanes).
+#    층: 선언 = 이 파일(셸 리터럴 금지 · 탐침은 함수 이름) · 실행 = 코드 탐침 레지스트리(src/kit/host-readiness/contract.ts PROBES ·
+#    원격은 수호자 준비 점검의 ssh 한 번) · 결과 = 세계 원장 meta.readiness 한 행(kit/host-readiness/live.ts liveWriteRows 한 문)
+#    · 조회 = resource facts(HQ 상주 뷰 · 배치 문은 CLI 를 스폰하지 않는다) · 관문 = resource-facts eligibility(route.ts) 한 곳.
+#    측정 문턱(node 메이저 · 디스크 GB · 시계 초)은 host-readiness.yaml checks 의 값이다 — 여기서 다시 쓰지 않는다.
+# 세 얼굴: 관측 = 원장 meta.readiness {verdict · failed · passed} / 판단 근거 = 이 파일 lanes / 수복과 인계 = 그 lane 후보 0 + 사유 행
+#   (placement skipped · eligibility why) → 수호자 수리(HOST-READINESS-AUTO-REPAIR).
+# Enforced requests admission. New requirements must also pass the live probe threshold.
+# Frozen pre-49112 admission bindings. Never append new checks here.
+canary:
+  min_hosts: 2
+  max_drop_percent: 50
+  established:
+    action.gate-pregate: [pregate]
+    action.test-shard: [tsc]
+    action.hand-tab: [hand-placement]
+    action.fleet-goal: [ta-launch]
+    action.review: [review]
+    action.mission: [ta-launch]
+    action.release-prepare: [release-prepare]
+    action.rail: [full-gate]
+    required: [ssh, tailnet, bun, node, git, repo, repo_fresh, node_modules, disk, memory, clock]
+    pregate: [base, gate_runtime, gate_role, gate_mirror, pty_spawn]
+    full-gate: [base, gate_role, gate_mirror, pty_spawn]
+    tsc: [base, pty_spawn]
+    test-run: [base]
+    ta-launch: [base, work_tree, git_identity, impl_role, worker_identity]
+    hand-placement: [base, git_identity, gh, codex, work_tree, eln_version]
+    spot-hand: [base, work_tree, git_identity, eln_version]
+    review: [base, gh, codex, gh_auth, brain_login]
+    relay-review: [base, relay_status]
+    release-prepare: [base, git_identity, gh, work_tree]
+    harness-pod: [base, pod_capacity]
+    relay: [relay_status]
+    brain-account: [brain_login]
+    desktop-real-device: [desktop]
+    role.hand: [git_identity, gh, codex, work_tree]
+    role.review: [gh, codex]
+    role.release-host: [git_identity, gh, work_tree]
+    role.release-absorb: [git_identity, gh, work_tree]
+schema: 1
+
+# 공통: 측정되지 않은 검사는 실패와 같다(«미측정 = 후보 아님»). 행이 없는 호스트는 host-readiness.yaml gate.require_row 규칙
+# (일회용·복귀 = 보류)을 그대로 따르고, 계약 이전에 쓴 행(passed 없음)은 다음 점검(≤ 5분)이 새 행으로 바꾼다.
+
+# 검사 정의 — id → 탐침 함수(PROBES 레지스트리 이름) · 통과 기준 · 실패 사유. 셸은 코드에만 있다.
+checks:
+  mission_launch: { probe: probeMissionLaunch, pass: 'Mission run accepts agent requests', fail: 'Launch door unavailable', owner: DISPATCH, fix: 'Restore the mission CLI' }
+  codex_mirror: { probe: probeCodexMirror, pass: 'Access-only mirror ready', fail: 'Mirror unavailable', owner: HEAL, fix: 'Check the short-lived lease' }
+  gh: { probe: probeGh, pass: 'gh on PATH', fail: 'gh missing', owner: GUARDIAN, fix: 'Install GitHub CLI' }
+  codex: { probe: probeCodex, pass: 'codex on PATH', fail: 'codex missing', owner: GUARDIAN, fix: 'Install Codex CLI' }
+  base: { probe: probeHostBase, pass: 'All required host-readiness.yaml checks', fail: 'readiness not-ready', owner: GUARDIAN, fix: 'Repair failed IDs and resweep' }
+  work_tree: { probe: probeWorkTree, pass: 'Non-bare Git checkout', fail: 'checkout is not a work tree', owner: GUARDIAN, fix: 'Restore the source worktree' }
+  git_identity: { probe: probeGitIdentity, pass: 'Both user.name and user.email set', fail: 'git identity missing (user.name/user.email) — commits fail', owner: GUARDIAN, fix: 'Configure both in the checkout' }
+  eln_version: { probe: probeElnVersion, pass: 'HQ major.minor and patch lag ≤ max_patch_lag', fail: 'installed elanous behind the HQ', owner: GUARDIAN, fix: 'Update the installed CLI' }
+  gate_runtime: { probe: probeGateRuntime, pass: 'All official gate_runtime.files present', fail: 'OFFICIAL_GUARD_MISSING — the pregate runtime binding refuses this host', owner: GUARDIAN, fix: 'Restore Bun and guard files' }
+  gh_auth: { probe: probeGhAuth, pass: 'gh auth status exits 0', fail: 'gh not authenticated', owner: Account owner, fix: 'Renew GitHub login' }
+  brain_login: { probe: probeBrainLogin, pass: 'codex login status exits 0', fail: 'no brain login on the host', owner: Account owner, fix: 'Renew Codex login on the account host' }
+  userns: { probe: probeUserns, pass: 'userns succeeds', fail: 'userns unavailable', owner: HEAL, fix: 'Inspect worker runtime and capacity' }
+  build_smoke: { probe: probeBuildSmoke, pass: 'build_smoke succeeds', fail: 'build_smoke unavailable', owner: HEAL, fix: 'Inspect worker runtime and capacity' }
+  tsc_slot: { probe: probeTscSlot, pass: 'tsc_slot succeeds', fail: 'tsc_slot unavailable', owner: HEAL, fix: 'Inspect worker runtime and capacity' }
+  root_disk: { probe: probeRootDisk, pass: 'Free / ≥ checks.disk.min_free_gb', fail: 'root_disk failed', owner: GUARDIAN, fix: 'Grow root or reclaim space' }
+  data_disk: { probe: probeDataDisk, pass: 'Work and temp share a non-root device', fail: 'data_disk failed', owner: GUARDIAN, fix: 'Move fleet-work and TMPDIR to the data volume' }
+  gate_mirror: { probe: probeGateMirror, pass: 'Writable bare ~/mirror/elanous-agent.git accepts push', fail: 'gate_mirror failed', owner: HEAL, fix: 'Seed the mirror and restore receive permissions (push-failed rc=128)' }
+  pty_spawn: { probe: probePtySpawn, pass: 'node-pty child exits 0 in preflight worktree', fail: 'pty_spawn failed', owner: GUARDIAN, fix: 'Reinstall native bindings in the worktree (TSC_PREFLIGHT terminal.ts:147)' }
+  gate_role: { registry: true, probe: probeGateRole, pass: 'Gate pool has role:gate', fail: 'gate_role failed', owner: GUARDIAN, fix: 'Correct registry gate tags' }
+  impl_role: { registry: true, probe: probeImplRole, pass: 'Implementation pool has role:hand', fail: 'impl_role failed', owner: GUARDIAN, fix: 'Correct registry hand tags' }
+  unheld: { probe: probeUnheld, pass: 'No maintenance or disk hold', fail: 'unheld failed', owner: GUARDIAN, fix: 'Close stale windows and clear disk pressure' }
+  pod_capacity: { probe: probePodCapacity, pass: 'Local k3d pod host and Docker memory ≥ pod_min_gb', fail: 'pod_capacity failed', owner: GUARDIAN, fix: 'Select the pod host and resize Docker or OrbStack' }
+  relay_status: { probe: probeRelayStatus, pass: 'Brain relay status exits 0', fail: 'relay_status failed', owner: GUARDIAN, fix: 'Restore relay credentials and connection' }
+  desktop: { probe: probeDesktop, pass: 'Interactive console user on a physical device', fail: 'desktop failed', owner: GUARDIAN, fix: 'Sign in at the real device' }
+  tailnet_name: { probe: probeTailnetName, pass: 'Unique tailnet name without a collision suffix', fail: 'tailnet_name failed', owner: GUARDIAN, fix: 'Release the old node on retirement before reusing its name' }
+  worker_identity: { registry: true, probe: probeWorkerIdentity, pass: 'Non-HQ worker with distinct SSH endpoints', fail: 'worker_identity failed', owner: GUARDIAN, fix: 'Reconcile HQ aliases and redispatch with verified identity' }
+
+pod_min_gb: 16
+eln_version: { max_patch_lag: 1 }
+
+# 자원 종류 — 각 kind 가 요구하는 검사와 그 결과를 읽는 배치 문(lanes = route.ts ROUTE_PURPOSES 이름 ⊕ 이름 붙은 문).
+# lane 하나에 여러 kind 가 걸리면 요구 검사는 합집합이다.
+kinds:
+  hand-tools:    { enforced: true, roles: [hand], requires: [git_identity, gh, codex, work_tree], lanes: [hand-placement] }
+  review-tools:  { enforced: true, roles: [review], requires: [gh, codex], lanes: [review] }
+  release-tools: { enforced: true, roles: [release-host, release-absorb], requires: [git_identity, gh, work_tree], lanes: [release-prepare] }
+  host:          # 고정·로컬 워커 호스트(게이트·시험 샤드·리뷰)
+    enforced: true
+    requires: [base, root_disk, unheld, tailnet_name]
+    lanes: [pregate, full-gate, tsc, test-run, review]
+    lifecycle: { verdict_max_age_s: 21600, reclaim_health: [], on_not_ready: repair, replace_via: machine-life }
+  spot-vm:       # 수호자가 띄운 일회용 VM — host 와 같은 기준 · 편입 문(onboard.done)이 먼저 · 판별 = onboard.done relay_host_when
+    enforced: true
+    requires: [base, root_disk, data_disk, unheld, tailnet_name]
+    lanes: [pregate, full-gate, tsc, test-run, review, relay-review]
+    # SPOT-FIXED-READINESS-DIFF: 선점될 수 있다 — 옛 ready 는 짧게만 믿는다 · 회수 신호(레지스트리 health)면 즉시 무효 ·
+    # not-ready 는 고치지 않고 교체(SPOT-RECRUIT-REPAIR-REPLACE 의 반납 → 새 스팟). 나이 값 = 원장 키(eln ops-value).
+    # replace_after_min = how long a spot may stay not-ready before guardian-spot-workers returns it (a launch refills the demand)
+    lifecycle: { verdict_max_age_s: 900, reclaim_health: [down, degraded, retired], on_not_ready: replace, replace_after_min: 15 }
+  fixed-vm:      # 상시 VM — host 기준 ⊕ 예산 원장 승인(paidApproved · eligibility 가 이미 강제) · 판별 = 비 relay ⊕ paid
+    enforced: true
+    requires: [base, root_disk, data_disk, unheld, tailnet_name]
+    lanes: [pregate, full-gate, tsc, test-run, review]
+    # 상시 자원 — verdict 는 길게 믿고 not-ready 는 수리 먼저(HOST-READINESS-AUTO-REPAIR) · 수리 실패 뒤 교체는 머신 라이프 그래프.
+    lifecycle: { verdict_max_age_s: 21600, reclaim_health: [], on_not_ready: repair, replace_via: machine-life }
+  pregate-runtime:   # RES pregate(auto host) — 12-21 공식 guard 없는 게이트 호스트가 뽑혀 OFFICIAL_GUARD_MISSING RED
+    enforced: true
+    requires: [base, gate_runtime]
+    lanes: [pregate]
+  release-prepare:   # 발행 준비 원격 빌드(scripts/release-loop/prepare-remote.ts) — 컷에서 커밋·태그를 만든다
+    enforced: true
+    requires: [base, work_tree, git_identity]
+    lanes: [release-prepare]
+  # A spot runs the authenticated HQ brain through its relay. No personal login is copied.
+  spot-fleet: { enforced: true, requires: [base, work_tree, git_identity, worker_identity, pty_spawn], lanes: [spot-fleet] }
+  spot-shard: { enforced: true, requires: [base, gate_mirror, pty_spawn], lanes: [spot-shard] }
+  fleet-worker:  # 함대 일꾼(fleet-conductor placement purpose ta-launch) — work tree 안에서 커밋하고 HQ 가 전송한다(일꾼은 push 안 함 ·
+                 # 두뇌 문은 발사 때 missionAvailable 가 고른다 — brain-account kind 가 켜지면 그 결과를 여기서 읽는다)
+    enforced: true
+    requires: [base, work_tree, git_identity, impl_role, worker_identity]
+    lanes: [ta-launch]
+  hand-tab:      # 손 탭(hand-spawn · hand-placement) — 새 판 설치본에서만
+    enforced: true
+    requires: [base, work_tree, git_identity, eln_version]
+    lanes: [hand-placement, spot-hand]  # The relay supplies the brain, the HQ wrapper handles publishing.
+  local-mac-gate: { enforced: true, requires: [base, gate_role, gate_mirror, pty_spawn], lanes: [pregate, full-gate] }
+  typecheck: { enforced: true, requires: [base, gate_mirror, pty_spawn], lanes: [tsc] }  # SPOT-GATE-MIRROR-PUSH: shards push to the gate mirror (rc=128 without it)
+  harness-pod: { enforced: true, requires: [base, pod_capacity], lanes: [harness-pod] }
+  relay: { enforced: true, requires: [relay_status], lanes: [relay] }
+  brain-account: { enforced: true, requires: [brain_login], lanes: [brain-account] }
+  relay-review: { enforced: true, requires: [base, relay_status], lanes: [relay-review] }
+  reviewer: { enforced: true, requires: [gh_auth, brain_login], lanes: [review] }
+  desktop-real-device: { enforced: true, requires: [desktop], lanes: [desktop-real-device] }
+
+# PLACEMENT-BY-ACTION. References keep operating values at their existing owners.
+# capacity and slots = land-checks-remote.yaml (including per-host overrides).
+# readiness = host-readiness.yaml checks.disk. Runtime names the readiness lane.
+# Brain admission stays with the invoking account/mission door.
+placement:
+  # Maximum lead over the least assigned eligible peer in the host-spread dispatch window.
+  max_lead: 1
+  # One mission pad and one gate, selected by registry priority.
+  fixed_fallback: { pad: hand, gate: gate }
+  actions:
+    gate-pregate:    { bundle: B-PREGATE, owner_cell: SPOT-PULL-PREGATE-RECEIPT, cpu: capacity, mem_gb: tsc,      disk_gb: readiness, runtime: pregate,         brain: false }
+    test-shard:      { bundle: B-SHARD, owner_cell: SPOT-TRAIN-SHARD-WORKER, cpu: capacity, mem_gb: shard,    disk_gb: readiness, runtime: tsc,             brain: false }
+    hand-tab:        { bundle: B-HAND, owner_cell: SPOT-HAND-FLEET-BODY, cpu: capacity, mem_gb: capacity, disk_gb: readiness, runtime: hand-placement,  brain: true }
+    fleet-goal:      { bundle: B-FLEET, owner_cell: SPOT-PULL-FLEET-CAPSULE, cpu: capacity, mem_gb: capacity, disk_gb: readiness, runtime: ta-launch,       brain: true, batches_max: 5, cores_per_batch: 6, spot_gib_per_batch: 15, gate_reserve_cores: 8 }  # spot: 30 GiB profile → 2 batches (SPOT-HAND-FLEET-BODY) · gate_reserve_cores = free cores a gate host keeps (LOCAL-FIRST-PLACEMENT)
+    review:          { bundle: B-REVIEW, owner_cell: SPOT-REVIEW-BODY-CAPS, cpu: capacity, mem_gb: capacity, disk_gb: readiness, runtime: review,          brain: true }
+    mission:         { bundle: B-MISSION, owner_cell: SPOT-FIXED-PARITY-MATRIX, cpu: capacity, mem_gb: capacity, disk_gb: readiness, runtime: ta-launch,       brain: true }
+    release-prepare: { cpu: capacity, mem_gb: tsc,      disk_gb: readiness, runtime: release-prepare, brain: false }
+    rail:            { bundle: B-RAIL, owner_cell: SPOT-RELAY-KIT-POSTLAND-CORE, cpu: capacity, mem_gb: tsc,      disk_gb: readiness, runtime: full-gate,       brain: false }
+
+# HEAL measurements. Tier lifetimes are ceilings. Missing bundle requirements close only the corresponding placement actions.
+capability_age_s:
+  work_tree: 21600
+  git_identity: 21600
+  data_disk: 3600
+  root_disk: 900
+  gate_mirror: 3600
+  gate_runtime: 21600
+  pty_spawn: 3600
+  pod_capacity: 3600
+  gh_auth: 3600
+  brain_login: 3600
+  relay_status: 900
+  eln_version: 3600
+  tailnet_name: 21600
+  worker_identity: 21600
+  desktop: 3600
+bundles:
+  B-FLEET: { max_repo_lag_h: 6, requires: [base, repo_fresh, work_tree, git_identity, data_disk, worker_identity, relay_status], alternative: [base, repo_fresh, work_tree, git_identity, data_disk, worker_identity, brain_login], roles: [hand] }
+  B-PREGATE: { requires: [base, gate_runtime, gate_mirror, pty_spawn, data_disk], roles: [gate], pending: [build_smoke] }
+  B-SHARD: { requires: [base, gate_mirror, pty_spawn, data_disk], roles: [test, test-shard], pending: [userns] }
+  B-PWA: { requires: [base], enforced: false, pending: [pwa_build, build_smoke] }
+  B-WIN: { requires: [tailnet_name], enforced: false, pending: [win_runtime] }
+  B-MAC: { requires: [base], enforced: false, pending: [mac_sign, build_smoke] }
+  B-REVIEW: { spot_alternative_only: true, requires: [gh_auth, brain_login], alternative: [relay_status], roles: [review] }
+  B-MISSION: { requires: [base, repo_fresh, work_tree, eln_version, git_identity, codex, codex_mirror, gh, gh_auth, mission_launch] }
+  B-RAIL: { requires: [base, gate_mirror, pty_spawn] }
+  B-DEVICE: { requires: [desktop] }
+  B-RELAY: { requires: [relay_status] }
+  B-POD: { requires: [base, pod_capacity] }
+  B-RELEASE: { requires: [base, work_tree, git_identity, eln_version], roles: [release-host, release-absorb], pending: [build_smoke] }
+  B-HAND: { requires: [base, work_tree, git_identity, eln_version], roles: [hand] }

@@ -55,7 +55,7 @@ test('the per-hour cap of the authority holds the row (owed · not handed up) ·
   try { expect(store.listByRecipient('DSP', 0, 50).length).toBe(cap); } finally { store.close(); }
   expect(readRx(prescriptionsPath(root, 'tc')).filter(r => r.status === 'done').length).toBe(cap);
   // each pull logs its intent first, then its result (r1 should: no double pull after a crash) · the held row logs once
-  expect(readFileSync(join(root, 'elan', 'rx-levers', 'JUDGE-BUTLER.jsonl'), 'utf8').trim().split('\n').map(l => (JSON.parse(l) as { result: string }).result).filter(x => x !== 'intent').length).toBe(cap + 1);
+  expect(readFileSync(join(root, 'elan', 'rx-levers', 'REVIEW-LOOP.jsonl'), 'utf8').trim().split('\n').map(l => (JSON.parse(l) as { result: string }).result).filter(x => x !== 'intent').length).toBe(cap + 1);
   expect(dirname(prescriptionsPath(root, 'tc')).startsWith(root)).toBe(true);
 }));
 

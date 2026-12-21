@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-DR-FAILOVER-DOOR-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "The real door entry (hq-failover status · start · request · tick · cancel) over a fake control host: a tokenless apply is rc 3 before any read or write · the door opens only with lease renewal stopped, nexus not 200, no ping, no hold and the VM stopped (the pinned 12-16 05:40 renewing / nexus-down / ping-present shape stays CLOSED with the decision count unchanged) · apply = one fenced B_CLOUD decision admitted by the VM entry, one start-only VM start, door and DR ledgers, one telegram line · a fresh decision is reused, a moved lease generation or an old decision is not · crown card YES applies at the tick, NO is declined, silence expires, cancel leaves a NONE decision newest."
+    }
+  }
+}

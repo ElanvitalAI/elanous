@@ -201,6 +201,8 @@ export interface Budgets { readonly or_usd_day?: number; readonly vm_krw_month?:
 export interface DesiredRow extends RowBase {
   readonly type: 'desired'; readonly phase: string; readonly targets: PhaseTargets; readonly budgets: Budgets;
   readonly until: string | null; readonly expiresAt: string | null;
+  /** Explicit human override. The reason is the required why on this row. */
+  readonly shortenedFrom?: { readonly id: string; readonly until: string | null };
   /** Ledger link to the window displaced by this writer. Absent on legacy rows. */
   readonly priorDesiredId?: string;
   /** Knob values a calibration decided (actor → knob → value) · over the agent.yaml phase table. */
@@ -492,7 +494,7 @@ export function pick(doc: unknown, path: readonly string[], sum?: string): numbe
 
 // ── show / capacity / explain tables ──────────────────────────────────────────────────────────────────────────────────────
 
-export interface Measured { readonly lands: number | null; readonly greens: number | null; readonly verdict: string | null; readonly at: string | null }
+export interface Measured { readonly landedByLane?: import('../../fed-state/main-landings.js').LandingLanes; readonly lands: number | null; readonly greens: number | null; readonly verdict: string | null; readonly at: string | null }
 export interface ShowLine { readonly actor: string; readonly knob: string; readonly want: number | null; readonly actual: number | null; readonly ageMin: number | null; readonly gap: string | null; readonly proposals: number; readonly adopted: number }
 export interface ShowReport { readonly active: ActivePhase; readonly measured: Measured; readonly targetGaps: readonly { name: string; want: number; got: number | null; pct: number | null }[]; readonly lines: readonly ShowLine[]; readonly biggest: { owner: string; why: string } | null }
 
@@ -540,6 +542,7 @@ export function renderShow(r: ShowReport, now: number): string {
   const left = a.until ? Math.max(0, Math.round((Date.parse(a.until) - now) / MIN)) : null;
   const out = [`국면 ${a.phase}${a.fast ? ' · FAST' : ''} · by ${a.by}${a.until ? ` · ~${a.until.slice(11, 16)}Z(${left}분 남음)` : ''} · «${a.why.slice(0, 80)}»`];
   out.push(`목표 vs 실측 (${r.measured.at ? `throughput ${r.measured.at.slice(11, 16)}Z` : '실측 없음'}): ${r.targetGaps.map(t => `${t.name} ${t.got ?? '?'}/${t.want}${t.pct !== null ? ` (${t.pct > 0 ? '−' : '+'}${Math.abs(t.pct)}%)` : ''}`).join(' · ')}`);
+  if (r.measured.landedByLane) out.push('Landings by lane · ' + Object.entries(r.measured.landedByLane).map(([lane, n]) => lane + ' ' + n).join(' · '));
   out.push('주체           손잡이                    결정   실제   나이  제안(채택)  격차');
   for (const l of r.lines) out.push(`${l.actor.padEnd(14)} ${l.knob.padEnd(25)} ${String(l.want ?? '?').padEnd(6)} ${String(l.actual ?? '?').padEnd(6)} ${(l.ageMin === null ? '—' : `${l.ageMin}m`).padEnd(5)} ${`${l.proposals}(${l.adopted})`.padEnd(11)} ${l.gap ?? '✓'}`);
   out.push(r.biggest ? `가장 큰 격차 → ${r.biggest.owner}: ${r.biggest.why}` : '격차 없음');

@@ -12,7 +12,7 @@
 #    ladder. COUNCIL-MUST-DECIDE (0.4.21): the same front red on `same_red_decide` meetings in a row is one chair line
 #    (owner · action · due) — or one «cannot decide» reason and one card to `undecided_to` when no owner can be named.
 #    Owners are never written here — a signal names a liaison-map rnr domain and its A is the owner (lint: the domain
-#    exists). The doctor's own metrics ride in through its observation row (no second reader of the same file).
+#    exists). The stage meter's metrics ride in through its observation row (no second reader of the same file).
 #    Reader = src/kit/pipeline-council (pure fold · node.ts = the graph's cmd node).
 schema: pipeline-council@1
 
@@ -39,40 +39,63 @@ selection:
   # A measured impact strictly above this multiple of the best direct signal takes precedence.
   impact_over_direct_ratio: 2
   landing_baseline: { samples: 24, window_min: 60 } # compare rolling hourly rates from the recent hour
-  observation_tail_bytes: 65536 # enough for the last completed doctor observation
+  observation_tail_bytes: 65536 # enough for the last completed stage observation
   no_improvement_after: 3      # consecutive measured follow-ups without improvement
   claim_window_min: 60         # latest work-next outcome per hand in this window
   review_train_waiting_min: 4  # empty review supply with at least this many train cars awaiting review
 
 # Pipeline order (대표 12-10 «준비칸→claim→구현→PR→리뷰→pregate→판정→착지»).
+# COUNCIL-STAGES-FLEET-RAIL-CAPACITY (대표 12-21 08:5x «카운슬에 빠진 단계 — 함대 · 레일 설치 · 용량 · PR 재고 숫자»): fleet (구현 공급 ·
+# FLEET-LEAD) before impl · inventory (PR 재고 · RUN-DOCTOR) after pr · rail (설치 지연 · RELEASE-ROCKET) after land · capacity (풀 room · TC) last.
 stages:
-  - { id: ready,   label: 준비칸 }
-  - { id: claim,   label: claim }
-  - { id: impl,    label: 구현 }
-  - { id: pr,      label: PR }
-  - { id: review,  label: 리뷰 }
-  - { id: pregate, label: pregate }
-  - { id: judge,   label: 판정 }
-  - { id: land,    label: 착지 }
+  - { id: ready,     label: 준비칸 }
+  - { id: claim,     label: claim }
+  - { id: fleet,     label: 함대 }
+  - { id: impl,      label: 구현 }
+  - { id: pr,        label: PR }
+  - { id: inventory, label: PR 재고 }
+  - { id: review,    label: 리뷰 }
+  - { id: pregate,   label: pregate }
+  - { id: judge,     label: 판정 }
+  - { id: land,      label: 착지 }
+  - { id: rail,      label: 레일 설치 }
+  - { id: capacity,  label: 용량 }
 
 # Where a number comes from. Kinds: cli (the package's own CLI · JSON stdout) · file (JSON) · last (last JSON row of a jsonl) ·
 # jsonl (tail rows · counted by a measure) · mtime (age of a path in minutes). Paths: {stateRoot} · {seatState}.
 sources:
+  known_tests:  { kind: file, path: '{stateRoot}/land-graph/known-tests.json' }
+  main_red:     { kind: file, path: '{stateRoot}/land-graph/main-red-kpi.json' }
+  hand_reap: { kind: file, path: '{stateRoot}/loop-agents/run-doctor/hand-reap-kpi.json' }
   fed_kpi:      { kind: cli, argv: [fed, kpi, --json] }
   job_capacity: { kind: cli, argv: [job, capacity, --json] }
-  doctor:       { kind: last, path: '{stateRoot}/loop-agents/bottleneck-doctor/observations.jsonl' }
-  doctor_state: { kind: file, path: '{stateRoot}/loop-agents/bottleneck-doctor/state.json' }
+  # 대표 12-21 08:2x «병목 의사 불필요 · TC 흡수»: the stage numbers come from TC's stage meter (graphs/triggers/stage-meter.yaml) ·
+  doctor:       { kind: last, path: '{stateRoot}/stage-meter/observations.jsonl' }   # id kept for the signal rows · body = TC stage meter
   judge:        { kind: file, path: '{stateRoot}/loop-agents/judge-butler/state.json' }
   train:        { kind: jsonl, path: '{stateRoot}/land-graph/train.jsonl' }
   hq_receipts:  { kind: mtime, path: '{seatState}/RES/evidence/PREGATE-GREEN' }
+  # the liaison situation board (kit/liaison live · one writer) — fleet · rail · PR inventory · supply-lag numbers and the standing targets
+  situation:    { kind: file, path: '{stateRoot}/fed-state/snapshots/situation.json' }
+  fleet_lead:   { kind: file, path: '{stateRoot}/loop-agents/fleet-lead/last-tick.json' }
+  fleet_ready:  { kind: file, path: '{stateRoot}/loop-agents/fleet-conductor/ready.json' }
+  stage_slots:  { kind: file, path: '{stateRoot}/loop-agents/guardian/stage-slots.json' }
 
 # Signals — one red reading each. measure: { source, path } (dotted · `[k=v]` picks an array row · an array/object reads its size ·
 # null/absent = unmeasured) | { source, count: { at?, where?, empty?, older_than_min?: { field, min }, window_min?: { field, min } } } |
 # { source, pending: { event, cleared_by, field? } } (minutes since `event` with no `cleared_by` after it · 0 when cleared) |
-# { source } for mtime. red: at_least | at_most | below_path (a path in the same source) — `all:` = every listed reading red.
+# { source } for mtime · { source, path, equals } = 1 when the value equals (0 otherwise). red: at_least | at_most | below_path (a path in
+# the same source) | want (`<kpi>` = liaison-map kpi_tree want · `<agent>/<kpi>` = that agent.yaml kpis row · `$targets.<key>` reads
+# targets.<key> of the same source · unresolved = unmeasured) — `all:` = every listed reading red. at_least 1 / at_most 0 = presence.
 # The order inside a stage is the tie order (the first red signal of the front-most red stage is prescribed unless the LLM
 # decision picks the second). capacity: true = the stage is cap-bound → the COS stage-capacity door runs after the Rx.
 signals:
+  - id: gate_checks_front
+    stage: pregate
+    domain: pregate
+    capacity: true
+    throughput_direct: true
+    all: [{ measure: { source: doctor, path: metrics.gate_checks_front }, red: { at_least: 1 } }]
+    action: Restore test-run capacity and retry unmeasured train checks
   - id: ready_to_claim_per_hour
     stage: ready
     domain: Ready to claim
@@ -90,17 +113,66 @@ signals:
       - { measure: { source: fed_kpi, path: aux.workNext }, red: { at_least: 100 } }
       - { measure: { source: fed_kpi, path: aux.claims }, red: { at_most: 5 } }
     action: Read why eln work next hands out nothing (claim filter · lease · WIP) and assign ready cells to the asking hands
+  - id: stuck_hands_open
+    stage: claim
+    domain: 손 정지
+    all: [{ measure: { source: hand_reap, path: stuck_hands_open }, red: { want: stuck_hands_open } }]
+    action: Resolve outstanding hand assignments
+  - id: stuck_hand_reap_minutes
+    stage: impl
+    domain: 손 정지
+    all: [{ measure: { source: hand_reap, path: stuck_hand_reap_minutes }, red: { want: stuck_hand_reap_minutes } }]
+    action: Verify harvest and complete reassignment
+  - id: heal_success_ratio
+    stage: impl
+    domain: 손 정지
+    all: [{ measure: { source: hand_reap, path: heal_success_ratio }, red: { want: heal_success_ratio } }]
+    action: Inspect failed hand recovery attempts
   - id: idle_with_work
     stage: claim
     domain: 배정
     all: [{ measure: { source: fed_kpi, path: idleWithWorkHands }, red: { at_least: 1 } }]
     action: Assign idle hands to ready work
   # 12-10 scene «impl 동결»: holders kept their cells with no push for hours
+  # COUNCIL-STAGES-FLEET-RAIL-CAPACITY — 함대 (구현 공급 · A = FLEET-LEAD)
+  - id: fleet_goals_done_per_hour
+    stage: fleet
+    domain: 구현-공급
+    all: [{ measure: { source: situation, path: fleetGoalsDonePerHour, freshness: &situation_fresh { path: at, max_age_min: &fresh_min 90 } }, red: { want: fleet_goals_done_per_hour } }]
+    action: Read the fleet conductor's drops (top_drops) and relaunch the fleet against the throughput target
+  - id: fleet_fail_ratio
+    stage: fleet
+    domain: 구현-공급
+    all: [{ measure: { source: fleet_lead, path: fleet_fail_ratio, freshness: { path: at, max_age_min: *fresh_min } }, red: { want: fleet-lead/fleet_fail_ratio } }]
+    action: Classify the failing fleet goals and repair the top failure class (body · brain · checkout) before the next wave
+  - id: fleet_ready_queue
+    stage: fleet
+    domain: 구현-공급
+    all:
+      - { measure: { source: fleet_ready, path: ready, freshness: { path: at, max_age_min: *fresh_min } }, red: { at_most: 0 } }
+      - { measure: { source: situation, path: fleetGoalsDonePerHour, freshness: *situation_fresh }, red: { want: fleet_goals_done_per_hour } }
+    action: Refill the fleet conductor's ready queue (carded cells → ready) while fleet output is under target
   - id: impl_freeze
     stage: impl
     domain: 손 정지
     all: [{ measure: { source: fed_kpi, path: stalledHolders }, red: { at_least: 1 } }]
     action: Diagnose the stalled holders, recover or release their cells (run doctor ladder)
+  # PR 재고 (A = RUN-DOCTOR · numbers = the PR triage inventory on the situation board · wants = liaison-map kpi_tree)
+  - id: open_pr_inventory
+    stage: inventory
+    domain: PR 재고
+    all: [{ measure: { source: situation, path: openPrInventory, freshness: *situation_fresh }, red: { want: open_pr_inventory } }]
+    action: Triage the open PR inventory (close stale · relaunch · merge-ready to the train) down to its want
+  - id: pr_age_p90_h
+    stage: inventory
+    domain: PR 재고-나이
+    all: [{ measure: { source: situation, path: prAgeP90H, freshness: *situation_fresh }, red: { want: pr_age_p90_h } }]
+    action: Close or adopt the oldest open PRs (age p90) — relaunch the cell when the branch is dead
+  - id: red_fail_untouched_4h
+    stage: inventory
+    domain: PR 재고-RED 방치
+    all: [{ measure: { source: situation, path: redFailUntouched4h, freshness: *situation_fresh }, red: { want: red_fail_untouched_4h } }]
+    action: Assign a repair hand to every RED/FAIL PR untouched 4h (DSP adopt) or close it
   - id: review_tick_health
     stage: review
     domain: 리뷰
@@ -210,6 +282,16 @@ signals:
     all: [{ measure: { source: doctor, path: metrics.greens_per_hour }, red: { below_path: 'metrics.target:greens_per_hour' } }]
     action: Read the judge refusal classes and supply the missing receipts or scenes
   # 12-10 scene «빈 열차»: train runs that boarded, landed nothing, blamed nobody and sent nothing back
+  - id: known_failing_tests_on_main
+    stage: land
+    domain: 착지
+    all: [{ measure: { source: known_tests, path: known_failing_tests_on_main }, red: { want: known_failing_tests_on_main } }]
+    action: Check LAND repair missions and follow up on unmerged fixes
+  - id: main_red_to_green_min
+    stage: land
+    domain: 착지
+    all: [{ measure: { source: main_red, path: main_red_to_green_min }, red: { want: main_red_to_green_min } }]
+    action: Retry the main repair and inspect the suspect commit for a possible revert
   - id: empty_train
     stage: land
     domain: 착지
@@ -227,6 +309,34 @@ signals:
     domain: 착지
     all: [{ measure: { source: doctor, path: metrics.lands_per_hour }, red: { below_path: 'metrics.target:lands_per_hour' } }]
     action: Restore landing throughput
+
+  # 레일 설치 (A = RELEASE-ROCKET · rail-install)
+  - id: ops_install_lag_min
+    stage: rail
+    domain: rail-install
+    all: [{ measure: { source: situation, path: opsInstallLagMin, freshness: *situation_fresh }, red: { want: ops_install_lag_min } }]
+    action: Run the rail (eln rail run) so the installed build catches main · read why the last install lagged
+  - id: rail_install_failed
+    stage: rail
+    domain: rail-install
+    all: [{ measure: { source: situation, path: lastInstall.outcome, equals: failed, freshness: *situation_fresh }, red: { at_least: 1 } }]
+    action: Read the failed install (lastInstall host · target) and rerun the rail after the fix
+  # 용량 (A = TC · GUARDIAN supplies pool room per lane · stage slots · supply lag)
+  - id: pool_room_zero
+    stage: capacity
+    domain: TC 기술 파이프라인 조율
+    all: [{ measure: { source: job_capacity, count: { at: last.lanes, where: { room: 0, empty: false } }, freshness: { path: last.at, max_age_min: *fresh_min } }, red: { at_least: 1 } }]
+    action: Open room on the lanes with work and zero room (gate · test-run · ta-launch) — spot or host per the servable demand
+  - id: stage_slot_zero
+    stage: capacity
+    domain: TC 기술 파이프라인 조율
+    all: [{ measure: { source: stage_slots, count: { at: stages, where: { cap: 0 } }, freshness: { path: at, max_age_min: *fresh_min } }, red: { at_least: 1 } }]
+    action: Restore the zero-cap stage slots (review · land · impl) from their last good cap
+  - id: supply_lag_min
+    stage: capacity
+    domain: TC 기술 파이프라인 조율
+    all: [{ measure: { source: situation, path: pipelineSupplyLagMaxMin, freshness: *situation_fresh }, red: { want: supply_lag_min } }]
+    action: Close the gap between the desired and observed stage caps (GUARDIAN supply)
 
 # The bottleneck doctor's stage words → this table's stages. An open doctor episode on the same stage = the council folds into it
 # (verifies it at the meeting · no second prescription to the same owner).

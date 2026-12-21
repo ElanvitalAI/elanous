@@ -3,6 +3,7 @@ import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'no
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { appendRx, appendRxOnce, loadElanLedgerPolicy, readRx, rxPath, rxRow, type ElanLedgerPolicy } from '../elan-ledger/index.js';
+import { organId } from '../../loop-agent/organ-id.js';
 import { loadOrgans, type OrganSpec } from './spec.js';
 
 const MIN_MS = 60_000; // not-policy: unit conversion
@@ -54,7 +55,11 @@ function liveFileGoal(cell: string, title: string, owner: string, mail: number |
 /** The machine-sender row this mail travels under — a derived (infoOnly) sender's mail is a machine event only when it is explicitly
  *  informational (intent info|alert · or, without an intent, kind info|notice|alert) — OP 12-17 (가): a loop actor's real ask still files. */
 export function machineSenderOf(m: OrganMail, pol: MailPolicy): { readonly lane: string } | null {
-  const row = pol.route.machineSenders[m.from.toUpperCase()];
+  const sender = m.from.toUpperCase();
+  // A merged lead also sends ordinary requests. Only inherit an alias lane for its event refs.
+  const event = pol.route.canonicalEvents?.find(e => e.sender === sender && m.refs?.some(ref => ref.startsWith(e.prefix)));
+  if (event) return event;
+  const row = pol.route.machineSenders[sender];
   if (!row) return null;
   if (!row.infoOnly) return row;
   // a derived sender counts only for explicitly informational mail — requests · questions · decisions · replies keep their existing path
@@ -114,6 +119,7 @@ export interface MailPolicy {
     fullClaimSenders: readonly string[];
     /** MACHINE-MAIL-NOT-CELL (B5): machine sender → the incident lane that already owns the event (no cell · no row · ack ⊕ seen) */
     /** infoOnly = derived from the liaison map (OP 12-17 (가)): only its non-request mail is a machine event — a request still files */
+    canonicalEvents?: readonly { sender: string; prefix: string; lane: string }[];
     machineSenders: Readonly<Record<string, { readonly lane: string; readonly infoOnly?: true }>>;
     /** a body this matches is a person's ask relayed by a machine (crown id · forwarded-from) — never a machine lane */
     humanRelayBody: RegExp;
@@ -149,11 +155,16 @@ export function mailPolicy(path = join(import.meta.dir, '../../../graphs/policie
   const ms = r.machine_senders ?? [];
   if (!Array.isArray(ms)) throw new Error('coordinator-organs.yaml mail_route.machine_senders: expected a list');
   const machineSenders: Record<string, { lane: string; infoOnly?: true }> = {};
+  const canonicalEvents: { sender: string; prefix: string; lane: string }[] = [];
   ms.forEach((x, i) => {
     const o = (x ?? {}) as Record<string, unknown>; const key = `mail_route.machine_senders[${i}]`;
     const sender = str(o.sender, `${key}.sender`).toUpperCase();
     if (machineSenders[sender]) throw new Error(`coordinator-organs.yaml ${key}: duplicate sender ${sender}`);
-    machineSenders[sender] = { lane: str(o.lane, `${key}.lane`) };
+    const lane = str(o.lane, `${key}.lane`);
+    machineSenders[sender] = { lane };
+    if (o.canonical_ref_prefix !== undefined) {
+      canonicalEvents.push({ sender: organId(sender), prefix: str(o.canonical_ref_prefix, `${key}.canonical_ref_prefix`), lane });
+    }
   });
   const noReader = strs(r.no_reader_actors, 'mail_route.no_reader_actors').map(a => a.toUpperCase());
   // TC-MAIL-MACHINE-SENDERS-FROM-REGISTRY (OP 12-17 · 대표 12-17 «리터럴 하드코딩 제거»): the declared rows above are lane overrides
@@ -185,7 +196,7 @@ export function mailPolicy(path = join(import.meta.dir, '../../../graphs/policie
       receiptPerPeer: { max: n(rp.max, 'mail_route.receipt_per_peer.max'), windowMin: n(rp.window_min, 'mail_route.receipt_per_peer.window_min') },
       routes, doorRetryMax: Math.max(1, n(r.door_retry_max, 'mail_route.door_retry_max')),
       fullClaimSenders: strs(r.full_claim_senders ?? [], 'mail_route.full_claim_senders').map(sender => sender.toUpperCase()),
-      machineSenders,
+      machineSenders, canonicalEvents,
       humanRelayBody: new RegExp(str(r.human_relay_body, 'mail_route.human_relay_body'), 'iu'),
       goalGuidance,
       goalCell: { id: str(gc.id, 'mail_route.goal_cell.id'), titleMaxChars: n(gc.title_max_chars, 'mail_route.goal_cell.title_max_chars'),

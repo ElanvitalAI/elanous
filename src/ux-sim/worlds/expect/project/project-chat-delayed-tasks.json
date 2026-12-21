@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "project/project-chat-delayed-tasks": {
+      "expect": "green",
+      "reason": "«지연된 과제 보여줘» retrieves all three 과제 sheets 5/5, project_read returns the three delayed rows as one sheet widget, and the output workbook reopens filtered.",
+      "greenSince": "2026-12-08"
+    },
+    "project/project-chat-delayed-tasks-edge": {
+      "expect": "green",
+      "reason": "project_read caps a big sheet, keeps empty cells, refuses paths outside the project and reports a deleted output or no match.",
+      "greenSince": "2026-12-08"
+    }
+  }
+}

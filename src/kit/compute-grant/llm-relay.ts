@@ -42,6 +42,7 @@ const TEXT: Record<string, string> = {
   'budget-exhausted': 'The class credit is used up.', busy: 'Your key is being prepared — try again in a moment.',
   'not-relayed': 'This class credit is not served through the relay.', 'path-not-allowed': 'Not available through the class relay.',
   'model-not-allowed': 'That model is not part of the class credit.', unavailable: 'The instructor has to reconnect the class credit.',
+  'bad-image-request': 'Enter a valid image prompt and size.',
   'too-large': 'The request is too large for the class relay.', 'provider-error': 'The AI provider could not be reached — try again in a minute.',
 };
 /** A refusal in the shape the calling tool reads (OpenAI `{error:{message,code}}` · Anthropic `{type:'error',error:{type,message}}`). */
@@ -146,6 +147,7 @@ export function makeLlmRelay(deps: LlmRelayDeps) {
         : spec?.delivery === 'relay' ? spec.surfaces[surfaceId] : undefined;
       if (!spec || !surface) return no('not-relayed');
       const imagePath = !!surface.image && path === surface.image.path;
+      if (imagePath && (request.method !== 'POST' || url.search)) return no('path-not-allowed');
       if (!imagePath && !surface.paths.some((re) => new RegExp(`^(?:${re})$`).test(path))) return no('path-not-allowed');
 
       let body: ArrayBuffer | undefined;
@@ -162,10 +164,16 @@ export function makeLlmRelay(deps: LlmRelayDeps) {
           try { const j = JSON.parse(new TextDecoder().decode(buf)) as unknown; parsed = j && typeof j === 'object' && !Array.isArray(j) ? j as Record<string, unknown> : null; } catch { parsed = null; }
           const want = surface.image!.model;
           const asked = parsed?.model;
-          if (!parsed || request.method !== 'POST' || (asked !== undefined && asked !== '' && asked !== want && asked !== want.split('/').pop())) return no('model-not-allowed');
-          parsed.model = want; parsed.n = 1; parsed.response_format = 'b64_json'; delete parsed.stream;
+          if (!parsed || (asked !== undefined && asked !== '' && asked !== want && asked !== want.split('/').pop())) return no('model-not-allowed');
+          // Only Studio's inputs cross this boundary. Never forward fallback models, metadata or client credentials.
+          const { prompt, size } = parsed;
+          if (typeof prompt !== 'string' || !prompt.trim() || (token && prompt.includes(token)) ||
+              (size !== undefined && (typeof size !== 'string' || !/^\d{2,4}x\d{2,4}$/.test(size)))) {
+            return no('bad-image-request', 400);
+          }
           pinned = want;
-          body = new TextEncoder().encode(JSON.stringify(parsed)).buffer as ArrayBuffer;
+          const image = { prompt, size, model: want, n: 1, response_format: 'b64_json' };
+          body = new TextEncoder().encode(JSON.stringify(image)).buffer as ArrayBuffer;
         } else if (surface.pinModel || surface.maxOutputTokens || surface.models.length) {
           let parsed: Record<string, unknown> | null = null;
           try { const j = JSON.parse(new TextDecoder().decode(buf)) as unknown; parsed = j && typeof j === 'object' && !Array.isArray(j) ? j as Record<string, unknown> : null; } catch { parsed = null; }
@@ -190,7 +198,8 @@ export function makeLlmRelay(deps: LlmRelayDeps) {
       if (!k.ok) return no(k.code, k.code === 'provider-error' ? 502 : undefined);
 
       const headers = new Headers();
-      for (const h of PASS_HEADERS) { const v = request.headers.get(h); if (v) headers.set(h, v); }
+      if (imagePath) headers.set('content-type', 'application/json');
+      else for (const h of PASS_HEADERS) { const v = request.headers.get(h); if (v) headers.set(h, v); }
       if (surface.auth === 'x-api-key') headers.set('x-api-key', k.key); else headers.set('authorization', `Bearer ${k.key}`);
       const target = `${surface.upstream}/${path}${url.search}`;
       let res: Response;

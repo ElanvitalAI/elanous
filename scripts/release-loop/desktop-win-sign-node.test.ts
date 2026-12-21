@@ -539,21 +539,21 @@ describe('DESKTOP-WIN-SIGN-RAIL node execution paths', () => {
     }
   });
 
-  test('no healthy host -> unsigned_fallback with ledger reason and zero ssh calls', async () => {
+  test('no healthy host requests a lease and refuses an empty lease receipt', async () => {
     const root = mkdtempSync(join(tmpdir(), 'win-sign-nohost-'));
     try {
       const fx = createFixture(root);
-      let invoked = 0;
-      const runner: WinSignCommandRunner = () => {
-        invoked++;
+      const calls: string[][] = [];
+      const runner: WinSignCommandRunner = (_, args) => {
+        calls.push(args);
         return { status: 0, stdout: '', stderr: '' };
       };
       const result = await runDesktopWinSign(fx.context, { run: runner, facts: makeFacts([]) });
       expect(result.outcome).toBe('partial');
       expect(result.signed).toBe(false);
       expect(result.fallback).toBe('unsigned_fallback');
-      expect(result.fallbackReason).toBe('no-healthy-signing-host');
-      expect(invoked).toBe(0);
+      expect(calls.map(a => a.slice(0, 3))).toEqual([['res', 'lease', 'request']]);
+      expect(result.fallbackReason).toBe('lease-request-failed');
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

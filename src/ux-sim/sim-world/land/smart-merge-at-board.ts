@@ -50,7 +50,7 @@ export async function runBoardScene(universe: string, seed: number) {
   commit('mechanical resolution');
   const landDir = join(root, 'land-graph');
   const env = { repo, remote: 'origin', mainBranch: 'main', landDir, ...kitKnownPatterns() };
-  const publish = async (type: string, pushToPr?: boolean) => {
+  const publish = async (type: string, pushToPr = false) => {
     const state = {
       target: { ok: true as const, pr: 1, head, branch: 'topic', body: '' },
       worktree: repo, git: g, main, ownBase: base, state: 'conflict' as const,

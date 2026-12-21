@@ -443,6 +443,7 @@ export async function dispatchMsgPost(rawArgs: Record<string, unknown>, deps: Ms
     const gate = gatePost({ envelope: threaded, entrance: 'tool', ...(needsReply === undefined ? {} : { needsReply }), ...senderAboveOf(threaded.from, threaded.to),
       ...(isProxySeat(threaded.from) ? { proxyVerified: false } : {}) },
       storeGateDeps(store, deps.divertedRoot ?? divertedRootForStore(store.storePath)));
+    if (gate.action === 'context') return { ok: true, output: `MsgPost context saved on bus ${gate.receipt.id} in ${gate.receipt.space} for ${threaded.to}` };
     if (gate.action === 'refuse') throw new Error(gate.error);
     if (gate.action === 'divert') return { output: `MsgPost ${threaded.from} → ${threaded.to} · ${gate.line}`, ok: true, diverted: gate.ledger };
     threaded.kind = gate.envelope.kind;

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-NODE-MCP-ENV-SUBTABLE": {
+      "expect": "green",
+      "greenSince": "2026-12-21 SCENE-AUTHOR-71D53E5262556B25B9E6BB34",
+      "reason": "One doctor --fix over a config.toml whose managed Codex MCP servers use [mcp_servers.X.env] sub-tables validates and prepends the managed Node dir to env.PATH exactly once in place (user paths, comments and keys kept), leaves an inline env server inline, leaves the person's own server byte-identical, keeps a server without env.PATH inheriting, and a re-run changes nothing (#47505)."
+    }
+  }
+}

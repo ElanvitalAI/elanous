@@ -15,7 +15,7 @@ import { parse } from 'yaml';
 import { registerDoctorCommand } from '../../../cli/doctor-cli.js';
 import { settleOnboardingFixes, liveOnboardingFixRunner, type OnboardingDeps } from '../../../cli/doctor-onboarding.js';
 import { pwshRuntimeDoctor, pwshRuntimeLock, PWSH_RUNTIME_FIX_LINE, type PwshRuntimeDeps } from '../../../platform/win-pwsh-runtime.js';
-import { pythonFixLine, windowsPython, type WindowsPythonRun } from '../../../platform/windows-uv.js';
+import { windowsPython, type WindowsPythonRun } from '../../../platform/windows-uv.js';
 import { elanousVenvDir } from '../../../python/resolve-python.js';
 import type { SimWorldScenario } from '../types.js';
 
@@ -88,7 +88,8 @@ function machine(root: string, seed: number) {
     state.lines.push(args[3]!);
     return { status: 0 };
   }, () => runtimeDeps, python);
-  const staging = () => readdirSync(dirname(venv)).filter(n => n.startsWith(STAGING)).sort();
+  const staging = () => readdirSync(dirname(venv), { withFileTypes: true })
+    .filter(entry => entry.isDirectory() && entry.name.startsWith(STAGING)).map(entry => entry.name).sort();
   /** A same-name folder this run did not make (another worker's · the person's). */
   const plant = (name: string) => {
     const dir = join(dirname(venv), name);
@@ -125,7 +126,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         try { result = fix(m); } catch (e) { assert.fail(`the Python line's exception stopped --fix: ${(e as Error).message}`); }
         const py = result.ran.filter(r => r.id === 'python');
         const rt = result.ran.find(r => r.id === 'pwsh-runtime');
-        assert.equal(py.length, 1, 'the failed line ran once (no retry in the same run)');
+        assert.equal(m.state.pythonRepairs, 1, 'the failed line ran once (no retry in the same run)');
+        assert.equal(py.length, 1);
+        assert.ok(rt && result.ran.indexOf(py[0]!) < result.ran.indexOf(rt), 'Python ran before pwsh-runtime');
         assert.equal(py[0]!.code, 1);
         assert.match(py[0]!.error ?? '', /^EPERM: operation not permitted, rm '.*\.venv-staging-raw'$/, 'python row names the cause');
         assert.equal(rt?.code, 0, 'pwsh-runtime ran after the failed line');
@@ -141,7 +144,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         const py = result.ran.filter(r => r.id === 'python');
         assert.equal(py.length, 1);
         assert.equal(py[0]!.code, 1, 'uv venv failed — the real result');
-        assert.equal(py[0]!.error, undefined, 'the staging lock did not become an exception');
+        assert.match(py[0]!.error ?? '', /^uv venv · /, 'cleanup did not mask the failed step');
         assert.match(py[0]!.warning ?? '', /\.venv-staging-\S+ \(EPERM\).*delete it by hand later/, 'the leftover is a warning');
         assert.ok(py[0]!.warning!.includes(`${join(dirname(m.venv), STAGING)}`), 'the warning names the full path');
         assert.equal(result.ran.find(r => r.id === 'pwsh-runtime')?.code, 0);
@@ -150,10 +153,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         assert.equal(m.staging().length, 1, 'one staging folder left behind');
         ctx.recorder.event('doctor.fix.staging-warning', { python: 'failed:uv venv', warning: 'EPERM', leftover: m.staging().length });
       }
-      // 3) next run (lock gone · uv works): python ok · this run's own staging is removed · every staging folder it did not make (the
-      //    earlier run's leftover · another worker's / the person's same-name folder) is left byte for byte (sweeping = WIN-DOCTOR-STAGING-SWEEP-LOCK).
+      // 3) The next run can reclaim the released stage with its lock marker. An unmarked sibling is never ours.
       {
-        const earlier = m.staging();
+        const earlier = join(dirname(m.venv), m.staging()[0]!);
+        assert.ok(existsSync(earlier + '.lock'));
         const other = m.plant(`${STAGING}other`);
         m.state.lock = false;
         m.state.venvFails = false;
@@ -161,9 +164,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         const py = result.ran.find(r => r.id === 'python');
         assert.equal(py?.code, 0);
         assert.equal(py?.warning, undefined, 'own staging removed cleanly');
-        assert.deepEqual(m.staging(), [...earlier, basename(other)].sort(), 'only this run\'s staging removed — the others untouched');
-        assert.equal(readFileSync(join(other, 'keep.bin'), 'utf8'), basename(other), 'same-name folder kept byte for byte');
-        for (const e of earlier) assert.ok(existsSync(join(dirname(m.venv), e, 'Scripts')), `earlier leftover ${e} kept as is`);
+        assert.deepEqual(m.staging(), [basename(other)], 'only the unmarked folder remains');
+        assert.ok(!existsSync(earlier + '.lock'), 'released lock marker removed with the stage');
+        assert.equal(readFileSync(join(other, 'keep.bin'), 'utf8'), basename(other), 'unmarked folder kept byte for byte');
         assert.ok(existsSync(join(m.venv, '.elanous-managed')));
         assert.ok(!result.ran.some(r => r.id === 'pwsh-runtime'), 'pwsh-runtime already ok — not rerun');
         assert.equal(result.exitCode, 0);
@@ -177,10 +180,21 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         d.state.lockDownload = true;
         const py = fix(d).ran.find(r => r.id === 'python');
         assert.equal(py?.code, 1);
-        assert.equal(py?.error, undefined);
+        assert.match(py?.error ?? '', /^uv\.zip SHA-256 · /);
         assert.match(py?.warning ?? '', /download folder \S+\.download-\S+ \(EPERM\)/, 'download leftover named with its cause');
         assert.ok(py?.warning?.includes(`download folder ${join(dirname(d.venv), 'uv')}`), 'download leftover named by full path');
         ctx.recorder.event('doctor.fix.download-warning', { warning: 'EPERM' });
+      }
+      // 5) A successful repair stays successful even if the staging cleanup reports EPERM.
+      {
+        const success = machine(join(base, 'warning-only'), ctx.seed);
+        success.state.venvFails = false;
+        const result = fix(success);
+        const py = result.ran.find(r => r.id === 'python');
+        assert.equal(py?.code, 0);
+        assert.equal(py?.error, undefined);
+        assert.match(py?.warning ?? '', /\.venv-staging-\S+ \(EPERM\)/);
+        assert.equal(result.exitCode, 0);
       }
       // 6) the CLI entry (follow-up): a failed line → the shell gets rc 1, and text mode prints the cause / leftover under its fix line
       //    (12-18 x64: they were only in --events / --json). pwsh-runtime still ran.
@@ -188,7 +202,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         const w = machine(join(base, 'cli-warning'), ctx.seed);
         const res = await cli(w);
         assert.equal(res.code, 1, 'a failed fix line → rc 1 from the CLI');
-        assert.match(res.text, /^fix python: exit 1 — .*\n  warning: .*\.venv-staging-\S+ \(EPERM\)/m, 'text mode: the leftover warning under the python line');
+        assert.match(res.text, /^fix python: exit 1 — .*\n  reason: uv venv · .*\n  warning: .*\.venv-staging-\S+ \(EPERM\)/m, 'text mode: the leftover warning under the python line');
         assert.match(res.text, /^fix pwsh-runtime: ok — /m, 'pwsh-runtime ran');
         const r = machine(join(base, 'cli-reason'), ctx.seed);
         r.state.throwRaw = true;
@@ -203,7 +217,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         assert.doesNotMatch(clean.text, /^ {2}(reason|warning): /m);
         ctx.recorder.event('doctor.fix.cli-rc-text', { rc: res.code, warning: true, reason: true, clean: clean.code });
       }
-      // 5) nothing outside the universe: the venv and the runtime live under it; the Windows-looking lines were only recorded.
+      // 7) nothing outside the universe: the venv and the runtime live under it; the Windows-looking lines were only recorded.
       for (const p of [m.venv, m.runtimeRoot]) assert.ok(p.startsWith(base), `${p} inside the universe`);
       assert.ok(m.state.lines.every(l => typeof l === 'string'));
       return { ok: true };

@@ -1,0 +1,22 @@
+branch: OP/real-machine-
+owner: OP
+timeout_sec: 600
+busy_ms: 2000
+# An executable provisioned by the physical host reads a JSON topic batch on stdin.
+# stdout maps item keys to pass, fail or core. Omitted items stay pending.
+adapter: machine-bundle-run
+topics:
+  windows-install: { kind: windows, match: 'install|setup|first-run' }
+  windows-update: { kind: windows, match: 'update' }
+  windows: { kind: windows, match: '.*' }
+  mac-update: { kind: mac, match: 'update' }
+  mac: { kind: mac, match: '.*' }
+  desktop-terminal: { kind: host-physical, match: 'terminal|pty' }
+  host-physical: { kind: host-physical, match: '.*' }
+requirements:
+  windows: '\b(win-real-machine|windows|win32)\b|윈도우'
+  mac: '\b(mac|macos|darwin)\b|맥 실기'
+  host-physical: 'host-physical|physical host|desktop-terminal|real.machine|실기기'
+paths:
+  mac: '(^|/)(mac(os)?|darwin)[./-]|^apps/desktop/src/auto-update\.'
+  host-physical: '^apps/desktop/.*(terminal|pty)'

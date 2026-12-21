@@ -12,7 +12,7 @@ test('git installation commands are platform-specific argv and unknown hosts get
   expect(plan('linux', 'fedora', ['sudo', 'dnf'])).toMatchObject({ command: ['sudo', 'dnf', 'install', '-y', 'git'], needsSudo: true });
   expect(plan('linux', 'arch', ['sudo', 'pacman'])).toMatchObject({ command: ['sudo', 'pacman', '-S', '--noconfirm', 'git'], needsSudo: true });
   expect(plan('linux', 'alpine', ['sudo', 'apk'])).toMatchObject({ command: ['sudo', 'apk', 'add', 'git'], needsSudo: true });
-  expect(plan('win32', undefined, ['winget'])).toMatchObject({ command: ['winget', 'install', '--id', 'Git.Git', '-e', '--source', 'winget'], needsSudo: false });
+  expect(plan('win32', undefined, ['winget'])).toMatchObject({ command: ['tar.exe', '-xf'], minGit: true, needsSudo: false });
   expect(plan('linux', 'unknown', ['sudo', 'apt-get'])).toMatchObject({ command: null, display: expect.stringContaining('https://git-scm.com/downloads') });
   for (const [distro, manager] of [['debian', 'apt-get'], ['fedora', 'dnf'], ['arch', 'pacman'], ['alpine', 'apk']]) {
     expect(plan('linux', distro, [manager])).toMatchObject({ command: null, needsSudo: false, display: expect.stringContaining('https://git-scm.com/downloads') });

@@ -52,6 +52,60 @@ describe('parseRepairCellPolicy', () => {
 });
 
 describe('planRepairCells', () => {
+  for (const legacy of [false, true]) {
+    test(`rebuild after policy and branch drift preserves notes (${legacy ? 'legacy' : 'marked'})`, () => {
+      const author = { ...ref(pr(502), 'merge-conflict'), rework: true };
+      const [created] = planRepairCells([author], [], new Set(), P);
+      if (created?.kind !== 'add') throw new Error('expected author cell');
+      const { id, input } = created;
+      const rebuild = { ...author, rebuild: true, pr: pr(502, { headRef: 'renamed' }) };
+      const policy = parseRepairCellPolicy(YAML.replace('merge main by hand', 'new policy'));
+      const [fresh] = planRepairCells([rebuild], [], new Set(), policy);
+      if (fresh?.kind !== 'add') throw new Error('expected fresh rebuild');
+      const promote = (body: string) => planRepairCells([rebuild], [], new Set([id]), policy, undefined,
+        new Map([[id, { id, title: input.title, source: input.source, body, status: 'yellow', updatedAt: '', updatedBy: 'sim' }]]))[0];
+      const note = '\nKeep this note about the original branch.';
+      const original = legacy ? input.body!.replace(/^<!-- repair-cell:generated:(start|end) -->\n/gm, '') : input.body!;
+      const first = promote(original + note);
+      if (first?.kind !== 'promote') throw new Error('expected promotion');
+      expect(first.body).not.toContain('next: check out');
+      expect(first.body).not.toContain('merge main by hand');
+      const block = /^<!-- repair-cell:generated:start -->$[\s\S]*?^<!-- repair-cell:generated:end -->$/gm;
+      expect(original.match(block)?.length ?? 0).toBe(legacy ? 0 : 1);
+      expect(fresh.input.body).toContain('next: Rebuild on main');
+      expect(fresh.input.body).not.toContain('next: check out');
+      expect(first.body.match(block)).toHaveLength(1);
+      expect(first.body.match(block)).toEqual(fresh.input.body!.match(block));
+      expect(first.body.endsWith(note)).toBe(true);
+      // A subsequent stale block has no legacy checkout text to match.
+      const second = promote(first.body.replace('next: Rebuild on main', 'next: outdated'));
+      if (second?.kind !== 'promote') throw new Error('expected marked refresh');
+      expect(second.body).toBe(first.body);
+      expect(promote(second.body)?.kind).toBe('skip');
+    });
+  }
+  test('a note appended to a generated field line survives promotion and refresh (marked)', () => {
+    const author = { ...ref(pr(503), 'merge-conflict'), rework: true };
+    const [created] = planRepairCells([author], [], new Set(), P);
+    if (created?.kind !== 'add') throw new Error('expected author cell');
+    const { id, input } = created;
+    const rebuild = { ...author, rebuild: true };
+    const promote = (body: string) => planRepairCells([rebuild], [], new Set([id]), P, undefined,
+      new Map([[id, { id, title: input.title, source: input.source, body, status: 'yellow', updatedAt: '', updatedBy: 'sim' }]]))[0];
+    const inline = ' — owner note: talk to the author first';
+    const lines = input.body!.split('\n');
+    const at = lines.findIndex(l => l.startsWith('next: check out'));
+    expect(at).toBeGreaterThan(-1);
+    lines[at] += inline;
+    const first = promote(lines.join('\n'));
+    if (first?.kind !== 'promote') throw new Error('expected promotion');
+    expect(first.body).toContain(`next: Rebuild on main, verify both changes, push the new branch and run pregate light${inline}`);
+    expect(first.body).not.toContain('next: check out');
+    // Re-promoting the promoted body keeps the note once (no duplication, no loss).
+    const again = promote(first.body);
+    expect(again?.kind === 'promote' ? again.body : first.body).toBe(first.body);
+    expect(first.body.split(inline).length - 1).toBe(1);
+  });
   test('no finisher kind for the class → a cell with the full shape', () => {
     const p = pr(501);
     const [plan] = planRepairCells([ref(p, 'ratchet-preflight')], [], new Set(), P);

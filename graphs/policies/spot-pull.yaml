@@ -1,0 +1,8 @@
+# SPOT-GW-PULL-ENVELOPE §3d. HQ connects only to the relay admin host.
+long_poll_seconds: 50
+poll_ms: 500
+max_polls: 64
+max_body_bytes: 8388608
+io_seconds: 120
+admin_cli: ~/.local/share/elanous/bin/elanous
+step_tail_chars: 65536

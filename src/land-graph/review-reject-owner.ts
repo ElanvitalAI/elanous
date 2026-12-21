@@ -287,7 +287,9 @@ function carryRelaunchState(dec: OwnerDecision, f: OwnerFacts): OwnerDecision {
   if (dec.kind !== 'assign') return dec;
   const step = f.request?.timeoutTries ?? 0;
   const avoid = [...new Set([...(f.request?.lostHosts ?? []), ...(dec.avoidHosts ?? [])])];
-  return { ...dec, ...(step > 0 ? { timeoutStep: step } : {}), ...(avoid.length ? { avoidHosts: avoid } : {}) };
+  // A timeout or lost lease can interrupt a recovery before the worker reports a new tip.
+  const stranded = dec.stranded ?? f.request?.lastStranded;
+  return { ...dec, ...(stranded ? { stranded } : {}), ...(step > 0 ? { timeoutStep: step } : {}), ...(avoid.length ? { avoidHosts: avoid } : {}) };
 }
 
 /** REPAIR-PLACEMENT-NEEDS-PR-READ — the answer to a launch of this head that ended refused or stranded (neither takes a round). */
@@ -427,8 +429,12 @@ export function repairGoalRow(r: CoreRepair, p: RepairOwnerPolicy, stranded?: Re
   const s = stranded?.stranded;
   const note = s ? `\n\n${fill(p.stranded.retryNote, { host: s.host ?? '?', branch: s.branch, commit: s.commit, gate: s.gate, pr: String(r.pr) })}` : '';
   const host = s?.host && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u.test(s.host) ? s.host : null;
+  const previous = o.previous;
+  const roomWaited = previous?.kind === 'refused' && (previous.roomRefused || previous.detail.includes('waiting for room'));
   return { id: cell, goal: `${goal}${note}`, pr: r.pr, cell, files, contract: repairCellContract(cell, r.pr, 'review-core', fill(p.claim, { pr: String(r.pr) })), indivisible: true,
-    ...(host && s ? { preferHost: host, recovery: { host, branch: s.branch, commit: s.commit, head: r.head, roomWaited: o.previous?.kind === 'refused' && o.previous.detail.includes('waiting for room') } } : {}), timeoutMin: repairWallclockMin(r, p, o.timeoutStep ?? 0),
+    ...(host && s ? {
+      ...(previous?.kind === 'lease-lost' || previous?.kind === 'timeout' ? {} : { preferHost: host }),
+      recovery: { host, branch: s.branch, commit: s.commit, head: r.head, roomWaited } } : {}), timeoutMin: repairWallclockMin(r, p, o.timeoutStep ?? 0),
     ...(o.avoidHosts?.length ? { avoidHosts: o.avoidHosts.filter(h => /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u.test(h)) } : {}) };
 }
 

@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: READINESS-SOURCES-UNIFY
+    module: src/ux-sim/sim-world/ops/readiness-sources-unify.ts

@@ -188,11 +188,11 @@ describe('sim world: a seeded federation evening (seeds 1–5 · 2-min ticks · 
   }
 });
 
-describe('alarmSeat — per-row alarm cards never page OP (12-09 memo «same failure across N launches» leak)', () => {
-  test('a moved host schedule → GUARDIAN · other OP rows → COS (or the cc override) · a named owner stays', () => {
+describe('alarmSeat — per-row alarms avoid self escalation (12-09 memo «same failure across N launches» leak)', () => {
+  test('a moved host schedule → loop-exception owner above guardian (never OP) · other OP rows → COS (or the cc override) · a named owner stays', () => {
     const host = { ...decl('cron-feed-sync-1112-749b', 'OP'), supervisor: 'guardian',
       goal: { kind: 'file-mtime' as const, path: '{stateRoot}/loops/host-schedule/cron-feed-sync-1112-749b.stamp' } };
-    expect(alarmSeat(host)).toBe('GUARDIAN');
+    expect(alarmSeat(host)).toBe('TC');
     expect(alarmSeat(decl('op-row', 'op'))).toBe('COS');
     expect(alarmSeat(decl('op-row', 'OP'), 'brd')).toBe('BRD');
     expect(alarmSeat(decl('tc-row', 'TC'))).toBe('TC');

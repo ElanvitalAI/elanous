@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: HOT-FILE-SPLIT-SUPPLY-SIM-TEST-02CEE8
+    module: src/ux-sim/sim-world/supervisors/HOT-FILE-SPLIT-SUPPLY-SIM-TEST-02CEE8.ts

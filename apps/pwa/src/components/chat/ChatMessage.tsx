@@ -464,6 +464,18 @@ function StepsSummary({ steps, running, streaming, workedMs = null }: { steps: n
   </>;
 }
 
+// BrowserWidget owns these steps, including when the user expands the general work log.
+function withoutBrowserCalls(blocks: ChatBlock[], browser: ReturnType<typeof browserWidget>) {
+  if (!browser) return blocks;
+  const ids = new Set(browser.steps.map(step => step.id));
+  return blocks.filter(block => {
+    if (block.kind === 'tool_use') return !ids.has(block.id);
+    if (block.kind === 'tool_progress' && block.parentToolCallId) return !ids.has(block.parentToolCallId);
+    if (block.kind === 'agent_status' && block.lastEvent?.startsWith('Using browser · ')) return false;
+    return true;
+  });
+}
+
 /** Keep the transcript intact while showing only speech, final prose, and result surfaces. */
 function MinimalAssistantBody({ message, mobileSimple }: { message: ChatMessageT; mobileSimple: boolean }) {
   const blocks = message.blocks ?? [];
@@ -486,7 +498,9 @@ function MinimalAssistantBody({ message, mobileSimple }: { message: ChatMessageT
     block.kind === 'html' || block.kind === 'pdf' || block.kind === 'organ_run' || block.kind === 'harness_ask' || block.kind === 'image' || block.kind === 'mcp_app' || block.kind === 'deploy_result'
     || block.kind === 'tool_diff' || block.kind === 'citation' || block.kind === 'sheet' || block.kind === 'workbook' || block.kind === 'found_values' || block.kind === 'creative_widget' || block.kind === 'app_card' || block.kind === 'schedule' || block.kind === 'schedule_error' || block.kind === 'weave_draft' || block.kind === 'weave_draft_error' || block.kind === 'output_card',
   );
-  const hidden = blocks.filter((block) =>
+  const browser = browserWidget(blocks, !!message.streaming, Date.now());
+  const details = withoutBrowserCalls(blocks, browser);
+  const hidden = details.filter((block) =>
     block.kind === 'tool_use' || block.kind === 'agent_thinking' || block.kind === 'agent_status'
     || block.kind === 'agent_plan'
     || block.kind === 'tool_search_hits' || block.kind === 'tool_progress'
@@ -509,18 +523,16 @@ function MinimalAssistantBody({ message, mobileSimple }: { message: ChatMessageT
     .filter((block): block is Extract<ChatBlock, { kind: 'text' }> => block.kind === 'text' && block.text !== message.text)
     .map((block) => extractElanousCards(block.text).text)
     .filter((text) => text.trim().length > 0);
-  const hasDetails = hidden.length > 0 || priorText.trim().length > 0 || hiddenResultText.length > 0 || !!message.incomplete
+  const hasDetails = (completed && !!browser) || hidden.length > 0 || priorText.trim().length > 0 || hiddenResultText.length > 0 || !!message.incomplete
     || (persisted?.steps ?? 0) > 0;
   const toolSteps = blocks.filter((block): block is Extract<ChatBlock, { kind: 'tool_use' }> => block.kind === 'tool_use');
   const stepCount = toolSteps.length || persisted?.steps || 0;
   const running = message.streaming ? toolSteps.filter((block) => block.status === 'running').at(-1)?.name : undefined;
-  // DESKTOP-SIMPLE-MODE — the agent's browser work as one card (null when the turn never used the browser).
-  const browser = browserWidget(blocks, !!message.streaming, Date.now());
   const terminal = terminalWidget(blocks);
   // CUSTOMER-A-WORKED-FOR (예행 3 D13) — a live turn carries its start; `timestamp` is then its end.
   const workedMs = completed ? (message.turnStartedAt !== undefined
     ? workedForMs(blocks, message.turnStartedAt, message.timestamp) : workedForMs(blocks, message.timestamp)) : null;
-  if (!finalText.trim() && visible.length === 0 && cards.length === 0 && !hasDetails && !terminal) return null;
+  if (!finalText.trim() && visible.length === 0 && cards.length === 0 && !hasDetails && !terminal && !browser) return null;
   return (
     <div className="flex flex-col gap-2">
       {message.incomplete && <span role="status" className="text-xs text-muted-foreground">
@@ -535,15 +547,16 @@ function MinimalAssistantBody({ message, mobileSimple }: { message: ChatMessageT
         {...(stepCount > 0 ? { 'data-elanous-steps-capsule': '', 'data-elanous-step-count': String(stepCount) } : {})}>
         <summary className={cn('cursor-pointer select-none', stepCount > 0
           && 'inline-flex w-fit list-none items-center rounded-full border border-border bg-muted/40 px-2 py-0.5 [&::-webkit-details-marker]:hidden')}>
-          <StepsSummary steps={stepCount} {...(running ? { running } : {})} streaming={!!message.streaming} workedMs={workedMs} />
+          {browser?.live ? 'Details' : <StepsSummary steps={stepCount} {...(running ? { running } : {})} streaming={!!message.streaming} workedMs={workedMs} />}
         </summary>
         <div className="mt-2 flex flex-col gap-2">
           {message.incomplete && message.meta?.stopReason && <p>{message.meta.stopReason}</p>}
           {/* In the steps capsule the steps come first, in order; interim text, plan and status follow. */}
-          {blocks.map((block, index) => {
-            if (block.kind !== 'tool_use' || (index > 0 && blocks[index - 1]?.kind === 'tool_use')) return null;
+          {browser?.steps.map(step => <span key={step.id}>{step.text}</span>)}
+          {details.map((block, index) => {
+            if (block.kind !== 'tool_use' || (index > 0 && details[index - 1]?.kind === 'tool_use')) return null;
             const run: ChatBlock[] = [block];
-            for (let next = index + 1; next < blocks.length && blocks[next]?.kind === 'tool_use'; next++) run.push(blocks[next]!);
+            for (let next = index + 1; next < details.length && details[next]?.kind === 'tool_use'; next++) run.push(details[next]!);
             return <BlocksBody key={index} blocks={run} showCards={false} mobileSimple={mobileSimple} />;
           })}
           {priorText.trim() && <MarkdownBody text={priorText} />}
@@ -643,6 +656,7 @@ export function ChatMessageView({ message, mobileSimple = false, minimal = false
     </div>;
   }
 
+  const browser = !isUser ? browserWidget(message.blocks ?? [], !!message.streaming, Date.now()) : null;
   const terminal = !isUser ? terminalWidget(message.blocks ?? []) : null;
   return (
     <div className={cn('flex gap-3 px-4 py-3', isUser ? 'justify-end' : 'justify-start')} data-elanous-message={message.role} data-elanous-streaming={message.streaming ? 'true' : 'false'} data-elanous-incomplete={message.incomplete ? 'true' : 'false'}>
@@ -656,8 +670,9 @@ export function ChatMessageView({ message, mobileSimple = false, minimal = false
         )}
       >
         {terminal && <TerminalRunWidget key={terminal.sessionId} data={terminal} />}
+        {browser && <BrowserWidget data={browser} streaming={!!message.streaming} />}
         {useBlocks
-          ? <BlocksBody blocks={message.blocks!} showCards={!isUser} mobileSimple={mobileSimple} />
+          ? <BlocksBody blocks={withoutBrowserCalls(message.blocks!, browser)} showCards={!isUser} mobileSimple={mobileSimple} />
           : <CardTextBody text={message.text} showCards={!isUser} />}
         {!isUser && message.sourceUsage && !message.streaming && !message.incomplete && <SourcesUsedLine usage={message.sourceUsage} />}
         <div className="mt-1 flex items-center gap-2 text-[10px] text-muted-foreground/80">

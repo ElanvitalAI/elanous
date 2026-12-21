@@ -97,7 +97,7 @@ export function passwordFieldExpression(selector: string | undefined): string {
     for (let i = 0; i < docs.length && i < 20; i++) for (const f of docs[i].querySelectorAll('iframe, frame')) { try { if (f.contentDocument) docs.push(f.contentDocument); } catch (e) {} }
     for (const d of docs) {
       const found = ${selector ? `d.querySelector(${JSON.stringify(selector)})` : `Array.from(d.querySelectorAll('input[type=password]')).find(visible)`};
-      if (found) return found;
+      if (found && found.matches('input[type=password]')) return found;
     }
     return null;
   })()`;
@@ -117,16 +117,34 @@ export function usernameFieldFunction(selector: string | undefined): string {
   }`;
 }
 
+// Use the native getter: named controls can shadow form.action. Recheck at
+// submission because input/change listeners can rewrite the destination.
+export const SAFE_FORM = `(field => {
+  if (field.ownerDocument.location.origin !== location.origin) return false;
+  const form = field.form;
+  if (!form) return true;
+  const w = field.ownerDocument.defaultView;
+  const action = Object.getOwnPropertyDescriptor(w.HTMLFormElement.prototype, 'action').get.call(form);
+  try {
+    const url = new URL(action, field.ownerDocument.baseURI);
+    return /^https?:$/.test(url.protocol) && url.origin === location.origin && !url.username && !url.password;
+  } catch { return false; }
+})`;
+
 /** Function on a field: its document's hostname (read from the isolated world — not spoofable by the page). */
-export const FIELD_HOST_FUNCTION = `function () { return this.ownerDocument.location.hostname.toLowerCase(); }`;
+export const FIELD_HOST_FUNCTION = `function () { return ${SAFE_FORM}(this) ? this.ownerDocument.location.hostname.toLowerCase() : null; }`;
 
 /** Function on a field: set the value the way a person typing would look to React/Vue/Angular (native setter + input/change),
  *  without moving focus. Returns only whether the value stuck — never the value. */
-export const FILL_FIELD_FUNCTION = `function (value) {
+export const FILL_FIELD_FUNCTION = `function (value, password) {
+  if (password && this.type !== 'password') return false;
+  if (!${SAFE_FORM}(this)) return false;
   // The field may live in a same-origin iframe: use its own realm's prototypes (instanceof is per realm).
   const W = (this.ownerDocument && this.ownerDocument.defaultView) || window;
   if (!(this instanceof W.HTMLInputElement) && !(this instanceof W.HTMLTextAreaElement)) return false;
   const proto = this instanceof W.HTMLTextAreaElement ? W.HTMLTextAreaElement.prototype : W.HTMLInputElement.prototype;
+  this.setAttribute('data-elanous-credential', '');
+  this.style.setProperty('-webkit-text-security', 'disc', 'important');
   Object.getOwnPropertyDescriptor(proto, 'value').set.call(this, value);
   this.dispatchEvent(new Event('input', { bubbles: true }));
   this.dispatchEvent(new Event('change', { bubbles: true }));
@@ -136,7 +154,7 @@ export const FILL_FIELD_FUNCTION = `function (value) {
 /** Function on the password field: submit its form like the person pressing the form's button. */
 export const SUBMIT_FORM_FUNCTION = `function () {
   const form = this.form;
-  if (!form) return false;
+  if (!form || !${SAFE_FORM}(this)) return false;
   if (typeof form.requestSubmit === 'function') form.requestSubmit(); else form.submit();
   return true;
 }`;
@@ -152,7 +170,7 @@ export const MASK_PASSWORD_VALUES = `(() => {
     Object.defineProperty(w.HTMLInputElement.prototype, 'value', {
       configurable: false,
       enumerable: d.enumerable,
-      get() { return this.type === 'password' || this.hasAttribute('data-elanous-otp') ? '' : d.get.call(this); },
+      get() { return this.hasAttribute('data-elanous-credential') || this.type === 'password' || this.hasAttribute('data-elanous-otp') ? '' : d.get.call(this); },
       set(v) { d.set.call(this, v); },
     });
   };
@@ -201,7 +219,7 @@ export async function fillSavedSignIn(cdp: Cdp, req: FillSignInRequest): Promise
     cdp('Runtime.callFunctionOn', { objectId, functionDeclaration, returnByValue: true, ...(values ? { arguments: values.map((value) => ({ value })) } : {}) });
   const valueOf = (res: Record<string, unknown>) => (res.result as { value?: unknown } | undefined)?.value;
   try {
-    if (valueOf(await call(pwId, FIELD_HOST_FUNCTION)) !== req.host) throw new BrowserActionError('refused', 'the password field belongs to another site than the page');
+    if (valueOf(await call(pwId, FIELD_HOST_FUNCTION)) !== req.host) throw new BrowserActionError('refused', 'the field or form destination is outside the page origin; hand the tab to the person');
     const user = await cdp('Runtime.callFunctionOn', { objectId: pwId, functionDeclaration: usernameFieldFunction(req.usernameSelector), returnByValue: false });
     const userResult = user.result as { objectId?: string; subtype?: string } | undefined;
     const userId = userResult?.objectId && userResult.subtype !== 'null' ? userResult.objectId : undefined;
@@ -213,7 +231,7 @@ export async function fillSavedSignIn(cdp: Cdp, req: FillSignInRequest): Promise
     {
       const saved = await req.vault.read(req.host);
       if (userId && saved.username && valueOf(await call(userId, FILL_FIELD_FUNCTION, [saved.username])) === true) fields.push('username');
-      if (saved.password && valueOf(await call(pwId, FILL_FIELD_FUNCTION, [saved.password])) === true) fields.push('password');
+      if (saved.password && valueOf(await call(pwId, FILL_FIELD_FUNCTION, [saved.password, true])) === true) fields.push('password');
     }
     if (!fields.includes('password')) throw new BrowserActionError('eval-error', 'the page did not take the saved password');
     const submitted = req.submit === true && valueOf(await call(pwId, SUBMIT_FORM_FUNCTION)) === true;

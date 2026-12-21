@@ -55,7 +55,7 @@ async function runVmBudgetMonthlyCap(ctx: SimWorldScenarioContext): Promise<SimW
       writeFileSync(pinned, readFileSync(join(import.meta.dir, '../../../../graphs/policies/vm-budget.yaml'), 'utf8').replace(/^monthly_cap_krw: \d+/mu, 'monthly_cap_krw: 3000000'));
       const base = liveProfilePorts(root, { now: () => now, budgetPolicyPath: pinned });
       const res = await runProfileCommand(
-        guardianRights,
+        { ...guardianRights, commands: () => [['vm'], ['vm', 'start']].map(path => ({ path, aliases: [], options: [] })) },
         { cmd: 'run', argv },
         { ...base, exec: (a) => { execs.push([...a]); return { rc: 0, out: 'ok' }; } },
         { agent: 'GUARDIAN', by: 'OP', why: `sim-seed-${ctx.seed}` },

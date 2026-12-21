@@ -1,3 +1,4 @@
+import { loadGrokCliPolicy } from '../grok/cli-policy.js';
 import { afterEach, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -50,7 +51,7 @@ test('remote installer writes only access to provider homes and mirror store', (
   const claude = file(['.claude', '.credentials.json']);
   const store = file(['.elanous', 'remote-parent-credentials', 'cli-mirror', 'auth.json']);
   for (const body of [grok, claude, store]) expect(body).not.toContain('never-copy');
-  expect(JSON.parse(grok)['https://auth.x.ai::hq-mirror'].refresh_token).toBe('');
+  expect(JSON.parse(grok)[loadGrokCliPolicy().authKey].refresh_token).toBe('');
   expect(JSON.parse(claude).claudeAiOauth.refreshToken).toBe('');
   expect(JSON.parse(store).providers.anthropic.source).toBe('mirror');
   const storePath = join(remoteHome, '.elanous', 'remote-parent-credentials', 'cli-mirror', 'auth.json');

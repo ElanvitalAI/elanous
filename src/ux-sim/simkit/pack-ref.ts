@@ -3,7 +3,7 @@
 //   <world>/<shard>               the scenes of one pack shard file packs/<world>/<shard>.yaml
 //   <world>/<SCENE-ID>            one registered scene
 //   <path>.yaml                   a pack shard file (packs/<world>/x.yaml) or a monolithic sim-world-<world>.yaml
-//   <shard|SCENE-ID> [--world w]  the same, searched in w — or in every world when the match is unique
+//   <shard|SCENE-ID> [--world w]  search w or all worlds. A unique scene ID takes precedence over single-scene aliases.
 // Pure over the pack directory: no scene module is imported here.
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -117,6 +117,11 @@ export function resolveSimKitPackRef(ref: string, options: { readonly world?: st
   const candidates = (options.world !== undefined ? [options.world] : worlds)
     .map((world) => inWorld(world, ref, packRoot, rootStamp, ref)).filter((hit): hit is SimKitPackRef => hit !== null);
   if (candidates.length === 1) return candidates[0]!;
+  // A compatibility shard in another world must not hide an existing bare scene ID.
+  if (candidates.every(hit => hit.scenes.length === 1)) {
+    const exact = candidates.filter(hit => hit.scenes[0] === ref);
+    if (exact.length === 1) return exact[0]!;
+  }
   if (candidates.length === 0) throw new Error(`simkit: no world, pack shard or scene named ${ref}${options.world ? ` in ${options.world}` : ''}`);
   throw new Error(`simkit: ${ref} is ambiguous — ${candidates.map((hit) => `${hit.world}/${ref}`).join(', ')}; pass --world`);
 }

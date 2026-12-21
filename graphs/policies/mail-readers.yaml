@@ -32,7 +32,6 @@ no_reader:
   WORK-STIMULUS-PULL: { owner: DSP, why: "일감 자극 몸 — 받는 우편 30/일 읽는 몸 없음 · 배정 A = DSP" }
   HOMEOSTASIS:        { owner: FED-AUDITOR, why: "연방 항상성 진단 몸 — 받는 우편 29/일 · 진단 주인 = FED-AUDITOR" }
   RLA:                { owner: RELEASE-ROCKET, why: "발행 체크리스트 몸 — 받는 우편 26/일 · 발행 A = RELEASE-ROCKET" }
-  BOTTLENECK-DOCTOR:  { owner: TRAIN-MANAGER, why: "착지 정체 진단 몸(kit/bottleneck-doctor · train-stall) — 받는 우편 26/일 · 착지 A = TRAIN-MANAGER" }
   TRIGGER-ABSENT:     { owner: GUARDIAN, why: "트리거 부재 감지 몸 — 받는 우편 15/일 · 트리거 재등록 = 수호자" }
   ORCHESTRATOR:       { owner: OP, why: "행정관(steward/space/tick STEWARD_SENDER) 목소리 — door 없이 쓰는 기계 발신자(263/일) · 받는 우편 119/일 미읽음 · hand-routes dormant.routes(자리 입구 · 같은 주인)보다 이 행이 이긴다 — 기계 발신자로 알기 위해 · 주인 OP(수신 = COS 한 문)" }
   OPC:                { owner: OP, probe: true, why: "TUI-TF 자리 — 탭이 없을 때 15/일 미읽음 · 탭이 살아 있으면 직접 배달(OP-ORGAN-ORDER-ORPHAN-ADDRESS 흡수)" }

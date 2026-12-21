@@ -1,0 +1,34 @@
+# Signed step gives direction. Bounds constrain TC further than the ops registry.
+# Only Guardian launches workers, subject to live money-ledger pace, quota and fleet caps.
+failures: 3
+stages:
+  supply:
+    - { key: fleet-conductor.yaml#board.goals_per_tick_max, step: 24, floor: 1, ceiling: 48, cost: ledger, guard: land }
+    - { key: fleet-conductor.yaml#write.concurrency, step: 2, floor: 1, ceiling: 12, cost: ledger, guard: land }
+  hands:
+    - { key: burst-actuators.yaml#hand_pool.max_hands, step: 2, floor: 1, ceiling: 50, cost: money, guard: land }
+    - { key: fleet-conductor.yaml#capacity.ask.max_extra, step: 7, floor: 0, ceiling: 10, cost: ledger, guard: land }
+  impl:
+    - { key: fleet-conductor.yaml#board.goals_per_tick_max, step: 24, floor: 1, ceiling: 48, cost: ledger, guard: land }
+    - { key: fleet-conductor.yaml#capacity.ask.max_extra, step: 7, floor: 0, ceiling: 10, cost: ledger, guard: land }
+    - { key: stage-slots.yaml#stages.impl.remote_lane.unmeasured_slots_per_host, step: 2, floor: 1, ceiling: 8, cost: ledger, guard: land }
+    - { key: fleet-conductor.yaml#mix.feature_share, step: -0.17, floor: 0.33, ceiling: 1, cost: ledger, guard: supply }
+    - { key: guardian-spot-workers/fleet.yaml#scale_up.step_max, step: 3, floor: 1, ceiling: 10, cost: money, guard: land }
+  pregate:
+    - { key: stage-slots.yaml#stages.test.remote_lane.slots_per_host, step: 1, floor: 1, ceiling: 8, cost: ledger, guard: land }
+    - { key: pregate-host-spread.yaml#spread.local_headroom_max, step: 0.05, floor: 0.1, ceiling: 1, cost: ledger, guard: land }
+  review:
+    - { key: stage-slots.yaml#stages.review.per_reviewer_slots, step: 1, floor: 1, ceiling: 8, cost: ledger, guard: judge }
+    - { key: review-host-caps.yaml#hosts_per_tick_max, step: 1, floor: 1, ceiling: 8, cost: ledger, guard: land }
+  judge:
+    - { key: judge-butler-shards.yaml#k_max, step: 1, floor: 1, ceiling: 16, cost: ledger, guard: land }
+    - { key: judge-butler-shards.yaml#cells_per_shard, step: -2, floor: 10, ceiling: 500, cost: ledger, guard: land }
+  train:
+    - { key: land-train.yaml#intake.workers, step: 1, floor: 1, ceiling: 12, cost: ledger, guard: land }
+    - { key: land-train.yaml#intake.repair_workers, step: 1, floor: 0, ceiling: 4, cost: ledger, guard: land }
+  land:
+    - { key: land-train.yaml#train.max_cars, step: 1, floor: 1, ceiling: 12, cost: ledger, guard: rail-install }
+    - { key: stage-slots.yaml#stages.land.wait_per_slot_up, step: -0.5, floor: 0.5, ceiling: 50, cost: ledger, guard: rail-install }
+  rail-install:
+    - { key: rail-on-landing.yaml#spacing_min, step: -5, floor: 5, ceiling: 60, cost: ledger, guard: land }
+    - { key: stage-slots.yaml#stages.release.ceiling, step: 1, floor: 1, ceiling: 8, cost: ledger, guard: land }

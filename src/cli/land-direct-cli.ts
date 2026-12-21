@@ -1,3 +1,4 @@
+import { lastJsonObject } from '../graph-runner/runner-primitives.js';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import type { Command } from 'commander';
@@ -20,9 +21,19 @@ export function directLand(input: DirectInput, deps: {
   if (record.holder !== deps.host())
     return { ok: false, message: `land direct: lease held by ${record.holder} (generation ${record.generation}); run this command on ${record.holder}` };
   const payload = { pr: input.pr, head: input.head, reason: input.reason, extra: input.extra ?? '', batch_receipt: input.batchReceipt ?? '' };
-  const key = `land-direct:${input.pr}:${input.head.toLowerCase()}`;
+  // A train receipt names one built train commit: a re-boarded car (new train) is a new launch — the same key would replay the
+  // earlier failed run (rc 1) forever. Without a receipt the PR/head key stays idempotent.
+  const receipt = (input.batchReceipt ?? '').split('/').pop()?.replace(/\.json$/, '') ?? '';
+  const key = `land-direct:${input.pr}:${input.head.toLowerCase()}${/^[A-Za-z0-9._-]{1,64}$/.test(receipt) ? `:${receipt}` : ''}`;
   const rc = deps.run(payload, key);
   return { ok: rc === 0, message: rc === 0 ? `land direct: graph finished for #${input.pr} (${key})` : `land direct: graph stopped (rc=${rc})` };
+}
+
+/** graph run prints only a path by default. Forward the failed guard's own evidence to the train. */
+export function directGuardOutput(nodes: readonly { nodeId: string; output?: unknown }[]): string {
+  const result = [...nodes].reverse().map(n => lastJsonObject(n.output)).find(r => r?.outcome === 'fail');
+  if (!result?.guard) return '';
+  return [result.stdoutTail, result.stderrTail].filter(Boolean).join('\n');
 }
 
 export function registerLandDirectCommand(land: Command): void {
@@ -39,8 +50,15 @@ export function registerLandDirectCommand(land: Command): void {
           lease: () => readHqLease(), host: () => hqLocalHostName(),
           run: (input, key) => {
             const graph = join(import.meta.dir, '../../graphs/ops/direct-land.yaml');
-            const child = spawnSync(process.execPath, [process.argv[1]!, 'graph', 'run', graph, '--input', JSON.stringify(input), '--launch-key', key], { stdio: 'inherit' });
+            const child = spawnSync(process.execPath, [process.argv[1]!, 'graph', 'run', graph, '--input', JSON.stringify(input), '--launch-key', key, '--json'],
+              { encoding: 'utf8', stdio: ['inherit', 'pipe', 'inherit'] });
             if (child.error) throw child.error;
+            const state = lastJsonObject(child.stdout);
+            if (Array.isArray(state?.nodes)) {
+              console.log(`${state.graphId} ${state.runId}: ${state.status}`);
+              const evidence = directGuardOutput(state.nodes);
+              if (evidence) console.error(evidence);
+            }
             return child.status ?? 1;
           },
         });

@@ -1,13 +1,16 @@
 import type { HostFact } from './types.js';
 
-/** Pure: the hosts the guardian pulse probes — every host the facts know that is not the HQ: each unpaid (capacity) host,
- *  whatever its health (an unhealthy or reserved one must be able to come back by itself — CLOUD-HQ-FORMAL: no office host
- *  list), then every paid VM the facts approve and do not reserve (VM-ROLES 12-02 · 대표 «부하 분산을 위해서 vm 에 역할을
- *  나눠주세요»: an approved VM with no load row counted «unmeasured → 1 slot»). A reserved VM (standby · stopped) is not
- *  probed: no ssh timeout per pulse. The HQ host is never added (it is probed locally by whoever needs it). */
-export function pulseProbeHosts(facts: ReadonlyArray<Pick<HostFact, 'host' | 'paid' | 'paidApproved' | 'health' | 'hq'>>): string[] {
+type ProbeFact = Pick<HostFact, 'host' | 'paid' | 'paidApproved' | 'health' | 'hq' | 'tags' | 'state' | 'preemptible'>;
+
+export function fixedVm(f: ProbeFact): boolean {
+  return f.paid && !f.preemptible && !!f.tags?.includes('billing:fixed') && !f.tags.includes('billing:spot');
+}
+
+/** Only the guardian may extend the normal sweep to held fixed VMs. Other consumers use this list for work. */
+export function pulseProbeHosts(facts: readonly ProbeFact[], opts: { readiness?: boolean } = {}): string[] {
   const capacity = facts.filter(f => !f.paid && !f.hq).map(f => f.host);
-  const vms = facts.filter(f => f.paid && f.paidApproved && f.health !== 'reserved' && !f.hq).map(f => f.host);
+  const vms = facts.filter(f => f.paid && f.paidApproved && !f.hq && (f.state ?? 'active') === 'active'
+    && (f.health !== 'reserved' || (opts.readiness && fixedVm(f)))).map(f => f.host);
   return [...new Set([...capacity, ...vms])];
 }
 

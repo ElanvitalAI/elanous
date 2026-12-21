@@ -4,7 +4,7 @@
 //    36.9 s of its 30 s budget (room 34.8 s). The in-process tail cache (#43194) does not survive the process.
 // C: the room needs two things only — the world fold (world-actor ⊕ world-sweep ⊕ world-control) and the slot rows (lease.* ⊕
 //    slot-capacity-policy) — not the 660k events.
-// A: a memo file beside the ledger (views/room-view.v1.json) keeps the world fold ⊕ the slot rows at a byte offset ⊕ the ledger's
+// A: a memo file beside the ledger (views/room-view.v2.json) keeps the world fold ⊕ the slot rows at a byte offset ⊕ the ledger's
 //    identity (dev · ino) ⊕ a head/tail signature of the folded range. A read continues from the offset (appended whole lines only);
 //    a replaced (compaction rename → new inode), shrunk or rewritten ledger is folded from the head again. The ledger itself is
 //    never written here — its writers and the compactor are untouched.
@@ -21,19 +21,19 @@ import { emptyWorldFold, foldWorldInto, worldFoldFromJson, worldFoldToJson, type
 export interface RoomLedgerView {
   /** The world fold up to `size` — judge it with finishWorld(fold, now); never mutate it. */
   readonly worldFold: WorldFold;
-  /** lease.* ⊕ slot-capacity-policy rows in ledger order (what slotLeaseRecords · latestSlotCapacityPolicy fold). */
+  /** Ordered lease transitions and the last RES policy per kind and host (what slotLeaseRecords · latestSlotCapacityPolicy fold). */
   readonly slotEvents: readonly ResourceLedgerEvent[];
 }
 export interface RoomViewRead { readonly path: string; readonly source: 'memory' | 'memo' | 'full'; readonly fromBytes: number; readonly tailBytes: number; readonly why: string | null }
 
 const SIG_BYTES = 256; // not-policy: same head/tail window as the shared reader's tail cache (#43194)
 const MEMO_REWRITE_TAIL_BYTES = 1 << 20; // not-policy: cache upkeep — re-save the memo once ≥ 1 MiB was folded past it
-const MEMO_VERSION = 1;
+const MEMO_VERSION = 2;
 
 export const isSlotRow = (e: { event: string }): boolean => e.event.startsWith('lease.') || e.event === 'slot-capacity-policy';
 export const roomViewMemoPath = (ledgerPath: string): string => join(dirname(ledgerPath), 'views', `room-view.v${MEMO_VERSION}.json`);
 
-interface Held { dev: number; ino: number; size: number; sig: string; fold: WorldFold; slotEvents: ResourceLedgerEvent[]; savedSize: number }
+interface Held { dev: number; ino: number; size: number; ctimeMs: number; sig: string; fold: WorldFold; slotEvents: readonly ResourceLedgerEvent[]; savedSize: number }
 const memory = new Map<string, Held>();
 let lastRead: RoomViewRead | null = null;
 export const lastRoomViewRead = (): RoomViewRead | null => lastRead;
@@ -51,8 +51,8 @@ const sigOf = (fd: number, end: number): string => end <= 0 ? ''
 function loadMemo(path: string): Held | null {
   try {
     const j = JSON.parse(readFileSync(roomViewMemoPath(path), 'utf8')) as Record<string, unknown>;
-    if (j.v !== MEMO_VERSION || typeof j.dev !== 'number' || typeof j.ino !== 'number' || typeof j.size !== 'number' || typeof j.sig !== 'string' || !Array.isArray(j.slotEvents)) return null;
-    return { dev: j.dev, ino: j.ino, size: j.size, sig: j.sig, fold: worldFoldFromJson(j.world), slotEvents: j.slotEvents as ResourceLedgerEvent[], savedSize: j.size };
+    if (j.v !== MEMO_VERSION || typeof j.dev !== 'number' || typeof j.ino !== 'number' || typeof j.ctimeMs !== 'number' || !Number.isSafeInteger(j.size) || typeof j.size !== 'number' || j.size < 0 || typeof j.sig !== 'string' || !Array.isArray(j.slotEvents)) return null;
+    return { dev: j.dev, ino: j.ino, size: j.size, ctimeMs: j.ctimeMs, sig: j.sig, fold: worldFoldFromJson(j.world), slotEvents: Object.freeze(j.slotEvents as ResourceLedgerEvent[]), savedSize: j.size };
   } catch { return null; }
 }
 
@@ -64,15 +64,31 @@ function saveMemo(path: string, h: Held): void {
     mkdirSync(dir, { recursive: true });
     const tmp = `${memo}.${process.pid}.tmp`;
     try {
-      writeFileSync(tmp, JSON.stringify({ v: MEMO_VERSION, dev: h.dev, ino: h.ino, size: h.size, sig: h.sig, at: new Date().toISOString(), world: worldFoldToJson(h.fold), slotEvents: h.slotEvents }));
+      writeFileSync(tmp, JSON.stringify({ v: MEMO_VERSION, dev: h.dev, ino: h.ino, size: h.size, ctimeMs: h.ctimeMs, sig: h.sig, at: new Date().toISOString(), world: worldFoldToJson(h.fold), slotEvents: h.slotEvents }));
       renameSync(tmp, memo);
       h.savedSize = h.size;
     } catch { rmSync(tmp, { force: true }); }
   } catch { /* the memo is a cache — the next read folds from the head */ }
 }
 
-const holds = (h: Held | null | undefined, dev: number, ino: number, size: number, fd: number): h is Held =>
-  !!h && h.dev === dev && h.ino === ino && size >= h.size && sigOf(fd, h.size) === h.sig;
+// A frozen snapshot lets both slot indexes survive repeated lane reads. Lease transitions
+// depend on order, but a capacity lookup only sees the final RES row for its key.
+function advanceSlots(previous: readonly ResourceLedgerEvent[], tail: readonly ResourceLedgerEvent[]) {
+  const leases: ResourceLedgerEvent[] = [];
+  const policies = new Map<string, ResourceLedgerEvent>();
+  for (const rows of [previous, tail]) for (const row of rows) {
+    if (row.event === 'slot-capacity-policy') {
+      if (row.writer === 'RES') policies.set(JSON.stringify([row.policy.kind, row.policy.host]), row);
+    } else if (isSlotRow(row)) leases.push(row);
+  }
+  for (const policy of policies.values()) leases.push(policy);
+  return Object.freeze(leases);
+}
+
+// Detect same-length edits even outside the two signature windows. Growth follows
+// the ledger's append contract, and compaction replaces the inode.
+const holds = (h: Held | null | undefined, dev: number, ino: number, size: number, ctimeMs: number, fd: number): h is Held =>
+  !!h && h.dev === dev && h.ino === ino && (size > h.size || (size === h.size && ctimeMs === h.ctimeMs)) && sigOf(fd, h.size) === h.sig;
 
 /** The room's view of the resource ledger: from memory, else the memo file, else from the head — each only advanced by the whole
  *  lines appended since. Parse errors throw exactly as the whole-ledger readers do. */
@@ -83,13 +99,13 @@ export function readRoomLedgerView(path = resourceLedgerPath()): RoomLedgerView 
     const st = fstatSync(fd);
     const pick = (): { h: Held; source: RoomViewRead['source']; why: string | null } => {
       const mem = memory.get(path);
-      if (holds(mem, st.dev, st.ino, st.size, fd)) return { h: mem, source: 'memory', why: null };
+      if (holds(mem, st.dev, st.ino, st.size, st.ctimeMs, fd)) return { h: mem, source: 'memory', why: null };
       const memo: Held | null = loadMemo(path);
-      if (holds(memo, st.dev, st.ino, st.size, fd)) return { h: memo, source: 'memo', why: null };
+      if (holds(memo, st.dev, st.ino, st.size, st.ctimeMs, fd)) return { h: memo, source: 'memo', why: null };
       // the guard narrowed `memo` to null above — read the miss reason off a widened alias
       const m = memo as Held | null;
       const why = !m ? 'no memo' : m.dev !== st.dev || m.ino !== st.ino ? 'ledger replaced (new inode)' : st.size < m.size ? 'ledger shrank' : 'ledger rewritten (signature)';
-      return { h: { dev: st.dev, ino: st.ino, size: 0, sig: '', fold: emptyWorldFold(), slotEvents: [], savedSize: -1 }, source: 'full', why };
+      return { h: { dev: st.dev, ino: st.ino, size: 0, ctimeMs: st.ctimeMs, sig: '', fold: emptyWorldFold(), slotEvents: Object.freeze([]), savedSize: -1 }, source: 'full', why };
     };
     const { h, source, why } = pick();
     const from = h.size;
@@ -103,11 +119,11 @@ export function readRoomLedgerView(path = resourceLedgerPath()): RoomLedgerView 
     if (whole > 0) {
       const events = parseResourceLedgerEvents(chunk.subarray(0, whole).toString('utf8'));
       foldWorldInto(h.fold, events);
-      for (const e of events) if (isSlotRow(e)) h.slotEvents.push(e);
+      if (events.some(isSlotRow)) h.slotEvents = advanceSlots(h.slotEvents, events);
       h.size = from + whole;
       h.sig = sigOf(fd, h.size);
     }
-    h.dev = st.dev; h.ino = st.ino;
+    h.ctimeMs = st.ctimeMs; h.dev = st.dev; h.ino = st.ino;
     memory.set(path, h);
     if (source === 'full' || h.size - h.savedSize >= MEMO_REWRITE_TAIL_BYTES) saveMemo(path, h);
     lastRead = { path, source, fromBytes: from, tailBytes: whole, why };

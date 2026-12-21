@@ -148,6 +148,7 @@ if rail_has local; then
   local_ver=$("$ELANOUS_BIN" --version 2>/dev/null) || exit 1
   [[ "$local_ver" == *"$_ds"* ]] || { print -u2 "local: installed SHA mismatch version=$local_ver expected=$_ds"; exit 1; }
   print "local: installed=$_ds ($local_ver)"
+  "$ELANOUS_BIN" rail install-fence verified local || print -u2 "HQ probe deferred to rail harvest"
   if [[ ${RAIL_SKIP_SERVICES:-0} != 1 ]]; then
     print "local nexus: $((O=$HOME/.local/share/elanous/current/node_modules/elanous/apps/pwa/out; [ -d "$O" ] && [ ! -L "$O" ] && mv "$O" "$O.pre-rail-$(date +%H%M)"; "$ELANOUS_BIN" nexus build >"$SS/OP/tools/rail-mbp-nexus-build.log" 2>&1 && _svc_restart com.elanous.nexus && echo rebuilt) || echo nexus-build-failed)"
     _svc_exists com.elanous.telegram && print "local telegram runner: $(_svc_restart com.elanous.telegram >/dev/null 2>&1 && echo restarted || echo restart-failed)"
@@ -164,6 +165,8 @@ CMD='set -e; repo=$HOME/elanous-hq/repo.git; if [ -e "$HOME/source/elanous-agent
 rail_pids=()
 for h in ${HOSTS:#local}; do
   (
+    "$ELANOUS_BIN" rail install-fence begin "$h" || exit 1
+    trap '"$ELANOUS_BIN" rail install-fence end "$h"' EXIT
     rail_out=$(timeout 800 ssh -o ConnectTimeout=10 -o BatchMode=yes "$h" "RAIL_SHA=$_ds RAIL_EXPECTED_SHA=$_ds ELANOUS_ACTOR=${RAIL_ACTOR:-${ELANOUS_ACTOR:-OP}} ELANOUS_WHY=rail-now:$h bash -lc '$CMD'" 2>&1)
     rail_rc=$?
     if (( rail_rc != 0 )); then

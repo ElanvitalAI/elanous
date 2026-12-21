@@ -38,10 +38,6 @@ levers:
     hands-idle-with-work: { lever: dsp-reassign, authority: dsp-reassign }
     subcoord-idle: { lever: dsp-reassign, authority: dsp-reassign }
     subcoord-off-phase: { none: 'code defect — the TC-SUBTARGET-PHASE cell carries the fix (the sub reads the phase ledger)' }
-  JUDGE-BUTLER:
-    judge-queue-jam: { lever: judge-evidence-rerequest, authority: judge-rerequest }
-    subcoord-idle: { lever: judge-evidence-rerequest, authority: judge-rerequest }
-    subcoord-off-phase: { none: 'code defect — the TC-SUBTARGET-PHASE cell carries the fix (the sub reads the phase ledger)' }
   TRAIN-MANAGER:
     land-queue-jam: { lever: land-repair-lane, authority: land-repair }
     # #47893 r1u m1 (the doctor's land causes stay apart): a merge-conflict jam → the repair lane · a ratchet RED is a defect on main —
@@ -54,6 +50,7 @@ levers:
     subcoord-idle: { lever: land-repair-lane, authority: land-repair }
     subcoord-off-phase: { none: 'code defect — the TC-SUBTARGET-PHASE cell carries the fix (the sub reads the phase ledger)' }
   REVIEW-LOOP:
+    judge-queue-jam: { lever: judge-evidence-rerequest, authority: judge-rerequest }
     review-held: { lever: reviewer-swap, authority: reviewer-swap }
     # capacity council rows (r1n Ⓐ: throughput · dead reviewers reach REVIEW-LOOP through the doctor/council rows — its own-breach door
     # acts on review_oldest_queued_min)

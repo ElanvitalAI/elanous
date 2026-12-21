@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FU-RECOVERY-B57D5757392989BC79BB-19": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "A quiet steward-mail resumes once after restart with an unclaimed deadline."
+    }
+  }
+}

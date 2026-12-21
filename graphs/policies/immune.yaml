@@ -90,6 +90,7 @@ antigens:
     inject: "a queue line whose PR no train row names for longer than the max wait"
     owner: TRAIN-MANAGER
   - id: loops.trigger-retry-storm
+    retry_storm: { consecutive_windows: 2, treatment_window_min: 60, escalate: COS, fallback: OP }
     zone: loop
     normal: "no live trigger repeats the same failure (memo-skipped «same») more than the registry's retry ladder allows"
     door: "eln loop trigger list --json (lastStatus · consecutive failures)"
@@ -128,7 +129,7 @@ antigens:
     zone: hand
     normal: "no hand is placed on a host whose LLM account window is exhausted"
     door: "guardian fuel KPI (account window %) ⊕ hand placement"
-    first_aid: { action: unplace-hand, undo: replace-hand, grade: signal-only }
+    first_aid: { action: account-lease, undo: restore-previous-lease, grade: auto }
     inject: "fuel row 100% for an account a placed hand uses"
     owner: GUARDIAN
   - id: pr.pregate-infra-red
@@ -165,3 +166,9 @@ vaccines:
     scene: DESKTOP-IMMUNE-LAYOUT-ANTIGENS
     proof_sha: afb54498c4501444387120b3740db43f70453c03
     proven_at: "2026-12-12T05:05:10Z"
+  - id: hand-llm-account-exhausted
+    signature: { zone: hand, antigen: llm-account-exhausted, cause: spent }
+    treatment: { action: account-lease, undo: restore-previous-lease }
+    scene: G4-host-account-spent
+    proof_sha: d5f573dda6d3b1ffe6fff2e3f256157432ca4fea
+    proven_at: "2026-12-21T17:36:25Z"

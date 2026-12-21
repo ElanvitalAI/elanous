@@ -4,9 +4,9 @@ import { join } from 'node:path';
 import { acquireLockSync } from '../../storage/file-lock.js';
 import { resourceFacts } from '../resource-facts/facts.js';
 import { remeasureHost } from '../job-overrun/node.js';
-import { writeJsonAtomic } from '../job-overrun/live.js';
+import { unmeasuredHosts, writeJsonAtomic } from '../job-overrun/live.js';
 import { stageSlotsNodeTick } from '../stage-slots/node.js';
-import { liveReadinessGate, loadReadinessPolicy } from './index.js';
+import { liveReadinessGate, loadReadinessPolicy, readinessRemedy } from './index.js';
 import { originTipEpoch, liveWriteRows, rowFor, sweepHostSync, sweepTargets } from './live.js';
 
 export interface RecoveryPorts {
@@ -33,16 +33,18 @@ export function recoverWorkers(root: string, hosts: string[], now: Date, ledgerP
     let evaluated = false;
     const facts = resourceFacts({ ledgerPath, fresh: true });
     const tipEpoch = originTipEpoch(policy);
+    // A fresh reaper hold removes pregate room even if the previous recovery just succeeded.
+    const held = unmeasuredHosts(root, now.getTime());
     for (const h of sweepTargets(facts.hosts.filter(f => hosts.includes(f.host)))) {
       const host = h.host;
       const age = now.getTime() - (last[host] ?? -Infinity);
-      if (age >= 0 && age < policy.sweep.recoveryDebounceS * 1000) {
+      if (!held.has(host) && age >= 0 && age < policy.sweep.recoveryDebounceS * 1000) {
         lines.push(`${host} debounced`);
         continue;
       }
       const readiness = attempt(() => {
         const result = sweepHostSync({ policy, tipEpoch, done: liveReadinessGate().done, now: () => new Date() }, h, ports?.ssh);
-        const row = rowFor(result, h);
+        const row = rowFor(result, h, policy);
         if (row) {
           const measured = h.registryHealthRevision === undefined ? row : { ...row, probeHealthRevision: h.registryHealthRevision };
           if (!liveWriteRows([{ host, row: measured }], ledgerPath)) return 'write refused';
@@ -50,7 +52,10 @@ export function recoverWorkers(root: string, hosts: string[], now: Date, ledgerP
         return result.outcome;
       });
       const reaper = attempt(() => remeasureHost(root, host, ledgerPath, ports?.snapshot));
-      lines.push(`${host} readiness=${readiness} reaper=${reaper}`);
+      // SPOT-FIXED-READINESS-DIFF: a host that stayed not-ready carries its kind's remedy (spot-vm replace · fixed-vm/host repair)
+      const gate = liveReadinessGate();
+      const rem = readiness === 'ready' ? null : readinessRemedy(h, gate.done, gate.contract ?? null);
+      lines.push(`${host} readiness=${readiness} reaper=${reaper}${rem ? ` remedy=${rem.remedy}(${rem.kind}${rem.via ? ` via ${rem.via}` : ''})` : ''}`);
       last[host] = now.getTime();
       evaluated = true;
     }

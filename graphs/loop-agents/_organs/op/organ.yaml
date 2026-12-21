@@ -25,8 +25,10 @@ members:
 # an agent.yaml · a child that is its own organ — TC · MK — is not a member) — src/kit/elan-organ/liaison-members.ts.
 members_from:
   liaison: OP
-  slots:
-    org-sensor: { agent: fed-auditor, label: Org, duty: "조율자 활력 징후 · 주인 없는 신호 · 목표 사본 표류 → op.pattern 후보" }
+# GRD-SPACE-ORG-RENAME (대표 12-21): FED-AUDITOR (WATCH) climbs to GUARDIAN now (the GRD space) — OP BORROWS it as its org sensor
+# (a door, not a member · like MK/UX borrow DSP), so the sensing role and its subscriptions stay while the membership is GUARDIAN's.
+borrow:
+  - { role: org-sensor, agent: fed-auditor, label: Org, duty: "조율자 활력 징후 · 주인 없는 신호 · 목표 사본 표류 → op.pattern 후보" }
 form:
   source: op-intake  # src/kit/elan-organ/sources.ts — rows of <state>/cos/intake.jsonl that COS admitted to OP inside the window
   units_at_least: $policies.form_min

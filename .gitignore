@@ -199,3 +199,5 @@ docs-index.jsonl
 .mission-tmp/
 
 apps/desktop/vendor/
+# LAND-RECEIPT-RAW-RETENTION marks a swept raw with <raw>.swept (host · run dir) — never part of a receipt fixture
+src/cli/fixtures/land-graph-receipts/**/*.swept

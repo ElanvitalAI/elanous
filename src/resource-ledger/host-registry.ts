@@ -250,7 +250,7 @@ export function planHostWrite(current: HostRow | null, w: HostWrite, schema: Hos
 }
 
 // ── live write ──
-export interface WriteDeps { readonly ledgerPath?: string; readonly now?: Date; readonly schema?: HostTagSchema }
+export interface WriteDeps { readonly guard?: (row: HostRow | null) => boolean; readonly ledgerPath?: string; readonly now?: Date; readonly schema?: HostTagSchema }
 
 /** Apply one write to the live ledger (one lock · one append, or none on noop). Never throws on refusal — returns the plan. */
 export function writeHost(w: HostWrite, deps: WriteDeps = {}): HostWritePlan {
@@ -298,6 +298,10 @@ function applyHostWrite(w: HostWrite, deps: WriteDeps, serviceProvider?: string,
   let plan = null as HostWritePlan | null;
   r.recordWorldEventsWith(path, events => {
     const current = hostRowOf(wr.foldWorld(events, now).actors, w.host);
+    if (deps.guard && !deps.guard(current)) {
+      plan = { result: 'noop', why: 'Registry changed since observation', before: current, after: current, events: [] };
+      return [];
+    }
     if (serviceProvider && w.op === 'retire' && (!current?.registered || current.state !== 'active' || !current.tags.includes('role:service'))) {
       plan = { result: 'noop', why: `${w.host} has no registered service row`, before: current, after: current, events: [] };
       return [];
@@ -441,6 +445,7 @@ export interface ReconcileReport {
   readonly at: string;
   readonly measured: string[];
   readonly unavailable: string[];
+  readonly matches?: { host: string; provider: string; id: string; state: string }[];
   readonly drift: Drift[];
   readonly applied: Array<{ host: string; kind: DriftKind; result: string; why: string }>;
   readonly proposed: Array<{ host: string; kind: DriftKind }>;
@@ -552,5 +557,9 @@ export async function reconcileClouds(deps: ReconcileDeps = {}): Promise<Reconci
     const hc = await import('./host-change.js');
     power = await hc.reconcilePower({ instances: c.instances, measured: c.measured }, schema, { apply: !!deps.apply, now, rows: () => [...f.active, ...f.retired], ...powerDeps });
   }
-  return { at: now.toISOString(), measured: c.measured, unavailable: c.unavailable, drift, applied, proposed, escalations, escalationFailures, power };
+  const matches = c.instances.flatMap(i => {
+    const host = registryHostFor(i, [...f.active, ...f.retired], schema);
+    return host && !schema.reconcile.ignoreNames.includes(i.name) ? [{ host, provider: i.provider, id: i.id, state: i.state }] : [];
+  });
+  return { at: now.toISOString(), matches, measured: c.measured, unavailable: c.unavailable, drift, applied, proposed, escalations, escalationFailures, power };
 }

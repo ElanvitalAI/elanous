@@ -11,6 +11,7 @@ import { dirname, join } from 'node:path';
 import { appendRxOnce, readRx, rxRow, type ElanLedgerPolicy } from '../elan-ledger/index.js';
 import type { OrganMailPort } from './coordinator-observe.js';
 import type { OrganSpec } from './spec.js';
+import { stageMeterLogPath } from '../stage-meter/paths.js';
 import { emptyStageJamState, judgeStageJam, loadStageJamPolicy, type StageFacts, type StageJamPolicy, type StageJamState, type StageTargets } from './stage-jam.js';
 
 const MIN_MS = 60_000; // not-policy: unit conversion
@@ -41,9 +42,9 @@ function lastRow(path: string, bytes = 262_144): Record<string, unknown> | null 
 
 /** Live facts: the doctor's last observation metrics (numbers only) ⊕ its age · null = unreadable (the reason rides `why`). */
 export function liveStageFacts(stateRoot: string, now: Date): { facts: StageFacts | null; ageMin: number | null; why: string | null } {
-  const row = lastRow(join(stateRoot, 'loop-agents', 'bottleneck-doctor', 'observations.jsonl'));
+  const row = lastRow(stageMeterLogPath(stateRoot)); // TC stage meter (대표 12-21 · absorbed the doctor's observation)
   const m = row?.metrics;
-  if (!m || typeof m !== 'object') return { facts: null, ageMin: null, why: 'bottleneck-doctor observation unreadable' };
+  if (!m || typeof m !== 'object') return { facts: null, ageMin: null, why: 'stage-meter observation unreadable' };
   const at = typeof row?.at === 'string' ? Date.parse(row.at) : NaN;
   return { facts: Object.fromEntries(Object.entries(m as Record<string, unknown>).filter(([, v]) => typeof v === 'number' && Number.isFinite(v)) as [string, number][]),
     // an observation with no time is as good as stale (unknown age is never fresh)

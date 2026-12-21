@@ -113,14 +113,14 @@ test('the registry stamps registryHealthAt on every health change (the transitio
 describe('sweep rows', () => {
   const base = { host: 'spot-a', kind: 'relay' as const, failed: [], checks: [], why: 'ok', measuredAt: '2026-12-19T00:05:00.000Z' };
   test('an unchanged verdict within the refresh window writes nothing · a change writes · a void row never suppresses a fresh one', () => {
-    const prev = { verdict: 'ready' as const, at: '2026-12-19T00:00:00.000Z', failed: [] };
-    expect(rowFor({ ...base, outcome: 'ready' }, { readiness: prev }, '2026-12-19T00:05:00.000Z')).toBeNull();
-    expect(rowFor({ ...base, outcome: 'not-ready', failed: ['disk'] }, { readiness: prev }, '2026-12-19T00:05:00.000Z')?.verdict).toBe('not-ready');
-    expect(rowFor({ ...base, outcome: 'ready' }, { readiness: prev, registryHealthAt: '2026-12-19T00:01:00.000Z' }, '2026-12-19T00:05:00.000Z')?.at).toBe('2026-12-19T00:05:00.000Z');
-    expect(rowFor({ ...base, outcome: 'unreachable' }, undefined, '2026-12-19T00:05:00.000Z')).toBeNull();
+    const prev = { verdict: 'ready' as const, at: '2026-12-19T00:04:00.000Z', failed: [] };
+    expect(rowFor({ ...base, outcome: 'ready' }, { readiness: prev }, P)).toBeNull();
+    expect(rowFor({ ...base, outcome: 'not-ready', failed: ['disk'] }, { readiness: prev }, P)?.verdict).toBe('not-ready');
+    expect(rowFor({ ...base, outcome: 'ready' }, { readiness: prev, registryHealthAt: '2026-12-19T00:04:30.000Z' }, P)?.at).toBe('2026-12-19T00:05:00.000Z');
+    expect(rowFor({ ...base, outcome: 'unreachable' }, undefined, P)).toBeNull();
   });
   test('r1d: the row carries the probe START time — a health change during the probe voids it', () => {
-    const row = rowFor({ ...base, outcome: 'ready', measuredAt: '2026-12-19T00:05:00.000Z' }, undefined)!;
+    const row = rowFor({ ...base, outcome: 'ready', measuredAt: '2026-12-19T00:05:00.000Z' }, undefined, P)!;
     expect(row.at).toBe('2026-12-19T00:05:00.000Z');
     expect(readinessCurrent({ readiness: row, registryHealthAt: '2026-12-19T00:05:20.000Z' })).toBeUndefined();
   });

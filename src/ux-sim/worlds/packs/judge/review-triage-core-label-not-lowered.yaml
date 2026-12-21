@@ -1,0 +1,5 @@
+schema: 1
+world: judge
+scenarios:
+  - id: REVIEW-TRIAGE-CORE-LABEL-NOT-LOWERED
+    module: src/ux-sim/sim-world/judge/review-triage-core-label-not-lowered.ts

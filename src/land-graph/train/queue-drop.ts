@@ -67,7 +67,7 @@ function lineHead(line: string): string | undefined {
  * hand removal can be recorded after the fact).
  */
 export function dropQueueLine(queue: { transact(update: (before: string) => string | undefined): boolean }, dropFile: string,
-  d: { pr: number; head: string; by: string; why: string }, now: () => Date = () => new Date()): { removed: string[]; kept: string[]; drop: QueueDrop } | null {
+  d: { pr: number; head: string; by: string; why: string; current?: boolean }, now: () => Date = () => new Date()): { removed: string[]; kept: string[]; drop: QueueDrop } | null {
   const head = d.head.toLowerCase();
   if (!Number.isSafeInteger(d.pr) || d.pr <= 0) throw new Error('queue drop: PR number required');
   if (!HEAD.test(head)) throw new Error('queue drop: --head must be 12–40 hex characters');
@@ -78,7 +78,9 @@ export function dropQueueLine(queue: { transact(update: (before: string) => stri
   const ok = queue.transact(before => {
     const lines = before.split('\n');
     const mine = lines.filter(l => Number(l.split('|', 1)[0]) === d.pr);
-    const sameHead = (l: string) => { const t = lineHead(l); return !t || t.startsWith(head) || head.startsWith(t); };
+    // TRAIN-REPAIR-DROP-STALE-LINE: `current` = the caller read `head` as the PR's head NOW (the repair handoff), so a line naming
+    // another head is an OLDER one that resolves to this head anyway — keeping it re-dropped #49253 42× in 30 min (12-21 · removed [])
+    const sameHead = (l: string) => { const t = lineHead(l); return d.current || !t || t.startsWith(head) || head.startsWith(t); };
     removed = mine.filter(sameHead); kept = mine.filter(l => !sameHead(l));
     mkdirSync(dirname(dropFile), { recursive: true });
     appendFileSync(dropFile, `${JSON.stringify(drop)}\n`);

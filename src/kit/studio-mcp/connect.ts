@@ -776,17 +776,13 @@ function serverList(mcp: unknown) {
 
 type GuardConfigWrite = typeof import('../config-overwrite-guard/index.js').guardConfigWrite;
 
+// withStudioConfig already holds config.json.lock. Use the same guarded atomic
+// publication for regular files and symlinks, hashing exactly the bytes we write.
 function writeStudioConfig(
-  api: ConfigApi,
-  target: ConfigTarget,
-  cfg: Parameters<ConfigApi['writeUserConfig']>[0],
+  target: Exclude<ConfigTarget, { kind: 'invalid' }>,
+  text: string,
   guardConfigWrite: GuardConfigWrite,
 ): void {
-  if (target.kind !== 'symlink') {
-    api.writeUserConfig(cfg);
-    return;
-  }
-  const text = JSON.stringify(cfg, null, 2);
   guardConfigWrite(target.target, text, { what: 'write the NEXUS user config' });
   writeBytesAtomic(target.target, text);
   try { chmodSync(target.target, 0o600); } catch { /* best-effort */ }
@@ -849,13 +845,14 @@ export async function connectElanousStudio(opts: ElanousStudioOptions): Promise<
         renameSync(backup + '.tmp', backup);
         opts.afterWrite?.('backup');
       }
+      const text = JSON.stringify({ ...cfg, stateGeneration: api.nextGeneration(cfg) }, null, 2);
       writeFileSync(ledger + '.tmp', JSON.stringify({
-        v: 1, key: studioServerKey, before: original && digest(original), after: digest(JSON.stringify(cfg, null, 2)), server,
+        v: 1, key: studioServerKey, before: original && digest(original), after: digest(text), server,
       }), { flag: 'wx', mode: 0o600 });
       opts.afterWrite?.('ledger-temp');
       renameSync(ledger + '.tmp', ledger);
       opts.afterWrite?.('ledger');
-      writeStudioConfig(api, target, cfg, guardConfigWrite);
+      writeStudioConfig(target, text, guardConfigWrite);
       opts.afterWrite?.('config');
       return { ok: true, changed: true };
     });
@@ -906,7 +903,7 @@ export async function disconnectElanousStudio({ configDir, locale = 'en' }: Pick
           return { restored: false, code, message: studioPolicy.elanous_connect_refusals[code][locale].replace('{key}', studioServerKey) };
         }
         servers.splice(servers.indexOf(matching[0]), 1);
-        writeStudioConfig(api, target, cfg, guardConfigWrite);
+        writeStudioConfig(target, JSON.stringify({ ...cfg, stateGeneration: api.nextGeneration(cfg) }, null, 2), guardConfigWrite);
       }
       clearOwnership(files);
       return { restored: true };

@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: GOAL-WIN-RECEIPT-RECORD-ARCH-PROOF
+    module: src/ux-sim/sim-world/desktop/GOAL-WIN-RECEIPT-RECORD-ARCH-PROOF.ts

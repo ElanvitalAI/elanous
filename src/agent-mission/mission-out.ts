@@ -1,10 +1,12 @@
-import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, utimesSync, writeFileSync, writeSync } from 'node:fs';
+import { registerMissionScratch } from './mission-scratch.js';
+import { reportMission } from '../land-graph/train/known-tests.js';
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, utimesSync, writeFileSync, writeSync } from 'node:fs';
 import { terminateTree } from '../shell-primitive/terminate-tree.js';
 import { findElanousRepoRoot } from '../code-edit/system-file-guard.js';
 import { inferHqRoot } from '../instance/work-root.js';
 import { randomUUID } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
-import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import type { Command } from 'commander';
 import { isPidAlive } from '../process/pid-liveness.js';
 import { debug, redactSecretText } from '../debug/log.js';
@@ -13,7 +15,7 @@ import { applyCodexCliHome, pinCodexWorkerHome, type LiveCodexHomePorts } from '
 import { applyMissionWorkerPin, MISSION_PINNED_ELN_BIN, resolvePinnedMissionWorker } from './cli-worker-session.js';
 import { loadElanWorkdirPolicy } from '../worker/workdir-contract.js';
 import { StaticLeaseExpiredError } from '../secret/static-lease-consumer.js';
-import { MissionLeaseMissingError, resolveMissionCliAuth } from './mission-cli-auth.js';
+import { MissionLeaseMissingError, resolveMissionCliAuth, type MissionCliAgent } from './mission-cli-auth.js';
 import { stateDirSourceForChild } from '../agent/identity-env.js';
 import { createMissionLineStore, MissionLineHttpError, postMissionLineEvent, type MissionLineEvent, type MissionLineType } from './mission-line.js';
 import type { LinearMissionLink } from '../intake-plane/linear-mission-sync.js';
@@ -465,6 +467,7 @@ export function createMissionOutStore(root: string, deps: MissionOutStoreDeps = 
         record.doneReceived = true;
         delete record.pendingFinalReply;
         atomicJson(safeRecordPath(root, missionId), record);
+        reportMission(root, missionId, new Date(record.updatedAt), finalText);
         const finalEvent = replies(missionId).find((event) => event.done);
         if (finalEvent) {
           try { deps.emit?.({ ...finalEvent, text: finalText }); } catch { /* persisted final reply remains authoritative */ }
@@ -702,19 +705,27 @@ export async function runMissionOutWorker(root: string, missionId: string, runAg
       return failureClass;
     };
     const probe = deps.progress ?? gitProgress;
+    const rejectEmptyTurn = (attempt: MissionAgentResult, before: ReturnType<MissionProgressProbe>, after: ReturnType<MissionProgressProbe>): MissionAgentResult => {
+      // M5-ONE-TURN-ZERO-COMMIT-FAIL: an answer file or dirty tree is not a commit.
+      // Only measured one-turn git attempts qualify; unknown evidence is not zero.
+      if (attempt.code !== 0 || attempt.turns !== 1 || !before || !after || before.head !== after.head) return attempt;
+      return { ...attempt, code: 1, failureClass: 'no-progress', stderr: 'One turn ended without a commit. Retry with another body or hand off for investigation.' };
+    };
     for (let i = 0; i < bodies.length; i++) {
       if (store.read(missionId)?.status !== 'running') return;
       currentRecord = { ...record, agent: bodies[i]! };
       const before = probe(record.cwd);
       result = await attemptBody(currentRecord, currentPrompt);
-      // MISSION-BODY-ROTATE-ON-NO-PROGRESS: a body that ended its turn «completed» with no commit, no edit and no answer made no
-      // progress — the next body in the policy order tries (the order is the cap). The last body's empty turn stays «completed».
-      const after = before && result.code === 0 && i + 1 < bodies.length ? probe(record.cwd) : null;
+      // Probe the final body too: exhausted empty turns must persist as failed.
+      const after = before && result.code === 0 ? probe(record.cwd) : null;
+      result = rejectEmptyTurn(result, before, after);
       const answered = existsSync(record.outputPath) && statSync(record.outputPath).size > 0;
-      const noProgress = !!before && !!after && after.head === before.head && !after.dirty && !answered && startupClass(result) === undefined;
+      const noProgress = result.failureClass === 'no-progress' || (!!before && !!after && after.head === before.head && !after.dirty && !answered && startupClass(result) === undefined);
       const failureClass = await recordTry(currentRecord.agent, result, noProgress);
       const why = redactSecretText(result.stderr?.trim() || (result.code === 0 ? 'completed' : `exit ${String(result.code)}`));
-      if (failureClass && i + 1 >= bodies.length) bodiesExhausted = true;
+      // A submitted final reply closes this mission's reply ledger. Fail it rather than
+      // allowing a replacement body to publish the rejected body's pending answer.
+      if (failureClass && (i + 1 >= bodies.length || store.read(missionId)?.doneReceived)) bodiesExhausted = true;
       if (!failureClass || bodiesExhausted || store.read(missionId)?.status !== 'running') break;
       // A failed body may have written a partial answer; it cannot validate the next body.
       try { unlinkSync(record.outputPath); }
@@ -741,10 +752,12 @@ export async function runMissionOutWorker(root: string, missionId: string, runAg
       // Only the corrected attempt's answer can count as output or be delivered.
       try { unlinkSync(record.outputPath); }
       catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+      const before = probe(record.cwd);
       result = await attemptBody(currentRecord, currentPrompt);
-      await recordTry(currentRecord.agent, result);
+      result = rejectEmptyTurn(result, before, before && result.code === 0 ? probe(record.cwd) : null);
+      await recordTry(currentRecord.agent, result, result.failureClass === 'no-progress');
     }
-    if (result.code !== 0) throw new Error(`agent exited with code ${String(result.code)}${result.stderr?.trim() ? `: ${result.stderr.trim()}` : ''}${bodiesExhausted ? '\nAll mission bodies failed to start; human intervention required.' : ''}`);
+    if (result.code !== 0) throw new Error(`agent exited with code ${String(result.code)}${result.stderr?.trim() ? `: ${result.stderr.trim()}` : ''}${bodiesExhausted ? '\nAll mission bodies failed to start or make progress; human intervention required.' : ''}`);
     if (!relay && (!existsSync(record.outputPath) || statSync(record.outputPath).size === 0)) throw new Error('결과 파일이 없어 미션을 실패 처리했습니다');
     const latest = relay && !relay.blocked ? await store.beginShipment(missionId) : store.read(missionId);
     if (!latest || latest.status !== 'running') return;
@@ -815,6 +828,14 @@ export async function runMissionOutWorker(root: string, missionId: string, runAg
 const PROVIDER_WORK_FRAMES: ReadonlySet<string> = new Set(['assistant', 'stream_event', 'item.started', 'item.completed']);
 const KNOWN_NON_WORK_FRAMES: ReadonlySet<string> = new Set(['system', 'user', 'result', 'thread.started', 'turn.started', 'turn.completed', 'turn.failed', 'item.updated', 'error']);
 
+/** FLEET-CODEX-OUTPUT-SYMLINK (12-21 07:3x KST): codex-cli 0.173 refuses `--output-last-message` under a symlinked directory
+ *  («Failed to open last message file …: Not a directory (os error 20)») — aws5's `~/fleet-work` → `/data/fleet-work` carded
+ *  26 of 30 fleet missions in 3 h. The internal output file's directory is resolved to its real path once, at creation (the
+ *  target the caller named is kept as given); a directory that does not exist yet keeps the given path. */
+export function canonicalOutputPath(abs: string): string {
+  try { return join(realpathSync(dirname(abs)), basename(abs)); } catch { return abs; }
+}
+
 /** MISSION-AGENT-GROK: headless single-turn on the subscription login · prompt arrives on stdin · every tool auto-approved like the PTY backend. */
 export const GROK_MISSION_ARGS = ['-p', '--output-format', 'stream-json', '--always-approve'] as const;
 /** The xAI API-key door stays shut: key vars removed and the CLI told to ignore any key auth (same as grokBackend). */
@@ -827,6 +848,16 @@ export function createProcessAgentRunner(root: string, spawnProcess: typeof spaw
   return async (record, prompt, line) => {
     if (record.agent === 'acp-hq-relay') throw new Error('HQ relay requires the mission worker');
     if (record.agent === 'agy') return (await import('./agy-acp-mission.js')).runAgyAcpMission(root, record, prompt, { baseEnv });
+    const scratch = registerMissionScratch(record.missionId);
+    try {
+      return await runChild({ ...record, agent: record.agent }, prompt + '\nUse $TMPDIR for all temporary working copies. It is removed on exit.', line, scratch.path);
+    } finally {
+      try { scratch.release(); }
+      catch (error) { debug.log('agent-mission', 'scratch-cleanup-failed', { missionId: record.missionId, error: String(error) }, { level: 'error' }); }
+    }
+  };
+
+  async function runChild(record: MissionOutRecord & { agent: MissionCliAgent }, prompt: string, line: MissionAttemptLine | undefined, path: string): Promise<MissionAgentResult> {
     // --skip-git-repo-check: a mission folder may be a plain folder (대표 12-04 09:53) — codex refuses it otherwise
     const backend = record.agent === 'codex'
       ? { command: 'codex', args: ['exec', '--json', '--skip-git-repo-check', '--approve-for-me', '--output-last-message', record.outputPath, '-'] }
@@ -834,6 +865,7 @@ export function createProcessAgentRunner(root: string, spawnProcess: typeof spaw
         ? { command: 'grok', args: [...GROK_MISSION_ARGS] }
         : { command: 'claude', args: ['-p', '--output-format', 'stream-json', '--verbose', '--dangerously-skip-permissions'] };
     const env = missionChildEnv(root, record.missionId, baseEnv, line, record.agent);
+    env.TMPDIR = env.TMP = env.TEMP = path;
     // CODEX-CLI-BODY-ACCOUNT-HOME: the account (pin · else lowest pace) → its CODEX_HOME (llm/accounts.yaml homes) before the login probe.
     if (record.agent === 'codex') applyCodexCliHome(env as Record<string, string | undefined>, baseEnv, codexHomePorts);
     // MISSION-LEASE-NATIVE: the host's subscription login first (no key) · a static lease only where no native login exists.
@@ -1076,7 +1108,23 @@ export function registerMissionOutCommand(program: Command, deps: {
       if (!result.ok) process.exitCode = 1;
     });
 
-  cmd.command('run')
+  const refuse = (json: boolean, reason: string, code = 1): void => {
+    process.exitCode = code;
+    const message = redactSecretText(reason.trim());
+    if (json) out({ json }, { refused: true, reason: message });
+    else write(`REFUSED: ${message}\n`);
+  };
+  // Commander rejects malformed options before the action. Keep its output override local to run.
+  const run = cmd.createCommand('run');
+  cmd.addCommand(run);
+  run.configureOutput({
+    ...cmd.configureOutput(),
+    outputError: message => {
+      const args = cmd.args;
+      refuse(args.includes('--json') || args.includes('--output-format=json')
+        || args.some((arg, i) => arg === '--output-format' && args[i + 1] === 'json'), message);
+    },
+  })
     .option('--agent <name>', missionAgents.join(', '))
     .option('--prompt <text>', 'Mission prompt')
     .option('--prompt-file <path>', 'Read the prompt from a UTF-8 file')
@@ -1087,38 +1135,43 @@ export function registerMissionOutCommand(program: Command, deps: {
     .option('--output-format <format>', 'text or json', 'text')
     .action(async (opts: { agent?: string; prompt?: string; promptFile?: string; out?: string; linearIssueId?: string; dryRun?: boolean; json?: boolean; outputFormat?: string; usage?: boolean }, command: Command) => {
       if (opts.usage || command.optsWithGlobals().usage) { out({ json: true }, missionUsage.commands.run); return; }
-      if (!opts.agent) { error('--agent 는 필수입니다\n'); process.exitCode = 2; return; }
-      if (!opts.out) { error('--out 은 필수입니다\n'); process.exitCode = 2; return; }
-      if (!missionAgents.some(agent => agent === opts.agent)) { error(`--agent: ${missionAgents.join(' · ')}\n`); process.exitCode = 2; return; }
-      if ((opts.prompt === undefined) === (opts.promptFile === undefined)) { error('--prompt 와 --prompt-file 중 하나만 지정하세요\n'); process.exitCode = 2; return; }
-      let prompt = opts.prompt ?? '';
-      try { if (opts.promptFile) prompt = readFileSync(resolve(opts.promptFile), 'utf8'); }
-      catch (e) { error(`프롬프트 파일 읽기 실패: ${String(e)}\n`); process.exitCode = 1; return; }
-      if (!prompt.trim()) { error('프롬프트가 비었습니다\n'); process.exitCode = 2; return; }
-      // User projects can share both the package name and AGENTS.md. Require actual mission source.
-      const candidate = findElanousRepoRoot(process.cwd());
-      const repoRoot = candidate && existsSync(join(candidate, 'AGENTS.md'))
-        && existsSync(join(candidate, 'src/agent-mission/mission-out.ts')) ? candidate : undefined;
-      const hqRoot = process.env.ELANOUS_HQ_ROOT?.trim() || inferHqRoot();
-      // Outside a checkout, leave proof lookup to the lint kit's own repository root.
-      if (repoRoot || statSync(join(hqRoot, 'seat-state'), { throwIfNoEntry: false })?.isDirectory()) {
-        const { contractFromDocument } = await import('../kit/goal-contract/index.js');
-        const { principlesDoor } = await import('../kit/principles-lint/live.js');
-        try {
-          principlesDoor('launch', { subject: 'goal', id: 'mission run', evidenceTags: [], contract: contractFromDocument(prompt), goalText: prompt, repoRoot }, { warn: line => error(line + '\n') });
-        } catch (e) { error(`${String(e)}\n`); process.exitCode = 1; return; }
-      }
-      const targetOutputPath = resolve(opts.out);
-      if (opts.outputFormat && !['text', 'json'].includes(opts.outputFormat)) { error('--output-format 은 text 또는 json 이어야 합니다\n'); process.exitCode = 2; return; }
-      if (opts.dryRun) { out(opts, { agent: opts.agent, promptChars: prompt.length, outputConfigured: true, cwd: process.cwd(), resolved: true }); return; }
-      const store = await storeAt();
+      const json = !!opts.json || opts.outputFormat === 'json';
+      if (!opts.agent) return refuse(json, '--agent is required', 2);
+      if (!opts.out) return refuse(json, '--out is required', 2);
+      if (!missionAgents.some(agent => agent === opts.agent)) return refuse(json, `--agent: ${missionAgents.join(' · ')}`, 2);
+      if ((opts.prompt === undefined) === (opts.promptFile === undefined)) return refuse(json, 'Specify exactly one of --prompt and --prompt-file', 2);
+      if (opts.outputFormat && !['text', 'json'].includes(opts.outputFormat)) return refuse(json, '--output-format must be text or json', 2);
+      const advice: string[] = [];
+      const printAdvice = () => { for (const line of advice) error(`advice: ${line}\n`); };
+      let store: Awaited<ReturnType<typeof storeAt>> | undefined;
       let record: MissionOutRecord | undefined;
       try {
+        const prompt = opts.promptFile ? readFileSync(resolve(opts.promptFile), 'utf8') : opts.prompt ?? '';
+        if (!prompt.trim()) return refuse(json, 'The mission prompt is empty', 2);
+        // User projects can share both the package name and AGENTS.md. Require actual mission source.
+        const candidate = findElanousRepoRoot(process.cwd());
+        const repoRoot = candidate && existsSync(join(candidate, 'AGENTS.md'))
+          && existsSync(join(candidate, 'src/agent-mission/mission-out.ts')) ? candidate : undefined;
+        const hqRoot = process.env.ELANOUS_HQ_ROOT?.trim() || inferHqRoot();
+        // Outside a checkout, leave proof lookup to the lint kit's own repository root.
+        if (repoRoot || statSync(join(hqRoot, 'seat-state'), { throwIfNoEntry: false })?.isDirectory()) {
+          const { contractFromDocument } = await import('../kit/goal-contract/index.js');
+          const { principlesDoor } = await import('../kit/principles-lint/live.js');
+          principlesDoor('launch', { subject: 'goal', id: 'mission run', evidenceTags: [], contract: contractFromDocument(prompt), goalText: prompt, repoRoot }, { warn: line => advice.push(line) });
+        }
+        const targetOutputPath = resolve(opts.out);
+        if (opts.dryRun) {
+          printAdvice();
+          out(opts, { agent: opts.agent, promptChars: prompt.length, outputConfigured: true, cwd: process.cwd(), resolved: true });
+          return;
+        }
+        store = await storeAt();
         const linearLink = opts.linearIssueId
           ? await (await import('../intake-plane/linear-mission-sync.js')).resolveDemoLinearMissionLink(opts.linearIssueId)
           : undefined;
         const missionId = randomUUID();
-        const outputPath = `${targetOutputPath}.eln-mission-${missionId}.tmp`;
+        // FLEET-CODEX-OUTPUT-SYMLINK: the agent writes the internal file under the real directory · the reported target is unchanged
+        const outputPath = canonicalOutputPath(`${targetOutputPath}.eln-mission-${missionId}.tmp`);
         record = store.create({ missionId, agent: opts.agent as MissionAgent, prompt, cwd: process.cwd(), outputPath, targetOutputPath, ...(linearLink ? { linearLink } : {}) });
         // Injected state roots are test fixtures: avoid discovering a global
         // daemon whose state belongs to another instance. Production callers
@@ -1140,7 +1193,7 @@ export function registerMissionOutCommand(program: Command, deps: {
         else {
           const { spawn } = await import('node:child_process');
           const entry = process.argv[1];
-          if (!entry) throw new Error('CLI 엔트리 경로를 확인할 수 없습니다');
+          if (!entry) throw new Error('Cannot resolve the CLI entry point');
           const stateRoot = await root();
           const handEnv = missionChildEnv(stateRoot, record.missionId, { ...process.env, ELANOUS_NEXUS_URL: nexusUrl ?? undefined });
           // ELAN-WORKDIR-CONTRACT (mission scope): the hand's `eln mission reply` must reach THIS universe's eln, not the first
@@ -1173,18 +1226,19 @@ export function registerMissionOutCommand(program: Command, deps: {
               env: (await import('./hq-relay-mission.js')).relayMissionWorkerEnv(workerEnv),
             })
             : spawn(process.execPath, args, { ...options, stdio: 'ignore', env: workerEnv });
-          if (!child.pid) throw new Error('미션 워커 PID 생성 실패');
+          if (!child.pid) throw new Error('Mission worker did not return a PID');
           child.unref();
           workerPid = child.pid;
         }
         await store.setPids(record.missionId, { workerPid });
-      out(opts, { id: record.missionId, missionId: record.missionId, status: 'running', artifacts: [] });
+        printAdvice();
+        out(opts, { id: record.missionId, missionId: record.missionId, status: 'running', artifacts: [] });
       } catch (e) {
-        if (record) {
+        if (record && store) {
           try { await store.finish(record.missionId, { status: 'failed', error: redactSecretText(String(e)) }); }
           catch (stateError) { debug.log('agent-mission', 'terminal-write-failed', { missionId: record.missionId, error: redactSecretText(String(stateError)) }, { level: 'error' }); }
         }
-        error(`미션 시작 실패: ${String(e)}\n`); process.exitCode = 1;
+        refuse(json, String(e));
       }
     });
 

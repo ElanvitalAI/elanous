@@ -7,11 +7,11 @@ import { prodInstanceRoot } from '../instance/resolve.js';
 import { debug } from '../debug/log.js';
 
 interface AppConfig { id: number; installation_id: number; pem: string }
-interface TokenResponse { token?: unknown; expires_at?: unknown }
+interface TokenResponse { token?: unknown; expires_at?: unknown; permissions?: Record<string, unknown>; repositories?: { name: string }[] }
 export interface GithubInstallationTokenScope { repository: string }
 interface InstallationTokenRequest {
   repositories: [string];
-  permissions: { contents: 'write'; pull_requests: 'write' };
+  permissions: { contents: 'write'; pull_requests: 'write' } | { contents: 'read' };
 }
 
 /** Synchronous HTTP seam: CmdRunner must remain synchronous for existing callers. */
@@ -60,6 +60,15 @@ function appConfigPath(explicit?: string): string {
 
 /** Scoped requests always mint anew; the returned expiry comes from GitHub's response. */
 export function githubInstallationCredential(deps: GithubAutomationTokenDeps = {}): { token: string; expires_at: string } | null {
+  return issueInstallation(deps, false);
+}
+
+/** Never share the automation cache or fall through to a personal credential. */
+export function githubReadInstallation(repository: string, deps: Omit<GithubAutomationTokenDeps, 'scope'> = {}) {
+  return issueInstallation({ ...deps, scope: { repository } }, true);
+}
+
+function issueInstallation(deps: GithubAutomationTokenDeps, readOnly: boolean) {
   let path: string;
   try { path = appConfigPath(deps.configPath); }
   catch {
@@ -88,7 +97,7 @@ export function githubInstallationCredential(deps: GithubAutomationTokenDeps = {
       throw new Error('invalid-repository');
     }
     const request: InstallationTokenRequest | undefined = repository
-      ? { repositories: [repository], permissions: { contents: 'write', pull_requests: 'write' } }
+      ? { repositories: [repository], permissions: readOnly ? { contents: 'read' } : { contents: 'write', pull_requests: 'write' } }
       : undefined;
     const fingerprint = createHash('sha256').update(JSON.stringify([path, config.id, config.installation_id, pem])).digest('hex');
     if (!request && cached?.fingerprint === fingerprint && now < cached.expiresAt - REFRESH_MARGIN_MS) return { token: cached.token, expires_at: new Date(cached.expiresAt).toISOString() };
@@ -104,6 +113,14 @@ export function githubInstallationCredential(deps: GithubAutomationTokenDeps = {
     const expiresAt = typeof response.expires_at === 'string' ? Date.parse(response.expires_at) : NaN;
     if (typeof response.token !== 'string' || !response.token || !Number.isFinite(expiresAt) ||
         expiresAt <= now + REFRESH_MARGIN_MS) throw new Error('invalid-response');
+    if (readOnly) {
+      // GitHub installation tokens expire in one hour. Reject broader grants even on HTTP success.
+      const permissions = response.permissions;
+      if (expiresAt > (deps.now ?? Date.now)() + 60 * 60_000 || !/^[A-Za-z0-9_]+$/.test(response.token) ||
+          permissions?.contents !== 'read' || Object.entries(permissions).some(([key, value]) =>
+            !['metadata', 'contents'].includes(key) || value !== 'read') ||
+          response.repositories?.length !== 1 || response.repositories[0]?.name !== repository) throw Error('unsafe-read-grant');
+    }
     if (!request) cached = { fingerprint, token: response.token, expiresAt };
     try { debug.log('auth.github-app', 'token-minted', { installationId: config.installation_id, expiresAt: new Date(expiresAt).toISOString() }); }
     catch { /* logging must not undo a valid token */ }

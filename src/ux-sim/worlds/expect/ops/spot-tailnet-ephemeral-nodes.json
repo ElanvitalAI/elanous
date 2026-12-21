@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/SPOT-TAILNET-EPHEMERAL-NODES": {
+      "expect": "green",
+      "reason": "A retired spot leaves the tailnet before its VM is terminated; the old fire-and-forget logout is caught as offline residue.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

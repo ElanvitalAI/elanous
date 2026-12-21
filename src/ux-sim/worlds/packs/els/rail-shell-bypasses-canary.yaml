@@ -1,0 +1,5 @@
+schema: 1
+world: els
+scenarios:
+  - id: RAIL-SHELL-BYPASSES-CANARY
+    module: src/ux-sim/sim-world/els/rail-shell-bypasses-canary.ts

@@ -2,7 +2,7 @@
 # (condition: the desk's events ⊕ capacity ledger change, at least every minute) · failure · owner (OP) · goal (last-tick.json) — is
 # defined ONLY in graphs/loop-agents/gate-desk/agent.yaml `wake:`; the trigger registry builds it from there (src/loop-agent/v3/
 # agent-trigger.ts). This file only names the agent and runs one tick through the shared door (`eln loop agent gate-desk tick` →
-# node kind gate-desk.scale: demand → scale request rows only). The job dispatch stays graphs/triggers/gate-desk.yaml. Do not add
+# node kind gate-desk.scale: scale requests and detached dispatch for queued pregates). The reflex trigger shares the dispatcher. Do not add
 # loop.trigger here.
 graph_id: gate-desk-agent
 version: 1

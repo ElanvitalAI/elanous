@@ -23,7 +23,7 @@ test.each(['e4-evidence', 'sim-scene'])('%s waits for confirmed capability witho
     expect(place({ ...request, candidates: [{ host }] })).toEqual([]);
     expect(events.at(-1)).toMatchObject({ chosen: null, why: expect.stringContaining('queued') });
     expect(place({ ...request, candidates: [{ host, tags: [...tags, spec.excludedHostTag!] }] })).toEqual([]);
-    expect(place({ ...request, candidates: [{ host, tags }] })).toEqual([host]);
+    expect(place({ ...request, candidates: [{ host, tags }] })).toEqual([]);
 
     const params = { cell: 'proof', build: 'abc', world: 'supervisors', scene: 'proof', pr: '1', head: 'abc' };
     const { job } = submit(store, kinds, { kind, by: 'OP', params }, 0);
@@ -35,8 +35,8 @@ test.each(['e4-evidence', 'sim-scene'])('%s waits for confirmed capability witho
       expect(report.queued[kind]?.count).toBe(1);
       expect(report.capabilityWaiting?.[0]).toMatchObject({ key: job.key, why: expect.stringContaining(tags[0]!) });
     }
-    const recovered = dispatchOnce(store, kinds, { ...deps, place, room: () => [{ host, free: spec.slots, tags }] });
-    expect(recovered.launched.map(j => j.host)).toEqual([host]);
+    const unmeasured = dispatchOnce(store, kinds, { ...deps, place, room: () => [{ host, free: spec.slots, tags }] });
+    expect(unmeasured.launched).toEqual([]);
   } finally {
     if (saved === undefined) delete process.env.RESOURCE_FACTS_LEDGER;
     else process.env.RESOURCE_FACTS_LEDGER = saved;

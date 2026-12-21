@@ -1,0 +1,81 @@
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { repairCellDeps } from '../../../cli/land-graph-cli.js';
+import { getElanousConfigDirOverride, getElanousConfigDirOverrideSource, resetElanousConfigDir, setElanousConfigDir } from '../../../elanous-config-dir.js';
+import { appendRepairRow, loadRepairPolicy } from '../../../kit/smart-merge/repair-lane.js';
+import { loadConflictRoutePolicy } from '../../../land-graph/conflict-route.js';
+import { tickLand, type LandDeps, type PrInfo } from '../../../land-graph/land-graph.js';
+import { listChecklist, setItem } from '../../../release-loop/checklist.js';
+import { setBoard } from '../../../release-loop/current-board.js';
+import { simWorldFailure, type SimWorldScenario } from '../types.js';
+
+export const simWorldScenarios: readonly SimWorldScenario[] = [{
+  id: 'GOAL-ORPHAN-AUTHOR-SEMANTIC-CONFLICT-ROUTE-PROOF',
+  title: 'An existing author repair becomes a rebuild once the author is inactive',
+  async run(ctx) {
+    const root = join(ctx.universeRoot, 'land');
+    const prev = getElanousConfigDirOverride(), source = getElanousConfigDirOverrideSource();
+    setElanousConfigDir(root);
+    try {
+      const version = '9.9.9';
+      setBoard({ to: version, by: 'sim', cause: 'isolated repair board' });
+      mkdirSync(join(root, 'nexus'), { recursive: true });
+      writeFileSync(join(root, 'nexus', 'cell-writer-leases.jsonl'), '');
+      const path = join(root, 'federation.yaml');
+      writeFileSync(path, 'org:\n  duties:\n    landing: TC\n    veto: JUD\n');
+      const pr: PrInfo = { number: 48145, head: 'a'.repeat(40), headRef: 'feature', base: 'main', draft: false,
+        state: 'OPEN', title: 'Synthetic conflict', author: 'WR', files: ['src/a.ts'], updatedAt: '2026-12-04T00:00:00Z' };
+      let now = new Date('2026-12-04T23:59:59Z');
+      appendRepairRow(root, { at: '2026-12-04T23:00:00Z', pr: pr.number, head: pr.head, result: 'rework',
+        engineHash: loadRepairPolicy()!.engineHash!, why: 'own-file hunks left: src/a.ts' });
+      const deps: LandDeps = {
+        ...repairCellDeps(), now: () => now, stateRoot: root, mode: 'live', slots: 1, org: { path },
+        conflictRoute: loadConflictRoutePolicy(), listPrs: async () => [pr], prNow: async () => pr,
+        receipt: () => null, olderReceiptHead: () => null, focused: () => 'unreadable', security: () => [],
+        land: async () => { throw new Error('unexpected merge'); }, post: () => {}, record: () => {},
+      };
+      const first = await tickLand(deps);
+      const initial = listChecklist(version).items[0];
+      if (initial?.id !== 'LAND-REPAIR-48145' || !initial.body?.includes('the author is the only repairer'))
+        return simWorldFailure('missing author repair', JSON.stringify(first.repairCells));
+      // Race a human edit against the first promotion. The next tick must re-read and preserve it.
+      const note = 'Keep this routing note.  \n  Preserve indentation.';
+      const port = deps.repairCell!;
+      const promote = port.promote!;
+      port.promote = (v, expected, body) => {
+        setItem(v, expected.id, { body: expected.body!.replace(/^prescription: /m, note + '\nprescription: ')
+          .replace(/^refusal: .*/m, '$& · Keep inline note.') + '\nKeep this note.' }, 'sim');
+        promote(v, expected, body);
+      };
+      now = new Date('2026-12-05T00:00:00Z');
+      const raced = await tickLand(deps);
+      if (raced.repairCells?.outcomes[0]?.action !== 'promotion-failed')
+        return simWorldFailure('stale snapshot was not rejected', JSON.stringify(raced.repairCells));
+      port.promote = promote;
+      const second = await tickLand(deps);
+      const board = listChecklist(version);
+      const cell = board.items[0]!;
+      if (board.items.length !== 1 || cell.id !== initial.id || !cell.body?.includes('Rebuild on main and preserve both changes: src/a.ts') ||
+          cell.body.includes('the author') || !cell.body.endsWith('Keep this note.') || JSON.stringify(cell.contract) !== JSON.stringify(initial.contract))
+        return simWorldFailure('stale or overwritten repair', JSON.stringify({ pass: second.repairCells, body: cell.body }));
+      if (!/^refusal: .* · Keep inline note\.$/m.test(cell.body))
+        return simWorldFailure('lost inline refusal note', cell.body);
+      if (!cell.body.includes('next: Rebuild on main') || cell.body.includes('next: check out'))
+        return simWorldFailure('conflicting rebuild instructions', cell.body);
+      if (second.repairCells?.outcomes[0]?.action !== 'promoted' || !cell.body.includes('\n' + note + '\nprescription: '))
+        return simWorldFailure('lost routing note on promotion', cell.body);
+      setItem(version, cell.id, { body: cell.body.replace('next: Rebuild on main', 'next: outdated') }, 'sim');
+      const refresh = await tickLand(deps);
+      const refreshed = listChecklist(version);
+      if (refresh.repairCells?.outcomes[0]?.action !== 'promoted' || refreshed.items[0]?.body !== cell.body)
+        return simWorldFailure('routing refresh changed notes or left stale instructions', JSON.stringify(refreshed.items));
+      await tickLand(deps);
+      if (listChecklist(version).history.length !== refreshed.history.length) return simWorldFailure('duplicate write', cell.id);
+      ctx.recorder.event('repair-transition', { id: cell.id, outcomes: second.repairCells?.outcomes });
+      return { ok: true };
+    } finally {
+      if (prev) setElanousConfigDir(prev, source);
+      else resetElanousConfigDir();
+    }
+  },
+}];

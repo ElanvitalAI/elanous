@@ -57,7 +57,7 @@ export function world(root: string, size: number, bodies: number) {
   const tick = (overrides: Partial<ButlerPorts> = {}, rows = [...cells.values()]) => runTick({
     now: new Date(now), version: '0.4.22', cells: rows, prFacts: facts, holds: [], blocks: [], hands: [],
   }, { ...ports, ...overrides });
-  return { tick, cells, now: () => now, memory: ports.memory, writes, fleet, judge: ports.judgeCriterion!, advance(ms: number) { now += ms; },
+  return { tick, cells, ports, facts, now: () => now, memory: ports.memory, writes, fleet, judge: ports.judgeCriterion!, advance(ms: number) { now += ms; },
     metrics: () => ({ peak, jobs, local, minutes: (now - start) / minute }) };
 }
 

@@ -200,6 +200,15 @@ export async function runCeoTick(o: { root: string; nowMs: number; version: stri
   if (o.door) {
     for (const card of row.flapCards ?? []) card.sent = o.door(card.argv).rc === 0;
     if (row.heal) {
+      // A request without a matching act cannot be delivered. Preserve the original order for OP
+      // without guessing an act or treating other CLI errors (also rc 2) as a successful handoff.
+      const recordOrder = (owner: string, argv: readonly string[], result: ReturnType<Door>) => {
+        const body = argv.indexOf('--body');
+        if (result.rc !== 2 || argv[0] !== 'msg' || argv[1] !== 'post' || body < 0 || !argv[body + 1]
+            || !result.out.split(' · ').some(line => line.startsWith(`msg: no-act-door: ${owner} `))) return result;
+        (row.pendingOrders ??= []).push({ owner, body: argv[body + 1]!, reason: 'no-act-door', rc: result.rc });
+        return { rc: 0, out: `Order pending for ${owner} (no-act-door, rc 2)` };
+      };
       const detach = o.detach;
       let rs: { rc: number | null; out: string }[];
       if (row.heal.revive && detach) {
@@ -216,10 +225,15 @@ export async function runCeoTick(o: { root: string; nowMs: number; version: stri
           const id = /#(\d+)/u.exec(r.out)?.[1];
           if (r.rc !== 0) x.failed = `rc ${r.rc}`;
           else if (id) x.msgId = Number(id);
-          return r;
+          return recordOrder(x.owner, x.argv, r);
         });
         if (held.length) rs.push({ rc: 0, out: held.join(' · ') });
-      } else rs = row.heal.door === 'decide' ? [] : [o.door(row.heal.argv)];
+      } else if (row.heal.door === 'decide') rs = [];
+      else {
+        const { door, owner, argv } = row.heal;
+        const result = o.door(argv);
+        rs = [door === 'order' ? recordOrder(owner, argv, result) : result];
+      }
       row.rc = rs.find(r => r.rc !== 0)?.rc ?? 0; row.out = rs.map(r => r.out).join(' · ').slice(0, 480);
     }
   }

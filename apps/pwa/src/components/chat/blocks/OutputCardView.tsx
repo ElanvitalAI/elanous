@@ -27,9 +27,12 @@ export function OutputCardView({ card }: { card: OutputCard }) {
   };
   return <section data-elanous-output-card data-run-id={card.ref.run} data-status={card.status}
     className="my-2 max-w-xl rounded-lg border border-border bg-card p-3 text-sm text-card-foreground">
-    <div className="font-semibold">{card.title}</div>
-    <div className="mt-1 text-muted-foreground">{card.result}</div>
+    <div data-output-card-result className="font-semibold">{card.result}</div>
+    <div className="mt-1 text-muted-foreground">{card.title}</div>
     {card.blocked && <div role="alert" className="mt-2 text-destructive">{card.blocked.what} — {card.blocked.humanAction}</div>}
+    <div data-output-card-evidence className="mt-2 text-xs text-muted-foreground">
+      Evidence: {card.evidence.frameHashes.length} frames · {card.evidence.mode}
+    </div>
     {card.replay.href && <a data-output-card-replay href={card.replay.href} className="mt-2 inline-block text-xs underline">{card.replay.label}</a>}
     <div className="mt-3 flex flex-wrap items-center gap-2">
       {card.buttons.map(button => <button key={button.door} type="button" data-output-card-door={button.door}

@@ -8,6 +8,7 @@ import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, 
 import { tmpdir } from 'node:os';
 import { join, relative, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { channel } from 'node:diagnostics_channel';
 import type { Command } from 'commander';
 import { parse, stringify } from 'yaml';
 import { missingContractBlocks, parseGoalContract, type GoalContract, type GoalProof } from '../goal-contract/index.js';
@@ -16,6 +17,7 @@ import { CELL_ID_RE, CONTRACT_SCENE_PLAN, SCENE_REF_RE, formatContractScene, par
 import type { SimWorldPackId } from '../../ux-sim/sim-world/types.js';
 
 const ROOT = resolve(import.meta.dir, '../../..');
+const proofTrace = channel('elanous.cell-proof');
 // CONTRACT-GATE-CENTRAL: one grammar for scene refs and cell ids (the plan line · the worker · pregate.py share it)
 const SCENE_REF = SCENE_REF_RE;
 const CELL_ID = CELL_ID_RE;
@@ -253,10 +255,18 @@ export function contractSceneGaps(contract: GoalContract, registry: ReadonlyMap<
 /** CELL-CORE-PROOF-AT-READY: the scene registry of a PR head, read from `repo` without a checkout (git archive of the registry ⊕
  *  sim-world) — the one reader dev-review post-impl and the pregate core-proof step share. Throws when the head is unreadable. */
 export function headSceneRegistry(repo: string, head: string, policy: CellDoorPolicy): ReadonlyMap<string, SceneRow> {
+  proofTrace.publish('headSceneRegistry');
+  // git archive rejects even one unmatched pathspec. An empty but readable tree
+  // has no registered scenes, while an unknown commit remains unmeasured.
+  const tree = spawnSync('git', ['ls-tree', '-z', '--name-only', head, '--', policy.sceneRegistry, 'src/ux-sim/sim-world'],
+    { cwd: repo, encoding: 'utf8' });
+  if (tree.status !== 0) throw new Error('PR head scene registry unavailable');
+  const paths = tree.stdout.split('\0').filter(Boolean);
+  if (!paths.includes(policy.sceneRegistry)) return new Map();
   const root = mkdtempSync(join(tmpdir(), 'cell-door-head-'));
   try {
     const archive = join(root, 'head.tar');
-    const git = spawnSync('git', ['archive', `--output=${archive}`, head, '--', policy.sceneRegistry, 'src/ux-sim/sim-world'], { cwd: repo });
+    const git = spawnSync('git', ['archive', `--output=${archive}`, head, '--', ...paths], { cwd: repo });
     if (git.status !== 0) throw new Error('PR head scene registry unavailable');
     const tar = spawnSync('tar', ['-xf', archive, '-C', root]);
     if (tar.status !== 0) throw new Error('PR head scene registry extraction failed');
@@ -268,6 +278,7 @@ export function headSceneRegistry(repo: string, head: string, policy: CellDoorPo
  *  the pregate gate) · `all` = every proof row (dev-review post-impl). Same gaps function, same refusal line. */
 export function cellProofCheck(cell: string, contract: GoalContract, registry: ReadonlyMap<string, SceneRow>, policy: Pick<CellDoorPolicy, 'sceneExpectGreen'>,
   opts: { scope: 'core' | 'all'; e4Missing?: boolean }): { gaps: SceneGap[]; refusal: string | null } {
+  proofTrace.publish(`cellProofCheck ${opts.scope} ${cell}`);
   const scoped = opts.scope === 'core' ? { ...contract, edges: [], universe: [] } : contract;
   const gaps = contractSceneGaps(scoped, registry, policy);
   return { gaps, refusal: cellCheckRefusal(cell, gaps, opts.e4Missing === true) };

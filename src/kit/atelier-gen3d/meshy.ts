@@ -1,6 +1,10 @@
 import { mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import pack from '../../../graphs/policies/booth-studio-gen3d.yaml';
+import grant from '../../../graphs/policies/compute-grant.yaml';
+import product from '../../../graphs/policies/atelier-product.yaml';
+import { parseGrantPolicy } from '../compute-grant/policy.js';
+import { meshyAdapter } from '../compute-grant/providers.js';
 import { glbBytes } from '../booth-studio-gpu/convert.js';
 import { resolveGpuSource, runOnSeat, type SeatEntry } from '../compute-grant/client.js';
 import type { Gen3dAvailability, Gen3dEngine, Gen3dResult, Gen3dStage } from './contract.js';
@@ -9,6 +13,8 @@ export type MeshyContext = {
   seatsPath: string;
   now?: () => Date;
   meshySecretRef?: string;
+  /** Only Atelier opts into billing a personal key. The desktop vault is separate. */
+  meshyKey?: () => Promise<string | null>;
   readSecret?: (ref: string) => Promise<string | null>;
 };
 type MeshyOptions = MeshyContext & {
@@ -17,13 +23,16 @@ type MeshyOptions = MeshyContext & {
 };
 
 const policy = pack.meshy;
+const job = parseGrantPolicy({ jobs: { [policy.seat_job]: grant.jobs[policy.seat_job] } }).jobs[policy.seat_job]!;
+const creditOut = () => ({ ok: false, reason: 'budget', line: 'status.gen3dProviderCreditOut' } as const);
 const unitsPerMega = 1_000_000; // SI conversion for bytes and USD micros.
 const millisPerSecond = 1000; // SI conversion.
 export const meshyEtaSeconds = Math.min(policy.eta_s, policy.timeout_s);
 export const meshyDownloadMaxBytes = pack.props.max_glb_mb * unitsPerMega;
 
 async function source(ctx: MeshyContext) {
-  // Until the direct adapter supports photos, a usable seat takes precedence.
+  const key = await ctx.meshyKey?.();
+  if (key) return { kind: 'atelier' as const, key };
   const seat = resolveGpuSource(policy.seat_job, { ...ctx, ownKeyPresent: false });
   if (seat.kind === 'grant') return seat;
   const ownSecretRef = ctx.meshySecretRef ?? policy.own_secret_ref;
@@ -32,8 +41,6 @@ async function source(ctx: MeshyContext) {
 }
 
 function unavailable(route: Awaited<ReturnType<typeof source>>): Gen3dAvailability {
-  // BYOK seam: after providers.ts supports the image job, use
-  // meshyAdapter().run(imageJob, { key, input: { image }, ...runContext }).
   return route.kind === 'own-key'
     ? { ok: false, need: 'setup', line: 'status.gen3dMeshySetup' }
     : { ok: false, need: 'code', line: 'status.gen3dConnect' };
@@ -41,6 +48,7 @@ function unavailable(route: Awaited<ReturnType<typeof source>>): Gen3dAvailabili
 
 export async function meshyAvailability(ctx: MeshyContext): Promise<Gen3dAvailability> {
   const route = await source(ctx);
+  if (route.kind === 'atelier') return { ok: true, source: 'own-key' };
   return route.kind === 'grant' ? { ok: true, source: 'seat' } : unavailable(route);
 }
 
@@ -56,6 +64,10 @@ async function download(modelUrl: string, seat: SeatEntry, doFetch: NonNullable<
     headers: { authorization: `Bearer ${seat.token}` }, redirect: 'error',
     signal: AbortSignal.any([signal, timeout]),
   });
+  return readModel(response, seat.token);
+}
+
+async function readModel(response: Response, secret: string) {
   if (!response.ok || !response.body || Number(response.headers.get('content-length')) > meshyDownloadMaxBytes) {
     await response.body?.cancel().catch(() => {});
     return { expired: response.status === 410 }; // Source: compute-grant/files.ts retention response.
@@ -78,7 +90,7 @@ async function download(modelUrl: string, seat: SeatEntry, doFetch: NonNullable<
     reader.releaseLock();
   }
   const glb = Buffer.concat(chunks, bytes);
-  return glbBytes(glb) && !glb.includes(seat.token) ? { glb } : {};
+  return glbBytes(glb) && !glb.includes(secret) ? { glb } : {};
 }
 
 async function publish(glb: Buffer, path: string, signal: AbortSignal) {
@@ -109,24 +121,48 @@ export function meshyEngine(opts: MeshyOptions): Gen3dEngine<MeshyContext> {
           || !Number.isFinite(refHeightM) || refHeightM <= 0) return { ok: false, reason: 'provider' };
         const route = await source(opts);
         if (route.kind === 'own-key') return { ok: false, reason: 'setup', line: 'status.gen3dMeshySetup' };
-        if (route.kind !== 'grant') return { ok: false, reason: 'connect' };
-        const requestSignal = AbortSignal.any([signal, AbortSignal.timeout(policy.timeout_s * millisPerSecond)]);
+        const timeout = Math.max(1, Math.min(policy.timeout_s, job.maxSeconds)) * millisPerSecond;
+        const requestSignal = AbortSignal.any([signal, AbortSignal.timeout(timeout)]);
         requestSignal.throwIfAborted();
-        const run = await runOnSeat(route.seat, policy.seat_job, { image_b64: photo.toString('base64') },
-          (url, init) => doFetch(url, { ...init, signal: requestSignal, redirect: 'error' }));
+        const input = { image_b64: photo.toString('base64') };
+        let glb: Buffer | undefined;
+        if (route.kind === 'atelier') {
+          const adapter = meshyAdapter({
+            apiBase: new URL(product.byok.meshy_balance_url).origin,
+            fetch: (url, init) => doFetch(url, { ...init, redirect: 'error' }),
+          });
+          const run = await adapter.run(job, {
+            key: route.key, input, jobRef: job.id, deadlineMs: Date.now() + timeout, signal: requestSignal,
+          });
+          costMicros = run.costMicros;
+          if (run.refusal === 'provider-credit-out') return creditOut();
+          const link = run.output.modelUrl;
+          if (!run.ok || typeof link !== 'string' || link.includes(route.key)) return { ok: false, reason: 'provider', costMicros };
+          const url = new URL(link);
+          if (url.origin !== policy.asset_origin || url.username || url.password) return { ok: false, reason: 'provider', costMicros };
+          // Signed download. Never forward API credentials to the asset host.
+          const response = await doFetch(url.href, { signal: requestSignal, redirect: 'error' });
+          glb = (await readModel(response, route.key)).glb;
+        } else {
+          if (route.kind !== 'grant') return { ok: false, reason: 'connect' };
+          const run = await runOnSeat(route.seat, policy.seat_job, input,
+            (url, init) => doFetch(url, { ...init, signal: requestSignal, redirect: 'error' }));
+          signal.throwIfAborted();
+          if (!run.ok && run.code === 'provider-credit-out') return creditOut();
+          if (!run.ok) return { ok: false, reason: ['seat-cap-reached', 'budget-exhausted'].includes(run.code) ? 'budget' : 'provider' };
+          const cost = Math.round(Number(String(run.cost ?? '').replace(/^\$/, '')) * unitsPerMega);
+          if (Number.isSafeInteger(cost) && cost >= 0) costMicros = cost;
+          if (typeof run.output?.modelUrl !== 'string') return { ok: false, reason: 'provider', costMicros };
+          const model = await download(run.output.modelUrl, route.seat, doFetch, signal);
+          if (model.expired) return { ok: false, reason: 'provider', costMicros, line: 'status.gen3dMeshyExpired' };
+          glb = model.glb;
+        }
         signal.throwIfAborted();
-        if (!run.ok && run.code === 'provider-credit-out') return { ok: false, reason: 'budget', line: 'status.gen3dProviderCreditOut' };
-        if (!run.ok) return { ok: false, reason: ['seat-cap-reached', 'budget-exhausted'].includes(run.code) ? 'budget' : 'provider' };
-        const cost = Math.round(Number(String(run.cost ?? '').replace(/^\$/, '')) * unitsPerMega);
-        if (Number.isSafeInteger(cost) && cost >= 0) costMicros = cost;
-        if (typeof run.output?.modelUrl !== 'string') return { ok: false, reason: 'provider', costMicros };
-        const { glb, expired } = await download(run.output.modelUrl, route.seat, doFetch, signal);
-        signal.throwIfAborted();
-        if (!glb) return { ok: false, reason: 'provider', costMicros, ...(expired && { line: 'status.gen3dMeshyExpired' }) };
+        if (!glb) return { ok: false, reason: 'provider', costMicros };
         const path = opts.outPath('quality');
         await publish(glb, path, signal);
         // The relay does not report face counts. The placement renderer measures the loaded geometry.
-        asset = { ok: true, glb: path, faces: 0, source: 'seat', stage: 'quality', costMicros };
+        asset = { ok: true, glb: path, faces: 0, source: route.kind === 'atelier' ? 'own-key' : 'seat', stage: 'quality', costMicros };
       } catch {
         return { ok: false, reason: signal.aborted ? 'cancelled' : 'provider', costMicros };
       }

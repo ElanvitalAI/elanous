@@ -96,6 +96,11 @@ export const SUPERVISOR_NODE_KINDS: Readonly<Record<string, NodeKindDef>> = {
     kind: 'bottleneck-doctor.diagnose', status: 'ready', step: 'observe',
     describe: 'Choose the first red stage, prescribe to its owner, and verify due episodes for COS',
   },
+  // CORE4-COUNCIL-WHOLE-BOARD (0.4.18 P0 · 대표 12-17 03:1x): the core four (OP · COS · GUARDIAN · TC) read the same whole board before judging.
+  'board.read': {
+    kind: 'board.read', status: 'ready',
+    describe: 'whole board read (src/coordination/board-live.ts liveBoardRead) — the organ\'s board card (board@1 share: contradictions · sub escalations · stage holds · board id) as its judgement input · a stale card starts one detached `eln fed board --write` (single flight) · never blocks the tick · fail-open',
+  },
   'risk-report.respond': {
     kind: 'risk-report.respond', status: 'ready',
     describe: 'risk-phase report auto-answer (kit/risk-phase respond.ts) — an unanswered «위험 국면 상황 보고 요청» addressed to this seat in the active phase → one 3-line answer (KPI · 막힌 것 · 필요한 결정 · fallback 정상 운영/없음/없음) through the same door `eln risk report` uses (recordReport) · never answers another seat · fail-open (never blocks the tick)',

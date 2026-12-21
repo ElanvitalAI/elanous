@@ -171,10 +171,10 @@ export function liveCapacityDoorPorts(p: CapacityDoorPolicy, o: { review?: () =>
 
 /** Consecutive scale-up refusals keyed by the requested capability (or lane for untagged requests).
  * A repeated response to the same request is not a second refusal. Grants reset only their own purpose. */
-export function capacityRefusalStreaks(rows: readonly import('../gate-desk/capacity.js').CapRow[], nowMs: number, p: { count: number; windowMin: number }): Array<{ lane: string; purpose: string; refused: number; whys: string[] }> {
+export function capacityRefusalStreaks(rows: readonly import('../gate-desk/capacity.js').CapRow[], nowMs: number, p: { count: number; windowMin: number }): Array<{ lane: string; purpose: string; refused: number; requestId: string; whys: string[] }> {
   const requests = new Map(rows.filter((r): r is import('../gate-desk/capacity.js').RequestRow => r.type === 'request').map(r => [r.id, r]));
   const seen = new Set<string>();
-  const streaks = new Map<string, { lane: string; purpose: string; refused: number; whys: string[] }>();
+  const streaks = new Map<string, { lane: string; purpose: string; refused: number; requestId: string; whys: string[] }>();
   const responses = rows.filter((r): r is import('../gate-desk/capacity.js').ResponseRow => r.type === 'response' && r.requestKind === 'scale-up')
     .slice().sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
   for (const r of responses) {
@@ -182,49 +182,32 @@ export function capacityRefusalStreaks(rows: readonly import('../gate-desk/capac
     if (!Number.isFinite(t) || t > nowMs || nowMs - t > p.windowMin * 60_000 || seen.has(r.requestId)) continue;
     seen.add(r.requestId);
     const req = requests.get(r.requestId);
-    const purpose = req?.requiredHostTag ? `capability:${req.requiredHostTag}` : `lane:${r.lane}`;
+    const purpose = req?.requiredHostTag ? `capability:${req.requiredHostTag.replace(/^capability:/, '')}` : `lane:${r.lane}`;
     // Readiness has its own lane threshold and daily card. Keep the raw refusal in the ledger for deskAsk.
     if (r.decision !== 'refused' || r.refusalClass === 'spot-held-readiness') { streaks.delete(purpose); continue; }
     const prior = streaks.get(purpose);
-    streaks.set(purpose, { lane: r.lane, purpose, refused: (prior?.refused ?? 0) + 1, whys: [...new Set([...(prior?.whys ?? []), r.why])] });
+    streaks.set(purpose, { lane: r.lane, purpose, requestId: r.requestId, refused: (prior?.refused ?? 0) + 1, whys: [...new Set([...(prior?.whys ?? []), r.why])] });
   }
   return [...streaks.values()].filter(s => s.refused >= p.count);
 }
 
-/** CAPACITY-REFUSAL-ESCALATE (12-16 test-run 58 queued · wait 104 min · userns candidates 0): a refusal streak already raises a
- *  GUARDIAN card and rides to the spot fleet as a desk ask (spot-workers deskAsk) — but when the spot fleet then did not launch
- *  (no candidate image for the capability · a guard denied · its decision is stale) nobody above GUARDIAN heard, and when the
- *  land refusals were mostly infra-RED the streak was read as «too few hosts» when the hosts were broken.
- *  Pure: per streak one verdict —
- *    infra-red      the kpi-capacity land tally shows infra-RED ≥ every other RED (and > 0) → one OP card naming the cause, per day
- *    supplied       the spot fleet decided `launch` inside the same refusal window → no card (the supply is on its way)
- *    supply-failed  otherwise → one OP card per purpose per day, quoting the spot decision (or «unreadable / stale»)
- *  No number lives here: the window is the refusal policy's (job-kinds.yaml capacity.refusal_incident.window_min). */
-export interface SpotDecisionFact { readonly ts?: unknown; readonly choice?: unknown; readonly why?: unknown; readonly decidedBy?: unknown }
-export interface RefusalEscalation {
-  readonly purpose: string; readonly verdict: 'infra-red' | 'supplied' | 'supply-failed';
-  readonly card: { readonly key: string; readonly detail: string } | null;
-}
+
+/** Report only after the guarded catalog search and onboarding. A launch decision alone supplies no room. */
 export function planRefusalEscalation(
-  streaks: readonly { lane: string; purpose: string; refused: number; whys: readonly string[] }[],
-  o: { nowMs: number; windowMin: number; spot: SpotDecisionFact | null; landTop: readonly { cls?: unknown; n?: unknown }[] | null },
-): RefusalEscalation[] {
-  if (!streaks.length) return [];
-  const day = new Date(o.nowMs + 9 * 3_600_000).toISOString().slice(0, 10); // not-policy: KST day (the incident key's day, as refusalStreaks)
-  const n = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 0);
-  const infraRed = (o.landTop ?? []).filter(r => r.cls === 'infra').reduce((a, r) => a + n(r.n), 0);
-  const otherRed = (o.landTop ?? []).filter(r => r.cls !== 'infra').reduce((a, r) => a + n(r.n), 0);
-  if (infraRed > 0 && infraRed >= otherRed) {
-    const purposes = streaks.map(s => `${s.purpose} ×${s.refused}`).join(' · ');
-    return streaks.map((s, i) => ({ purpose: s.purpose, verdict: 'infra-red' as const, card: i ? null : { key: `capacity-refusal-infra-red:${day}`,
-      detail: `[용량 · 원인 = infra-RED] 증설 거절 연속(${purposes}) — 착지 거절 중 infra-RED ${infraRed} ≥ 그 밖 ${otherRed}: 호스트 수가 아니라 호스트 고장이 원인 · 확인: eln job capacity --json · kpi-capacity facts.json land.top` } }));
-  }
-  const ts = typeof o.spot?.ts === 'string' ? Date.parse(o.spot.ts) : NaN;
-  const fresh = Number.isFinite(ts) && ts <= o.nowMs && o.nowMs - ts <= o.windowMin * 60_000;
-  const launched = fresh && o.spot?.choice === 'launch';
-  const spotWhy = !o.spot ? 'spot decision unreadable' : !fresh ? `spot decision stale (${typeof o.spot.ts === 'string' ? o.spot.ts : '?'})`
-    : `spot ${String(o.spot.choice)} by ${String(o.spot.decidedBy ?? '?')}: ${String(o.spot.why ?? '').slice(0, 160)}`; // not-policy: display truncation
-  return streaks.map(s => launched ? { purpose: s.purpose, verdict: 'supplied' as const, card: null }
-    : { purpose: s.purpose, verdict: 'supply-failed' as const, card: { key: `capacity-refusal-supply-failed:${s.purpose}:${day}`,
-      detail: `[용량 · 후보 공급 실패] ${s.purpose}(${s.lane}) 증설 ${s.refused}회 연속 거절 — 스팟 공급이 따르지 않음: ${spotWhy} · 거절 사유: ${s.whys.join(' | ').slice(0, 240)} · 확인: eln job capacity --json · guardian-spot-workers decision.json` } }); // not-policy: display truncation
+  streaks: ReturnType<typeof capacityRefusalStreaks>, readyRequests: ReadonlySet<string>, nowMs: number,
+  landTop: readonly { cls?: unknown; n?: unknown }[],
+) {
+  const day = new Date(nowMs + 9 * 3_600_000).toISOString().slice(0, 10); // KST day
+  const total = (infra: boolean) => landTop.reduce((sum, r) =>
+    sum + ((r.cls === 'infra') === infra && typeof r.n === 'number' && Number.isFinite(r.n) && r.n > 0 ? r.n : 0), 0);
+  const infra = total(true), other = total(false);
+  return streaks.map(({ purpose, requestId, refused, whys }) => {
+    const supplied = readyRequests.has(requestId);
+    const verdict = infra > 0 && infra >= other ? 'infra-red' : supplied ? 'supplied' : 'supply-failed';
+    const detail = `${purpose} · ${refused} consecutive capacity refusals · infra-RED ${infra}/${infra + other} · `
+      + (supplied ? 'Worker ready. Inspect infrastructure failures.' : 'No ready worker. Check guardian spot offers, quota and onboarding.')
+      + ' ' + whys.join(' | ').slice(0, 240);
+    return { purpose, requestId, verdict, supplied, card: verdict === 'supplied' ? null :
+      { key: `capacity-refusal-${supplied ? verdict : 'supply-failed'}:${purpose}:${day}`, detail } };
+  });
 }

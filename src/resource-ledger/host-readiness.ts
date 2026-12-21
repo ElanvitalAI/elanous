@@ -1,4 +1,8 @@
 import { readResourceLedger, resourceLedgerPath, type HostReadinessHeartbeat } from './resource-ledger.js';
+import { resolveFacts } from '../kit/resource-facts/facts.js';
+import { readinessCurrent } from '../kit/host-readiness/index.js';
+import { foldWorld } from './world-registry.js';
+import { debug } from '../debug/log.js';
 import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -110,7 +114,7 @@ function stateForHeartbeat(heartbeat: HostReadinessHeartbeat, now: Date): HostRe
 }
 
 /** Project the latest Nexus ledger heartbeat per host; stale or unavailable hosts never appear ready. */
-export function projectHostReadiness(events: ReturnType<typeof readResourceLedger>, now = new Date()): HostReadinessState[] {
+export function heartbeatDiagnostics(events: ReturnType<typeof readResourceLedger>, now = new Date()): HostReadinessState[] {
   const latest = new Map<string, HostReadinessHeartbeat>();
   for (const event of events) {
     if (event.event !== 'host-readiness-heartbeat') continue;
@@ -142,17 +146,36 @@ function readLegacyHostReadiness(path: string): HostReadinessState[] {
   return [...latest.values()];
 }
 
-/** Read the Nexus ledger and preserve legacy readiness rows until a newer heartbeat replaces them. */
-export function readHostReadiness(path = resourceLedgerPath()): HostReadinessState[] {
-  return readHostReadinessFromPaths(path, process.env.ELANOUS_HOST_READINESS_LEDGER
-    ?? join(homedir(), 'elanous-hq/seat-state/OP/host-readiness.tsv'));
+// Heartbeat grades are diagnostic comparisons only. Never donate their verdict or timestamp to the world row.
+const reported = new Set<string>();
+export function projectHostReadiness(events: ReturnType<typeof readResourceLedger>, now = new Date(),
+  legacy: HostReadinessState[] = [], report = (message: string) => debug.log('resource-facts', 'readiness-conflict', { message }, { level: 'warn' }),
+  actors = foldWorld(events, now).actors): HostReadinessState[] {
+  const facts = resolveFacts({ actors, ledger: null, policy: null, now });
+  const prior = new Map<string, HostReadinessState[]>();
+  for (const sample of [...heartbeatDiagnostics(events, now), ...legacy]) {
+    prior.set(sample.host, [...(prior.get(sample.host) ?? []), sample]);
+  }
+  const rows: HostReadinessState[] = [];
+  for (const f of facts.hosts) {
+    if (!f.readiness) continue;
+    const row = readinessCurrent(f);
+    const verdict = !row ? 'UNMEASURED' : row.verdict === 'ready' ? 'READY' : 'BLOCKED';
+    if (prior.get(f.host)?.some(s => s.verdict !== verdict) && !reported.has(f.host)) {
+      reported.add(f.host);
+      try { report(`${f.host}: ignored heartbeat/TSV disagreement · world readiness ${verdict}`); }
+      catch { /* observation cannot change admission */ }
+    }
+    rows.push({ host: f.host, at: f.readiness.at, verdict, failed: [...(row?.failed ?? [])],
+      reason: row ? row.reason : 'readiness void' });
+  }
+  return rows;
 }
 
-function readHostReadinessFromPaths(path: string, legacyPath: string): HostReadinessState[] {
-  const combined = new Map(readLegacyHostReadiness(legacyPath).map(state => [state.host, state]));
-  for (const state of projectHostReadiness(readResourceLedger(path))) {
-    const previous = combined.get(state.host);
-    if (!previous || Date.parse(state.at) > Date.parse(previous.at)) combined.set(state.host, state);
-  }
-  return [...combined.values()];
+export function readHostReadiness(path = resourceLedgerPath(), legacyPath = process.env.ELANOUS_HOST_READINESS_LEDGER
+  ?? join(homedir(), 'elanous-hq/seat-state/OP/host-readiness.tsv'), report?: (message: string) => void): HostReadinessState[] {
+  let legacy: HostReadinessState[] = [];
+  try { legacy = readLegacyHostReadiness(legacyPath); }
+  catch { /* corrupt legacy data must never block the world view */ }
+  return projectHostReadiness(readResourceLedger(path), new Date(), legacy, report);
 }

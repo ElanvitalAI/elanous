@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-GUARDIAN-HOST-LEDGER-SANITY-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-20 GUARDIAN-HOST-LEDGER-SANITY",
+      "reason": "A mixed registry snapshot produces bounded repairs and one incident per class."
+    }
+  }
+}

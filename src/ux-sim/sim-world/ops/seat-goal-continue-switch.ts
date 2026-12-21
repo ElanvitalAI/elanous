@@ -10,19 +10,26 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   async run(ctx) {
     const dir = join(ctx.universeRoot, 'graphs', 'policies');
     mkdirSync(dir, { recursive: true });
-    // An enabled default makes ignoring the explicit false observable. An empty override inherits.
-    writeFileSync(join(dir, 'seat-quiet.yaml'), `goal_continue:
-  default: true
+    const loadPolicy = (defaultEnabled: boolean) => {
+      writeFileSync(join(dir, 'seat-quiet.yaml'), `goal_continue:
+  default: ${defaultEnabled}
   seats:
     op: false
     TC: true
     UX:
 `);
-    const policy = loadSeatQuietPolicy({ root: ctx.universeRoot, overlay: doc => doc });
-    for (const [seat, value, expected] of [
-      ['OP', '1', 0], ['TC', '1', 1], ['UX', '', 1], ['TC', '0', 0],
+      return loadSeatQuietPolicy({ root: ctx.universeRoot, overlay: doc => doc });
+    };
+    // Exercise each explicit override against the opposite default, and inheritance against both.
+    const on = loadPolicy(true);
+    const off = loadPolicy(false);
+    for (const [policy, seat, value, expected, harnessRole = ''] of [
+      [on, 'OP', '1', 0], [on, 'TC', '1', 1], [on, 'UX', '', 1], [on, 'TC', '0', 0],
+      [off, 'TC', '1', 1], [off, 'UX', '', 0], [off, 'TC', '0', 0],
+      // MK has no entry at all. A harness child must stay idle even with both switches on.
+      [on, 'MK', '1', 1], [off, 'MK', '1', 0], [off, 'TC', '1', 0, 'implement'],
     ] as const) {
-      const env = { NODE_ENV: 'test' as const, ELANOUS_TUI_GOAL_CONTINUE: value };
+      const env = { NODE_ENV: 'test' as const, ELANOUS_TUI_GOAL_CONTINUE: value, ELANOUS_HARNESS_ROLE: harnessRole };
       const origins: string[] = [];
       const controller = createGoalContinue({
         seat,
@@ -36,12 +43,12 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       // A max_turns stop also consults the host's independent seat-cap retry limit.
       controller.noteTurnEnded({ lines: ['Step 1 complete. Remaining work is unfinished.'] });
       controller.check();
-      const evidence = { seat, value, origins, expected };
+      const evidence = { defaultEnabled: policy.goalContinue.default, seat, value, harnessRole, origins, expected };
       ctx.recorder.event('seat.goal-continue', evidence);
       if (origins.length !== expected || origins.some(origin => origin !== 'goal-continue')) {
         return simWorldFailure(JSON.stringify(evidence), 'Unexpected goal continuation turns');
       }
     }
-    return { ok: true, reason: 'OP stayed idle, TC and UX continued, and the environment veto stopped TC.' };
+    return { ok: true, reason: 'OP stayed idle, UX inherited both defaults, and TC continued unless vetoed.' };
   },
 }];

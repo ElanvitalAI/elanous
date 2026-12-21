@@ -1,0 +1,27 @@
+# Estimated restoration durations, not admission evidence. The periodic readiness sweep
+# executes only its existing allowlisted repairs, remeasures, then hands unresolved gaps to HEAL.
+recipes:
+  fixed-kit:
+    checks: [work_tree, git_identity, gate_runtime]
+    eta_min: 5
+    next: Restore missing worker kit through the readiness repair allowlist and remeasure.
+  repo-refresh:
+    checks: [repo_fresh, eln_version]
+    eta_min: 10
+    next: HEAL restores the checkout or installed CLI through the existing update door and remeasures.
+  runtime:
+    checks: [base, gate_mirror, pty_spawn, data_disk, pod_capacity, desktop]
+    eta_min: 15
+    next: HEAL diagnoses the failed runtime probe, restores it, and remeasures.
+  relay:
+    checks: [relay_status]
+    eta_min: 5
+    next: HEAL restores the existing relay connection and remeasures; never copy credentials.
+  identity:
+    checks: [worker_identity, tailnet_name]
+    eta_min: 10
+    next: Hand identity evidence to GUARDIAN; HEAL cannot grant roles or replace supply.
+  owner-login:
+    checks: [gh_auth, brain_login]
+    eta_min: 30
+    next: Request account-owner renewal and remeasure; never copy credentials.

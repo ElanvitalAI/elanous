@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/RTCU-RECIPE-REPLAY-NEXT": {
+      "expect": "green",
+      "reason": "A changed UI is repaired once by the model, then the recipe replays without the model.",
+      "greenSince": "2026-12-22"
+    }
+  }
+}

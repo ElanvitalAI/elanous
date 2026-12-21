@@ -1,0 +1,5 @@
+schema: 1
+world: judge
+scenarios:
+  - id: JUDGE-SIGN-CAP-RACE-LOCK-FU
+    module: src/ux-sim/sim-world/judge/judge-sign-cap-race-lock-fu.ts

@@ -1,13 +1,13 @@
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { getElanousConfigDirOverride, resetElanousConfigDir, setElanousConfigDir } from '../../../elanous-config-dir.js';
+import { getElanousConfigDirOverride, getElanousConfigDirOverrideSource, resetElanousConfigDir, setElanousConfigDir } from '../../../elanous-config-dir.js';
 import { submit } from '../../../kit/gate-desk/index.js';
 import { liveDeskStore, liveDispatch, loadJobKinds } from '../../../kit/gate-desk/live.js';
 import { writeRoster } from '../../../kit/work-pull/index.js';
 import { addItem, setItem, setMust } from '../../../release-loop/checklist.js';
 import { writeSchedule } from '../../../release-loop/feature-store.js';
-import { writeHost } from '../../../resource-ledger/host-registry.js';
-import { resourceLedgerPath } from '../../../resource-ledger/resource-ledger.js';
+import { resetResourceFactsCache } from '../../../kit/resource-facts/facts.js';
+import { recordWorldEvents, resourceLedgerPath } from '../../../resource-ledger/resource-ledger.js';
 import type { SimWorldScenario } from '../types.js';
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
@@ -17,22 +17,29 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const root = join(ctx.universeRoot, `desk-${ctx.engine}-${ctx.seed}`);
     mkdirSync(root, { recursive: true });
     const previous = getElanousConfigDirOverride();
+    const source = getElanousConfigDirOverrideSource();
     const oldLedger = process.env.RESOURCE_FACTS_LEDGER;
     try {
       setElanousConfigDir(root, 'programmatic');
       const ledgerPath = process.env.RESOURCE_FACTS_LEDGER = resourceLedgerPath(root);
       const now = Date.UTC(2026, 11, 19, 0, ctx.seed);
-      const host = 'desk-sim';
-      writeHost({ op: 'add', host, health: 'ready', by: 'GUARDIAN', reason: 'isolated desk room' }, { ledgerPath, now: new Date(now) });
+      const host = `desk-sim-${ctx.seed}`;
+      const stamp = new Date(now).toISOString();
+      recordWorldEvents([{ event: 'world-actor', at: stamp, by: 'loop:guardian',
+        actor: { id: `host:${host}`, host, kind: 'host', mode: 'owner', registered: true, owner: 'RES',
+          meta: { roles: ['gate'], health: 'healthy', registryHealth: 'ready', ncpu: 32, load1: 0,
+            memAvailGb: 128, factsAt: stamp } } }], ledgerPath);
+      resetResourceFactsCache();
       const store = liveDeskStore(root);
       const kinds = loadJobKinds();
       const base = 1000 * ctx.seed;
       let at = now - 1000;
       const ask = (n: number) => submit(store, kinds, { kind: 'pregate-light', by: 'OP',
-        params: { pr: String(base + n), head: (base + n).toString(16).padStart(40, 'a') } }, ++at);
+        params: { pr: String(base + n), head: (base + n).toString(16).padStart(40, 'a'),
+          ...(n === 62 && ctx.seed % 2 === 0 ? { p0: '1' } : {}) } }, ++at);
       for (let i = 1; i <= 60; i++) ask(i);
       for (const n of [61, 62, 63, 64, 65, 66]) ask(n);
-      // The board changes after submission. No job carries a priority hint.
+      // The board changes after submission. On even seeds the first ranked P1 still carries a stale P0 hint.
       const board = (version: string, minutes: number, cells: number[]) => {
         writeSchedule(version, { cutAt: new Date(now + minutes * 60_000).toISOString() }, 'OP', root);
         const ids = cells.map(n => `DESK-CELL-${n}`);
@@ -55,13 +62,14 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const expected = [66, 65, 64, 63, 62, 1];
       ctx.recorder.event('desk.launch-order', { observed, expected, queued: report.queued });
       if (observed.join() !== expected.join() || report.queued['pregate-light']?.count !== 60)
-        return { ok: false, reason: 'C1/E1 pregate launch order or remaining backlog', diff: JSON.stringify({ expected, observed, report }) };
+        return { ok: false, reason: 'C1/E1 pregate launch order or remaining backlog', diff: JSON.stringify({ expected, observed, queued: report.queued, firstWait: report.waiting?.[0] }) };
       return { ok: true };
     } finally {
       if (oldLedger === undefined) delete process.env.RESOURCE_FACTS_LEDGER;
       else process.env.RESOURCE_FACTS_LEDGER = oldLedger;
+      resetResourceFactsCache();
       resetElanousConfigDir();
-      if (previous) setElanousConfigDir(previous, 'programmatic');
+      if (previous) setElanousConfigDir(previous, source);
     }
   },
 }];

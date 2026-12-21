@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: RTCU-FANOUT-ONE-SENTENCE-LIVE
+    module: src/ux-sim/sim-world/desktop/rtcu-fanout-one-sentence-live.ts

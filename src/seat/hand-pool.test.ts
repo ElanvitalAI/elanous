@@ -133,7 +133,7 @@ describe('seat assign with the pool', () => {
       post: (mail) => { calls.post.push(mail); return { id: 501 }; },
       wake: async () => ({ result: 'injected' }),
       pool: () => ({ hosts: ['minim5'], scope: 'test-universe runs (own temp HOME/TMPDIR · mkdtemp · SQLite/file writes there · head fetch/push to the pool host)', source: 'code-default' }),
-      handPool: () => buildHandPool(input()),
+      handPool: () => buildHandPool(input({ panes: new Map([...SEATS].map(seat => [seat, { state: 'IDLE', since: NOW - 12 * H }])) })),
       hq: 'OP',
       log: (event, data) => { calls.logs.push([event, data]); },
     };
@@ -170,7 +170,7 @@ describe('seat assign with the pool', () => {
       cell('E-5', 'TC-H-3', 'yellow', '2026-11-25T07:00:00.000Z'), cell('C-3', 'UX-H-1', 'yellow', '2026-11-25T07:00:00.000Z'),
     ] })) });
     expect(busy.ok).toBe(false);
-    if (!busy.ok) expect(busy.reason).toBe('seat assign: no idle hand in the federation pool (4 hands, all working) — eln seat pool');
+    if (!busy.ok) expect(busy.reason).toBe('seat assign: no idle hand — POOL-1 stays on the board for pull (4 hands, none eligible and live)');
   });
 });
 

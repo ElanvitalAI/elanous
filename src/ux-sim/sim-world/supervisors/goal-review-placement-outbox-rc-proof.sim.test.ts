@@ -16,6 +16,7 @@ function scene(fetch: () => { rc: number; stdout: Buffer }, merge: PlacementRunD
   const events: string[] = [];
   const deps: PlacementRunDeps = {
     hosts: () => ({ localCap: 0, hosts: [{ host, cap: 1, load1: 0, ncpu: 1 }] }), // Source: #48511 regression fixture — no local slot, one idle remote slot forces placement.
+    place: ({ candidates }) => candidates.map(candidate => candidate.host),
     localFiles: () => null, takeFiles: () => {}, overCapAllow: () => null,
     // Replay the same remote call so the retry can fetch the retained archive.
     seedOutbox: () => null, callId: () => id,

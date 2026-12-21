@@ -110,6 +110,8 @@ export interface ShellAdapterDeps extends PosixShellDeps {
   lstatSync?: (path: string) => { isSymbolicLink(): boolean } | undefined;
   /** Value of global.shellPath, when the caller has loaded settings. */
   shellPath?: string;
+  /** Read a decoded shell-profiles YAML document for this lookup only. */
+  readShellProfiles?: () => unknown;
 }
 
 export interface UserShell {
@@ -210,7 +212,9 @@ export function loadShellProfilesPolicy(value: unknown = policy): ShellProfilesP
 
 let cachedPolicy: ShellProfilesPolicy | undefined;
 
-function shellPolicy(): ShellProfilesPolicy {
+function shellPolicy(read?: ShellAdapterDeps['readShellProfiles']): ShellProfilesPolicy {
+  // A failed read must never fall through to the cached installation policy.
+  if (read) return loadShellProfilesPolicy(read() ?? null);
   return cachedPolicy ??= loadShellProfilesPolicy();
 }
 
@@ -271,7 +275,7 @@ function shellLookup(deps: ShellAdapterDeps) {
   const pathDirs = (env.PATH ?? (windows ? env.Path : undefined) ?? '').split(pathApi.delimiter)
     .map((entry) => windows ? entry.trim().replace(/^"(.*)"$/, '$1') : entry)
     .filter((entry) => pathApi.isAbsolute(entry));
-  const policy = shellPolicy();
+  const policy = shellPolicy(deps.readShellProfiles);
 
   function find(kind: ShellKind) {
     const profile = policy.profiles[kind];
@@ -351,7 +355,7 @@ export function userShell(deps: ShellAdapterDeps = {}, mode?: 'webterm'): UserSh
   if (mode !== 'webterm') return resolveUserShell(deps);
   const platform = deps.platform ?? process.platform;
   if (platform !== 'win32') {
-    const policy = shellPolicy();
+    const policy = shellPolicy(deps.readShellProfiles);
     const env = deps.env ?? process.env;
     // Keep the historical SHELL or /bin/bash choice even when PATH shadows bash.
     const path = env.SHELL || policy.profiles.bash.locations?.[0]?.path;
@@ -365,7 +369,7 @@ export function userShell(deps: ShellAdapterDeps = {}, mode?: 'webterm'): UserSh
 
 function resolveUserShell(deps: ShellAdapterDeps): UserShell {
   const { windows, env, find, selected, policy } = shellLookup(deps);
-  const preferred = selected(deps.shellPath)
+  const preferred = selected(deps.shellPath, true)
     ?? (windows ? selected(env.SHELL) ?? selected(env.ELANOUS_GIT_BASH_PATH) : undefined);
   if (preferred) return preferred;
 

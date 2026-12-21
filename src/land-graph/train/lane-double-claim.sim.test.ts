@@ -8,6 +8,8 @@ import { describe, expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+// Load the real runner once so a cold module import cannot consume a scenario's timeout.
+import { runGraph } from '../../graph-runner/runner.js';
 import { graphLandingClaims, trainBoardedClaims, type LedgerRow } from '../land-graph.js';
 import { runLandTrain, type TrainPorts } from './body.js';
 import { parseLandTrainPolicy, type Car } from './plan.js';
@@ -38,7 +40,7 @@ function world(mergedBy: (pr: number, checked: boolean, lands: number) => boolea
 }
 const run = async (w: ReturnType<typeof world>) => {
   const root = mkdtempSync(join(tmpdir(), 'train-double-claim-'));
-  try { return await runLandTrain(PRS.map(car), w.ports, POLICY, { root }); } finally { rmSync(root, { recursive: true, force: true }); }
+  try { return await runLandTrain(PRS.map(car), w.ports, POLICY, { root, runGraph }); } finally { rmSync(root, { recursive: true, force: true }); }
 };
 
 describe('TRAIN-LANE-DOUBLE-CLAIM (shipped policy · real graph)', () => {
@@ -57,6 +59,7 @@ describe('TRAIN-LANE-DOUBLE-CLAIM (shipped policy · real graph)', () => {
     const w = world((pr, _checked, lands) => pr === 44824 && lands >= 2);
     const r = await run(w);
     expect(w.lands).toEqual([44816, 44813, 44759, 44821, 44826]);
+    expect(w.rows.filter((x) => x.event === 'train.landed-by-other').map((x) => x.pr)).toEqual([44824]);
     expect(r.sentBack).toEqual([]);
   });
 

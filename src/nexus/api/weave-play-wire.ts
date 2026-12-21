@@ -149,6 +149,8 @@ export interface EdgeRow {
   };
   readonly pass: boolean;
   readonly playId: string;
+  /** A failed row: why its Play was refused or threw — the same text `GET …/play/<playId>` returns. */
+  readonly error?: string;
 }
 
 export interface EdgeReport {

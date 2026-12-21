@@ -53,7 +53,11 @@ export function desktopReleaseManifest(context: GraphContext, policy: DesktopRel
 
 export function desktopCommand(run: CommandRunner, program: string, args: string[], cwd: string | undefined, timeout: number): string {
   const result = run(program, args, cwd, timeout);
-  if (result.status !== 0) throw new Error(`${program} exited ${result.status}: ${result.stderr.trim().slice(-2000)}`);
+  if (result.status !== 0) {
+    const windows = args.includes('dist:win');
+    const detail = result.stderr.trim() || (windows ? result.stdout.trim() : '');
+    throw new Error(`${windows ? 'dist:win' : program} exited ${result.status}: ${detail.slice(-2000)}`);
+  }
   return result.stdout.trim();
 }
 
@@ -78,6 +82,18 @@ export interface DesktopBuildDeps {
   readonly elnBin?: string;
   /** RTCU-NATIVE-MAC-HELPER-SIGN DR history folder · default = release ledger root ⊕ policy mac_helper.dr_history_dir. */
   readonly drHistoryDir?: string;
+}
+
+// Keep the Mac update independent of the installer set selected by Windows signing approval.
+export async function stageMacUpdate(output: string, assetsDir: string, version: string) {
+  const zip = singleArtifact(output, '.zip');
+  for (const name of [zip, `${zip}.blockmap`]) copyFileSync(join(output, name), join(assetsDir, name));
+  const zipPath = join(assetsDir, zip);
+  const sha512 = await desktopDigest(zipPath, 'sha512', 'base64');
+  writeFileSync(join(assetsDir, 'latest-mac.yml'), stringify({
+    version, files: [{ url: zip, sha512, size: lstatSync(zipPath).size }], path: zip, sha512,
+  }));
+  return { zip, sha512, blockmapSha256: await desktopDigest(zipPath + '.blockmap', 'sha256', 'hex') };
 }
 
 export async function runDesktopBuild(context: GraphContext, run = runCommand, deps: DesktopBuildDeps = {}) {
@@ -125,7 +141,7 @@ export async function runDesktopBuild(context: GraphContext, run = runCommand, d
     mkdirSync(assetsDir);
     const installers = ['.dmg', '.exe'].map(ext => singleArtifact(output, ext));
     for (const name of installers) copyFileSync(join(output, name), join(assetsDir, name));
-    // The DR record stays in the release ledger history and this receipt (the upload node publishes exactly three assets).
+    // The DR record stays in the release ledger history and this receipt.
     writeFileSync(join(assetsDir, policy.notice_file), withMacHelperNoticeLine(withMacNoticeLine(policy.notice, policy.mac_sign.notice_line), macHelper.noticeLine));
     const assets = await Promise.all([...installers, policy.notice_file].map(async name => ({
       name, sha256: await desktopDigest(join(assetsDir, name), 'sha256', 'hex'),
@@ -133,16 +149,13 @@ export async function runDesktopBuild(context: GraphContext, run = runCommand, d
 
     const targetDir = join(stagedDir, policy.feed_channel, policy.feed_target);
     mkdirSync(targetDir, { recursive: true });
-    const zip = singleArtifact(output, '.zip');
-    for (const name of [zip, `${zip}.blockmap`]) copyFileSync(join(output, name), join(targetDir, name));
-    const zipPath = join(targetDir, zip);
-    const sha512 = await desktopDigest(zipPath, 'sha512', 'base64');
-    writeFileSync(join(targetDir, policy.feed_manifest), stringify({
-      version: manifest.version, files: [{ url: zip, sha512, size: lstatSync(zipPath).size }], path: zip, sha512,
-    }));
+    const macUpdate = await stageMacUpdate(output, assetsDir, manifest.version);
+    for (const name of [macUpdate.zip, `${macUpdate.zip}.blockmap`])
+      copyFileSync(join(assetsDir, name), join(targetDir, name));
+    copyFileSync(join(assetsDir, 'latest-mac.yml'), join(targetDir, policy.feed_manifest));
     const notesErrors = preserveBuildNotes(tree, stagedDir);
     return { ...(notesErrors.length ? { notesErrors } : {}), outcome: 'ok' as const, verdict: 'pass' as const, version: manifest.version,
-      commit: manifest.sourceCommit, assetsDir, stagedDir, assets, signing: 'mac-developer-id-notarized/windows-unsigned', macSign, macHelper,
+      commit: manifest.sourceCommit, assetsDir, stagedDir, assets, macUpdate, signing: 'mac-developer-id-notarized/windows-unsigned', macSign, macHelper,
       summary: 'Desktop installers and macOS update staged with signing notice' };
   } catch (error) {
     rmSync(work, { recursive: true, force: true });

@@ -69,7 +69,7 @@ export function renderLoopAgentView(s: LoopViewSnapshot, width: number, height: 
   const line = (text: string): string => fit(text, w);
   const head = (title: string): string => line(`── ${title} ${'─'.repeat(Math.max(0, w - cells(title) - 4))}`);
   const out: string[] = [
-    line(`${LIVENESS_GLYPH[s.liveness]} ${stageLabel(s.address, `${s.address} · ${one(s.name)}`)}${s.address !== s.id.toUpperCase() ? ` (${s.id})` : ''} · 공간 ${s.space}${s.spaceDeclared ? '' : ' (L0 기본)'} · L0 ${stageLabel(s.l0)} · level ${s.level}`),
+    line(`${LIVENESS_GLYPH[s.liveness]} ${leadHead(s.address, s.name)}${s.address !== s.id.toUpperCase() ? ` (${s.id})` : ''} · 공간 ${s.space}${s.spaceDeclared ? '' : ' (L0 기본)'} · L0 ${stageLabel(s.l0)} · level ${s.level}`),
     line(`  ${LIVENESS_LABEL[s.liveness]} · 마지막 틱 ${age(s.ageMin)} · 주기 ${Math.round(s.cadenceMin)}분 · ${Math.round(s.staleAfterMin)}분 넘으면 멈춤 · 틱 ${s.ticks}${s.liveness === 'stalled' ? ` · → L0 ${stageLabel(s.l0)} 확인` : ''}`),
     ...(s.refused ? [line(`  ⚠ agent.yaml 거부: ${one(s.refused)}`)] : []),
     ...(s.kpis.length ? s.kpis.map(k => line(`  KPI ${k.ok === false ? '✕' : k.ok ? '✓' : '?'} ${one(k.line)}`)) : [line('  KPI ? (from: 없음)')]),
@@ -143,10 +143,16 @@ const nextTick = (s: LoopViewSnapshot): string => {
 };
 
 /** The header card (2 rows) · the KPI chips · the one line «지금 가장 중요한 것». */
+/** The view's first line: a stage lead shows «GATE LEAD · <역할>» (대표 12-21 «리드라는 사실·역할이 보이게») · others «<주소> · <역할>». */
+function leadHead(address: string, role: string): string {
+  const name = stageLabel(address, '');
+  return name ? `${name} LEAD · ${one(role)}` : `${address} · ${one(role)}`;
+}
+
 function elanHeader(s: LoopViewSnapshot, w: number, blocker: string | null, scale: string | null): string[] {
   const line = (t: string): string => fit(t, w);
   return [
-    line(`${LIVENESS_GLYPH[s.liveness]} ${stageLabel(s.address, `${s.address} · ${one(s.role || s.name)}`)}${s.address !== s.id.toUpperCase() ? ` (${s.id})` : ''} ${LIVENESS_BADGE[s.liveness]}`),
+    line(`${LIVENESS_GLYPH[s.liveness]} ${leadHead(s.address, s.role || s.name)}${s.address !== s.id.toUpperCase() ? ` (${s.id})` : ''} ${LIVENESS_BADGE[s.liveness]}`),
     line(`  두뇌 ${s.brain ?? '기본'} · 다음 틱 ${nextTick(s)} · 우편 미답 ${s.unread ? s.unread.count : '모름'} · 공간 ${s.space}${s.spaceDeclared ? '' : ' (L0 기본)'} · L0 ${stageLabel(s.l0)} · level ${s.level}`),
     ...(s.refused ? [line(`  ⚠ agent.yaml 거부: ${one(s.refused)}`)] : []),
     ...kpiChips(s.kpis, w - 2).map(r => line(`  ${r}`)),

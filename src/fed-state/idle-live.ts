@@ -35,8 +35,9 @@ export function classifyIdleLive(input: IdleLiveInput): IdleLiveResult | null {
     if (cell.writer) owned.add(canon(cell.writer));
   }
   const holders = new Set<string>();
+  // The fold already selected the latest row per cell. Rechecking the full ledger here is quadratic.
   for (const row of foldLeases(input.leases).values()) {
-    if (activeLease(input.leases, row.version, row.cell, input.nowMs, input.leaseSilenceMin)) holders.add(canon(row.seat));
+    if (activeLease([row], row.version, row.cell, input.nowMs, input.leaseSilenceMin)) holders.add(canon(row.seat));
   }
   const result: IdleLiveResult = { idleWithWork: [], stalledHolders: [] };
   for (const [seat, pane] of panes) {

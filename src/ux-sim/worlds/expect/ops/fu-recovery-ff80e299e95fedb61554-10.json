@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FU-RECOVERY-FF80E299E95FEDB61554-10": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "A canary install held 21h with zero passes is only a lease timeout: the hold expires into one audited decision, bulk opens, and the autopsy and stall mails fire."
+    }
+  }
+}

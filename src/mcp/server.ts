@@ -22,11 +22,13 @@
 import type { ToolRuntime, ToolSurface, ToolRunResult } from '../tool-runtime/types.js';
 import { dispatchToolByName, listToolRuntimes, getToolRuntime } from '../tool-runtime/registry.js';
 import { findNativeTool } from '../native-tool-catalog.js';
+import { browserGroup, browserNames } from './browser-group.js';
+import { estimateTokens } from '../tokens.js';
 import { debug } from '../debug/log.js';
 import { buildCliAgentTools } from '../cli/agent-cli.js';
 import { getUserConfig } from '../user-config/reader.js';
 import type { TokenScope } from '../auth/scope.js';
-import { filterToolsForScope, isToolAllowedForScope } from '../nexus/api/mcp-public-allowlist.js';
+import { isToolAllowedForScope } from '../nexus/api/mcp-public-allowlist.js';
 import { normalizeRunId } from '../harness/harness-space.js';
 import { emitProxyCallIntent, type McpCallOrigin } from './proxy-call-intent.js';
 
@@ -142,9 +144,13 @@ export async function handleMcpRequest(
         const runtimes = listToolRuntimes(surface).filter(runtime =>
           (runtime.id !== 'msg_inbox' && runtime.id !== 'msg_ack') || Boolean(ctx.authenticatedSeat),
         );
-        logMcpToolsList(runtimes, surface, ctx.origin);
-        const tools = runtimes.map(rt => runtimeToMcpTool(rt, surface));
-        const scopedTools = ctx.tokenScope ? filterToolsForScope(tools, ctx.tokenScope) : tools;
+
+        const scoped = runtimes.filter(rt => !ctx.tokenScope || isToolAllowedForScope(rt.spec.name, ctx.tokenScope));
+        const grouped = surface === 'mcp' && scoped.some(isBrowserMember);
+        const visible = grouped ? scoped.filter(rt => !isBrowserMember(rt)) : scoped;
+        const tools = visible.map(rt => runtimeToMcpTool(rt, surface));
+        const scopedTools = grouped ? [...tools, browserGroup] : tools;
+        logMcpToolsList(visible, surface, ctx.origin, grouped);
         const triggerTools = ctx.mcpTrigger && resolveVerifiedMcpPat(ctx.mcpTrigger)
           ? mcpTriggerToolDescriptors()
           : [];
@@ -154,7 +160,7 @@ export async function handleMcpRequest(
       case 'tools/call': {
         await preloadCoreTools();
         await ensureDefaultMcpToolRuntimes();
-        const name = typeof req.params?.name === 'string' ? req.params.name : '';
+        let name = typeof req.params?.name === 'string' ? req.params.name : '';
         if (isMcpTriggerToolName(name)) {
           const triggerArgs = (req.params?.arguments as Record<string, unknown>) ?? {};
           if (!ctx.mcpTrigger) {
@@ -191,8 +197,24 @@ export async function handleMcpRequest(
           emitProxyCallIntent(name, ctx.origin, false, 'unknown_tool');
           return { ...base, error: { code: -32601, message: `unknown tool: ${name}` } };
         }
-        const args = (req.params?.arguments as Record<string, unknown>) ?? {};
+        let args = (req.params?.arguments as Record<string, unknown>) ?? {};
         const surface = ctx.surface ?? 'mcp';
+        if (surface === 'mcp' && name === browserGroup.name) {
+          const members = listToolRuntimes(surface).filter(rt =>
+            isBrowserMember(rt) &&
+            (!ctx.tokenScope || isToolAllowedForScope(rt.id, ctx.tokenScope)));
+          if (!members.length) return { ...base, error: { code: -32601, message: 'unknown tool: browser' } };
+          if (!Object.keys(args).length && !Array.isArray(args)) {
+            return { ...base, result: toMcpToolCallResult({ tools: members.map(rt => runtimeToMcpTool(rt, surface)) }) };
+          }
+          if (typeof args.tool !== 'string' || !members.some(rt => rt.id === args.tool)
+            || (args.args !== undefined && (!args.args || typeof args.args !== 'object' || Array.isArray(args.args)))) {
+            return { ...base, error: { code: -32602, message: 'Call browser with {} to discover tools and their arguments.' } };
+          }
+          // Continue through the normal dispatch path, including run IDs, media and intent receipts.
+          name = args.tool;
+          args = (args.args ?? {}) as Record<string, unknown>;
+        }
         const rt = getToolRuntime(name);
         const isAsideClient = isAsideMcpClient(ctx.clientName);
         const runId = isAsideClient ? mcpRunId(req.params) : undefined;
@@ -301,22 +323,28 @@ async function ensureDefaultMcpToolRuntimes(): Promise<void> {
   }
 }
 
+function isBrowserMember(rt: ToolRuntime): boolean {
+  return browserNames.has(rt.id) && rt.spec.name === rt.id;
+}
+
 function logMcpToolsList(
-  runtimes: ToolRuntime[],
+  tools: ToolRuntime[],
   surface: ToolSurface,
   origin: McpServerContext['origin'],
+  grouped: boolean,
 ): void {
   try {
-    let nativeToolCount = 0;
-    for (const runtime of runtimes) {
-      if (findNativeTool(runtime.id)) nativeToolCount += 1;
+    let nativeToolCount = Number(grouped);
+    for (const tool of tools) {
+      if (findNativeTool(tool.id)) nativeToolCount += 1;
     }
     debug.log('mcp.tools-list', 'responded', {
       surface,
       origin: origin ?? null,
-      totalToolCount: runtimes.length,
+      totalToolCount: tools.length + Number(grouped),
+      browserStartupTokenEstimate: grouped ? estimateTokens(JSON.stringify([browserGroup])) : 0,
       nativeToolCount,
-      proxyToolCount: runtimes.length - nativeToolCount,
+      proxyToolCount: tools.length + Number(grouped) - nativeToolCount,
     });
   } catch { /* observability must not break JSON-RPC */ }
 }

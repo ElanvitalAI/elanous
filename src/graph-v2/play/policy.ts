@@ -26,6 +26,8 @@ export interface WeavePlayPolicy {
   readonly edges: {
     readonly defaultCount: number;
     readonly maxCount: number;
+    /** Rows one screen-ledger badge plays (clamped to maxCount) — independent of how many axes are listed. */
+    readonly ledgerCount: number;
     readonly axes: readonly EdgeAxis[];
     readonly flakyFailFirst: number;
     readonly clockSkewMs: number;
@@ -79,6 +81,7 @@ export function parseWeavePlayPolicy(raw: unknown): WeavePlayPolicy {
     },
     edges: {
       defaultCount, maxCount, axes: axes as EdgeAxis[],
+      ledgerCount: Math.min(maxCount, int(edges, 'ledger_count', 'edges', 1)),
       flakyFailFirst: int(edges, 'flaky_fail_first', 'edges', 1),
       clockSkewMs: int(edges, 'clock_skew_ms', 'edges', 1),
       timeoutOvershootMs: int(edges, 'timeout_overshoot_ms', 'edges', 1),

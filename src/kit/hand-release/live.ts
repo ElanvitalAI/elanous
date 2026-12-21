@@ -9,7 +9,7 @@ import { elanousStateRoot } from '../../autopilot/state-paths.js';
 import { effectiveInstanceRoot } from '../../instance/resolve.js';
 import { recordFact } from '../../fed-state/ledger.js';
 import {
-  loadHandReleasePolicy, releaseHand, releaseHeldBoards,
+  formatReleaseClaim, loadHandReleasePolicy, releaseHand, releaseHeldBoards,
   type HandBlockRow, type HandMail, type HandReleaseDeps, type HandReleaseEvent, type HandReleasePolicy, type HandReleaseReport,
 } from './index.js';
 import { archiveWorktree, findWorktrees, removeLinkedWorktree } from './worktrees.js';
@@ -29,6 +29,7 @@ const firstSeat = (v: string | null | undefined): string => (v ?? '').trim().spl
 /** The live deps (the board of the working version · the seat folder beside <seat-state> · the msg store · fed-state). */
 export function liveHandReleaseDeps(policy: HandReleasePolicy, opts: { version?: string; seatStateRoot?: string; boards?: readonly string[] } = {}): HandReleaseDeps {
   if (inTestUniverse()) throw new Error(TEST_REFUSAL);
+  const remote = new Map<string, ReturnType<typeof import('../stall-elan/tab-recovery.js').remoteInventory>>();
   const req = <T>(p: string): T => require(p) as T;
   const checklist = req<typeof import('../../release-loop/checklist.js')>('../../release-loop/checklist.js');
   const version = opts.version ?? req<typeof import('../../release-loop/working-version.js')>('../../release-loop/working-version.js').liveWorkingVersion().version;
@@ -98,13 +99,25 @@ export function liveHandReleaseDeps(policy: HandReleasePolicy, opts: { version?:
     // ~/.elanous/seat-state, whose parent has no seats/ — that ENOENT made reset=unknown. Prefer the folder that
     // exists; the HQ root is defaultSeatStateRoot() with isolation off (already the registry path, no new literal).
     seatDir: (seat) => {
+      const reg = req<typeof import('../../loops/seat-registry.js')>('../../loops/seat-registry.js');
+      const read = reg.readSeatRegistry(reg.seatRegistryPath(seatStateRoot));
+      const row = read.status === 'ready' && read.registry.seats.find(r => r.address === seat);
+      if (row && row.host !== 'local' && row.target?.startsWith('els:')) {
+        const { remoteInventory } = req<typeof import('../stall-elan/tab-recovery.js')>('../stall-elan/tab-recovery.js');
+        const { tabDir, recentTab } = req<typeof import('../host-readiness/hand-tab.js')>('../host-readiness/hand-tab.js');
+        const f = recentTab(elanousStateRoot(), seat);
+        if (!f || f.ref !== row.host + ':' + row.target.slice(4)) throw Error('Remote seat layout not observed by GUARDIAN');
+        const dir = tabDir(f, policy.seatsDir);
+        remote.set(dir, remoteInventory(f, false));
+        return dir;
+      }
       const beside = join(dirname(seatStateRoot), policy.seatsDir, seat);
       if (existsSync(dirname(beside))) return beside;
       const docs = req<typeof import('../../knowledge/docs-roots.js')>('../../knowledge/docs-roots.js');
       const hq = join(dirname(docs.defaultSeatStateRoot()), policy.seatsDir, seat);
       return existsSync(dirname(hq)) ? hq : beside;
     },
-    worktrees: (dir) => findWorktrees(dir, policy.worktreeDepth, join(dirname(seatStateRoot), policy.seatsDir)),
+    worktrees: (dir) => remote.get(dir)?.trees.map(t => ({ ...t, remote: true as const })) ?? findWorktrees(dir, policy.worktreeDepth, join(dirname(seatStateRoot), policy.seatsDir)),
     archive: (wt, branch) => archiveWorktree(wt, branch, `hand-release: kept unsaved work (${branch})`),
     removeWorktree: removeLinkedWorktree,
     processesUnder: (roots) => processesUnder(roots),
@@ -144,7 +157,7 @@ export function liveHandReleaseDeps(policy: HandReleasePolicy, opts: { version?:
       blockAt: block.at,
       row: bq.buildResumeBlockRow(block, { at: new Date().toISOString(), by: actor, reason, closeStatus: 'closed-unanswered' }),
     }),
-    listDir: (dir) => { try { return readdirSync(dir); } catch { return []; } },
+    listDir: (dir) => { try { return remote.get(dir)?.files ?? readdirSync(dir); } catch { return []; } },
     record: (report) => recordRitual(report),
   };
 }
@@ -187,10 +200,10 @@ export async function runWorkReleaseWithReport(cellId: string, opts: { seat?: st
     console.log(`hand-release ${report.status} · ${seat} · ${cellId}${report.reason ? ` · ${report.reason}` : ''}`);
     if (report.status !== 'skipped') {
       if (report.othersHeld?.length) console.log(`  still holding ${report.othersHeld.join(', ')} — only ${cellId} trees cleared`);
-      console.log(`  ① claim writer=${report.claim?.writer} owner=${report.claim?.owner}${report.coordinator ? ` → ${report.coordinator}` : ''} · tags dropped ${report.tagsDropped?.length ?? 0}`);
+      console.log(formatReleaseClaim(report));
       for (const w of report.worktrees ?? []) console.log(`  ② ${w.removed ? 'removed' : 'KEPT'}${w.kept ? ` (${w.kept} — keep by hand)` : ''} ${w.path}${w.archived ? ` · kept on ${w.archived} (${w.sha?.slice(0, 12)})` : ''}${w.error ? ` · ${w.error}` : ''}`);
       console.log(`  ③ reset ${report.reset?.how ?? '?'} ${report.reset?.requested ? 'requested' : 'NOT recorded'} · ④ stopped ${report.stopped?.length ?? 0}${report.stopFailed?.length ? ` · failed ${report.stopFailed.join(',')}` : ''}`);
-      console.log(`  ⑤ secret files ${report.secretFiles?.length ? report.secretFiles.join(', ') : 'none'} · ⑥ mail forwarded ${report.mailForwarded?.length ?? 0}`);
+      console.log(`  ⑤ secret files ${report.secretFiles?.length ? report.secretFiles.join(', ') : 'none'} · ⑥ mail forwarded ${report.mailForwarded?.length ?? 0}${report.coordinator ? ` · coordinator=${report.coordinator}` : ''}`);
       for (const e of report.errors) console.log(`  ! ${e}`);
     }
   }

@@ -57,13 +57,13 @@ export interface LiveElanRequest {
   readonly upstream?: readonly Pick<LiveArtifact, 'id' | 'path' | 'facts'>[];
 }
 /** A started Elan: its instance id and the promise of its end (a rejection = the Elan died). */
-export interface LiveElanHandle { readonly elan: string; readonly done: Promise<LiveElanEnd>; stop?(reason: string): void }
+export interface LiveElanHandle { readonly host?: string | null; readonly elan: string; readonly done: Promise<LiveElanEnd>; stop?(reason: string): void }
 
 export interface LiveOrganDeps {
   /** The one assignment door: lease the need on the door's ledger and open the body by running `start` (live = assignWork ·
    *  backend fleet). Answers the body id or a refusal. */
   readonly door: {
-    open(need: OrganNeed, brain: ElanBrain, start: () => Promise<LiveElanHandle | { readonly refused: string; readonly busy?: boolean; readonly permanent?: boolean }>): Promise<{ readonly body: string; readonly handle: LiveElanHandle } | { readonly refused: string; readonly busy?: boolean; readonly permanent?: boolean }>;
+    open(need: OrganNeed, brain: ElanBrain, start: () => Promise<LiveElanHandle | { readonly refused: string; readonly busy?: boolean; readonly permanent?: boolean }>): Promise<{ readonly body: string; readonly host?: string | null; readonly handle: LiveElanHandle } | { readonly refused: string; readonly busy?: boolean; readonly permanent?: boolean }>;
     /** Give the lease back (a reaped / dissolved slot) — the door's ledger row is closed. */
     release(organ: string, lease: string, previousBody?: string): void;
   };
@@ -71,6 +71,8 @@ export interface LiveOrganDeps {
   start(req: LiveElanRequest): Promise<LiveElanHandle | { readonly refused: string; readonly busy?: boolean; readonly permanent?: boolean }>;
   /** The brain of a need (brain.ts elanBrain over the member's / template's declaration). */
   brainOf(need: OrganNeed): ElanBrain | { readonly refused: string };
+  /** Classify a member failure before the captain schedules the next tick. */
+  autopsy?(reason: string): Promise<string>;
   /** The brain door's receptor (GUARDIAN-BRAIN-ROUTER · kit/brain-door): every Elan end is a call result of its brain — done with
    *  artifacts = ok · failed / died / done with no artifact = a failure (classified there). Answers the hold it put on the brain
    *  (null = none) — the next brainOf already routes around it, on this organ and on every other consumer. */
@@ -136,6 +138,15 @@ export interface LiveOrganInput {
   readonly tickEveryMs: number;
 }
 
+export interface CaptainPlacement {
+  readonly slot: string;
+  readonly units: readonly string[];
+  readonly body: string;
+  readonly host: string | null;
+  readonly route: string;
+  readonly reason: string;
+}
+
 export interface LiveOrganResult {
   readonly dissolved: boolean;
   /** The package reached its owner and was accepted (or needs no owner): a dissolve alone is not a delivery. */
@@ -182,6 +193,7 @@ export async function driveLiveOrgan(input: LiveOrganInput, deps: LiveOrganDeps)
   if (input.startDormant && initialState?.phase === 'active') throw new OrganGenerationFenced();
   const done = new Set<string>(initialState?.phase === 'active' ? Object.entries(initialState.units).filter(([, u]) => u.done).map(([id]) => id) : []);
   const running = new Map<string, Running>();
+  const placements: CaptainPlacement[] = [];
   const history: { lease: string; role: string; elan: string; brain: ElanBrain; end: 'done' | 'failed' | 'died' | 'running' }[] = [];
   const outputs: Record<string, LiveArtifact[]> = {};
   const restoreOutputs = (slots: readonly string[]): void => {
@@ -295,7 +307,10 @@ export async function driveLiveOrgan(input: LiveOrganInput, deps: LiveOrganDeps)
     const r: Running = { lease: need.lease, role, elan: opened.handle.elan, brain, units: units.map(u => u.id), handle: opened.handle, settled: null };
     running.set(need.lease, r);
     history.push({ lease: need.lease, role, elan: r.elan, brain, end: 'running' });
-    factsQueue.push({ kind: 'started', slot: need.lease, elan: r.elan, role, units: r.units, brain: { route: brain.route, family: brain.family, channel: brain.channel, model: brain.model } });
+    const placement = { slot: r.lease, units: r.units, body: opened.body, host: opened.host ?? null,
+      route: brain.route, reason: brain.routerReason ?? 'First eligible route in declared order' };
+    placements.push(placement);
+    factsQueue.push({ kind: 'started', placement, slot: need.lease, elan: r.elan, role, units: r.units, brain: { route: brain.route, family: brain.family, channel: brain.channel, model: brain.model } });
     opened.handle.done.then(end => { r.settled = { end }; }, (e: unknown) => { r.settled = { died: e instanceof Error ? e.message : String(e) }; }).finally(() => wake?.());
     return opened.body;
   };
@@ -376,6 +391,12 @@ export async function driveLiveOrgan(input: LiveOrganInput, deps: LiveOrganDeps)
           emit([{ v: 1, seq: seq + 1, at: deps.now().toISOString(), organ: spec.id, gen, type: 'signal.sent', from: 'world', to: r.role, kind: 'brain-held',
             family: r.brain.family, route: r.brain.route, text: held, say: `${r.brain.route} cannot think here now (${held}) — the ${r.role} Elan gets the next brain the guardian's door names.` }]);
         }
+      }
+      if (deps.autopsy && units.length > 1 && ('died' in r.settled || r.settled.end.verdict === 'failed')) {
+        const reason = 'died' in r.settled ? r.settled.died : r.settled.end.reason;
+        const route = await deps.autopsy(reason).catch(() => 'needs-human');
+        emit([{ v: 1, seq: seq + 1, at: now.toISOString(), organ: spec.id, gen, type: 'signal.sent',
+          from: r.role, to: captainId, kind: 'autopsy@1', slot: r.lease, route, text: route }]);
       }
       if ('died' in r.settled) {
         members[r.lease] = 'down'; failureReasons[r.lease] = r.settled.died; h.end = 'died';
@@ -531,7 +552,7 @@ export async function driveLiveOrgan(input: LiveOrganInput, deps: LiveOrganDeps)
     if (res.note) {
       note = res.note;
       for (const [lease] of running) if (!released.includes(lease)) { deps.door.release(spec.id, lease); released.push(lease); }
-      emit(elanEvents([{ kind: 'memory', note: res.note, artifacts: Object.values(outputs).reduce((n, a) => n + a.length, 0), humanTouches: desk.touches() + humanLog.filter(h => h.choice).length }], { spec, gen, at, seq0: seq }));
+      emit(elanEvents([{ kind: 'memory', placements, note: res.note, artifacts: Object.values(outputs).reduce((n, a) => n + a.length, 0), humanTouches: desk.touches() + humanLog.filter(h => h.choice).length }], { spec, gen, at, seq0: seq }));
       break;
     }
     if (res.state.phase === 'dormant' && !running.size && !res.moves.length) break;

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-HOST-SELF-HEAL-ACT-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21 MINIM5-TAILNET-ROUTE-LOST",
+      "reason": "A later failed alias probe permits one Darwin route repair over the registered LAN. TCP recovery stops further action."
+    }
+  }
+}

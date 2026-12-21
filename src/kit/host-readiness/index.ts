@@ -1,3 +1,5 @@
+import { grokLoginProbe } from '../../grok/cli-policy.js';
+import { brainLoginProbe } from '../../secret/codex-cli-mirror.js';
 // kit/host-readiness — HOST-READINESS-GATE (0.4.20 P0 · 대표 12-19 06:0x «신병(새 호스트) 준비가 제대로 되어 있는지 절차가 별도로»).
 //
 // S: 12-18 night — eight spot workers joined the gate pool with bun but no node: pregate focused «/usr/bin/env: node» and the ratchet's
@@ -10,23 +12,39 @@
 //
 // 세 얼굴: 관측 = the probe lines ⊕ the readiness row (verdict · failed · checks) / 판단 근거 = the policy / 수복과 인계 = the host is
 //   held out of every placement lane and named to OP · the repair cell (HOST-READINESS-AUTO-REPAIR) fixes it, a fresh probe lets it in.
+import { rollout } from './rollout.js';
+import type { HostFact } from '../resource-facts/types.js';
+import { resourceProbes } from './resource-probes.js';
 import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parse } from 'yaml';
 import { onboardKindOf, parseOnboardDone, type OnboardDone, type OnboardKind } from '../onboard-done/index.js';
+import { billingTier, isSpotFact, workerMarket } from '../resource-facts/spot-fact.js';
+import { laneBlocks, laneRequires, lifecycleBlocks, loadReadinessContract, notReadyRemedy, PROBES, resourceKindOf, type HostKind, type NotReadyRemedy, type ReadinessContract, type RoleCheckId } from './contract.js';
+import { missionScratchProbe } from '../../agent-mission/mission-scratch.js';
+import { clampOpsNumber, withOpsValuesText } from '../ops-values/reader.js';
 
 export const READINESS_CHECKS = ['tailnet', 'bun', 'node', 'git', 'repo', 'repo_fresh', 'node_modules', 'disk', 'memory', 'clock'] as const;
-export type ReadinessCheckId = typeof READINESS_CHECKS[number] | 'ssh';
+export type ReadinessCheckId = typeof READINESS_CHECKS[number] | 'ssh' | RoleCheckId | 'gh' | 'codex';
 export type ReadinessVerdict = 'ready' | 'not-ready';
 
 export interface ReadinessPolicy {
   readonly gate: { readonly on: boolean; readonly purposes: readonly string[]; readonly requireRow: { readonly relay: boolean; readonly permanent: boolean; readonly registryHealth: readonly string[] } };
   readonly sweep: { readonly recoveryDebounceS: number; readonly concurrency: number; readonly probeTimeoutS: number; readonly pathPrefix: string };
+  readonly capabilityAge?: ReadinessContract['capabilityAge'];
+  readonly lifecycle?: ReadinessContract['lifecycle'];
+  readonly sweepIntervalMs?: number;
+  readonly podMinGb?: number;
+  readonly roleChecks?: Record<string, string[]>;
   readonly required: ReadonlySet<ReadinessCheckId>;
   readonly nodeMinMajor: number;
   readonly maxRepoLagH: number;
   readonly repoPaths: readonly string[];
   readonly native: readonly string[];
+  /** RESOURCE-READINESS-CONTRACT gate_runtime: files (HOME-relative) the RES pregate runtime binding executes */
+  readonly gateRuntimeFiles: readonly string[];
+  readonly scratchHours: number;
+  readonly scratchMaxMiB: number;
   readonly minFreeGb: number;
   readonly minTotalGb: number;
   readonly maxSkewS: number;
@@ -34,10 +52,13 @@ export interface ReadinessPolicy {
 
 /** The readiness row GUARDIAN writes on a host (world registry meta.readiness). */
 export interface ReadinessRow {
+  readonly repoLagH?: number;
   readonly probeHealthRevision?: number;
   readonly verdict: ReadinessVerdict;
   readonly at: string;
   readonly failed: readonly string[];
+  /** RESOURCE-READINESS-CONTRACT: every check id that passed (base ⊕ role checks) — a lane admits only rows naming its checks */
+  readonly passed?: readonly string[];
   readonly kind?: OnboardKind;
   readonly reason?: string;
 }
@@ -67,10 +88,14 @@ export function parseReadinessPolicy(text: string): { policy: ReadinessPolicy | 
   for (const id of READINESS_CHECKS) if (ck(id).required === true) required.add(id);
   const repoPaths = strs(ck('repo').paths);
   const native = strs(ck('node_modules').native);
+  const gateRuntimeFiles = strs(ck('gate_runtime').files);
+  if (gateRuntimeFiles.some(p => !/^[A-Za-z0-9._][A-Za-z0-9._/@+-]*$/u.test(p) || p.split('/').includes('..'))) errors.push('checks.gate_runtime.files: HOME-relative paths only');
   const pathPrefix = typeof sw.path_prefix === 'string' && sw.path_prefix.split(':').every(p => PATHISH.test(p)) ? sw.path_prefix : (errors.push('sweep.path_prefix: PATH entries'), '');
   if (repoPaths.some(p => !WORD.test(p) || p.includes('..'))) errors.push('checks.repo.paths: relative words only');
   if (native.some(p => !WORD.test(p))) errors.push('checks.node_modules.native: module names only');
+  const scratch = (key: string) => clampOpsNumber('host-readiness.yaml#checks.disk.' + key, num(ck('disk')[key], key, errors, -Infinity));
   const policy: ReadinessPolicy = {
+    scratchHours: scratch('mission_scratch_stale_hours'), scratchMaxMiB: scratch('mission_scratch_max_mib'),
     gate: { on: g.on === true, purposes: strs(g.purposes), requireRow: { relay: rr.relay === true, permanent: rr.permanent === true, registryHealth: strs(rr.registry_health) } },
     sweep: {
       recoveryDebounceS: sw.recovery_debounce_s === undefined ? 120
@@ -80,7 +105,7 @@ export function parseReadinessPolicy(text: string): { policy: ReadinessPolicy | 
     nodeMinMajor: num(ck('node').min_major, 'checks.node.min_major', errors, 1),
     maxRepoLagH: required.has('repo_fresh')
       ? Math.min(8760, Math.max(1, num(ck('repo_fresh').max_lag_h, 'checks.repo_fresh.max_lag_h', errors, -Infinity))) : Infinity,
-    repoPaths, native,
+    repoPaths, native, gateRuntimeFiles,
     minFreeGb: num(ck('disk').min_free_gb, 'checks.disk.min_free_gb', errors),
     minTotalGb: num(ck('memory').min_total_gb, 'checks.memory.min_total_gb', errors),
     maxSkewS: num(ck('clock').max_skew_s, 'checks.clock.max_skew_s', errors, 1),
@@ -101,7 +126,7 @@ export function checkoutScript(repoPaths: readonly string[]): string {
 
 /** The probe — ONE ssh command run by the host's own shell (zsh on macOS · bash on Linux), with the pregate PATH prefix. Every line
  *  `key=value`. Only policy words are spliced in (parseReadinessPolicy refused anything else). Pure. */
-export function probeScript(p: ReadinessPolicy): string {
+export function probeScript(p: ReadinessPolicy, tags: readonly string[] = []): string {
   // SPOT-IMAGE-NODE-PTY-MISSING: one node per module — a fail names the modules that did not load (native=fail:a,b)
   const native = p.native.map(m => `(cd "$M" && node -e "require('${m}');" >/dev/null 2>&1) || X="$X,${m}"`).join('; ');
   return [
@@ -112,10 +137,20 @@ export function probeScript(p: ReadinessPolicy): string {
     'echo "git=$(git --version 2>/dev/null | head -1)"',
     'if command -v tailscale >/dev/null 2>&1; then tailscale status >/dev/null 2>&1 && echo tailnet=ok || echo tailnet=down; elif [ -x /Applications/Tailscale.app/Contents/MacOS/Tailscale ]; then /Applications/Tailscale.app/Contents/MacOS/Tailscale status >/dev/null 2>&1 && echo tailnet=ok || echo tailnet=down; else echo tailnet=absent; fi',
     `${checkoutScript(p.repoPaths)}; echo "repo=$R"`,
+    'if [ -n "$R" ] && [ -n "$(git -C "$R" config user.name)" ] && [ -n "$(git -C "$R" config user.email)" ]; then echo git_identity=ok; else echo git_identity=missing; fi',
+    'for tool in gh codex; do if command -v "$tool" >/dev/null 2>&1; then echo "$tool=ok"; else echo "$tool=missing"; fi; done',
     // node_modules are judged in the SAME checkout the work runs in (the first one found) — never borrowed from another directory
     'if [ -n "$R" ]; then echo "head_epoch=$(git -C "$R" show -s --format=%ct HEAD 2>/dev/null)"; fi',
     'M=; if [ -n "$R" ] && [ -d "$R/node_modules" ]; then M="$R"; fi; echo "modules=$M"',
+    // RESOURCE-READINESS-CONTRACT role checks (judged by the contract's probe registry · a lane asks for them by name)
+    'if [ -n "$R" ]; then echo "work_tree=$(git -C "$R" rev-parse --is-inside-work-tree 2>/dev/null)"; echo "git_name=$(git -C "$R" config user.name 2>/dev/null | head -1)"; echo "git_email=$(git -C "$R" config user.email 2>/dev/null | head -1)"; fi',
+    'echo "eln_version=$( (eln --version || elanous --version) 2>/dev/null | head -1 | cut -d" " -f1)"',
+    // gate_runtime: every file present → ok · else the missing ones (policy words only · validated above)
+    `G=; for f in ${p.gateRuntimeFiles.map(f => `"$HOME/${f}"`).join(' ') || '""'}; do [ -n "$f" ] && [ ! -f "$f" ] && G="$G,\${f#$HOME/}"; done; if [ ${p.gateRuntimeFiles.length} -gt 0 ] && [ -z "$G" ]; then echo gate_runtime=ok; else echo "gate_runtime=missing:\${G#,}"; fi`,
     `if [ -n "$M" ] && command -v node >/dev/null 2>&1; then X=; ${native || ':'}; if [ -z "$X" ]; then echo native=ok; else echo "native=fail:\${X#,}"; fi; else echo native=skip; fi`,
+    ...resourceProbes.map(probe => probe === brainLoginProbe && tags.includes('brain:grok') ? grokLoginProbe() : probe),
+    missionScratchProbe(p.scratchHours),
+    'echo "disk_percent=$(df -Pk "$HOME" 2>/dev/null | awk \'NR==2 {print int($5)}\')"',
     'echo "disk_free_kb=$(df -Pk "$HOME" 2>/dev/null | awk \'NR==2 {print $4}\')"',
     'if [ -r /proc/meminfo ]; then echo "mem_total_kb=$(awk \'/^MemTotal:/ {print $2}\' /proc/meminfo)"; else echo "mem_total_kb=$(( $(sysctl -n hw.memsize 2>/dev/null || echo 0) / 1024 ))"; fi',
     'echo "sudo=$(sudo -n true 2>/dev/null && echo yes || echo no)"',
@@ -134,13 +169,18 @@ export interface CheckResult { readonly id: ReadinessCheckId; readonly ok: boole
 
 /** Pure: judge one probe. `answered` = the ssh probe ran (a transport failure is the liveness pulse's, not a readiness verdict).
  *  `skewS` = |remote epoch − the HQ's clock at the probe midpoint| · null = unmeasured. */
-export function judgeReadiness(probe: Record<string, string>, p: ReadinessPolicy, skewS: number | null, tipEpoch: number | null = null): { verdict: 'ready' | 'not-ready'; checks: CheckResult[]; failed: string[] } {
+export function judgeReadiness(probe: Record<string, string>, p: ReadinessPolicy, skewS: number | null, tipEpoch: number | null = null,
+  role: { hqVersion: string | null; maxPatchLag: number } = { hqVersion: null, maxPatchLag: 0 }): { verdict: 'ready' | 'not-ready'; checks: CheckResult[]; failed: string[]; passed: string[]; repoLagH?: number } {
   const r = (id: ReadinessCheckId, ok: boolean, value: string): CheckResult => ({ id, ok, value, required: p.required.has(id) });
   const kb = (k: string): number | null => { const v = Number(probe[k]); return probe[k] !== undefined && probe[k] !== '' && Number.isFinite(v) ? v : null; };
   const major = nodeMajor(probe.node);
   const free = kb('disk_free_kb'); const mem = kb('mem_total_kb');
   const head = kb('head_epoch');
   const lag = tipEpoch && head && head > 0 ? Math.max(0, tipEpoch - head) / 3600 : null;
+  const readings = { ...probe,
+    root_disk: (kb('root_free_kb') ?? -1) >= p.minFreeGb * 1048576 ? 'ok' : 'low or unmeasured',
+    pod_capacity: probe.pod_host === 'ok' && (kb('docker_bytes') ?? -1) >= (p.podMinGb ?? Infinity) * 1073741824 ? 'ok' : 'missing or undersized',
+  };
   const checks: CheckResult[] = [
     r('ssh', probe.epoch !== undefined, probe.epoch !== undefined ? 'answered' : 'no probe answer'),
     r('tailnet', probe.tailnet === 'ok', probe.tailnet || 'unmeasured'),
@@ -157,15 +197,21 @@ export function judgeReadiness(probe: Record<string, string>, p: ReadinessPolicy
     r('disk', free !== null && free / 1048576 >= p.minFreeGb, free !== null ? `${Math.round(free / 1048576)} GB free (min ${p.minFreeGb})` : 'unmeasured'),
     r('memory', mem !== null && mem / 1048576 >= p.minTotalGb, mem !== null ? `${Math.round(mem / 1048576)} GB (min ${p.minTotalGb})` : 'unmeasured'),
     r('clock', skewS !== null && skewS <= p.maxSkewS, skewS !== null ? `${Math.round(skewS)} s skew (max ${p.maxSkewS})` : 'unmeasured'),
+    // role checks: the contract's probe registry judges them · never part of the base verdict (required false)
+    ...Object.values(PROBES).flatMap(fn => (fn === 'base' ? [] : [fn(readings, role)])).map(c => ({ ...c, required: p.required.has(c.id) })),
   ];
   const failed = checks.filter(c => c.required && !c.ok).map(c => c.id);
-  return { verdict: failed.length ? 'not-ready' : 'ready', checks, failed };
+  const verdict = failed.length ? 'not-ready' : 'ready';
+  const passed = [...(verdict === 'ready' ? ['base'] : []), ...checks.filter(c => c.ok).map(c => c.id)];
+  return { verdict, checks, failed, passed, ...(lag !== null && { repoLagH: lag }) };
 }
 
 /** What a placement reader knows of a host (resource fact fields). */
 export interface ReadinessHostFact {
   readonly host: string;
   readonly preemptible?: boolean;
+  /** a paid cloud VM (resource fact) — with a non-relay kind it is a fixed-vm (resource-readiness.yaml) */
+  readonly paid?: boolean;
   readonly tags?: readonly string[];
   readonly registryHealth?: string;
   readonly readiness?: ReadinessRow;
@@ -190,15 +236,106 @@ export function readinessCurrent(f: Pick<ReadinessHostFact, 'readiness' | 'regis
 }
 
 /** THE admission check (resource-facts eligibility): why this host may not take `purpose` work yet · null = admitted. Pure. */
-export function readinessBlocks(f: ReadinessHostFact, purpose: string, p: ReadinessPolicy | null, done: OnboardDone | null): string | null {
-  if (!p || !p.gate.on || !p.gate.purposes.includes(purpose)) return null;
+export function readinessBlocks(f: ReadinessHostFact, purpose: string, p: ReadinessPolicy | null, done: OnboardDone | null, contract: ReadinessContract | null = null, nowMs = Date.now()): string | null {
+  // RESOURCE-READINESS-CONTRACT: a lane the contract names requires base (when listed) ⊕ its role checks, gate purposes or not
+  if (workerMarket(f) === 'spot') {
+    // A relay body receives work from HQ. It never needs the account host's local logins.
+    if (purpose === 'review' && readinessCurrent(f)?.passed?.includes('relay_status')) {
+      purpose = 'relay-review';
+    }
+    const extra = purpose === 'ta-launch' ? 'spot-fleet'
+      : ['test-run', 'tsc', 'pregate', 'full-gate'].includes(purpose) ? 'spot-shard' : null;
+    // READINESS-NEW-CHECK-CANARY: a spot lane the rollout has not promoted yet (no live evidence) is information, not a hold.
+    if (extra && laneRequires(contract, extra).size) {
+      const row = readinessCurrent(f);
+      if (!row?.passed || !laneRequires(contract, extra).has('base')) return 'readiness ' + extra + ' unmeasured';
+      const why = laneBlocks(row, extra, contract);
+      if (why) return why;
+      if (purpose === 'ta-launch') {
+        const auth = ['brain-account', 'relay'].some(lane => laneRequires(contract, lane).size && !laneBlocks(row, lane, contract));
+        if (!auth) return 'readiness spot-fleet: Codex login or authenticated relay required';
+        // The route verifies the hand role, including the single image-proof ticket.
+        purpose = extra;
+      }
+    }
+  }
+  if (purpose === 'hand-placement' && hostKindOf(f, done) === 'spot-vm') {
+    purpose = 'spot-hand';
+    if (!readinessCurrent(f)?.passed || !laneRequires(contract, purpose).has('base'))
+      return 'readiness spot-hand unmeasured';
+  }
+  const req = laneRequires(contract, purpose);
+  if (!p || !p.gate.on || !(p.gate.purposes.includes(purpose) || req.has('base') || req.size > 0 || ROLE_LANES[purpose])) return null;
+  const base = baseBlocks(f, purpose, p, done, req.has('base'));
+  // SPOT-FIXED-READINESS-DIFF: a ready verdict is trusted only within its kind's lifecycle (spot short · reclaim voids at once)
+  const kind = hostKindOf(f, done);
+  const row = readinessCurrent(f);
+  const missing = contract?.hostLanes?.get(kind)?.includes(purpose)
+    ? contract.promoted?.get(kind)?.filter(id => !row?.passed?.includes(id)) : undefined;
+  return base ?? lifecycleBlocks(kind, row, f.registryHealth, contract, nowMs)
+    ?? (missing?.length ? `readiness ${kind}: ${missing.join(',')} not passed` : null)
+    ?? laneBlocks(readinessCurrent(f), purpose, contract) ?? roleLaneBlocks(readinessCurrent(f), purpose, p);
+}
+
+/** Information only (never an admission refusal): the kind checks this host's current readiness row has not passed · null = none. Pure. */
+export function readinessHostCheckGaps(f: ReadinessHostFact, done: OnboardDone | null, contract: ReadinessContract | null): string | null {
+  const kind = hostKindOf(f, done);
+  const row = readinessCurrent(f);
+  const missing = row?.passed ? contract?.hostChecks?.get(kind)?.filter(id => !row.passed!.includes(id)) : undefined;
+  return missing?.length ? `readiness ${kind}: ${missing.join(',')} not passed` : null;
+}
+
+/** Pure: the resource-readiness kind of a host (spot-vm · fixed-vm · host) — relay by onboard.done, else ledger facts. */
+export function hostKindOf(f: ReadinessHostFact, done: OnboardDone | null): HostKind {
+  const relay = done ? onboardKindOf(f, done).kind === 'relay' : isSpotFact(f);
+  const tier = billingTier(f.tags);
+  return resourceKindOf(tier ? tier === 'spot' : relay, tier ? tier === 'fixed' : f.paid);
+}
+
+/** SPOT-READINESS-REPLACE · pure: the hosts whose kind's lifecycle says «replace» (spot-vm) and whose CURRENT readiness says so —
+ *  not-ready for ≥ replace_after_min (the row's `at` = when that verdict was first written · an unchanged verdict is not rewritten) or
+ *  a reclaim registry health → host → why. guardian-spot-workers returns them and its launch side refills the demand. */
+export function readinessReplaceOf(hosts: readonly ReadinessHostFact[], done: OnboardDone | null, contract: ReadinessContract | null, nowMs: number): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const f of hosts) {
+    const kind = hostKindOf(f, done);
+    const l = contract?.lifecycle?.get(kind);
+    if (!l || l.onNotReady !== 'replace') continue;
+    if (f.registryHealth && l.reclaimHealth.includes(f.registryHealth)) { out[f.host] = `${kind} registry health ${f.registryHealth} (reclaimed or going away)`; continue; }
+    const r = readinessCurrent(f);
+    if (!r || r.verdict !== 'not-ready' || l.replaceAfterMin === undefined) continue;
+    const ageMin = (nowMs - Date.parse(r.at)) / 60_000;
+    if (Number.isFinite(ageMin) && ageMin >= l.replaceAfterMin) out[f.host] = `${kind} not-ready ${Math.floor(ageMin)}m ≥ ${l.replaceAfterMin}m (${r.failed.join(',') || 'not-ready'})`;
+  }
+  return out;
+}
+
+/** Pure: what to do with a host that is not ready (or whose verdict its lifecycle voided) — spot-vm = replace · fixed-vm/host = repair
+ *  (then the machine life graph). The repair/replace actors (HOST-READINESS-AUTO-REPAIR · SPOT-RECRUIT-REPAIR-REPLACE) read this. */
+export function readinessRemedy(f: ReadinessHostFact, done: OnboardDone | null, contract: ReadinessContract | null): { kind: HostKind; remedy: NotReadyRemedy; via?: string } {
+  const kind = hostKindOf(f, done);
+  return { kind, ...notReadyRemedy(kind, contract) };
+}
+
+/** READINESS-ROLE-LANE-NOT-VERDICT: the lane each contract role guards (the fleet lane is the contract's fleet-worker kind — a spot
+ *  fleet worker ships through HQ and needs no gh). Only rows written with `passed` are judged (a transition row is left to base). Pure. */
+const ROLE_LANES: Readonly<Record<string, readonly string[]>> = { 'hand-placement': ['hand'], review: ['review'], 'release-prepare': ['release-host', 'release-absorb'] };
+function roleLaneBlocks(row: ReadinessRow | undefined, purpose: string, p: ReadinessPolicy): string | null {
+  if (!row?.passed) return null;
+  const need = [...new Set((ROLE_LANES[purpose] ?? []).flatMap(role => p.roleChecks?.[role] ?? []))];
+  const missing = need.filter(id => !row.passed!.includes(id));
+  return missing.length ? `readiness ${purpose}: role check ${missing.join(',')} not passed (resource-readiness.yaml roles)` : null;
+}
+
+function baseBlocks(f: ReadinessHostFact, purpose: string, p: ReadinessPolicy, done: OnboardDone | null, contractBase: boolean): string | null {
+  if (!p.gate.purposes.includes(purpose) && !contractBase) return null;
   // a returning host (registry health onboarding) is held whatever an earlier row said — a verdict from before it left is no measurement
   // of the machine that came back; the onboard door lifts the health once the fresh probe ⊕ one real job passed
   if (f.registryHealth && p.gate.requireRow.registryHealth.includes(f.registryHealth)) return `readiness held (registry health ${f.registryHealth} · earlier verdicts void until re-onboarded)`;
   const r = readinessCurrent(f);
   if (r) return r.verdict === 'ready' ? null : `readiness ${r.verdict}${r.failed.length ? `: ${r.failed.join(',')}` : ''}`;
   if (f.readiness) return `readiness void (measured ${f.readiness.at} · before the registry health changed at ${f.registryHealthAt} — a fresh probe decides)`;
-  const kind = done ? onboardKindOf(f, done).kind : (f.preemptible === true ? 'relay' : 'permanent');
+  const kind = done ? onboardKindOf(f, done).kind : (isSpotFact(f) ? 'relay' : 'permanent');
   if (kind === 'relay' ? p.gate.requireRow.relay : p.gate.requireRow.permanent) return `readiness unmeasured (new ${kind} host · GUARDIAN readiness sweep pending)`;
   return null;
 }
@@ -208,7 +345,7 @@ export function readinessRowOf(v: unknown): ReadinessRow | undefined {
   if (!isObj(v)) return undefined;
   const verdict = v.verdict === 'ready' || v.verdict === 'not-ready' ? v.verdict : null;
   if (!verdict || typeof v.at !== 'string') return undefined;
-  return { verdict, at: v.at, failed: strs(v.failed), ...(v.kind === 'relay' || v.kind === 'permanent' ? { kind: v.kind } : {}),
+  return { verdict, ...(typeof v.repoLagH === 'number' && { repoLagH: v.repoLagH }), at: v.at, failed: strs(v.failed), ...(Array.isArray(v.passed) ? { passed: strs(v.passed) } : {}), ...(v.kind === 'relay' || v.kind === 'permanent' ? { kind: v.kind } : {}),
     ...(typeof v.probeHealthRevision === 'number' ? { probeHealthRevision: v.probeHealthRevision } : {}),
     ...(typeof v.reason === 'string' ? { reason: v.reason } : {}) };
 }
@@ -216,22 +353,44 @@ export function readinessRowOf(v: unknown): ReadinessRow | undefined {
 // ── live (policy files) ───────────────────────────────────────────────────────────────────────────────────────────────────
 const REPO = resolve(import.meta.dir, '../../..');
 export const readinessPolicyPath = (repo = REPO): string => join(repo, 'graphs', 'policies', 'host-readiness.yaml');
-let cached: { at: number; path: string; policy: ReadinessPolicy | null; done: OnboardDone | null } | null = null;
+let cached: { info: string[]; at: number; path: string; policy: ReadinessPolicy | null; done: OnboardDone | null; contract: ReadinessContract | null } | null = null;
+// Use the trigger's minute step as the lookahead. An unknown schedule must not suppress refreshes.
+function sweepIntervalMs(): number {
+  try {
+    const trigger = parse(readFileSync(join(REPO, 'graphs/triggers/host-readiness.yaml'), 'utf8'));
+    const step = /^\*\/(\d+) \* \* \* \*$/u.exec(trigger.loop.trigger.cron);
+    if (step) return Math.min(60, Math.max(1, Number(step[1]))) * 60_000;
+  } catch { /* fall through to conservative refresh */ }
+  warnOnce('unknown readiness sweep cadence — refreshing every measurement');
+  return Infinity;
+}
+
 /** The live policy and the one «relay host» definition (cached a minute) · a broken policy throws. */
 export function loadReadinessPolicy(path = readinessPolicyPath()): ReadinessPolicy {
-  const { policy, errors } = parseReadinessPolicy(readFileSync(path, 'utf8'));
+  const gate = liveReadinessGate(Date.now(), undefined, path);
+  if (!gate.policy) throw new Error(`Readiness policy unreadable: ${path}`);
+  return gate.policy;
+}
+
+function readPolicy(path: string): ReadinessPolicy {
+  // HOST-READINESS-DISK-FLOOR-OPS-KEY: checks.disk.min_free_gb is an operating value (eln ops-value set · never a value PR).
+  const { policy, errors } = parseReadinessPolicy(withOpsValuesText('host-readiness.yaml', readFileSync(path, 'utf8')));
   if (!policy) throw new Error(`host-readiness.yaml ${errors.join(' · ')}`);
   return policy;
 }
 /** For the admission check: the live policy ⊕ onboard.done, null when unreadable (the gate then admits as before and says so once). */
-export function liveReadinessGate(nowMs = Date.now()): { policy: ReadinessPolicy | null; done: OnboardDone | null } {
-  const path = process.env.ELANOUS_HOST_READINESS_POLICY || readinessPolicyPath();
-  if (cached && cached.path === path && nowMs - cached.at < 60_000) return cached;
-  let policy: ReadinessPolicy | null = null; let done: OnboardDone | null = null;
-  try { policy = loadReadinessPolicy(path); } catch (e) { warnOnce(`host-readiness policy unreadable — gate off: ${(e as Error).message}`); }
+export function liveReadinessGate(nowMs = Date.now(), snapshot?: readonly HostFact[], path = process.env.ELANOUS_HOST_READINESS_POLICY || readinessPolicyPath()): { info?: string[]; policy: ReadinessPolicy | null; done: OnboardDone | null; contract?: ReadinessContract | null } {
+  if (!snapshot && cached && cached.path === path && nowMs - cached.at < 60_000) return cached;
+  let policy: ReadinessPolicy | null = null; let done: OnboardDone | null = null; let contract: ReadinessContract | null = null;
+  try { policy = readPolicy(path); } catch (e) { warnOnce(`host-readiness policy unreadable — gate off: ${(e as Error).message}`); }
   try { done = parseOnboardDone(readFileSync(join(REPO, 'graphs', 'policies', 'guardian-spot-workers.yaml'), 'utf8')).done; } catch { done = null; }
-  cached = { at: nowMs, path, policy, done };
-  return cached;
+  try { contract = loadReadinessContract(); } catch (e) { warnOnce(`resource-readiness contract unreadable — role lanes held to base: ${(e as Error).message}`); }
+  if (policy && contract) policy = { ...policy, lifecycle: contract.lifecycle, capabilityAge: contract.capabilityAge, podMinGb: contract.podMinGb, sweepIntervalMs: sweepIntervalMs() };
+  const gate = policy && contract
+    ? rollout(policy, contract, done, snapshot ?? (require('../resource-facts/facts.js') as typeof import('../resource-facts/facts.js')).resourceFacts().hosts, nowMs)
+    : { policy, contract, done, info: [] };
+  if (!snapshot) cached = { at: nowMs, path, ...gate };
+  return gate;
 }
 let warned = false;
 function warnOnce(msg: string): void {

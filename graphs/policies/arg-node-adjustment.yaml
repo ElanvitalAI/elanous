@@ -1,0 +1,4 @@
+# M5-ARG-SUPERVISOR-EDIT-GRAPH: one run-local node and one edge per adjustment.
+max_added_nodes: 1
+# Cell E1: no measured gain within 20 minutes restores the prior revision.
+verify_window_ms: 1200000

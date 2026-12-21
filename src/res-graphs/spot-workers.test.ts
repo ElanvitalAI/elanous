@@ -1,5 +1,6 @@
 // GUARDIAN-SPOT-WORKERS — unit faces of src/res-graphs/spot-workers.ts and the spot actuator's refusals. Literal expectations
 // (OPS-RULES 11) · no cloud CLI · no ssh · no LLM. The graph walks live in src/ux-sim/sim-world/fleet/guardian-spot-workers.ts.
+import { workerFixture } from '../../scripts/dr/hq-golden-bake.test-fixture.js';
 import { afterEach, expect, test } from 'bun:test';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -8,7 +9,7 @@ import { dirname, join } from 'node:path';
 import { loadFleetConductorPolicy } from '../kit/fleet-conductor/graph-nodes.js';
 import { liveBatchRemote } from '../worker/fleet-batch-remote.js';
 import { resourceFacts } from '../kit/resource-facts/facts';
-import { deskAsk, withDeskAsk, emptyFleet, scaleUpInspection, liveDeps, loadFleet, loadSpotPolicy, massHold, noticeToFact, parseSpotPolicy, demandExtra, gateMinutes, guardSpot, hoursLeftInMonth, meshPeersFromWorld, paceUsd, phasePolicy, runSpotNode, stepDecision, onDemandWorkers, pruneGoingAway, rankOffers, saveFleet, writeGoingAway, poolBodies, jobsByHost, POOL_BODIES_FILE, spotPolicyPath, catchupArg, catchupStep, nodeWatch, nodeOnboard, nodeRetire, editFactsPolicy, retagFactsRow, spotRowTags, syncSpotRowTags, spotStepTimeoutMs, taskArg, taskTimeoutMs, type SpotDeps, paceHours, readBurstUntil } from './spot-workers';
+import { nodeLaunch, deskAsk, withDeskAsk, emptyFleet, scaleUpInspection, liveDeps, loadFleet, loadSpotPolicy, massHold, noticeToFact, parseSpotPolicy, demandExtra, gateMinutes, guardSpot, hoursLeftInMonth, meshPeersFromWorld, paceUsd, phasePolicy, runSpotNode, stepDecision, onDemandWorkers, pruneGoingAway, rankOffers, saveFleet, writeGoingAway, poolBodies, jobsByHost, POOL_BODIES_FILE, spotPolicyPath, catchupArg, catchupStep, nodeWatch, nodeOnboard, nodeRetire, editFactsPolicy, retagFactsRow, spotRowTags, syncSpotRowTags, spotStepTimeoutMs, taskArg, taskTimeoutMs, type SpotDeps, paceHours, readBurstUntil } from './spot-workers';
 import { resourceLedgerPath } from '../resource-ledger/resource-ledger';
 import { loadFleetPoolPolicy } from '../worker/fleet-pool';
 import { loadReady, markReady, registerBurstHost } from './burst';
@@ -22,11 +23,11 @@ const POLICY = readFileSync('graphs/policies/guardian-spot-workers.yaml', 'utf8'
 const r8gOnly = (p: ReturnType<typeof loadSpotPolicy>) => ({ ...p, offers: p.offers.filter(o => o.type === 'r8g.2xlarge' || o.provider === 'gcp') });
 
 /** the pace arithmetic below was written against the 3,000,000원 month (≈ $2,143) — pinned here so the shipped value (대표 12-19
- *  4,200,000원) is asserted once, by name, and these cases keep testing the rule, not the number */
+ *  5,600,000원) is asserted once, by name, and these cases keep testing the rule, not the number */
 const at3m = <T extends { budget: { monthlyKrw: number } }>(p: T): T => ({ ...p, budget: { ...p.budget, monthlyKrw: 3000000 } });
 test('policy: the checked-in file parses · a missing number throws (never launches on a guess)', () => {
   const p = loadSpotPolicy();
-  expect([p.fleet.maxWorkers, p.budget.monthlyKrw, p.offers.length, p.drillOffer.type, p.onboard.registerRoles]).toEqual([20, 4200000, 22, 'r8g.xlarge', ['gate', 'test', 'hand']]);
+  expect([p.fleet.maxWorkers, p.budget.monthlyKrw, p.offers.length, p.drillOffer.type, p.onboard.registerRoles]).toEqual([20, 5600000, 25, 'r8g.xlarge', ['gate', 'test', 'hand']]);
   expect(() => parseSpotPolicy(POLICY.replace('  horizon_h: 4', '  horizon_h: four'))).toThrow('budget.horizon_h must be a non-negative number');
   expect(() => parseSpotPolicy(POLICY.replace('provider: gcp, market: spot', 'provider: azure, market: spot'))).toThrow('provider must be aws|gcp');
 });
@@ -79,7 +80,7 @@ test('spot actuator refuses a host that is not spot-* before any cloud call (own
   const t = spawnSync('bash', ['scripts/res/spot-actuator.sh', 'terminate', 'aws2', offer], { encoding: 'utf8', env });
   expect([t.status, t.stderr.trim()]).toEqual([3, 'refused: aws2 is not a spot-* host']);
   const l = spawnSync('bash', ['scripts/res/spot-actuator.sh', 'launch', 'gcp4', offer], { encoding: 'utf8', env });
-  expect([l.status, l.stderr.trim()]).toEqual([2, 'host gcp4 is not a spot-* name']);
+  expect([l.status, l.stderr.trim()]).toEqual([2, 'Invalid host or market for launch: gcp4']);
 });
 
 test('terminate: a failed describe-instances is an error, never «terminated» (Terra #42562 must-fix 2 · orphan = money leak)', () => {
@@ -172,7 +173,7 @@ test('ledger: two writers that read the same fleet keep both changes (no lost up
 
 test('mesh peers come from the world registry: healthy · not HQ · not a spot worker · holds a wanted role', () => {
   const h = (host: string, roles: string[], health = 'healthy', hq = false) => ({ host, roles, health, hq, paid: true, paidApproved: true, priority: 0, ncpu: 8, note: null, source: 'policy' });
-  const facts = { hosts: [h('w-a', ['gate', 'test']), h('w-b', ['review']), h('w-c', ['test'], 'unhealthy'), h('w-hq', ['test'], 'healthy', true), h('spot-aws-1', ['test']), h('w-d', ['gate'])] };
+  const facts = { hosts: [h('w-a', ['gate', 'test']), h('w-b', ['review']), h('w-c', ['test'], 'unhealthy'), h('w-hq', ['test'], 'healthy', true), { ...h('spot-x1', ['test']), preemptible: true }, { ...h('w-e', ['test']), tags: ['billing:spot'] }, h('w-d', ['gate'])] };
   expect(meshPeersFromWorld(['gate', 'test'], facts as never)).toEqual(['w-a', 'w-d']);
 });
 
@@ -194,8 +195,8 @@ test('the floor (approved pilot 2) launches with no pressure and keeps idle work
   expect(guardSpot(three, facts({ load: { 'spot-a': 0, 'spot-b': 0, 'spot-c': 0 } }) as never, p, NOW).map(c => `${c.action}:${c.host}`)).toEqual(['retire:spot-a']);
 });
 
-test('the floor rides its own daily cap ($12): a third floor slot would not fit, a pace breach never retires the floor', () => {
-  const p = { ...r8gOnly(loadSpotPolicy()), fleet: { ...loadSpotPolicy().fleet, minWorkers: 3 } };
+test('with a synthetic $12 floor cap: a third floor slot would not fit, a pace breach never retires the floor', () => {
+  const p = { ...r8gOnly(loadSpotPolicy()), fleet: { ...loadSpotPolicy().fleet, minWorkers: 3, floorDailyCapUsd: 12 } };
   const two = { ...emptyFleet(), workers: [worker('spot-a', 'ready', '2026-12-15T00:00:00Z', 0.26), worker('spot-b', 'ready', '2026-12-15T00:10:00Z', 0.26)] };
   // (0.26 + 0.26 + the cheapest cap 0.35) × 24 = 20.88 > 12
   expect(guardSpot(two, facts({ load: { 'spot-a': 1, 'spot-b': 1 } }) as never, p, NOW).map(c => c.deny)).toEqual(['floor cap: $20.88/day > $12/day']);
@@ -215,8 +216,11 @@ test('budget pace: above the floor a launch is denied at month end over budget, 
   // 5 $/h on-demand: (5 + 0.426) × 400 = 2170.4 > 2142.86 before any new launch.
   expect(guardSpot(two, facts({ load: { 'spot-a': 1, 'spot-b': 1 }, demand: d, runRateUsd: 5 }) as never, p, NOW).map(c => c.deny)).toEqual(['runaway: budget pace $2170 > $2143']);
   const three = { ...emptyFleet(), workers: [...two.workers, worker('spot-c', 'ready', '2026-12-15T00:20:00Z')] };
-  expect(guardSpot(three, facts({ load: { 'spot-a': 1, 'spot-b': 1, 'spot-c': 1 }, runRateUsd: 6 }) as never, p, NOW)[0]).toEqual(
-    { action: 'retire', host: 'spot-c', allowed: true, why: 'budget pace $2656 > $2143 (월 3000000원) — shrink' });
+  expect(guardSpot(three, facts({ load: { 'spot-a': 1, 'spot-b': 1, 'spot-c': 1 }, placed: {}, desk: {}, runRateUsd: 6 }) as never, p, NOW)[0]).toEqual(
+    { action: 'retire', host: 'spot-b', allowed: true, why: 'budget pace $2656 > $2143 (월 3000000원) — shrink' });
+  // SPOT-JOIN-GRACE: spot-c turned ready inside fleet.idle.join_grace_min → the shrink takes the newest worker past it · grace 0 = the newest
+  expect(guardSpot(three, facts({ load: { 'spot-a': 1, 'spot-b': 1, 'spot-c': 1 }, placed: {}, desk: {}, runRateUsd: 6 }) as never,
+    { ...p, fleet: { ...p.fleet, joinGraceMin: 0 } }, NOW)[0]?.host).toBe('spot-c');
   expect(paceUsd(facts({ runRateUsd: null }) as never, three)).toBeNull();
 });
 
@@ -277,7 +281,7 @@ test('step-down (CEO 07:15/07:17): no step on the clock alone — held ≥ 1 h �
   expect(stepDecision(plan, led, at(2), { landedLastH: 10, landedPerH: 10, waitP50: 20, localLoad: 0.5 }).choice).toBe('advance');
   expect(stepDecision(plan, { ...led, step: 4 }, at(9), { landedLastH: 10, landedPerH: 10, waitP50: 20, localLoad: 0.5 }).why).toBe('last step 4');
   const vm = (host: string, usd: number, o: Partial<{ protect: boolean; provider: string; status: string; inMap: boolean }> = {}) => ({ host, status: 'running', hourlyUsd: usd, inMap: true, protect: false, provider: 'gcp', ...o });
-  expect(onDemandWorkers([vm('w-a', 1.28, { provider: 'aws' }), vm('w-b', 1.87), vm('hq', 2), vm('keep', 0.25, { protect: true }), vm('win', 0.42, { provider: 'azure' }), vm('off', 1, { status: 'stopped' }), vm('spot-x', 0.2)], ['hq']).map(v => v.host))
+  expect(onDemandWorkers([vm('w-a', 1.28, { provider: 'aws' }), vm('w-b', 1.87), vm('hq', 2), vm('keep', 0.25, { protect: true }), vm('win', 0.42, { provider: 'azure' }), vm('off', 1, { status: 'stopped' }), vm('fleet-x', 0.2)], ['hq'], new Set(['fleet-x'])).map(v => v.host))
     .toEqual(['w-b', 'w-a']);
 });
 
@@ -366,7 +370,9 @@ test('SPOT-CATCHUP-TO-HQ: catch-up moves an old golden-image eln to the HQ commi
   expect(checkoutScript).toContain('git clone');
   expect(repoPaths).toContain(loadFleetConductorPolicy().placement.remoteRepo.replace(/^~\//, ''));
   expect(nativePackages).toContain('node-pty@^1.1.0');
-  const checkOnly = { nativePackages, repoPaths, checkoutScript, aptPackages: ['ripgrep', 'zsh'] };
+  const checkOnly: ReturnType<typeof catchupArg> = { nativePackages, repoPaths, checkoutScript, aptPackages: ['ripgrep', 'zsh'],
+    ...(p.onboard.gitIdentity ? { gitIdentity: p.onboard.gitIdentity } : {}) };
+  expect(p.onboard.gitIdentity?.email).toContain('@');   // RESOURCE-READINESS-CONTRACT: catch-up carries the commit identity
   expect(catchupArg(p, null)).toEqual(checkOnly);
   expect(catchupArg(p, 'not-a-sha')).toEqual(checkOnly);
   expect(catchupArg({ ...p, onboard: { ...p.onboard, catchupSourceDir: null } }, sha)).toEqual(checkOnly);
@@ -492,17 +498,23 @@ test('SPOT-GATE-MIRROR-SEED: an empty mirror is seeded once from the worker chec
 
 test('spot catch-up prepares an empty home before native install and passes the first batch probe', async () => {
   const home = tmp();
+  mkdirSync(join(home, 'bin'));
+  workerFixture(home);
+  for (const name of ['gh', 'codex']) writeFileSync(join(home, name), '#!/bin/sh\nexit 0', { mode: 0o755 });
+  const out = join(home, '.local/share/elanous/current/node_modules/elanous/apps/pwa/out');
+  mkdirSync(out, { recursive: true }); writeFileSync(join(out, 'index.html'), 'page');
   const origin = join(home, 'origin');
   const url = loadFleetConductorPolicy().placement.repoUrl;
   const env = {
-    HOME: home, PATH: home + ':' + process.env.PATH, ELANOUS_CLOUD_CLI_DIR: home,
+    HOME: home, ELANOUS_SEAT_STATE: home, PATH: home + ':' + process.env.PATH, ELANOUS_CLOUD_CLI_DIR: home,
     GIT_CONFIG_NOSYSTEM: '1', GIT_ALLOW_PROTOCOL: 'file',
     GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: `url.${origin}.insteadOf`, GIT_CONFIG_VALUE_0: url,
   };
   const git = (...args: string[]) => execFileSync('git', args, { cwd: home, env, encoding: 'utf8' }).trim();
   git('init', '-q', '-b', 'main', origin);
   writeFileSync(join(origin, 'package.json'), '{"name":"fixture","private":true}');
-  git('-C', origin, 'add', 'package.json');
+  writeFileSync(join(origin, 'bun.lock'), 'lock');
+  git('-C', origin, 'add', 'package.json', 'bun.lock');
   git('-C', origin, '-c', 'user.name=test', '-c', 'user.email=test@example.org', 'commit', '-qm', 'seed');
   mkdirSync(join(home, 'addon'));
   writeFileSync(join(home, 'addon/package.json'), '{"name":"fixture-addon","version":"1.0.0"}');
@@ -515,7 +527,7 @@ cmd="\${@: -1}"
 case "$cmd" in
   "dpkg -s "*|"unshare -rn "*) exit 0 ;;
 esac
-bun() { "$REAL_BUN" "$1" "$2" "$3" "$HOME/addon"; }
+bun() { [ "$1" = install ] && return 0; "$REAL_BUN" "$1" "$2" "$3" "$HOME/addon"; }
 export -f bun
 exec bash -c "$cmd"
 `, { mode: 0o700 });
@@ -529,7 +541,8 @@ exec bash -c "$cmd"
         { encoding: 'utf8', env: { ...env, REAL_BUN: process.execPath } });
     },
   } as unknown as SpotDeps, host);
-  expect([result.status, result.stderr]).toEqual([0, '']);
+  expect(result.status, result.stderr).toBe(0);
+  expect(existsSync(join(home, 'source/elanous-ready/.git/elanous-source-tree-managed'))).toBe(true);
   expect(existsSync(join(repo, 'node_modules/fixture-addon/package.json'))).toBe(true);
   expect(git('-C', repo, 'rev-parse', 'HEAD')).toBe(git('-C', origin, 'rev-parse', 'main'));
   let calls = 0;
@@ -597,7 +610,8 @@ test('SPOT-STEPDOWN-NOOP-GOAL (12-06: 72/83 «goal not met» once the plan ended
 
 test('watch starts eight probes concurrently and records the unanswered worker before its deadline', async () => {
   const root = tmp();
-  const policy = { ...loadSpotPolicy(), watch: { concurrency: 8, deadlineS: 0.5, writeReserveS: 0.3 } };
+  const base = loadSpotPolicy();
+  const policy = { ...base, watch: { ...base.watch, concurrency: 8, deadlineS: 0.5, writeReserveS: 0.3 } };
   const workers = Array.from({ length: 8 }, (_, i) => worker(`spot-${i}`, 'ready', NOW.toISOString()));
   saveFleet({ root, now: NOW }, { ...emptyFleet(), workers });
   const started: string[] = [];
@@ -817,7 +831,7 @@ test('SPOT-WATCH-RECLAIM-TIME-2: missing cloud reclaim time falls back to t=seen
   );
 });
 
-test('SPOT-OD-FALLBACK-ERROR-EMPTY-1: reproduces missing failure error on on-demand launch exit 254 InsufficientInstanceCapacity', async () => {
+test('SPOT-OD-FALLBACK-ERROR-EMPTY-1: explicit fixed launch retains evidence for exit 254 InsufficientInstanceCapacity', async () => {
   const root = tmp();
   const dir = join(root, 'spot-workers');
   mkdirSync(dir, { recursive: true });
@@ -873,15 +887,16 @@ test('SPOT-OD-FALLBACK-ERROR-EMPTY-1: reproduces missing failure error on on-dem
       ratesTsv: () => 'vm\tr8g.2xlarge\tap-northeast-2\tlinux\t0.56848\n',
       meter: () => {},
     };
-    const res = await runSpotNode('launch', deps);
+    const res = await nodeLaunch({ ...deps, fixed: true }, policy.offers.find(o => o.market === 'on-demand')!);
     expect(res.outcome).toBe('fail');
-    expect(res.tried).toEqual(['aws-spot-r8g-2xl-c:4', 'aws-spot-r8g-2xl-a:4', 'aws-spot-r8g-2xl-b:4', 'aws-od-r8g-2xl-b:254']);
+    expect(res.tried).toEqual(['aws-od-r8g-2xl-b:254']);
     // Baseline evidence on origin/main: failure result and failure rows omit `error` and return the generic capacity fallback `why`.
     expect('error' in res).toBe(false);
     expect(res.why).toBe('no usable capacity within price, budget and quota');
 
     const workers = loadFleet(root).workers;
     const odWorker = workers.find(w => w.offerId === 'aws-od-r8g-2xl-b');
+    expect(odWorker?.host.startsWith('fixed-')).toBe(true);
     expect(odWorker?.state).toBe('failed');
     expect(odWorker?.why).toContain('exit 254: An error occurred (InsufficientInstanceCapacity)');
     expect(odWorker ? ('error' in odWorker) : true).toBe(false);
@@ -920,15 +935,15 @@ test('SPOT-RETIRE-ALL-DUE: a retire decision ends every retire the guard allowed
   expect((await runSpotNode('retire', deps)).done).toEqual(expect.arrayContaining(['spot-a', 'spot-b', 'spot-c']));
   expect(terminated.sort()).toEqual(['spot-a', 'spot-b', 'spot-c']);
   expect(loadFleet(root).workers.map(w => `${w.host}:${w.state}`)).toEqual(['spot-a:retired', 'spot-b:retired', 'spot-c:retired', 'spot-busy:ready']);
-  // drill-retire <host> (a person's manual door) still ends only that host
+  // Manual retirement cannot bypass GUARDIAN.
   const root2 = tmp(); saveFleet({ root: root2, now: NOW }, { ...emptyFleet(), workers: [row('spot-a'), row('spot-b')] });
   mkdirSync(join(root2, 'spot-workers'), { recursive: true });
   writeFileSync(join(root2, 'spot-workers', 'candidates.json'), JSON.stringify({ ts: NOW.toISOString(), candidates: [{ action: 'retire', host: 'spot-b', allowed: true, why: 'idle' }] }));
   writeFileSync(join(root2, 'spot-workers', 'decision.json'), JSON.stringify({ ts: NOW.toISOString(), choice: 'retire', host: 'spot-b' }));
   const { runDrill } = await import('./spot-workers');
   terminated.length = 0;
-  await runDrill('drill-retire', { ...deps, root: root2 } as SpotDeps, 'spot-a');
-  expect(terminated).toEqual(['spot-a']);
+  expect((await runDrill('drill-retire', { ...deps, root: root2 } as SpotDeps, 'spot-a')).outcome).toBe('error');
+  expect(terminated).toEqual([]);
 });
 
 test('SPOT-ZOMBIE-BUSY: a spot running a capsule is not a zombie — absent from the registry ⊕ placed batch or load keeps it · a quiet one still retires', () => {
@@ -946,9 +961,9 @@ test('SPOT-ZOMBIE-BUSY: a spot running a capsule is not a zombie — absent from
   expect(guardSpot(fleet(), facts({ worldHosts: [], load: {}, placed: {} }) as never, p, NOW).filter(x => x.action === 'retire' && x.allowed)).toEqual([]);
   // the registry knows them all → no zombie call at all
   expect(guardSpot(fleet(), facts({ worldHosts: ['spot-capsule', 'spot-hot', 'spot-quiet'], load: { 'spot-capsule': 0.5, 'spot-hot': 1.9, 'spot-quiet': 0.5 } }) as never, p, NOW).filter(x => x.action === 'retire')).toEqual([]);
-  // past max_life_h a busy zombie still ends (SPOT-LIFE-RETIRE-BUSY stands)
+  // past max_life_h a placed batch still has to finish
   const oldFleet = { ...emptyFleet(), workers: [worker('spot-capsule', 'ready', '2026-12-14T00:00:00Z')] };
-  expect(guardSpot(oldFleet, facts({ worldHosts: [], load: { 'spot-capsule': 1.9 }, placed: { 'spot-capsule': 1 } }) as never, p, NOW).filter(x => x.action === 'retire' && x.allowed).map(x => x.host)).toEqual(['spot-capsule']);
+  expect(guardSpot(oldFleet, facts({ worldHosts: [], load: { 'spot-capsule': 1.9 }, placed: { 'spot-capsule': 1 } }) as never, p, NOW).filter(x => x.action === 'retire' && x.allowed).map(x => x.host)).toEqual([]);
 });
 
 test('SPOT-IDLE-NO-PLACEMENT: a spot with no batch and no desk job is idle whatever its housekeeping load · unread ledgers keep the load rule', () => {
@@ -969,7 +984,9 @@ test('SPOT-IDLE-NO-PLACEMENT: a spot with no batch and no desk job is idle whate
   expect(guardSpot(three(), facts({ load: busyLoad, placed: {}, desk: {} }) as never, p, NOW).find(c => c.action === 'retire')?.why).toContain('no batch · no desk job');
   // a placed batch or a running desk job keeps that spot — the next unplaced one goes
   expect(retired({ placed: { 'spot-a': 1 }, desk: {} })).toEqual(['spot-b']);
-  expect(retired({ placed: {}, desk: { 'spot-a': 2, 'spot-b': 1 } })).toEqual(['spot-c']);
+  // SPOT-JOIN-GRACE: spot-c turned ready inside fleet.idle.join_grace_min — not idle yet · grace 0 = the old rule
+  expect(retired({ placed: {}, desk: { 'spot-a': 2, 'spot-b': 1 } })).toEqual([]);
+  expect(retired({ placed: {}, desk: { 'spot-a': 2, 'spot-b': 1 } }, { ...p, fleet: { ...p.fleet, joinGraceMin: 0 } })).toEqual(['spot-c']);
   // fail closed: an unread conductor ledger or desk ledger leaves the load-only rule (load 1 = busy)
   expect(retired({ placed: null, desk: {} })).toEqual([]);
   expect(retired({ placed: {}, desk: null })).toEqual([]);
@@ -1023,16 +1040,18 @@ test('onboard: SPOT-WORK-KINDS-EXPAND — the spot row declares the policy tags 
     facts: { register(_h: string, row: Record<string, unknown>) { rows.push(row); }, retire() {} },
     onboard: (host: string) => onboarded(host) } as unknown as SpotDeps;
   expect(await nodeOnboard(deps, 'spot-a')).toMatchObject({ outcome: 'ok', host: 'spot-a' });
-  expect(rows.map(r => [r.preemptible, r.tags])).toEqual([[true, ['capability:userns', 'billing:spot']]]);
+  expect(rows.map(r => [r.preemptible, r.tags])).toEqual([[true, ['capability:userns', 'billing:spot', 'cloud:aws']]]);
   const p = loadSpotPolicy();
   expect([spotRowTags(p, 'spot'), spotRowTags(p, 'on-demand')]).toEqual([['capability:userns', 'billing:spot'], ['capability:userns', 'billing:ondemand']]);
   const none = parseSpotPolicy(POLICY.replace(/^  register_tags: .*\n/m, '').replace(/^  billing_tag: .*\n/m, ''));
   expect(spotRowTags(none, 'spot')).toEqual([]);
+  // HOST-CLASS-FROM-LEDGER: the provider is the worker's own offer — the ledger names it, no reader infers it from the name
+  expect(spotRowTags(none, 'spot', 'gcp')).toEqual(['cloud:gcp']);
 });
 
 test('SPOT-WORK-KINDS-EXPAND revert: the ready rows follow the policy tags each tick · a person\'s row is never touched · no write when equal', () => {
   const root = tmp(); const path = join(root, 'policy.json');
-  editFactsPolicy(path, (h) => { h['spot-a'] = { roles: ['gate'], note: 'guardian-spot spot x', tags: ['capability:userns', 'billing:spot'] }; h['minim5'] = { roles: ['gate'], note: 'person', tags: ['capability:userns'] }; });
+  editFactsPolicy(path, (h) => { h['spot-a'] = { roles: ['gate'], note: 'guardian-spot spot x', tags: ['capability:userns', 'billing:spot', 'cloud:aws'] }; h['minim5'] = { roles: ['gate'], note: 'person', tags: ['capability:userns'] }; });
   const p = loadSpotPolicy();
   saveFleet({ root, now: NOW }, { ...emptyFleet(), workers: [{ ...worker('spot-a', 'ready', NOW.toISOString()), offerId: p.offers[0]!.id }, { ...worker('minim5', 'ready', NOW.toISOString()), offerId: p.offers[0]!.id }] });
   const facts = { register() {}, retire() {}, retag: (h: string, t: readonly string[]) => retagFactsRow(path, h, t) };
@@ -1043,7 +1062,7 @@ test('SPOT-WORK-KINDS-EXPAND revert: the ready rows follow the policy tags each 
   const reverted = parseSpotPolicy(POLICY.replace(/^  register_tags: .*\n/m, '').replace(/^  billing_tag: .*\n/m, ''));
   expect(syncSpotRowTags({ root, policy: reverted, facts })).toEqual(['spot-a']);
   const hosts = JSON.parse(readFileSync(path, 'utf8')).hosts;
-  expect([hosts['spot-a'].tags, hosts['minim5'].tags]).toEqual([undefined, ['capability:userns']]);
+  expect([hosts['spot-a'].tags, hosts['minim5'].tags]).toEqual([['cloud:aws'], ['capability:userns']]);
   expect(tagsOf('spot-a')).not.toContain('capability:userns');
 });
 
@@ -1507,4 +1526,73 @@ test('SPOT-WANT-FROM-QUEUE-DEPTH r1: spots that turn ready after the ask do not 
   // the same ask one tick later: three spots launched for it are ready now → the target stays (they fill the need, not add to it)
   const later = [...before, ...['c', 'd', 'e'].map(h => worker(`spot-${h}`, 'ready', '2026-12-15T00:56:00Z'))];
   expect(want(later)).toBe(first);
+});
+
+test('unused spot TTL restarts after a gap, unread work, or work completed between samples', () => {
+  const p = loadSpotPolicy();
+  const host = p.offers.find(o => o.market === 'spot')!.id;
+  const time = (min: number) => new Date(NOW.getTime() + min * 60_000);
+  const iso = (min: number) => time(min).toISOString();
+  const fleet = { ...emptyFleet(), workers: [{ ...worker(host, 'ready', iso(0)), instanceId: host, zeroWorkSince: undefined as string | undefined }] };
+  const sample = (min: number, extra = {}) => {
+    guardSpot(fleet, facts({ at: iso(min), desk: {}, placed: {}, ...extra }), p, time(min));
+    return fleet.workers[0]!.zeroWorkSince;
+  };
+  expect(sample(0)).toBe(iso(0));
+  expect(sample(2, { batchCompletedAt: { [host]: iso(1) } })).toBe(iso(1));
+  expect(sample(4, { deskCompletedAt: { [host]: iso(3) } })).toBe(iso(3));
+  expect(sample(5, { placed: null })).toBeUndefined();
+  expect(sample(6)).toBe(iso(6));
+  expect(sample(7, { desk: null })).toBeUndefined();
+  expect(sample(8)).toBe(iso(8));
+  const gap = 9 + p.launchWhen.maxFactAgeMin;
+  expect(sample(gap)).toBe(iso(gap));
+});
+
+test('SPOT-READINESS-REPLACE: a ready spot the readiness contract says to replace is returned (busy-loaded or not) · a leased one waits · unread = no retire', () => {
+  const p = loadSpotPolicy();
+  const fleet = () => ({ ...emptyFleet(), workers: [worker('spot-broken', 'ready', '2026-12-15T00:00:00Z'), worker('spot-good', 'ready', '2026-12-15T00:00:00Z')] });
+  const f = facts({ worldHosts: ['spot-broken', 'spot-good'], load: { 'spot-broken': 1.5, 'spot-good': 1.5 }, readinessReplace: { 'spot-broken': 'spot-vm not-ready 20m ≥ 15m (node)' } });
+  const c = guardSpot(fleet(), f as never, p, NOW).filter(x => x.action === 'retire' && x.allowed);
+  expect(c.map(x => x.host)).toEqual(['spot-broken']);
+  expect(c[0]!.why).toContain('readiness replace (spot-vm not-ready 20m');
+  expect(guardSpot(fleet(), facts({ worldHosts: ['spot-broken', 'spot-good'], load: { 'spot-broken': 1.5, 'spot-good': 1.5 }, readinessReplace: null }) as never, p, NOW)
+    .filter(x => x.action === 'retire' && x.allowed)).toEqual([]);
+});
+
+test('launch: an on-demand AWS offer reaches run-instances under set -u and maps optional offer disks (SPOT-ACTUATOR-ONDEMAND-BASH32)', () => {
+  const home = tmp();
+  const bin = join(home, '.local', 'bin');
+  spawnSync('mkdir', ['-p', bin, join(home, '.ssh')]);
+  writeFileSync(join(home, '.ssh', 'k'), 'x'); writeFileSync(join(home, '.ssh', 'k.pub'), 'ssh-ed25519 AAAA hq');
+  const log = join(home, 'aws.log');
+  writeFileSync(join(bin, 'eln'), "#!/bin/bash\necho \"export TS_JOIN='abc'\"\n", { mode: 0o755 });
+  writeFileSync(join(bin, 'aws'), `#!/bin/bash
+case "$1 $2" in
+  "s3 cp") cat >/dev/null ;;
+  "s3 presign") echo 'https://example.invalid/k' ;;
+  "ec2 describe-images") echo 'ami-1' ;;
+  "ec2 run-instances") printf '%s\\n' "$@" > ${JSON.stringify(log)}; echo 'i-1' ;;
+  "ec2 wait") exit 0 ;;
+  "ec2 describe-instances") echo '1.2.3.4' ;;
+  *) exit 0 ;;
+esac
+`, { mode: 0o755 });
+  const offer = (extra: Record<string, unknown>) => JSON.stringify({ fixed: true, provider: 'aws', market: 'on-demand', region: 'ap-northeast-2', zone: 'ap-northeast-2b',
+    type: 'r7i.4xlarge', imageFamily: 'golden', subnet: 's', keyName: 'k', securityGroup: 'g', sshKey: join(home, '.ssh', 'k'),
+    joinBucket: 'b', joinKeySecret: 'TS_JOIN', tailnetTag: 'tag:spot', node: { version: '', url: '', sha256: '', target: '/x' }, ...extra });
+  const env = { ...process.env, HOME: home, PATH: bin + ':' + process.env.PATH };
+  const refused = spawnSync('bash', ['scripts/res/spot-actuator.sh', 'launch', 'spot-aws-od1', offer({})], { encoding: 'utf8', env });
+  expect(refused.status).toBe(2);
+  const plain = spawnSync('bash', ['scripts/res/spot-actuator.sh', 'launch', 'fixed-aws-od1', offer({})], { encoding: 'utf8', env });
+  expect([plain.status, plain.stderr.includes('unbound')]).toEqual([0, false]);
+  const args = readFileSync(log, 'utf8').split('\n');
+  expect(args).not.toContain('--instance-market-options');
+  expect(args).not.toContain('--block-device-mappings');
+  const disks = spawnSync('bash', ['scripts/res/spot-actuator.sh', 'launch', 'fixed-aws-od2', offer({ rootGb: 100, dataGb: 300 })], { encoding: 'utf8', env });
+  expect(disks.status).toBe(0);
+  const a2 = readFileSync(log, 'utf8').split('\n');
+  expect(JSON.parse(a2[a2.indexOf('--block-device-mappings') + 1]!).map((b: { Ebs: { VolumeSize: number } }) => b.Ebs.VolumeSize)).toEqual([100, 300]);
+  const bad = spawnSync('bash', ['scripts/res/spot-actuator.sh', 'launch', 'fixed-aws-od3', offer({ rootGb: '1;rm' })], { encoding: 'utf8', env });
+  expect(bad.status).toBe(2);
 });

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/RTCU-REVERSIBLE-COMPUTER": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "VM-only trials require confirmation to apply. A partial write rolls back within five seconds. Failed restore or unavailable VM requires human intervention."
+    }
+  }
+}

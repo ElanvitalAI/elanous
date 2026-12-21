@@ -37,6 +37,11 @@ deletion_lines:
 # `top` files by commits on origin/main in the last `window_days` days (recomputed once per process).
 registry_files:
   paths:
+    - &ops graphs/policies/ops-values.yaml
+    - &liaison graphs/policies/liaison-map.yaml
+    - &tick graphs/policies/tick-spawn.yaml
+    - &slots graphs/policies/stage-slots.yaml
+    - &resources graphs/policies/resource-readiness.yaml
     - src/ux-sim/worlds/expect/supervisors.json
     - src/ux-sim/worlds/sim-world-supervisors.yaml
   # Keyed lists (SIMWORLD-SCENARIOS-MERGE · 0.4.3 P0 · 대표 12-01 «랜딩 20개 목표를 위한 병목들이 다 제거»): a list whose items
@@ -44,6 +49,13 @@ registry_files:
   # not a whole-list clash (12-01: #41243 renamed SUP-HAND-STEWARD → SUP-DSP on main → 7 PRs refused on `.scenarios`).
   # The same id with two different bodies stays a clash (the author's rework case). Missing → lists merge as sets.
   list_keys: [id]
+  # Each direct child of these maps is one atomic ledger entry.
+  key_maps:
+    *ops : [keys, deferred]
+    *liaison : [actors, kpi_tree, rnr]
+    *tick : [stage_shares]
+    *slots : [stages, table]
+    *resources : [checks, kinds, placement.actions]
   # SMART-MERGE-GRAPH (12-04 07:1x · #42529 ejected: two PRs added sim entries at the same spot of sim-world-worker.yaml ⊕
   # expect/worker.json and the train merge left markers): every keyed scenario registry merges by id — a union of both sides'
   # entries, parse-checked, no LLM. Globs (`**` any depth · `*` one segment); matched files are not hot by themselves.

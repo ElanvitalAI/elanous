@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "worker/WORKER-S5-MISSION-LIFECYCLE": {
+      "expect": "green",
+      "reason": "MISSION-NAME-ONE S5 (WORKER-UNIFY §6-6): scripted agent-mission PTY registers in WorkerRegistryStore (working->needs-approval->working->done, plus stalled->failed), mission-out stdout emits contract WorkerEvents, and eln mission status JSON carries literal workerState (seeds 1..5, --engine both)",
+      "greenSince": "2026-12-01"
+    }
+  }
+}

@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { cardsRoot } from '../card.js';
+import { resolveOrganAlias } from '../organ-id.js';
 import { lintAgentDir, type AgentKpi } from './agent-yaml.js';
 import { valueAt } from './listed.js';
 import { loadLiaisonMap, SITUATION_FILE } from '../../kit/liaison/index.js';
@@ -34,17 +35,21 @@ export function compiledFirstKpi(id: string): AgentKpi | undefined {
  *  because a separate control KPI (hot_file_churn_refusals 0) held. ok = null when the value is not measured. */
 export function coordinatorKpi(id: string, address: string, stateRoot: string, now: Date): { line: string; ok: boolean | null; target: number } | undefined {
   const map = loadLiaisonMap();
-  const primary = map?.actors.get(address)?.primaryKpi;
-  if (!primary) return undefined;
+  if (!map) return undefined;
+  // A merged lead owns the board stage. Its installed worker still owns the phase subscription.
+  const owner = resolveOrganAlias(address);
+  const primary = map.actors.get(owner)?.primaryKpi;
+  if (!primary && owner === address) return undefined;
   const root = cardsRoot();
   const compiled = lintAgentDir(join(root, id), { triggersDir: join(root, '..', 'triggers') }).compiled;
   const yamlKpi = compiled?.kpis[0];
-  if (yamlKpi?.name !== primary) return undefined;
+  if (!yamlKpi || (primary && yamlKpi.name !== primary)) return undefined;
+  const measure = map.kpiTree.stages.find(stage => stage.owner === owner && stage.kpi === yamlKpi.name)?.measure;
+  if (!primary && !measure) return undefined;
   const inForce = yamlKpi.ref ? organTargetInForce(address, yamlKpi.ref, compiled?.policies ?? {}, stateRoot, now.getTime()) : null;
   const kpi: AgentKpi = inForce === null ? yamlKpi : { ...yamlKpi, target: inForce };
   const verdict = (value: number | null) => ({ line: tickKpiLine(kpi, value), target: kpi.target,
     ok: typeof value !== 'number' ? null : kpi.dir === 'at_least' ? value >= kpi.target : value <= kpi.target });
-  const measure = map?.kpiTree.stages.find(stage => stage.owner === address && stage.kpi === primary)?.measure;
   if (!measure) return verdict(null);
   if (measure === 'pipelineBalanceBreaches') {
     try { return verdict(livePipelineBoard(stateRoot, now.getTime())?.balanceBreaches.length ?? null); }
@@ -70,11 +75,20 @@ export function withFlowVerdict<T extends { readonly kpiLine?: string | null; re
     ...(flow.ok !== null ? { kpiOk: flow.ok } : {}) };
 }
 
-/** The coordinator tick's record step — `eln loop agent tick <id>` (src/loop-agent/cli.ts card path, inside runLockedTick) returns
- *  exactly this: the body's report ⊕ the flow verdict (target in force from the phase ledger). The scene runs the same pair
- *  (runLockedTick → coordinatorTickRecord) with an injected body. */
-export async function coordinatorTickRecord<T extends { readonly kpiLine?: string | null; readonly kpiOk?: boolean | null }>(id: string, address: string, stateRoot: string, now: Date, body: () => Promise<T>): Promise<T> {
-  return withFlowVerdict(await body(), coordinatorKpi(id, address, stateRoot, now));
+/** Sample on first judgement so the breach ladder and last-tick.json use the same phase and
+ *  measurement even when the board changes during escalation. A skipped judgement still
+ *  samples at record time. Cache absence too, and never carry a sample across ticks. */
+export async function coordinatorTickRecord<T extends { readonly kpiLine?: string | null; readonly kpiOk?: boolean | null }>(
+  id: string, address: string, stateRoot: string, now: Date,
+  body: (flowKpi: () => ReturnType<typeof coordinatorKpi>) => Promise<T>,
+): Promise<T> {
+  let sample: ReturnType<typeof coordinatorKpi> | null = null;
+  const flowKpi = () => {
+    if (sample === null) sample = coordinatorKpi(id, address, stateRoot, now);
+    return sample;
+  };
+  const report = await body(flowKpi);
+  return withFlowVerdict(report, flowKpi());
 }
 
 /** The reporting KPI line (target in force · see coordinatorKpi). */

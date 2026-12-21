@@ -422,7 +422,7 @@ export function parseReviewResult(text: string, round?: number): ReviewResult {
     if (l.startsWith('- ')) {
       let f = l.slice(2).trim();
       const label = section === 'must' || section === 'should' || section === 'unverified'
-        ? /^\[(core|edge)(?: scene=([\w.-]+(?:\/[\w.-]+)*))?\]\s+(.+)$/.exec(f) : null;
+        ? /^\[(core|edge)(?:\s+scene\s*=\s*([\w.-]+(?:\/[\w.-]+)*))?\]\s+(.+)$/.exec(f) : null;
       if (label) {
         f = label[3]!;
         const prior = labels.get(f);

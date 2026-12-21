@@ -221,6 +221,8 @@ export interface ElanResult {
 }
 
 export interface ElanHandle {
+  /** Null while placement is delegated to the conductor. */
+  readonly host?: string | null;
   readonly id: string;
   readonly done: Promise<ElanResult>;
   /** send · steer: the next organ's goal carries the note (a live organ that takes steer gets it now). */
@@ -324,7 +326,8 @@ export async function startElan(req: ElanRequest, deps: ElanDeps): Promise<ElanH
   }
   if (missingPlaces.length) worldCache.delete(cacheKey);
   // ELAN-LIGHT-BODY-SLOTS: a document/data/media body is counted as what it is (a model's work), not as a code capsule with tests
-  const slots = batchSlots(world.host ?? liveBatchHost(), loadFleetBatchPolicy(), null, spec.organs.deliverable ?? 'code');
+  const host = world.host ?? liveBatchHost();
+  const slots = batchSlots(host, loadFleetBatchPolicy(), null, spec.organs.deliverable ?? 'code');
   // ELAN-CODE-BODY-PLACEMENT: a code Elan on a world host with no slot (the HQ) hands its organs to the fleet conductor's placement
   // (minim5 · spot capsules · the HQ relay brain) — one placement door; a non-code body or no conductor port = refused as before
   // Only the declared base pack can delegate placement, never a learned recipe.
@@ -869,7 +872,7 @@ export async function startElan(req: ElanRequest, deps: ElanDeps): Promise<ElanH
   }).finally(() => clearInterval(beat));
 
   return {
-    id, done,
+    id, done, host: overflow ? null : host.hostname,
     async note(text) {
       notes.push(text);
       hints.push({ kind: 'steer', from: 'note', text: text.slice(0, 200) });

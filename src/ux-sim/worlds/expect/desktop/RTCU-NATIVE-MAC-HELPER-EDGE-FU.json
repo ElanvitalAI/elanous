@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/RTCU-NATIVE-MAC-HELPER-EDGE-FU": {
+      "expect": "green",
+      "greenSince": "RTCU-NATIVE-MAC-HELPER-EDGE-FU",
+      "reason": "A secure pulse blocks execution. Each incomplete AX reply records its cause and blocks coordinates until a complete read."
+    }
+  }
+}

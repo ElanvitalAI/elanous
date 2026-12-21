@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-REPAIR-48249-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-REPAIR-48249-PROOF.ts

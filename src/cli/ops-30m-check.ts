@@ -1,3 +1,4 @@
+import { costOrder } from '../kit/flow-council/cost-order.js';
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -7,6 +8,7 @@ import { readOpChecklistGreen } from '../release-loop/checklist-readonly.js';
 export { readOpChecklistGreen } from '../release-loop/checklist-readonly.js';
 
 export interface OpThirtyMinuteSources {
+  cost?: string;
   lastFetchAt?: string | null;
   mainLog: string;
   mainPackage: string;
@@ -118,6 +120,7 @@ export function opThirtyMinuteSnapshot(sources: OpThirtyMinuteSources, previousG
   const fetchTime = lastFetchAt ? Date.parse(lastFetchAt) : NaN;
   const fetchStale = !Number.isFinite(fetchTime) || now - fetchTime > 30 * 60_000 || fetchTime > now;
   return {
+    ...(sources.cost ? { cost:sources.cost } : {}),
     lastFetchAt, fetchStale, version, landings30m, landingsWithoutPr30m, landingTarget: 10, green, greenDelta, greenDeltaTarget: 5, checklistEvidence,
     reviewUnclaimed: malformedUnclaimedQueueRows ? null : unclaimed, prQueueRows, malformedQueueRows, malformedUnclaimedQueueRows, legacyQueueRows, unknownQueueRows, unclaimedUnknownQueueRows, trainTickObserved, landingSubObserved,
     trainTick, landingSub,
@@ -139,7 +142,7 @@ export function loadOpThirtyMinuteSources(): OpThirtyMinuteSources {
     throw new Error('isolated OP 30-minute check requires sources fixture inside ELANOUS_STATE_DIR');
   }
   const hq = process.env.ELANOUS_HQ_ROOT ? resolve(process.env.ELANOUS_HQ_ROOT) : join(homedir(), 'elanous-hq');
-  return loadLocalOpThirtyMinuteSources(hq);
+  return { ...loadLocalOpThirtyMinuteSources(hq), cost:costOrder(stateRoot,new Date())?.line };
 }
 
 /** A reflog update is a conservative lower bound; an unchanged fetch may not log.

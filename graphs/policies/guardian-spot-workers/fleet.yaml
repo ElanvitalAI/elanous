@@ -1,6 +1,5 @@
 fleet:
   min_workers: 2                     # the floor when no phase is known — the phase (phases.yaml) sets it: hq_on_cloud 2 · hq_local 0
-  floor_daily_cap_usd: 12            # 대표 06:38 «≤ $12/day» — the floor launches only offers keeping (live spot ⊕ it) × 24 h under this
   # 대표 12-06 13:3x «용량 걱정 말고 지금 가속 · 12-15 호주 출장 전 최대한 비용 집행» — 6 → 12; budget pace (root policy) stays the cap, idle 30 min still retires.
   # 대표 12-07 13:0x «개발·착지 둘 다 플릿으로 · 용량 점점 늘리고 · 결국 시간당 착지 50» — 12 → 16: impl alone asks 11 (38 goals/slot),
   # land/test demand comes on top; budget pace (month 767/2143 USD at 12-07 03:46Z) and the idle 30 min retire still bound it.
@@ -8,20 +7,25 @@ fleet:
   # budget pace (month 619/2143 USD at 12-07 21:14Z · spend 4%) and the idle 30 min retire still bound it.
   max_workers: 20                    # launching ⊕ joining ⊕ onboarding ⊕ ready ⊕ draining · above the floor only within budget pace
   idle:
+    retire_step_max: 3              # routine idle releases per guard pass, never forced cleanup
     load_per_cpu_max: 0.10
     idle_min: 30                     # a ready spot worker idle this long (no lease, no load) is retired
     # SPOT-IDLE-NO-PLACEMENT (12-11 23:57: 7 spots with 0 batch ⊕ 0 desk job read «busy» from housekeeping load — rail self-update ·
     # bun install · unattended-upgrade — and never started the idle clock). true = no lease ⊕ no placed conductor batch ⊕ no running
     # desk job is idle whatever the load (both ledgers must be read · unread = load-only rule).
     when_unplaced: true
+    # SPOT-JOIN-GRACE (12-21 05:18Z aws6 replacement retired 5 min after ready while fleet placement was 0 for a readiness incident):
+    # a worker ready less than this is neither idle nor the budget-shrink pick. Ledger key (ops-value) — never a PR to change it.
+    join_grace_min: 45
   quarantine_running_min: 30         # explicit off + observed still running for this long → owner-only termination
-  max_life_h: 12                     # retired at the first window with no lease after this, busy or idle (SPOT-LIFE-RETIRE-BUSY) · never mid-lease
+  max_life_h: 12                     # retired at the first window with no lease, batch or desk job after this (SPOT-LIFE-RETIRE-BUSY) · never mid-lease
   join_timeout_min: 30               # launching/joining/onboarding longer than this → retire (failed)
   # SPOT-ZOMBIE-BUSY (12-11 22:49: a spot running capsule fc-202612111305-61158 at load 15 failed its lease probes → registry reflex
   # retire → «zombie» → terminated mid-capsule). A ready spot absent from the world registry is retired only when it is ALSO quiet:
   # load/cpu below this (desk jobs and work processes already lift load to ≥ 1) and no fleet-conductor batch placed on it.
   # A busy zombie is a guard-deny row (observable) · max_life_h still ends it.
   zombie:
+    unused_ttl_min: 120             # failed enrolment or continuously observed zero work, even at the floor (#46258)
     busy_load_per_cpu: 0.10
     respect_placed_batches: true
 

@@ -1,6 +1,7 @@
 import { spawnElanousSync } from '../../../instance/spawn-elanous.js';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { readinessRowOf } from '../../../kit/host-readiness/index.js';
 import { emptyFleet, loadFleet, loadSpotPolicy, saveFleet } from '../../../res-graphs/spot-workers.js';
 import { loadReady, resRoot } from '../../../res-graphs/burst.js';
 import { resourceLedgerPath, readResourceLedger } from '../../../resource-ledger/resource-ledger.js';
@@ -55,7 +56,14 @@ case "$1" in
   *) exit 2 ;;
 esac
 `);
-      script('ssh', 'echo source-tree >> "$CALLS"\ncat >/dev/null\necho source-tree-fresh\n');
+      // Source preparation sends a script on stdin. The post-ready sweep probes via argv.
+      script('ssh', `
+case "$*" in
+  *"bash -s --"*) echo source-tree >> "$CALLS"; cat >/dev/null; echo source-tree-fresh ;;
+  *"disk_free_kb="*) echo readiness >> "$CALLS"; echo os=Linux; echo tailnet=down ;;
+  *) echo unexpected-ssh >> "$CALLS"; exit 2 ;;
+esac
+`);
       const calls = join(dir, 'calls');
       const facts = join(config, 'resource-facts', 'policy.json');
       const cli = spawnElanousSync([
@@ -70,13 +78,14 @@ esac
         exit: cli.status, calls: existsSync(calls) ? readFileSync(calls, 'utf8').trim().split('\n') : [],
         ready: loadReady(root)[host]?.state, fleet: loadFleet(root).workers[0]?.state, published: existsSync(facts),
         health: readResourceLedger(resourceLedgerPath(config)).flatMap(event =>
-          event.event === 'world-actor' && event.actor.host === host ? [event.actor.meta?.registryHealth] : []),
+          event.event === 'world-actor' && event.actor.host === host
+            ? [event.actor.meta?.registryHealth ?? { readiness: readinessRowOf(event.actor.meta?.readiness)?.verdict }] : []),
       };
       const expected = variant === 'permanent'
         ? { exit: 0, calls: ['res:detect', 'res:sanitize', 'res:catchup', 'res:auth', 'res:smoke'], ready: 'ready', fleet: undefined, published: false, health: [] }
-        : { exit: variant === 'pass' ? 0 : 1, calls: ['res:detect', 'res:sanitize', 'source-tree', 'spot:version', 'spot:auth', 'spot:smoke'],
-            ready: variant === 'pass' ? 'ready' : 'failed', fleet: variant === 'pass' ? 'ready' : 'failed', published: variant === 'pass',
-            health: variant === 'pass' ? ['onboarding', 'ready'] : ['onboarding'] };
+        : { exit: 1, calls: ['res:detect', 'res:sanitize', 'source-tree', 'spot:version', 'spot:auth', 'spot:smoke', ...(variant === 'pass' ? ['readiness'] : [])],
+            ready: 'failed', fleet: 'failed', published: variant === 'pass',
+            health: variant === 'pass' ? ['onboarding', 'ready', { readiness: 'not-ready' }] : ['onboarding'] };
       ctx.recorder.event('spot-onboard', { variant, ...observed });
       if (JSON.stringify(observed) !== JSON.stringify(expected)) {
         return { ok: false, diff: `${variant}: got ${JSON.stringify(observed)} expected ${JSON.stringify(expected)}\n${cli.stdout}${cli.stderr}` };

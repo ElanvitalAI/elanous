@@ -65,6 +65,13 @@ test('policy: bulk_open is an ops value — default 1 of implement · the ledger
     expect((await setOpsValue({ key: 'fleet-canary.yaml#bulk_open.required', value: '3', by: 'OP', why: 'sim' }, { stateRoot: state })).ok).toBe(true);
     expect([canaryPolicy().gates, canaryPolicy().required]).toEqual([[0, 1, 2], 3]);
     expect((await setOpsValue({ key: 'fleet-canary.yaml#bulk_open.required', value: '4', by: 'OP', why: 'sim' }, { stateRoot: state })).ok).toBe(false);
+    // FLEET-CANARY-OBSERVE-ONLY (12-21 incident): gates off under required ≥ 1 would make the reader throw (fleet read node dead) —
+    // the door refuses it at write time · required 0 = observe only, after which every gate may be turned off.
+    for (const k of ['p2', 'p3']) expect((await setOpsValue({ key: 'fleet-canary.yaml#bulk_open.gates.' + k, value: 'false', by: 'OP', why: 'sim' }, { stateRoot: state })).ok).toBe(false);
+    expect((await setOpsValue({ key: 'fleet-canary.yaml#bulk_open.required', value: '0', by: 'OP', why: 'sim' }, { stateRoot: state })).ok).toBe(true);
+    for (const k of ['p1', 'p2', 'p3']) expect((await setOpsValue({ key: 'fleet-canary.yaml#bulk_open.gates.' + k, value: 'false', by: 'OP', why: 'sim' }, { stateRoot: state })).ok).toBe(true);
+    expect([canaryPolicy().gates, canaryPolicy().required]).toEqual([[], 0]);
+    expect((await setOpsValue({ key: 'fleet-canary.yaml#bulk_open.required', value: '1', by: 'OP', why: 'sim' }, { stateRoot: state })).error).toContain('would not parse');
   } finally {
     if (prev === undefined) delete process.env.ELANOUS_STATE_DIR; else process.env.ELANOUS_STATE_DIR = prev;
     resetOpsValuesMemo(); rmSync(state, { recursive: true, force: true });

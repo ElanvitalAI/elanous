@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: ELAN-IMPLEMENTS-VIA-BODY-2, module: src/ux-sim/sim-world/supervisors/ELAN-IMPLEMENTS-VIA-BODY-2.ts }

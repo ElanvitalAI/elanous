@@ -98,6 +98,7 @@ export interface SendReportOpts {
   /** Purpose of the message — routes to a channel role (see `DEFAULT_KIND_ROLES`). */
   kind?: string;
   /** Optional inline actions for short briefing cards. */
+  openUrl?: string;
   buttons?: readonly { label: string; value: string }[];
 }
 
@@ -127,7 +128,8 @@ export async function sendTelegramReport(
     logReport('unrouted', { kind: opts.kind ?? null, role: explainReportRoute(cfg, opts.kind).role, reason: 'callback-data-over-limit' });
     return false;
   }
-  const buttons = opts.buttons?.length ? { inline_keyboard: [opts.buttons.map(({ label, value }) => ({ text: label, callback_data: value }))] } : undefined;
+  const buttons = opts.openUrl ? { inline_keyboard: [[{ text: 'Open', url: opts.openUrl }]] }
+    : opts.buttons?.length ? { inline_keyboard: [opts.buttons.map(({ label, value }) => ({ text: label, callback_data: value }))] } : undefined;
   const sent = await bot.sendMessage(target.chatId, text, { markdown: opts.markdown ?? true, ...(buttons ? { replyMarkup: buttons } : {}) });
   // Delivered only with Telegram's message id back — an empty answer is unconfirmed and returns false (review r4).
   const confirmed = Number.isSafeInteger(sent?.messageId) && (sent?.messageId ?? 0) > 0;

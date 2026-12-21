@@ -14,6 +14,10 @@
 //             before and after the run.
 //   judge:    the outcome decides the card status; a focus change overrides «done» (the background promise broke).
 //   repair:   failed / needs-human cards carry the blocked step and one human action — the hand-off.
+import type { ScreenFrame } from '../../apps/desktop/src/computer-use-ledger.js';
+import type { RecipeDriver, RecipeStore } from '../graph-runner/capability-providers/computer-use-recipe.js';
+import type { ScreenRecording } from '../graph-v2/play/screen-recording.js';
+import { acquireLockAsync, type AsyncLockHandle } from '../storage/file-lock.js';
 import { Database } from 'bun:sqlite';
 import { join } from 'node:path';
 import component from '../../graphs/ui/components/result-card.yaml';
@@ -21,26 +25,17 @@ import { policy, type Shotlist } from '../kit/atelier-storyboard/shotlist.js';
 import { redactSecretText } from '../debug/secret-redaction.js';
 import { createComputerUseProvider, type ComputerUseHost } from '../graph-runner/capability-providers/computer-use.js';
 import type { GraphCapabilityProvider } from '../graph-runner/capabilities.js';
+import { OUTPUT_CARD_KIND, REPLAY_LABEL, type CardButton, type OutputCard, type OutputCardStatus, type OutputRunRef } from './output-card-types.js';
 
-export const OUTPUT_CARD_KIND = 'rtcu.output-card@1';
+export { OUTPUT_CARD_KIND, REPLAY_LABEL, type OutputCard, type OutputCardStatus, type OutputRunRef } from './output-card-types.js';
 /** The only progress line the chat ever shows for a run (사용자 브레인 보호 · 대표 12-09). */
-export const THINKING_LINE = '생각 중…';
-export const REPLAY_LABEL = '과정 보기';
-
-export type OutputCardStatus = 'done' | 'failed' | 'needs-human';
+export const THINKING_LINE = 'Thinking…';
 
 /** What the chat layer hands over after addressee/app resolution. */
 export interface SpokenInstruction {
   readonly say: string;
   readonly app: string;
   readonly irreversible?: readonly string[];
-}
-
-/** Where this run sits in the run ledger. Supplied by the host, never parsed from the utterance. */
-export interface OutputRunRef {
-  readonly graph: string;
-  readonly run: string;
-  readonly node: string;
 }
 
 /** Reads the user's focused window. The run must leave it unchanged. */
@@ -60,36 +55,10 @@ export interface OutputFirstDeps {
   readonly signal?: AbortSignal;
 }
 
-type Door = 'recipe' | 'weave' | 'video';
-interface CardButton { readonly door: Door; readonly label: string; readonly runId: string; readonly disabled: boolean }
 const { rtcuButtons } = component as { rtcuButtons: readonly Pick<CardButton, 'door' | 'label'>[] };
 /** The card's three doors for one run: enabled only on a done card. */
 export function outputCardButtons(run: string, status: OutputCardStatus): readonly CardButton[] {
   return rtcuButtons.map(button => ({ ...button, runId: run, disabled: status !== 'done' }));
-}
-
-export interface OutputCard {
-  readonly ref: OutputRunRef;
-  readonly buttons: readonly CardButton[];
-  readonly irreversible: readonly string[];
-  readonly kind: typeof OUTPUT_CARD_KIND;
-  readonly status: OutputCardStatus;
-  readonly title: string;
-  readonly app: string;
-  /** One line. For a failed / needs-human card, the outcome in words. */
-  readonly result: string;
-  readonly evidence: {
-    readonly mode: string;
-    readonly steps: number;
-    readonly frameHashes: readonly string[];
-    readonly stopReason: string;
-    readonly startedAt: string | null;
-    readonly endedAt: string | null;
-  };
-  readonly replay: { readonly label: typeof REPLAY_LABEL; readonly href: string };
-  /** Present exactly when status is not «done». */
-  readonly blocked?: { readonly what: string; readonly humanAction: string };
-  readonly focus: { readonly before: string; readonly after: string; readonly changed: boolean };
 }
 
 interface HumanStep { readonly what: string; readonly humanAction: string }
@@ -97,34 +66,34 @@ interface HumanStep { readonly what: string; readonly humanAction: string }
 // Stop reasons the adapter emits → the one human action. Unknown reasons fall back to RETRY_STEP.
 const HUMAN_STEP_FOR_STOP: Readonly<Record<string, HumanStep>> = {
   'guardian gateway key required': {
-    what: '화면 손이 쓸 수호자 게이트웨이 키가 없다',
-    humanAction: '수호자 게이트웨이 키를 eln secret 에 등록한다',
+    what: 'The screen gateway credential is missing.',
+    humanAction: 'Register the gateway credential with eln secret.',
   },
   'local guardian gateway required': {
-    what: '화면 손이 로컬 수호자 게이트웨이에 닿지 않는다',
-    humanAction: '수호자 게이트웨이를 이 기기에서 켠다',
+    what: 'The local screen gateway is unavailable.',
+    humanAction: 'Start the screen gateway on this device.',
   },
   'execution modes open after RTCU-NATIVE-SCREEN-LEDGER': {
-    what: '실제 화면 조작은 화면 원장이 열린 뒤에만 된다',
-    humanAction: '미리보기 결과를 확인하고 화면 원장 칸 착지를 기다린다',
+    what: 'Screen execution is not available yet.',
+    humanAction: 'Review the preview before requesting screen execution.',
   },
   'goal, target app or irreversible list invalid': {
-    what: '무엇을 어느 앱에서 할지 알아듣지 못했다',
-    humanAction: '할 일과 앱 이름을 한 마디로 다시 말한다',
+    what: 'The task or target app was not understood.',
+    humanAction: 'Name the task and target app in one instruction.',
   },
   'Freefall unavailable': {
-    what: '화면 손 실행기가 응답하지 않는다',
-    humanAction: '화면 손 실행기를 설치하거나 다시 켠다',
+    what: 'The screen runner is unavailable.',
+    humanAction: 'Start the screen runner and try again.',
   },
   'cancelled or timed out': {
-    what: '시간 안에 끝나지 않아 멈췄다',
-    humanAction: '«과정 보기» 로 멈춘 단계를 보고 다시 시킨다',
+    what: 'The run stopped before finishing.',
+    humanAction: 'Open View process to review the stopped step before retrying.',
   },
 };
-const RETRY_STEP: HumanStep = { what: '화면 손이 끝까지 가지 못했다', humanAction: '«과정 보기» 로 막힌 단계를 보고 다시 시킨다' };
+const RETRY_STEP: HumanStep = { what: 'The screen task could not finish.', humanAction: 'Open View process to review the blocked step before retrying.' };
 const FOCUS_STEP: HumanStep = {
-  what: '백그라운드 실행이 사용자 창 포커스를 바꿨다',
-  humanAction: '원래 창으로 돌아가고 이 런을 결함으로 보고한다',
+  what: 'The background run changed your focused window.',
+  humanAction: 'Return to your original window and report this run.',
 };
 
 function clean(text: string): string {
@@ -187,10 +156,10 @@ export async function runOutputFirstCard(
     step = HUMAN_STEP_FOR_STOP[stopReason] ?? RETRY_STEP;
   }
   const app = clean(instruction.app);
-  const title = clean(instruction.say) || '(빈 지시)';
+  const title = clean(instruction.say) || '(Empty instruction)';
   const result = status === 'done'
-    ? `${app} 에서 ${steps}단계 계획을 끝냈다(미리보기 · 화면 조작 0)`
-    : `${status === 'needs-human' ? '사람 확인 필요' : '실패'} — ${step!.what}`;
+    ? `Planned ${steps} steps in ${app} (preview; no screen input).`
+    : `${status === 'needs-human' ? 'Needs your help' : 'Failed'} — ${step!.what}`;
   return {
     kind: OUTPUT_CARD_KIND,
     ref: { ...ref },
@@ -216,16 +185,16 @@ export async function runOutputFirstCard(
 
 /** The chat text for a card. Tool lines and intermediate output are never part of it. */
 export function renderOutputCard(card: OutputCard): string {
-  const head = card.status === 'done' ? '✓ 완료' : card.status === 'needs-human' ? '✋ 사람 확인' : '✗ 실패';
+  const head = card.status === 'done' ? '✓ Done' : card.status === 'needs-human' ? '✋ Needs your help' : '✗ Failed';
   const rows = [`${head} · ${card.title}`, card.result];
-  if (card.blocked) rows.push(`막힘: ${card.blocked.what}`, `할 일 하나: ${card.blocked.humanAction}`);
-  rows.push(`증거: 프레임 ${card.evidence.frameHashes.length} · ${card.evidence.mode}`, `${card.replay.label}: ${card.replay.href}`);
+  if (card.blocked) rows.push(`Blocked: ${card.blocked.what}`, `Next step: ${card.blocked.humanAction}`);
+  rows.push(`Evidence: ${card.evidence.frameHashes.length} frames · ${card.evidence.mode}`, `${card.replay.label}: ${card.replay.href}`);
   rows.push(card.buttons.map(b => b.disabled ? `[${b.label} (disabled)]` : `[${b.label}]`).join(' '));
   return rows.join('\n');
 }
 
 /** Build drafts only. Opening a door never executes the graph or orders a video. */
-function draft(card: OutputCard, door: Door) {
+function draft(card: OutputCard, door: CardButton['door']) {
   const { title: goal, app: target_app, irreversible } = card;
   const input = { goal, target_app, irreversible };
   switch (door) {
@@ -258,11 +227,8 @@ export function handleOutputCard(root: string, card: OutputCard, event: Pick<Car
     if (card.status !== 'done' || event.runId !== run || !card.buttons.some(b => b.door === event.door && !b.disabled)) return null;
   } else if (!correction || card.status !== 'done') return null; // a correction repairs a finished run, not a blocked one
 
-  const db = new Database(join(root, 'recipe-ledger.sqlite'));
+  const db = openCardLedger(root);
   try {
-    db.run(`CREATE TABLE IF NOT EXISTS recipe_ledger (
-      graph TEXT, run_id TEXT, node TEXT, kind TEXT, detail TEXT, payload TEXT NOT NULL,
-      PRIMARY KEY (graph, run_id, node, kind, detail))`);
     return db.transaction(() => {
       const put = (kind: string, payload: unknown, detail = '') => {
         db.run('INSERT INTO recipe_ledger VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING',
@@ -283,4 +249,102 @@ export function handleOutputCard(root: string, card: OutputCard, event: Pick<Car
   } finally {
     db.close();
   }
+}
+
+function openCardLedger(root: string) {
+  const db = new Database(join(root, 'recipe-ledger.sqlite'));
+  try {
+    db.run(`CREATE TABLE IF NOT EXISTS recipe_ledger (
+      graph TEXT, run_id TEXT, node TEXT, kind TEXT, detail TEXT, payload TEXT NOT NULL,
+      PRIMARY KEY (graph, run_id, node, kind, detail))`);
+    return db;
+  } catch (error) {
+    db.close();
+    throw error;
+  }
+}
+
+/** Explicit, offline continuation of a finished card. Never fall back to planning or drive a device.
+ * Publish the four results and their feedback together only after replay and Play both finish. */
+interface ReplayInput {
+  storeDir: string;
+  store: RecipeStore;
+  driver: RecipeDriver;
+  recording: ScreenRecording;
+  motionFrame: ScreenFrame;
+  seed: number;
+}
+
+export async function replayOutputCard(root: string, card: OutputCard, input: ReplayInput) {
+  const lock = await acquireLockAsync(join(root, 'card-replay.lock'), { breakDeadHolder: true });
+  try {
+    const db = openCardLedger(root);
+    try {
+      if (db.query("SELECT 1 FROM recipe_ledger WHERE run_id=? AND detail='replay'").get(card.ref.run))
+        throw new Error('This run has already been replayed.');
+    } finally { db.close(); }
+    return await replayLocked(root, card, input, lock);
+  } finally { lock.release(); }
+}
+
+async function replayLocked(root: string, card: OutputCard, input: ReplayInput, lock: AsyncLockHandle) {
+  const { graph, run, node } = card.ref;
+  const { recording, motionFrame, driver, storeDir, store } = input;
+  if (card.status !== 'done' || driver.mode !== 'dry-run' || recording.targetApp !== card.app ||
+      motionFrame.app !== card.app || recording.id !== run) throw new Error('Check the card and recording before replay.');
+  const { width, height, pixels } = motionFrame;
+  if (![width, height].every(n => Number.isSafeInteger(n) && n > 0) || pixels.length !== width * height * 4)
+    throw new Error('Provide a complete motion frame.');
+  const { recordingProblem } = await import('../graph-v2/play/screen-recording.js');
+  if (recordingProblem(recording)) throw new Error('Provide a dry-run recording with no injected input.');
+  const { runWithRecipe } = await import('../graph-runner/capability-providers/computer-use-recipe.js');
+  const replay = await runWithRecipe({ goal: card.title, target_app: card.app, irreversible: card.irreversible }, {
+    store, driver, scenario: run, now: Date.now,
+    planner: async () => ({ ok: false, reason: 'Review the saved recipe before replay.' }),
+  });
+  const recipe = replay.recipe;
+  if (!recipe || replay.outcome !== 'done' || replay.path !== 'recipe' || replay.modelCalls)
+    throw new Error('Review the signed recipe and retry.');
+  const { temperRecipe } = await import('./recipe-weave.js');
+  const { loadWeavePlayPolicy } = await import('../graph-v2/play/policy.js');
+  const { play, repairs } = await temperRecipe({
+    root, storeDir, runId: run, recipe, screenRecordings: [recording], count: loadWeavePlayPolicy().edges.ledgerCount, seed: input.seed,
+  });
+  if (!play.ok || play.play.status !== 'done' || play.detail.screenInputs !== 0 || play.play.playId !== `${run}-play`)
+    throw new Error('Review the Weave Play result before preparing video.');
+  const video = draft(card, 'video');
+  const { createScreenLedger } = await import('../../apps/desktop/src/computer-use-ledger.js');
+  const ledger = createScreenLedger({ dir: storeDir, runId: run, allowedApps: [card.app] });
+  const safe = ledger.redact(motionFrame);
+  if (safe.blocked) throw new Error('Remove the blocked app before capture.');
+  // Compare the proposed motion frame with the ledger mask. Never persist pixels or field values.
+  const missed = safe.masked.filter(({ rect: [left, top, right, bottom] }) => {
+    for (let y = top; y < bottom; y++) {
+      const start = (y * motionFrame.width + left) * 4;
+      if (motionFrame.pixels.subarray(start, start + (right - left) * 4).some(Boolean)) return true;
+    }
+    return false;
+  });
+  const { proposeRecipeApi } = await import('../decide/recipe.js');
+  const promotion = proposeRecipeApi(recipe, run);
+  if (!lock.stillHeld()) throw new Error('Replay lock lost. Review this run before retrying.');
+  const db = openCardLedger(root);
+  try {
+    db.transaction(() => {
+      const put = (kind: string, payload: unknown) => db.run(
+        'INSERT INTO recipe_ledger VALUES (?, ?, ?, ?, ?, ?)',
+        [graph, run, node, kind, 'replay', JSON.stringify(payload)]);
+      put('card', { title: card.title, app: card.app, replay: card.replay.href });
+      put('recipe', { recipeId: recipe.id, path: replay.path, modelCalls: replay.modelCalls });
+      put('weave', { recipeId: recipe.id, playId: play.play.playId, status: play.play.status });
+      put('video', video);
+      if (repairs.length) put('edge-repair', repairs);
+      if (missed.length) put('motion-mask', { recipeId: recipe.id, reasons: missed.map(area => area.reason),
+        suggestion: 'Extend the screen mask before recording again.' });
+      if (promotion) put('layer-badge', { recipeId: promotion.recipeId, badge: promotion.title });
+    })();
+  } finally {
+    db.close();
+  }
+  return { runId: run, playId: play.play.playId, video, captureBlocked: missed.length > 0, promotion };
 }

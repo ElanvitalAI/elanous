@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/CHILD-HARNESS-BG-SUBAGENT-WAIT-RECEIPT": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Collected requires both finished results in one continuation. A child returning with work still running is early even if the work finishes later."
+    }
+  }
+}

@@ -244,6 +244,54 @@ export function requestVmStop(root: string, idOrGroup: string, now: Date, why = 
   });
 }
 
+type VmExtendOutcome =
+  | { ok: true; lease: VmLease }
+  | { ok: false; code: string; message: string };
+
+/** Share the tick's reconcile lock so cleanup cannot act on a stale expiration. */
+export function extendVmLease(root: string, policy: VmPolicy, id: string, until: string, now: Date): VmExtendOutcome {
+  const refuse = (code: string, message: string): VmExtendOutcome => ({ ok: false, code, message });
+  const end = Date.parse(until);
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2})$/.test(until) || !Number.isFinite(end)) {
+    return refuse('invalid-until', '--until must be an ISO timestamp with a timezone');
+  }
+
+  return lockRun(root, policy.caps.reconcileLockStaleMin, () => withLeaseLock(root, 'vm-extend', () => {
+    const rows = loadVmLeases(root);
+    const lease = rows.find((row) => row.id === id);
+    if (!lease) return refuse('not-found', `No VM lease ${id}`);
+    if (lease.state !== 'active') return refuse(lease.state, `VM lease ${id} is ${lease.state}`);
+    if (lease.stopRequestedAt) return refuse('stop-requested', `VM lease ${id} has a pending stop request`);
+
+    const previousExpiresAt = lease.expiresAt;
+    const previousEnd = Date.parse(previousExpiresAt ?? '');
+    const requested = Date.parse(lease.requestedAt);
+    const billableFrom = Date.parse(lease.billingFrom ?? lease.startedAt ?? lease.requestedAt);
+    const rate = lease.ratePerHourUsd;
+    const budget = Math.min(policy.caps.budgetUsdPerLease, lease.budgetUsd);
+    if (![previousEnd, requested, billableFrom, rate, budget].every(Number.isFinite) || rate < 0 || budget < 0) {
+      return refuse('invalid-lease', `VM lease ${id} has missing or invalid timing or cost data`);
+    }
+    if (previousEnd <= now.getTime()) return refuse('expired', `VM lease ${id} expired at ${previousExpiresAt}`);
+    if (end <= previousEnd) return refuse('not-forward', `--until must be later than ${previousExpiresAt}`);
+
+    // Request sets expiry from requestedAt, while spend is estimated from billingFrom.
+    const ttlEnd = requested + policy.caps.maxTtlMin * 60_000;
+    const budgetEnd = rate === 0 ? Infinity : billableFrom + budget * 3_600_000 / rate;
+    const maxEnd = Math.floor(Math.min(ttlEnd, budgetEnd));
+    if (end > maxEnd) {
+      const limit = budgetEnd < ttlEnd ? 'budget' : 'max-ttl';
+      return refuse(limit, `VM lease ${id} exceeds the ${limit} limit. Maximum allowed --until is ${new Date(maxEnd).toISOString()}`);
+    }
+
+    lease.expiresAt = new Date(end).toISOString();
+    lease.ttlMin = (end - requested) / 60_000;
+    saveVmLeases(root, rows);
+    receipt(root, { kind: 'vm', event: 'extended', id, previousExpiresAt, expiresAt: lease.expiresAt }, now);
+    return { ok: true, lease } as const;
+  })) ?? refuse('busy', 'A VM reconcile is running. Retry the extension after it finishes');
+}
+
 /** retry/start: an evicted or failed row goes back to requested (a fresh attempt budget) · an active row is left alone. */
 export function retryVm(root: string, idOrGroup: string, now: Date): VmLease | null {
   return mutate(root, (rows) => {

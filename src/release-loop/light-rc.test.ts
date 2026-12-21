@@ -620,7 +620,7 @@ describe('runLightRc (LIGHT-RC ⑶)', () => {
         return { rc: 0, stdout: '{"ok":true,"introduced":0,"preexisting":1,"unclassified":0,"alwaysIncludeMissing":[],"gateExitCode":0,"remote":null}\n', stderr: '\n__GATE_REMOTE_RC=0\n' };
       },
     };
-    const { calls, deps } = localDeps({ dispatch: undefined, dispatchDeps: { runner, settings: { ...GATE_REMOTE_DEFAULTS, host: 'gatehost' }, load1: 0, env: {} } });
+    const { calls, deps } = localDeps({ dispatch: undefined, dispatchDeps: { runner, settings: { ...GATE_REMOTE_DEFAULTS, candidates: () => ['gatehost'] }, load1: 0, env: {} } });
     const result = await runLightRc('0.2.19', { base: sha, log: () => {} }, deps);
     expect(calls).toHaveLength(0);
     expect(script).toContain("'release' 'light-rc' '--version' '0.2.19'");

@@ -10,6 +10,7 @@
 // 판단 근거 = KPI hot_file_churn_refusals (60 min) ≤ 0 · a lane whose PRs churned and has no pin (pack or runtime) /
 // 수복과 인계 = apply-pin (runtime pin ⊕ FYI to TC · undo release-pin) · a pin write that fails → propose-pin (the old mail) · a
 // breach it cannot close → TC.
+import { syncInventory } from '../../kit/feature-overlap/inventory.js';
 import { createHash } from 'node:crypto';
 import { readJson, writeJsonAtomic } from '../../kit/homeostasis/ledger.js';
 import { loadTickBudgetPolicy, readTickProgress, runBudgetedTick, writeTickProgress, backPressureLine } from '../../kit/loop-tick-budget/index.js';
@@ -40,6 +41,8 @@ type TrainOverlap = { map: OverlapMap; policy: OverlapPolicy; ports: Omit<Overla
 
 export interface TrainManagerDeps {
   registerDevTaskGap?(): ReturnType<typeof registerLiveDevTaskGap>;
+  refusals?(now: Date): Promise<void>;
+  mainRed?(now: Date, prs: PrInfo[] | null): Promise<unknown>;
   readLedger(): LedgerRow[] | null;
   listPrs(): Promise<PrInfo[] | null>;
   /** the land-steward policy pack (null = none · its pins are the lanes already ordered) */
@@ -111,7 +114,12 @@ export function createBody(env: BodyEnv, deps: TrainManagerDeps = liveDeps(env.s
       } catch (error) {
         gapFacts.push(`Development organ board registration unavailable: ${String(error)}`);
       }
+      try { await deps.refusals?.(ctx.now); } catch (error) { gapFacts.push('Refusal actions will retry: ' + String(error)); }
       const rows = deps.readLedger(); const prs = await deps.listPrs();
+      try {
+        const red = await deps.mainRed?.(ctx.now, prs);
+        if (red) gapFacts.push('Main verification ' + JSON.stringify(red));
+      } catch (error) { gapFacts.push('Main RED unreadable: ' + String(error)); }
       if (!rows) return { kpi: null, subjects: [], facts: ['unreadable: land ledger', ...gapFacts] };
       if (!prs) {
         // the churn KPI is the ledger's own number — a gh outage must not hide a persisting churn from the L0
@@ -251,9 +259,9 @@ export function createBody(env: BodyEnv, deps: TrainManagerDeps = liveDeps(env.s
 
 // Publish each node before its done fingerprint. Never settle cases from a partial map.
 // An interrupted walk leaves sense uncommitted, so the next observation resumes it.
-async function trainOverlapTick(o: LiveOverlapOpts & { stateRoot: string; nowMs: number },
+async function trainOverlapTick(o: LiveOverlapOpts & { complete?: boolean; stateRoot: string; nowMs: number },
   report: (line: string) => void, now = Date.now) {
-  if (!o.openPrs?.length) { report('Train overlap skipped: empty PR snapshot'); return null; }
+  if (!o.openPrs || (!o.openPrs.length && !o.complete)) { report('Train overlap skipped: empty PR snapshot'); return null; }
   const ids = new Set(o.openPrs.map(p => p.number));
   if (ids.size !== o.openPrs.length || o.openPrs.some(p => !Number.isSafeInteger(p.number) || p.number <= 0 || !p.headRefOid)) {
     report('Train overlap refused: missing or duplicate PR identity');
@@ -300,6 +308,14 @@ async function trainOverlapTick(o: LiveOverlapOpts & { stateRoot: string; nowMs:
   report(`Train overlap: dirty ${result.dirty}, completed ${result.processed.length}, deferred ${result.deferred}, heartbeat ${result.progress.heartbeatAt}`);
   const pressure = backPressureLine(AGENT_ID, result);
   if (pressure) report(pressure);
+  // Train sense wakes on open/head change and heartbeat. Prefer the measured head, even if metadata lags a push.
+  try {
+    const inventory = o.openPrs.map(p => {
+      const n = nodes.get(String(p.number));
+      return n?.head ? { ...p, headRefOid: n.head, files: n.files.map(path => ({ path })) } : p;
+    });
+    syncInventory(o.stateRoot, inventory, !!o.complete, new Date(o.nowMs));
+  } catch (e) { report('Overlap inventory unavailable: ' + String(e)); }
   if (nodes.size !== items.length) return null;
   const map = remainingMs() > 0 ? walk.finish(items.map(i => nodes.get(i.key)!)) : null;
   if (remainingMs() <= 0) {
@@ -310,15 +326,24 @@ async function trainOverlapTick(o: LiveOverlapOpts & { stateRoot: string; nowMs:
 }
 
 type TrainSnapshot = Pick<LiveOverlapOpts, 'gitSnapshot'> & {
+  complete?: boolean;
   repo: string | null;
   prs: PrInfo[]; openPrs: NonNullable<LiveOverlapOpts['openPrs']>;
 };
 
 export function liveDeps(stateRoot: string, card?: AgentCard, devices: {
+  verifier?: import('../../land-graph/train/main-red-kpi.js').MainVerifier;
+  managerDoors?: import('../../land-graph/train/manager-act.js').ManagerDoors;
   snapshot?: () => TrainSnapshot; git?: LiveOverlapOpts['git']; now?: () => number;
 } = {}): TrainManagerDeps {
   let snapshot: TrainSnapshot | null = null;
   return {
+    async refusals(now) { await (await import('../../land-graph/train/manager-act.js')).managerLedgerTick(stateRoot, now, devices.managerDoors); },
+    async mainRed(now, prs) {
+      const { verifyMainTick } = await import('../../land-graph/train/main-red-kpi.js');
+      const { mainVerifier } = await import('../../land-graph/train/live.js');
+      return verifyMainTick(stateRoot, now, devices.verifier ?? mainVerifier(stateRoot, prs ?? [], snapshot?.repo ?? undefined));
+    },
     registerDevTaskGap: () => registerLiveDevTaskGap(stateRoot),
     readLedger() { try { return (require('../../land-graph/land-graph.js') as typeof import('../../land-graph/land-graph.js')).readLedgerIndex(stateRoot).rows(); } catch { return null; } },
     async listPrs() {
@@ -353,7 +378,7 @@ export function liveDeps(stateRoot: string, card?: AgentCard, devices: {
         let r: ReturnType<typeof live.liveOverlapMap> | null;
         if (!snapshot) { report('Train overlap refused: PR snapshot unavailable'); return null; }
         try { r = await trainOverlapTick({
-          stateRoot, nowMs, policy, openPrs: snapshot.openPrs, gitSnapshot: snapshot.gitSnapshot,
+          stateRoot, nowMs, policy, openPrs: snapshot.openPrs, complete: snapshot.complete, gitSnapshot: snapshot.gitSnapshot,
           ...(devices.git ? { git: devices.git } : {}),
           ...(snapshot.repo ? { repo: snapshot.repo } : {}),
         }, report, devices.now); }

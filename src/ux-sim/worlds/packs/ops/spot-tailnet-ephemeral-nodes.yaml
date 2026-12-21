@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: SPOT-TAILNET-EPHEMERAL-NODES
+    module: src/ux-sim/sim-world/ops/spot-tailnet-ephemeral-nodes.ts

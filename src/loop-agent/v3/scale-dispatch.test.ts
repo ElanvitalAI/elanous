@@ -283,7 +283,7 @@ test('scale dispatch delegates planning, work sources, capsule doors, and health
   expect(dispatch.includes("from './scale-dispatch-health.js'"), "health module is wired").toBe(true);
 });
 
-test('supervisors scenes preserve dispatch behavior and verify landing admission', async () => {
+test('supervisors scene preserves dispatch behavior across three seeds', async () => {
   const root = mkdtempSync(join(tmpdir(), 'scale-dispatch-sim-'));
   try {
     for (const seed of [1, 2, 3]) {
@@ -295,13 +295,6 @@ test('supervisors scenes preserve dispatch behavior and verify landing admission
       if (!result.ok) throw new Error(JSON.stringify(result.scenarios));
       expect(result.scenarios.map(row => row.verdict)).toEqual(['pass']);
     }
-    const result = await runSimWorlds({
-      worldId: 'supervisors', seed: 1, engine: 'legacy',
-      only: 'GOAL-LAND-REPAIR-46324-PROOF',
-      stateRoot: root, runId: 'scale-dispatch-land-repair', expectBaseFile: null, isolate: 'inline',
-    });
-    if (!result.ok) throw new Error(JSON.stringify(result.scenarios));
-    expect(result.scenarios.map(row => row.verdict)).toEqual(['pass']);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

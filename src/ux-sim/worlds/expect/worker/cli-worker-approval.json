@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "worker/WORKER-CLI-APPROVAL": {
+      "expect": "green",
+      "reason": "Fake codex and claude sessions exercise approval, envelope delivery and shell-shaped completion without exposing credential values.",
+      "greenSince": "2026-12-04"
+    }
+  }
+}

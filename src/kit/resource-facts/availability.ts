@@ -9,6 +9,7 @@
 //    `unhealthy` (out of every chooser: hostsFor · pickHost · filterRoutable); the first answered probe makes it healthy
 //    again. The tailnet presence check answers «offline» without an ssh round trip (replaces the ProxyCommand hack).
 //    Faces: observe = `unreachableSince` ⊕ note on the host's world row; judge = this pure step; heal = the next answer.
+import { opsNumber } from '../ops-values/reader.js';
 import { spawnTailnetStatus } from '../tailnet-status.js';
 import { spawnSync } from 'node:child_process';
 import { readFileSync, statSync } from 'node:fs';
@@ -17,6 +18,7 @@ import { effectiveInstanceRoot } from '../../instance/resolve.js';
 import { parse } from 'yaml';
 import { spotTailnetTag } from './spot-tailnet.js';
 
+export const factsSlaMin = (root: string) => opsNumber('host-availability.yaml#availability.facts_no_write_min', root);
 export const hqNetworkStatePath = (root = effectiveInstanceRoot()): string =>
   join(root, 'loop-agents', 'guardian', 'hq-network.json');
 

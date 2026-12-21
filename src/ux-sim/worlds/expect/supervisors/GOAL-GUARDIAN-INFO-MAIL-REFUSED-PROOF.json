@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-GUARDIAN-INFO-MAIL-REFUSED-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21 GUARDIAN-INFO-MAIL-REFUSED",
+      "reason": "Real CLI info/coord reaches the next organ tick; an unrouteable request is refused with a durable owner commitment."
+    }
+  }
+}

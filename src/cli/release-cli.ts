@@ -292,7 +292,8 @@ export async function prepareRelease(opts: PrepareOptions, run: Runner = default
       e2e = { ran: true, ok, versionLine, nexusFirstRun };
       if (!ok) {
         const stderrTail = install.stderr.trim().slice(-1_000) || '(empty)';
-        const detail = `설치 rc=${install.status} · 설치 stderr tail «${stderrTail}» · --version «${versionLine}» (기대 ${opts.version} ${publicCommit.slice(0, 12)}…)${nexusFirstRun && !nexusFirstRun.ok ? ` · A158 Nexus: ${nexusFirstRun.error ?? 'health/app/PID receipt failed'}` : ''}`;
+        const nexusError = nexusFirstRun && !nexusFirstRun.ok ? `A158 Nexus: ${nexusFirstRun.error ?? 'health/app/PID receipt failed'} · ` : '';
+        const detail = `${nexusError}설치 rc=${install.status} · 설치 stderr tail «${stderrTail}» · --version «${versionLine}» (기대 ${opts.version} ${publicCommit.slice(0, 12)}…)`;
         log(`⑥ 로컬 끝까지 실패 — ${detail}`);
         throw new Error(`로컬 끝까지 실패 — ${detail}`);
       }

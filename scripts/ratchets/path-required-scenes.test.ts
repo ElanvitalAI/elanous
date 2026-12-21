@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
+import { loadRatchetPerTestTimeoutMs } from './always-ratchets.js';
 import { simWorldScenarios } from '../../src/ux-sim/sim-world/supervisors/GOAL-FLEET-E2E-PREGATE-GATE-PROOF.js';
 import type { SimWorldScenarioContext } from '../../src/ux-sim/sim-world/types.js';
 import {
@@ -79,6 +80,10 @@ test('changed-from reads CRLF and pending never permits a symlink', () => {
     expect(run()).toBe(0);
     expect(JSON.parse(lines[0]!)).toMatchObject({ matched: ['test'], skipped: ['z.test.ts'] });
     lines.length = 0;
+    writeFileSync(list, 'docs/title\nsrc/worker/fake.ts\0');
+    expect(run()).toBe(0);
+    expect(JSON.parse(lines[0]!)).toMatchObject({ matched: [], skipped: [] });
+    lines.length = 0;
     symlinkSync('missing', join(root, 'z.test.ts'));
     expect(run()).toBe(1);
     expect(lines[0]).toContain('Symlink');
@@ -93,4 +98,4 @@ test('supervisors proof exercises the real resolver CLI in an isolated checkout'
     expect(await simWorldScenarios[0]!.run(ctx)).toEqual({ ok: true });
     expect(events).toEqual(['missing', 'pending', 'unsafe', 'fleet', 'unrelated', 'worker', 'policy', 'unrelated', 'missing', 'delta', 'mixed', 'rename']);
   } finally { rmSync(universeRoot, { recursive: true, force: true }); }
-});
+}, loadRatchetPerTestTimeoutMs(resolve(import.meta.dir, '../..')));

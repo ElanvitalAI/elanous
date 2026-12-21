@@ -32,6 +32,8 @@ export interface InProcessHandlerContext {
   readonly graphId: string;
   readonly runId: string;
   readonly nodeId: string;
+  /** Host-owned artifact location, never taken from the input envelope. */
+  readonly artifactDir?: string;
   /** Authenticated owner supplied by the execution host, never copied from graph input. */
   readonly verifiedOwnerId?: string;
   /** Node-scoped resolved secret values; never copied into graph input or ledger output. */

@@ -947,6 +947,9 @@ test('release resume validates the adaptive repair return edge after a failed re
     }
     if (command.includes('gate-cutover-switch-node.ts'))
       return { exitCode: 0, stdout: JSON.stringify({ outcome: 'legacy' }), stderr: '' };
+    // This fixture has no signed installer. Follow the unsigned upload path.
+    if (command.includes('desktop-win-sign-node.ts'))
+      return { exitCode: 0, stdout: JSON.stringify({ outcome: 'partial' }), stderr: '' };
     return { exitCode: 0, stdout: JSON.stringify({ outcome: 'ok' }), stderr: '' };
   };
   const input = { version: '0.3.7', previousVersion: '0.3.6', gateExecutor: 'pod' };
@@ -968,7 +971,13 @@ test('release resume validates the adaptive repair return edge after a failed re
     .rejects.toThrow('saved run path does not follow graph edges');
   writeFileSync(first.statePath, savedState);
 
-  const resumed = await runGraph(graph, { resumeRunId: runId, fromNodeId: 'cloud-approval-check', input, deps: { root, runBash } });
+  const paused = await runGraph(graph, { resumeRunId: runId, fromNodeId: 'cloud-approval-check', input, deps: { root, runBash } });
+  expect(paused.runId).toBe(runId);
+  expect(paused.status).toBe('awaiting-approval');
+  expect(paused.pending?.nodeId).toBe('approve-win-signed-upload');
+  decideGraphApproval(paused.graphId, runId, 'approved', 'reviewer', root);
+
+  const resumed = await runGraph(graph, { resumeRunId: runId, input, deps: { root, runBash } });
   expect(resumed.runId).toBe(runId);
   expect(resumed.status).toBe('done');
   expect(gateVisits).toBe(3);

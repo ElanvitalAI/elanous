@@ -7,7 +7,7 @@ import { resetElanousConfigDir, setElanousConfigDir } from '../elanous-config-di
 import { createSession } from '../session/index.js';
 import { ProjectStore } from './project-store.js';
 import { ProjectKnowledge, getProjectKnowledge, parseProjectKnowledgePolicy, type ProjectKnowledgePolicy } from './project-knowledge.js';
-import { resolveSessionProjectContext, resolveSessionProjectKnowledge } from './session-context.js';
+import { resolveSessionProjectContext, resolveSessionProjectKnowledge, PROJECT_READ_HINT } from './session-context.js';
 
 let root: string;
 let store: ProjectKnowledge | null = null;
@@ -32,8 +32,9 @@ afterEach(() => {
 const POLICY: ProjectKnowledgePolicy = parseProjectKnowledgePolicy({
   version: 1,
   project_knowledge: {
-    chunk_chars: 400, top_k: 3, candidate_pool: 20, min_vector_similarity: 0.25, max_file_bytes: 4096, // 출처: 내부 문서 `DESKTOP-APP` — fixture value, not a bound
+    chunk_chars: 400, top_k: 3, candidate_pool: 20, min_vector_similarity: 0.25, max_file_bytes: 4096, max_chat_raw_bytes: 8192, // 출처: 내부 문서 `DESKTOP-APP` — fixture value, not a bound
     max_context_chars: 3000, max_instructions_chars: 500, max_files_per_folder: 10, resync_interval_seconds: 0, // 출처: 내부 문서 `DESKTOP-APP` — fixture value, not a bound
+    query_suffixes: ['된', '은', '는'], query_stop_words: ['보여줘'], read_max_rows: 100, read_max_files: 20, // fixture values, not bounds
   },
 });
 
@@ -186,7 +187,11 @@ test('instructions and retrieved passages reach every turn of the project conver
   expect(block).toContain('Parental leave is twelve weeks at full pay.');
 
   const otherSession = createSession({ projectId: other.id });
-  expect(resolveSessionProjectKnowledge(otherSession.id, 'How long is parental leave?')).toBeUndefined();
+  // Another project's file is never cited; the project turn still names its read tool (PROJECT-CHAT-READ).
+  const otherBlock = resolveSessionProjectKnowledge(otherSession.id, 'How long is parental leave?') ?? '';
+  expect(otherBlock).not.toContain('Parental leave');
+  expect(otherBlock).toBe('');
+  expect(block).toContain(PROJECT_READ_HINT);
   expect(resolveSessionProjectKnowledge(createSession().id, 'How long is parental leave?')).toBeUndefined();
 });
 

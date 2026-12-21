@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: COEVO-BROWSER-SCREEN-HANDOFF
+    module: src/ux-sim/sim-world/hands/coevo-browser-screen-handoff.ts

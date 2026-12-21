@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/MAC-UPDATER-FEED-MANIFEST": {
+      "expect": "green",
+      "greenSince": "MAC-UPDATER-FEED-MANIFEST",
+      "reason": "A verified stable release offers the next Mac version and preserves the Windows feed."
+    }
+  }
+}

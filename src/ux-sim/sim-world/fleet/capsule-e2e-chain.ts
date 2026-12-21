@@ -76,6 +76,8 @@ export async function capsule(root: string, name: SceneCase, shell = 'bash', mut
   else {
   git(home, ['init','-q','--bare','-b','main',origin]);
   git(home, ['init','-q','-b','main',hq]);
+  // Match the checkout so worker debug logs alone cannot trigger a recovery commit.
+  writeFileSync(path('hq/.gitignore'), '/log/\n');
   writeFileSync(path('hq/README.md'), 'base\n');
   // The external fixture's manifest is discovered by the production gate. Only tsc is synthetic.
   writeFileSync(path('hq/tsconfig.json'), '{}');

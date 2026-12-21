@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-REPAIR-48544-PROOF": {
+      "expect": "green",
+      "greenSince": "REPAIR-48544",
+      "reason": "The cell contract selects the graph pack and the kernel removes synthetic train keys before scene entry."
+    }
+  }
+}

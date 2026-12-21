@@ -487,7 +487,7 @@ test('run accepts the agy ACP hand and still rejects unknown agents', async () =
   expect(JSON.parse(output.at(-1)!)).toMatchObject({ agent: 'grok', resolved: true });
   process.exitCode = 0;
   await cli.parseAsync(['node', 'eln', 'mission', 'run', '--agent', 'gemini', '--prompt', 'x', '--out', '/tmp/agy-dry.md', '--dry-run']);
-  expect(errors.at(-1)).toBe('--agent: codex · claude · agy · grok · acp-hq-relay\n');
+  expect(output.at(-1)).toBe('REFUSED: --agent: codex · claude · agy · grok · acp-hq-relay\n');
   expect(process.exitCode).toBe(2);
   process.exitCode = 0;
 });
@@ -1053,7 +1053,7 @@ describe('mission launch working directory', () => {
     expect(JSON.parse((await launch()).output).resolved).toBe(true);
     rmSync(marker);
     mkdirSync(marker);
-    expect((await launch()).errors).toContain('PrinciplesRefusedError: principles-lint core-edge-proof @launch');
+    expect(JSON.parse((await launch()).output).reason).toContain('PrinciplesRefusedError: principles-lint core-edge-proof @launch');
     expect(process.exitCode).toBe(1);
   });
 
@@ -1076,11 +1076,11 @@ describe('mission launch working directory', () => {
 
   test('mission run still enforces the launch contract from a source subdirectory', async () => {
     const cli = new Command();
-    let errors = '';
-    registerMissionOutCommand(cli, { error: text => { errors += text; } });
+    let output = '';
+    registerMissionOutCommand(cli, { write: text => { output += text; } });
     process.chdir(import.meta.dir);
     await cli.parseAsync(['node', 'eln', 'mission', 'run', '--agent', 'codex', '--prompt', 'Summarize this note.', '--out', 'result.md', '--dry-run']);
-    expect(errors).toContain('PrinciplesRefusedError: principles-lint core-edge-proof @launch');
+    expect(output).toContain('REFUSED: PrinciplesRefusedError: principles-lint core-edge-proof @launch');
     expect(process.exitCode).toBe(1);
   });
 });

@@ -8,7 +8,7 @@
 # Q: how does the guardian add cheap, disposable workers — and lose them — without a person and without losing work?
 # A: two graphs over this one policy (src/res-graphs/spot-workers.ts · scripts/res/spot-actuator.sh):
 #    guardian-spot-workers (10 min): facts → guard → decide (Jev launch|retire|keep) → launch (offers in order · price/stock aware ·
-#      on-demand fallback within budget) → join (tailnet ⊕ mesh keys ⊕ notice watcher) → onboard (sanitize ⊕ one real task PASS —
+#      spot only, defer if exhausted) → join (tailnet ⊕ mesh keys ⊕ notice watcher) → onboard (sanitize ⊕ one real task PASS —
 #      resource-onboard-verify-first) → report. Retire = an idle / drained / failed spot worker is terminated (owner mark only).
 #    guardian-spot-watch (1 min): every spot worker's notice (watcher file · cloud API) → the «going away» world fact
 #      {seatState}/RES/graph-state/going-away/<host>.json → the unified fleet pool drains it (LOOSE-FEDERATION-PREEMPTIBLE).
@@ -29,6 +29,7 @@ on_demand_requires_justification: true
 # Autoscale pressure (guardian-vm-autoscale) still counts as one more worker; spot no longer waits for the on-demand pool.
 # Stop awaiting probes in time to persist watch-last.json within the run deadline.
 watch:
+  reclaim_failures: 3  # consecutive lease transport failures before cloud confirmation
   concurrency: 8
   deadline_s: 40
   write_reserve_s: 2
@@ -46,6 +47,8 @@ launch_when:
 # (slots_per_worker × drain_target_min)⌉ — gate_min = mean minutes of the light pregates that went green in the last window_h
 # (RES evidence PREGATE-GREEN/*/SUMMARY.json). When changed-tsc drops to 25–40 s (#42586) the same queue wants fewer workers.
 demand:
+  reservation_lead_min: 15         # warm before scheduled pregates
+  reservation_grace_min: 6         # two steward ticks for desk handoff
   relay_status_timeout_ms: 8000  # same probe window as brain relay status
   wait_per_slot_target: 2
   # With impl on, outstanding fleet repairs keep one spot warm until ta-launch has a spot.
@@ -91,11 +94,12 @@ report:
 
 # Relative to this policy. Each top-level section belongs to exactly one file.
 modules:
+  - guardian-spot-workers/gateway.yaml
   - guardian-spot-workers/phases.yaml
   - guardian-spot-workers/fleet.yaml
 
 # Mass preemption: notices from this many DIFFERENT pools (type @ zone) within window_min → the cloud is taking spot back region-wide.
-# Spot launches stop for hold_min; the on-demand fallback (below) still adds capacity within budget. One pool reclaimed at once is
+# Spot launches stop for hold_min. Fixed capacity requires a separate machine request. One pool reclaimed at once is
 # handled by the launch ranking instead (placement score · zone_cooloff_h) — 08:03 live: both 2c r8g pilots went together.
 mass_preemption:
   count: 2
@@ -106,25 +110,22 @@ mass_preemption:
 # Price / stock: offers are tried in order. A spot offer whose live price (aws spot price history) is above max_hourly_usd, or above
 # spike_ratio × the on-demand rate of the same type (OP/cloud-rates.tsv), is skipped as a spike. A cloud answer of «no capacity /
 # stockout» (spot-actuator exit 4) moves to the next offer in the same tick. CPU quota limits reservations across zones. A cloud
-# quota rejection (exit 6) stops further waves and starts failure backoff. All spot offers out → on-demand offers within caps.
+# quota rejection (exit 6) stops further waves and starts failure backoff. All spot offers out → defer.
+spot:
+  # AWS omits MaxPrice by default. A ratio is a fraction of the type's on-demand rate.
+  max_price: on_demand
+  spread_pools: 3
 price:
   spike_ratio: 0.8
   # A zone whose spot worker was reclaimed by the cloud within this many hours goes after every other usable zone; among the rest
   # the zone holding fewer live workers goes first (12-04 08:0x live: both pilots in 2c were reclaimed together ~12 min in).
   zone_cooloff_h: 6
-  on_demand_fallback: true
+  on_demand_fallback: true  # Retained for ranking explicit fixed requests only. Burst filters the catalog first.
 
-# Budget (대표 12-01 «VM 예산 한 달 300만 원 안» — the same month as guardian-vm-autoscale): month-to-date VM spend (vm-roster samples)
-# ⊕ every live spot worker's $/h × horizon ⊕ the candidate's $/h × horizon ≤ monthly_krw / krw_per_usd. No price → no launch.
+# Both spot admission paths use the same daily share of the live VM ceiling.
 budget:
-  stage_daily_cap_usd: 48            # the KST day's spot spend ⊕ (live ⊕ reservations) $/h × hours left in the day
-  # 12 (M4 pilot) → 48 (12-09 P0 · 대표 12-06 13:3x «12-15 호주 출장 전 최대한 비용 집행» standing burst · burst.json until 12-15): at 12 the
-  # day's $8.8 ⊕ two live × 24 h refused every spot offer for 14 h while the desk queue held 437 test-runs. 48 ≈ 14 workers × $0.14/h ×
-  # 24 h; the month pace (monthly_krw) and idle 30 min retire still bound it (month 417/2143 USD at 12-08 22:51Z).
-  # SPOT-MONTHLY-BUDGET-4200000 (대표 12-19 08:4x «월 예산 $3,000 승인»): 3,000,000원(≈ $2,143) → 4,200,000원(= $3,000 × 1400).
-  # 12-19 08:28 the month pace read $2584 > $2143 and refused every refill with zero spots live. Money keys stay YAML-canonical until
-  # OPS-VALUES-MONEY-KEYS (graphs/policies/ops-values.yaml deferred) — this default change is the one door for now.
-  monthly_krw: 4200000
+  daily_divisor: 30
+  monthly_krw: vm-budget.yaml#monthly_cap_krw
   krw_per_usd: 1400                  # 출처: guardian-vm-autoscale.yaml budget.krw_per_usd (12-01 환율 근사)
   horizon_h: 4
   # BURST-UNTIL (대표 12-06 13:3x «용량 걱정 말고 지금 가속 · 12-15 호주 출장 전 최대한 비용 집행»): while a burst window is open the month
@@ -136,7 +137,7 @@ budget:
 # Offers, in preference order. Machine classes close to the permanent workers (gcp4 c2d-standard-32 · aws2 r7i.4xlarge / the earlier
 # r8g.4xlarge) scaled to a half-size worker; images = the worker golden images with eln installed (aws golden-aws-* · RES golden-daily;
 # gcp elanous-hq-golden family · cloud-golden-image.sh, credentials sanitized). max_hourly_usd = the cap for that one offer.
-# r8g only: the worker golden images are arm64 (golden-aws-*) — an x86 shape (r7i · m7i · c7i) needs an x86 golden image first.
+# ARM offers precede x86 fallbacks; x86 uses the amd64 fixed golden image family.
 # r8g.2xlarge is not sold in ap-northeast-2d (no spot price history 12-04). Live prices 12-04 06:4x: 2c $0.213 · 2b $0.259 · 2a $0.260.
 # Capacity diversification (08:03 live: both r8g.2xlarge pilots in 2c were reclaimed 14 min in — AWS placement score for r8g.2xlarge
 # was 1/10 in every zone). Five Graviton shapes × four zones (arm64 golden-aws image fits all), each 8 vCPU; c8g = 16 GB (tests, not
@@ -162,6 +163,9 @@ offers:
   - { id: aws-spot-r8g-2xl-c, provider: aws, market: spot, region: ap-northeast-2, zone: ap-northeast-2c, type: r8g.2xlarge, mem_gb: 64, image_family: golden-aws, subnet: subnet-098a90f1ccef3d88c, max_hourly_usd: 0.35 }
   - { id: aws-spot-r8g-2xl-a, provider: aws, market: spot, region: ap-northeast-2, zone: ap-northeast-2a, type: r8g.2xlarge, mem_gb: 64, image_family: golden-aws, subnet: subnet-071eb94fb5fccf84c, max_hourly_usd: 0.35 }
   - { id: aws-spot-r8g-2xl-b, provider: aws, market: spot, region: ap-northeast-2, zone: ap-northeast-2b, type: r8g.2xlarge, mem_gb: 64, image_family: golden-aws, subnet: subnet-0c975fc29560ddeb1, max_hourly_usd: 0.35 }
+  - { id: aws-spot-r7i-2xl-b, provider: aws, market: spot, region: ap-northeast-2, zone: ap-northeast-2b, type: r7i.2xlarge, mem_gb: 64, image_family: elanous-fixed-golden-amd64, subnet: subnet-0c975fc29560ddeb1, max_hourly_usd: 0.35 }
+  - { id: aws-spot-m7i-2xl-b, provider: aws, market: spot, region: ap-northeast-2, zone: ap-northeast-2b, type: m7i.2xlarge, mem_gb: 32, image_family: elanous-fixed-golden-amd64, subnet: subnet-0c975fc29560ddeb1, max_hourly_usd: 0.30 }
+  - { id: aws-spot-c7i-2xl-b, provider: aws, market: spot, region: ap-northeast-2, zone: ap-northeast-2b, type: c7i.2xlarge, mem_gb: 16, image_family: elanous-fixed-golden-amd64, subnet: subnet-0c975fc29560ddeb1, max_hourly_usd: 0.25 }
   - { id: gcp-spot-c2d-16-b, provider: gcp, market: spot, region: asia-northeast3, zone: asia-northeast3-b, type: c2d-standard-16, mem_gb: 32, image_family: elanous-hq-golden, max_hourly_usd: 0.40 }
   - { id: gcp-spot-c2d-16-c, provider: gcp, market: spot, region: asia-northeast3, zone: asia-northeast3-c, type: c2d-standard-16, mem_gb: 32, image_family: elanous-hq-golden, max_hourly_usd: 0.40 }
   - { id: aws-od-r8g-2xl-b, provider: aws, market: on-demand, region: ap-northeast-2, zone: ap-northeast-2b, type: r8g.2xlarge, mem_gb: 64, image_family: golden-aws, subnet: subnet-0c975fc29560ddeb1, max_hourly_usd: 0.60 }
@@ -174,6 +178,12 @@ drill_offer: { id: aws-spot-r8g-xl-a, provider: aws, market: spot, region: ap-no
 # it runs → stop (not delete · disk kept 48 h for rollback). Launched by id (spot-workers.ts drill-launch <id>), never by demand.
 # Catalog spot list prices 12-04 (cloud-rates.tsv vm-spot): n2-highmem-16 $0.349 · c2d-standard-32 $0.725 (on-demand $1.346 · $1.866).
 replace_offers:
+  # R7I-FIXED-OFFER-REGISTER (12-21 15:5x): three r7i.4xlarge fixed replacements (12-21 01:0x–01:3xZ) were launched with offer id
+  # aws-od-r7i-4xl-fixed that no policy list held — every spot-guard retire since 06:13Z failed «offer gone» (terminate needs the offer),
+  # so the fixed count could not come down to max_fixed_* (대표 12-21 15:4x «고정 VM 은 2대까지»). Registered here (launched by id only,
+  # never by demand) so the normal retire/terminate path closes them. x86 → the amd64 fixed golden image (AMI name prefix).
+  - { id: aws-od-r7i-4xl-fixed, provider: aws, market: on-demand, region: ap-northeast-2, zone: ap-northeast-2b, type: r7i.4xlarge, mem_gb: 128, image_family: elanous-fixed-golden-amd64, subnet: subnet-0c975fc29560ddeb1, max_hourly_usd: 1.40 }
+  - { id: gcp-od-c2d-16-b, provider: gcp, market: on-demand, region: asia-northeast3, zone: asia-northeast3-b, type: c2d-standard-16, mem_gb: 32, image_family: elanous-hq-golden, max_hourly_usd: 1.00 }
   - { id: gcp-spot-n2hm-16-a, provider: gcp, market: spot, region: asia-northeast3, zone: asia-northeast3-a, type: n2-highmem-16, mem_gb: 128, image_family: elanous-hq-golden, max_hourly_usd: 0.45 }
   - { id: gcp-spot-c2d-32-a, provider: gcp, market: spot, region: asia-northeast3, zone: asia-northeast3-a, type: c2d-standard-32, mem_gb: 64, image_family: elanous-hq-golden, max_hourly_usd: 0.90 }
 
@@ -202,11 +212,17 @@ providers:
     key_name: elanous-burst
     security_group: sg-031e78375e5bd2898
     user: ubuntu
-    # SPOT-IMAGE-NO-NODE · golden-aws is arm64. Pin from the release SHASUMS256.txt.
+    # Boot pins by image architecture (shared by AWS and GCP); official release SHASUMS256.txt.
     node:
-      version: v25.8.2
-      url: https://nodejs.org/dist/v25.8.2/node-v25.8.2-linux-arm64.tar.xz
-      sha256: b7e8e0c9d48b6d9a43cf6e8d3960127473db001d60e964cb5e955e95603666eb
+      architectures:
+        arm64:
+          version: v25.8.2
+          url: https://nodejs.org/dist/v25.8.2/node-v25.8.2-linux-arm64.tar.xz
+          sha256: b7e8e0c9d48b6d9a43cf6e8d3960127473db001d60e964cb5e955e95603666eb
+        x64:
+          version: v26.14.0
+          url: https://nodejs.org/dist/v26.14.0/node-v26.14.0-linux-x64.tar.xz
+          sha256: 9d71dc178e15eb59247e7acfc863b1ad501d0c8feffbec81ff775d43cfb0e8f1
       target: /usr/local/bin/node
       apt: [libatomic1, xz-utils]
   gcp: { project: pearlplaygroud, impersonate: elanous-ops-automation@pearlplaygroud.iam.gserviceaccount.com, user: user, disk_gb: 500 }
@@ -226,6 +242,9 @@ mesh_peers:
 # spot-workers/<proof_dir>/<image_family>.json — and (2) the brain keys below were leased to this host. Otherwise gate ⊕ test only
 # (event «handHeld» says why). The row also carries `preemptible: true` — the resource fact the fleet conductor's brain pin reads.
 onboard:
+  concurrency: 2
+  event_rows: 10000
+  step_timeout_s: { detect: 120, sanitize: 300, catchup: 900, auth: 120 }
   checklist:
     - source_tree_fresh
   smoke_tests: [src/res-graphs/vm-autoscale.test.ts]
@@ -238,8 +257,12 @@ onboard:
   # eln to the HQ's installed commit: in this checkout (the golden image's install source) fetch ⊕ detach at the commit ⊕ bun
   # install ⊕ `eln self-update --from <it> --dev --skip-pwa-build` (12-06 live ≈ 4 min per worker), then the commit must match.
   catchup_source_dir: source/elanous-ready
+  # RESOURCE-READINESS-CONTRACT git_identity (12-21: 스팟 6대가 git 신원 없이 편입 → 함대·발행 준비 lane 후보 아님): 편입 catch-up 이
+  # 비어 있을 때만 --global 로 넣는 커밋 신원(비밀 아님) — HQ 가 받아 싣는 캡슐 커밋과 같은 값(src/worker/capsule-ship-to-hq.ts).
+  git_identity: { name: elanous-capsule, email: capsule@elanous.invalid }
   register_roles: [gate, test, hand]
   # Extra room above the land-check TSC slot floor for total-RAM admission.
+  relay_retry_min: 2  # Fixed cooldown between failed spot relay checks, capped at max_fact_age_min.
   gate_ram_headroom_gb: 4
   # SPOT-WORK-KINDS-EXPAND (OP 12-13 15:0x · 대표 15:2x «스팟으로 할 수 있는 일 종류를 늘려가자»): the declared tags of the guardian's row.
   # capability:userns — e4-evidence ⊕ sim-scene (job-kinds.yaml required_host_tag) ran ONLY on the one fixed host carrying it (12-13
@@ -255,15 +278,15 @@ onboard:
     role: hand
     proof_dir: hand-proof
     secret_leases: [openrouter]
-    # HQ-ACP-RELAY (WORKER-UNIFY §20): the relay token too — best effort (a failed lease never holds the hand role; the capsule falls
-    # back to the OpenRouter brain above and its turn rows say «no brain-relay token»). A relay token, never a vendor login.
+    # Required before requesting a proof capsule and before granting hand.
     relay_leases: [brain-relay]
   # SPOT-ONBOARD-ONE-DEFINITION (0.4.12 P0 · RESOURCE-LADDER-RCA-1211 R4): the ONE «onboarded» definition. The guardian's world rows
   # (spot-onboard door · guardian-world-rows.yaml), host-doctor (path.noninteractive) and hand-spawn read this section only
   # (src/kit/onboard-done). A relay host runs its brain through the HQ relay (hq:<backend> · HQ-ACP-RELAY · SPOT-SHIP-VIA-HQ) —
   # a codex binary · gh auth · a codex login copy are never asked of it. A permanent host keeps bun ⊕ codex.
   done:
-    relay_host_when: { preemptible: true, tags_any: ['billing:spot'], name_prefix: spot- }
+    lanes: [pregate, full-gate, tsc, test-run, ta-launch, hand-placement]
+    relay_host_when: { preemptible: true, tags_any: ['billing:spot'] }
     relay: { tools: [bun], never: [codex, gh-auth, codex-login-mirror] }
     permanent: { tools: [bun, codex], never: [] }
 
@@ -289,3 +312,11 @@ incident:
   owner: GUARDIAN
   coordinator: OP
   severity: P2
+
+# Direct Nexus listener. Both endpoints multiplex operations, so a path alone is insufficient.
+nexus_access:
+  whois_timeout_ms: 2000
+  read: GET /hq/q
+  write: POST /v1/elan/remote
+  mutation: remember
+  hq_tools: [seat-mail-receipts, seat-mail-rest, seat-mail-read, msg_post, msg_ack]

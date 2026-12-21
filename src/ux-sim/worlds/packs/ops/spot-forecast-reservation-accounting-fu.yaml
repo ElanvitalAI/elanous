@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: SPOT-FORECAST-RESERVATION-ACCOUNTING-FU
+    module: src/ux-sim/sim-world/ops/spot-forecast-reservation-accounting-fu.ts

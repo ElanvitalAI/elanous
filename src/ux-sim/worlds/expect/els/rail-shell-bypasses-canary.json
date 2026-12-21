@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "els/RAIL-SHELL-BYPASSES-CANARY": {
+      "expect": "green",
+      "reason": "Refuse unpinned commands and fence pinned shell runs until canary handoff.",
+      "greenSince": "0.4.22 RAIL-SHELL-BYPASSES-CANARY"
+    }
+  }
+}

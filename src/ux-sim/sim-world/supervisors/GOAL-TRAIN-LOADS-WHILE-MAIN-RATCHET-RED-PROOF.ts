@@ -9,7 +9,7 @@ import type { SimWorldScenario } from '../types.js';
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'GOAL-TRAIN-LOADS-WHILE-MAIN-RATCHET-RED-PROOF',
-  title: 'Main ratchet RED holds ordinary cars and routes the cause repair once',
+  title: 'Main ratchet RED prefers the repair and routes the cause repair once',
   async run(ctx) {
     const policy = parseLandTrainPolicy(live.loadLandTrainPolicyFile());
     const main = 'a'.repeat(40);
@@ -19,7 +19,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const dir = loadPipelineCheckPolicy().sources.paths.conductor_dir!.replace('{stateRoot}', root);
       let tip = main;
       const gate = () => live.mainRatchetGate(root, () => tip, async () => fixPr
-        ? [{ number: fixPr, title: '[OP] MAIN-RED-RATCHET-' + main.toUpperCase(), state: 'OPEN' as const }] : []);
+        ? [{ number: fixPr, title: '[OP] MAIN-RED-' + main.slice(0, 12).toUpperCase(), state: 'OPEN' as const }] : []);
       const rows = [1, 2, ...(fixPr ? [fixPr] : [])].map(pr => ({ pr, note: 'p0' }));
       const active = gate();
       const red = { event: 'train.main-red', main, signature: '[["ratchet","invariant failed"]]' };
@@ -40,8 +40,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       actual.push([first, second, held, goals, immediate, resumed]);
     }
     ctx.recorder.event('main-ratchet', { actual });
-    const expected = [[[47531], [], [1, 2], [], 0, [1, 2]], [[], [], [1, 2], [['main-red', 'routed', 'P0']], 1, [1, 2]]];
+    const expected = [[[47531, 1, 2], [], [], [], 0, []], [[1, 2], [], [], [['main-red', 'verified', 'P0']], 1, []]];
     return JSON.stringify(actual) === JSON.stringify(expected) ? { ok: true }
-      : { ok: false, reason: 'repair-only boarding and one dispatch', diff: JSON.stringify({ actual, expected }) };
+      : { ok: false, reason: 'repair-first boarding and one dispatch', diff: JSON.stringify({ actual, expected }) };
   },
 }];

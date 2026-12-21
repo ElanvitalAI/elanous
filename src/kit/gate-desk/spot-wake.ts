@@ -3,12 +3,25 @@
 
 /** Wake the registered graph in this pulse. Only the graph may reserve or start a worker. */
 export function wakeSpotWorkers(stateRoot: string, responses: readonly import('./capacity.js').ResponseRow[], now: Date) {
-  const asks = responses.filter(r => r.requestKind === 'scale-up' && r.decision === 'refused'
-    && Number.isFinite(r.noCandidateNeed) && (r.noCandidateNeed ?? 0) > 0);
+  const refused = responses.filter(r => r.requestKind === 'scale-up' && r.decision === 'refused');
+  if (!refused.length) return null;
+  const desk = require('./live.js') as typeof import('./live.js');
+  const streaks = desk.activeRefusals(desk.readCapRows(desk.capacityLedgerPath(stateRoot)), +now);
+  const asks = refused.filter(r => streaks.some(s => s.requestId === r.requestId)
+    || Number.isFinite(r.noCandidateNeed) && (r.noCandidateNeed ?? 0) > 0);
   if (!asks.length) return null;
-  const { openTriggerRegistry, requestFire } = require('../../loops/trigger-registry.js') as typeof import('../../loops/trigger-registry.js');
+  const { openTriggerRegistry, requestFire, listLiveTriggers } = require('../../loops/trigger-registry.js') as typeof import('../../loops/trigger-registry.js');
+  const graph = 'guardian-spot-workers';
   const db = openTriggerRegistry(stateRoot);
   try {
-    return requestFire(db, 'guardian-spot-workers', now, `no candidate: ${asks.map(r => r.requestId).join(',')}`);
+    if (streaks.length && !listLiveTriggers(db).some(t => t.graphId === graph)) {
+      const { raiseCard } = require('../op-phase/live.js') as typeof import('../op-phase/live.js');
+      const { planRefusalEscalation } = require('../capacity-door/live.js') as typeof import('../capacity-door/live.js');
+      for (const e of planRefusalEscalation(streaks, new Set(), +now, [])) {
+        if (e.card) raiseCard(stateRoot, e.card.key, 'OP', 'GUARDIAN', 'Spot trigger unavailable. ' + e.card.detail, now);
+      }
+      return null;
+    }
+    return requestFire(db, graph, now, `no candidate: ${asks.map(r => r.requestId).join(',')}`);
   } finally { db.close(); }
 }

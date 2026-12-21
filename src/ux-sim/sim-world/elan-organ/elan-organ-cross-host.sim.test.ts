@@ -19,3 +19,20 @@ test('ELAN-ORGAN-CROSS-HOST proves captain failover and writer lease recovery th
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test.each([1, 2])('M5-CROSS-HOST-LEASE-RECLAIM recovers once (seed %i)', async seed => {
+  const root = mkdtempSync(join(tmpdir(), 'sim-organ-expiry-'));
+  const only = 'M5-CROSS-HOST-LEASE-RECLAIM';
+  try {
+    const result = await runSimWorlds({
+      worldId: 'elan-organ', only, engine: 'both', seed, runId: 'expiry',
+      stateRoot: root, expectBaseFile: null, isolate: 'inline',
+    });
+    expect(result.scenarios.map(row => [row.scenario, row.engine, row.verdict, row.diffFirstLine])).toEqual([
+      [only, 'legacy', 'pass', null],
+      [only, 'graph', 'pass', null],
+    ]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

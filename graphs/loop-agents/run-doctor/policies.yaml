@@ -61,3 +61,9 @@ hand_stall_read_budget_sec: 20
 hand_screen_timeout_sec: 5
 red_receipt_timeout_sec: 10    # Existing single-archive timeout, clipped to the remaining tick budget.
 hand_screen_freshness_min: 15 # Three normal wake intervals for completing a stall census across ticks.
+stuck_hand_reap_minutes: $stage.stuck_hand_reap_minutes
+stuck_hand_recovery_min: 10
+stuck_hand_progress_min: 15
+stuck_hands_open_max: $stage.stuck_hands_open
+heal_success_ratio_min: $stage.heal_success_ratio
+harvested_commit_ratio_min: 1

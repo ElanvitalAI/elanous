@@ -154,13 +154,14 @@ async function renderTabs(
   initialActiveId: string | null = null,
   initialTabs: string[] = [],
   initialListEntries: typeof listEntries = [],
+  sheet = false,
 ): Promise<void> {
   const { TerminalTabs } = await import('./TerminalTabs');
   Subject = ({ states: initialStates }: Record<string, unknown>) => {
     const [activeId, setActiveId] = react.useState<string | null>(initialActiveId);
     const onActiveChange = react.useCallback((id: string) => { active.push(id); setActiveId(id); }, []);
     const onInitialTerminalState = react.useCallback((state: unknown) => (initialStates as unknown[]).push(state), [initialStates]);
-    return TerminalTabs({ activeId, onActiveChange, onInitialTerminalState });
+    return TerminalTabs({ activeId, onActiveChange, onInitialTerminalState, variant: sheet ? 'sheet' : undefined, renderSheet: sheet ? () => null : undefined });
   };
   harness.unmount();
   storage.clear();
@@ -183,6 +184,26 @@ async function renderTabs(
   harness.render(Subject as never, { states });
   await harness.settle();
 }
+
+test('sheet reports idle as not busy', async () => {
+  await renderTabs([], [], 'daemon-1', ['daemon-1'], [
+    { terminalId: 'daemon-1', isAlive: true, ownerRunUsage: 'no-run-id' },
+  ], true);
+  connection.state = 'OPEN';
+  harness.act(() => stateListener?.('OPEN'));
+  await harness.settle();
+  expect(harness.find((element) => element.props.hidden === true && element.props['data-elanous-terminal-running'] === 'false')).toBeTruthy();
+});
+
+test('sheet exposes the active owner run as a desktop busy signal', async () => {
+  await renderTabs([], [], 'daemon-1', ['daemon-1'], [
+    { terminalId: 'daemon-1', isAlive: true, ownerRunUsage: 'running' },
+  ], true);
+  connection.state = 'OPEN';
+  harness.act(() => stateListener?.('OPEN'));
+  await harness.settle();
+  expect(harness.find((element) => element.props.hidden === true && element.props['data-elanous-terminal-running'] === 'true')).toBeTruthy();
+});
 
 describe('TerminalTabs initial daemon issuance interaction', () => {
   test('keeps issuance, add, switch and local close working when storage writes fail', async () => {

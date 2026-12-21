@@ -372,6 +372,7 @@ describe('six ways in: grok · glm · openrouter personas and «nothing found»'
     const { d, saved, asked, lines } = deps({
       choose: async () => 'grok',
       grokSignedIn: () => grokIn,
+      capture: async (_command, args) => { expect(args).toEqual(['--version']); return { status: 0, stdout: 'grok 1.0.112' }; },
       env: { PATH: `${bin}:/usr/bin:/bin`, HOME: dir, XAI_API_KEY: 'xai-paid-key' },
       policy: { ...loadSubscriptionSignInPolicy(), grok: { install: `printf '#!/bin/sh\\necho "$XAI_API_KEY" > ${dir}/grok-env; exit 0\\n' > ${bin}/grok; chmod +x ${bin}/grok`, loginArgs: ['login'], deviceLoginArgs: ['login', '--device-auth'] } },
       attached: async (command, args, env, timeout) => {

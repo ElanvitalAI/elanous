@@ -154,7 +154,7 @@ import { lastJsonObject, STOPPED_NODE_ERROR } from './runner-primitives.js';
 import { runStructuredPrompt } from './prompt-output.js';
 import { declaredHealEdges, graphHealManifest, type DeclaredHealEdge } from './declared-heal-edges.js';
 import { executeMapChildRuns, isSeparateChildRunFanOutNode, parseMapChildRunsSpec, pickMapChildAttempt } from './map-child-runs.js';
-import { GH_ACTOR_ENV, graphRunActor } from '../kit/gh-governor/index.js';
+import { GH_ACTOR_ENV, GRAPH_LAUNCHER_ENV, graphRunActor } from '../kit/gh-governor/index.js';
 import { MAIL_DOOR_ENV } from '../kit/mail-door/index.js';
 import { classifyExternalResumeEvent, evaluateResumePrecheck, ResumePrecheckBlockedError, type ResumeBlockedSummary, type ResumePrecheckBlockKind, type ResumePrecheckBoardContext, type ResumePrecheckOptions, type ResumePrecheckRecord, type ResumePrecheckVerdict } from './resume-precheck.js';
 import { appendGraphCorrection, drainPendingNodeCorrections, formatNodeCorrectionsPromptBlock, graphRunCorrectionsPath, readGraphCorrections, type AppliedNodeCorrectionRecord, type GraphNodeCorrection } from './node-corrections.js';
@@ -1794,6 +1794,11 @@ export async function runGraph(path: string, options: GraphRunOptions & { shellD
     registerGraphSubscriptionNodes(state.subscriptionGraphAppends.flatMap((append) => append.proposal.nodes));
   }
   if (state.adaptiveGraphEdges?.length) graph = withAdaptiveGraphEdges(graph, state.adaptiveGraphEdges, state.adaptiveGraphVocabulary ?? []);
+  if (state.adaptiveSkippedNodes?.length || state.adaptiveRewiredEdges?.length || state.adaptiveNodeAdjustments?.length) {
+    const { applyAdaptiveSkipAndRewire } = await import('./arg-supervisor.js');
+    const { withArgNodeAdjustments } = await import('./arg-node-adjustment.js');
+    graph = withArgNodeAdjustments(applyAdaptiveSkipAndRewire(graph, state), state.adaptiveNodeAdjustments);
+  }
   let waivedRecord: GraphRunState['nodes'][number] | undefined;
   if (options.resumeRunId && options.resumeInputPatch) {
     if (!state.input || typeof state.input !== 'object' || Array.isArray(state.input)) throw new Error('cannot patch non-object saved graph input');
@@ -1829,6 +1834,10 @@ export async function runGraph(path: string, options: GraphRunOptions & { shellD
       ? state.nodes.findIndex((record) => record.executionId === options.fromVisitId)
       : state.path.lastIndexOf(options.fromNodeId);
     if (from < 0 || graph.terminalNodes.includes(options.fromNodeId)) throw new Error(`--from node is not on the saved executable path: ${options.fromNodeId}`);
+    // Rewinding past a stopped effect would truncate its only recovery plan and dispatch it again.
+    // Compare visit positions, since the same node can occur more than once on the path.
+    const unresolved = state.nodes.find((record, index) => index > from && record.effectRecovery);
+    if (unresolved) throw new Error(`Cannot rewind across an unresolved effect. Resume with --from ${unresolved.nodeId} to inspect it.`);
     signedT6PostGate = signedT6PostGateResume(state, root, options.fromNodeId);
     if (options.releasePwaFanOutWaiver) {
       const pwaProof = assertSignedPwaBranchWaiver(state, root);
@@ -3353,7 +3362,7 @@ export async function runGraph(path: string, options: GraphRunOptions & { shellD
         };
         const portMemory = memoryBinding && inProcessHandler
           ? await readNodeMemory(memoryBinding, graphId, runId) : undefined;
-        const handlerContext = { graphId, runId, stateRoot: root, nodeId: current, input: state.input ?? null,
+        const handlerContext = { graphId, runId, stateRoot: root, nodeId: current, artifactDir: `${statePath}.artifacts`, input: state.input ?? null,
           beforeEffect: (plan: EffectRecovery) => {
             if (!state.currentNode || state.currentNode.executionId !== executionId || state.currentNode.effectRecovery)
               throw new Error('Cannot dispatch effect outside a fresh node visit');
@@ -3868,6 +3877,9 @@ export async function runGraph(path: string, options: GraphRunOptions & { shellD
       env.ELANOUS_RUNTIME_ROOT = options.workdir?.eln.runtimeRoot ?? resolve(import.meta.dir, '../..');
       // GH-BUDGET-PER-ACTOR: a cmd child is this graph run's GitHub actor (innermost launcher wins) — the gh governor bills it
       // by run and gives the land / release graphs their reserved lane (graphs/policies/gh-governor.yaml lanes).
+      // GRAPH-LAUNCHER-ACTOR: keep the launcher (an outer graph's launcher wins) — node rights read it, not the run actor.
+      const launcher = (env[GH_ACTOR_ENV] ?? '').trim();
+      if (!env[GRAPH_LAUNCHER_ENV]?.trim() && launcher && !launcher.toLowerCase().startsWith('graph:')) env[GRAPH_LAUNCHER_ENV] = launcher;
       env[GH_ACTOR_ENV] = graphRunActor(graphId, runId);
       // OP-SILENCE-TURN-MAIL — mail a cmd child posts is this graph's automatic door, never a seat turn (kit/mail-door).
       env[MAIL_DOOR_ENV] = `graph:${graphId}`;

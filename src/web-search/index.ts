@@ -5,6 +5,7 @@
 // order) and routes the query. Callers that want a specific
 // provider pass `providerId` to force the choice.
 
+import { probeSpotSearch, spotSearchUrl } from './spot-relay.js';
 import { buildGrokResearchSocialWebSearchProvider, buildGrokSubscriptionWebSearchProvider, buildGrokWebSearchProvider } from './grok.js';
 import { buildExaWebSearchProvider } from './exa.js';
 import { buildBraveWebSearchProvider } from './brave.js';
@@ -172,6 +173,7 @@ export function getAvailableWebSearchProviders(): WebSearchProvider[] {
 /** Research-only provider snapshot. Exa stays out of the general registry/cascade so
  * adding a research credential cannot change ordinary WebSearch or OmniSearch defaults. */
 export function getAvailableResearchWebSearchProviders(): WebSearchProvider[] {
+  if (spotSearchUrl()) return []; // Async gateway discovery owns readiness; cancellation cannot consult local keys.
   const available = getAvailableWebSearchProviders();
   if (available.some(provider => provider.id === 'exa')) return available;
   if (!includeEnvironmentResearchExa) return available;
@@ -204,6 +206,8 @@ export async function probeResearchWebSearchProvidersAsync(signal?: AbortSignal,
   allProviders: WebSearchProvider[];
   availability: SearchProviderAvailability[];
 }> {
+  const gateway = spotSearchUrl();
+  if (gateway) return probeSpotSearch(gateway, signal, timeoutMs);
   const snapshot = [...providers];
   if (includeEnvironmentResearchExa && !snapshot.some(provider => provider.id === 'exa')) snapshot.push(buildExaWebSearchProvider());
   if (includeEnvironmentResearchExa && isTavilySearchEnabled() && !snapshot.some(provider => provider.id === 'tavily')) {

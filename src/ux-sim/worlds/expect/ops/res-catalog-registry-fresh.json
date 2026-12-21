@@ -4,7 +4,7 @@
     "ops/RES-CATALOG-REGISTRY-FRESH": {
       "expect": "green",
       "greenSince": "2026-12-14",
-      "reason": "Over an isolated world ledger the real loadCatalog drops the retired host, planCapacity refuses the down host as unreachable instead of busy, an unregistered host keeps its cached row, discovery persists no registry-derived field and a ready write makes the host leasable again."
+      "reason": "Over an isolated world ledger the real loadCatalog drops the retired host, planCapacity refuses the down host as unreachable instead of busy, an unregistered host leaves the catalog, discovery persists no registry-derived field and a ready write makes the host leasable again."
     }
   }
 }

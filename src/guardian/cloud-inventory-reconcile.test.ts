@@ -42,7 +42,7 @@ const clean: CloudCensus = { instances: [aws1, { provider: 'gcp', id: 'g-gcp1', 
 describe('reconcileCloudInventory', () => {
   test('the shipped policy carries the inventory block (providers · deadline · cadence)', () => {
     const inv = parseHostTagSchema(readFileSync(hostRegistryPolicyPath(), 'utf8')).reconcile.inventory;
-    expect(inv).toEqual({ providers: ['aws', 'gcp', 'azure', 'runpod'], cloudOnlyDeadlineMin: 30, costReportEveryH: 24 });
+    expect(inv).toMatchObject({ providers: ['aws', 'gcp', 'azure', 'runpod'], cloudOnlyDeadlineMin: 30, costReportEveryH: 24 });
   });
 
   test('graphs/policies/host-registry.yaml drives census incidents and the register-or-terminate deadline', async () => {

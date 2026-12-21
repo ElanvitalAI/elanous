@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: YELLOW-WITH-MERGED-PR-TRIAGE
+    module: src/ux-sim/sim-world/ops/yellow-with-merged-pr-triage.ts

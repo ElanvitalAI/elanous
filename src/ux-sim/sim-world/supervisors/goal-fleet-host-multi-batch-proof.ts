@@ -1,3 +1,4 @@
+import { admittedWorkers } from '../fleet/admitted-workers.js';
 // SIM-WORLD supervisors · FLEET-HOST-MULTI-BATCH — GOAL-FLEET-HOST-MULTI-BATCH-PROOF (contract C1 · C2 · E1 · E2 · E3 · U1).
 // OP 12-11 21:5x (fleet-conductor events.jsonl): 11 free slots · 7 goals waiting · the 32-core hand host took one goal per
 // 20 min — any placed batch made the host «busy» and a mission placement stopped at one goal; the graph ran place before harvest.
@@ -48,7 +49,7 @@ interface World {
   readonly capsules: Array<{ batch: string; goals: number }>;
 }
 
-function world(ctx: SimWorldScenarioContext | undefined, label: string, input: {
+export function world(ctx: SimWorldScenarioContext | undefined, label: string, input: {
   goals: number; batches?: Record<string, BatchRow>; mission?: boolean; load1?: number; cap?: number;
   holds?: Record<string, { until: string; why: string; at: string }>; readBatch?: ConductorPorts['readBatch'];
 }): World {
@@ -67,10 +68,9 @@ function world(ctx: SimWorldScenarioContext | undefined, label: string, input: {
     boards: unexpected, throughput: unexpected, boardList: unexpected, boardSet: unexpected, brain: unexpected,
     pregateStart: unexpected, pregatePoll: unexpected, prReady: unexpected, mail: () => false,
     prView: () => null,
-    hosts: () => [HOST],
+    hosts: admittedWorkers([HOST], { [HOST]: facts.load1! / facts.cpus }),
     preemptible: () => false,
     batchHost: () => facts,
-    loadPerCpu: () => facts.load1! / facts.cpus,
     accountPin: () => ({ account: null, why: 'sim' }),
     readBatch: input.readBatch ?? (() => null),
     launch: (_h, batch, gs) => { capsules.push({ batch, goals: gs.length }); return { ok: true, detail: 'started' }; },

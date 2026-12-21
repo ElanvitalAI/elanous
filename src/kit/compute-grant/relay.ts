@@ -9,6 +9,9 @@
 //   POST /v1/grant/recover (Bearer seat token) {request_id} → kept output at zero cost or 202 pending
 // The key is read from `eln secret` on this machine per run (`keyFor`) and goes only to the provider adapter. No response,
 // audit row or error text carries it. Every redeem/run writes one audit row.
+import { spotBrain, type SpotUpstream } from './spot-brain.js';
+import { spotJobs, spotRoutes, pullPolicy } from './spot-jobs.js';
+import { spotSeat, spotRequest } from './spot.js';
 import { holdMicros, normalizeShareCode, usd, type GrantJobSpec, type GrantPolicy } from './policy.js';
 import type { GrantFiles } from './files.js';
 import type { GrantProviderAdapter, ProviderRunResult } from './providers.js';
@@ -24,9 +27,11 @@ function acceptsGrantProvider(job: GrantJobSpec, provider: string): boolean {
   return job.provider === provider || job.acceptsGrantProviders?.includes(provider) === true;
 }
 
-export interface GrantAuditRow { event: 'desktop' | 'preview' | 'redeem' | 'run' | 'me' | 'release' | 'file' | 'recover'; grant?: string; seat?: string; job?: string; outcome: 'ok' | 'refused' | 'error'; code?: string; costMicros?: number; seconds?: number; ms?: number; peer?: string | null; detail?: string; request_id?: string }
+export interface GrantAuditRow { event: 'spot' | 'desktop' | 'preview' | 'redeem' | 'run' | 'me' | 'release' | 'file' | 'recover'; grant?: string; seat?: string; job?: string; outcome: 'ok' | 'refused' | 'error'; code?: string; costMicros?: number; seconds?: number; ms?: number; peer?: string | null; detail?: string; request_id?: string }
 
 export interface GrantRelayDeps {
+  spot?: SpotUpstream;
+  searchProviders?: (signal: AbortSignal) => Promise<import('../../web-search/provider.js').WebSearchProvider[]>;
   store: GrantStore;
   policy(): GrantPolicy;
   adapters: Record<string, GrantProviderAdapter>;
@@ -146,6 +151,18 @@ const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)
 
 export function makeGrantRelay(deps: GrantRelayDeps): { handle(request: Request, onLongRun?: () => void): Promise<Response> } {
   const now = deps.now ?? Date.now;
+  let queue: ReturnType<typeof spotJobs> | undefined;
+  let routes: ReturnType<typeof spotRoutes> | undefined;
+  function identify(req: Request) {
+    const p = deps.policy().spot;
+    const s = p && spotSeat(deps.store.db, req, p, now());
+    if (!s) return null;
+    const roles = s.roles.flatMap(role => role === 'impl' || role === 'fleet-goal' ? ['fleet-goal', 'land-repair', 'mission', 'rail-canary']
+      : role === 'gate' ? ['pregate', 'judge'] : role === 'hand' ? ['fleet-goal', 'land-repair', 'review', 'mission', 'judge', 'rail-canary']
+      : role === 'test' ? ['test-shard'] : [role]);
+    roles.push('heal-recipe');
+    return { pool: s.pool, seat: s.instanceId, host: s.instanceId, roles };
+  }
   const bundles = new ClassBundles(deps.store);
   const deviceFailures = new Map<string, number[]>();
   const peerFailures = new Map<string, number[]>();
@@ -235,6 +252,37 @@ export function makeGrantRelay(deps: GrantRelayDeps): { handle(request: Request,
   return {
     async handle(request, onLongRun) {
       const path = new URL(request.url).pathname;
+      const jobAction = /^\/v1\/spot\/(lease|events|checkpoint|result)$/.exec(path)?.[1];
+      if (jobAction) {
+        const p = deps.policy().spot;
+        if (!p) return refuseError('not-found', 404);
+        queue ??= spotJobs(deps.store.db, pullPolicy(p), now);
+        routes ??= spotRoutes(queue, identify, readJson);
+        const res = await routes(request, jobAction);
+        audit({ event: 'spot', job: jobAction, seat: identify(request)?.seat, outcome: res.ok ? 'ok' : 'refused', code: String(res.status) });
+        return res;
+      }
+      const action = /^\/v1\/spot\/(nonce|hello|heartbeat)$/.exec(path)?.[1];
+      if (action && request.method === 'POST') {
+        const { spot, relay } = deps.policy();
+        if (!spot) return refuseError('not-found', 404);
+        const peer = deps.peer(request), key = 'spot/' + peer;
+        const limit = relay.redeemFailPerPeerPerMin;
+        const body = action === 'nonce' ? {} : await readJson(request, relay.maxBodyBytes);
+        const time = now();
+        if (action !== 'heartbeat' && (recentFailures(peerFailures, key, time).length >= limit ||
+          !recordFailure(peerFailures, key, limit, time))) return refuse('rate-limited');
+        const res = spotRequest(deps.store.db, spot, action, request, body ?? {}, time);
+        if (res.ok && action === 'heartbeat' && body?.lease) {
+          queue ??= spotJobs(deps.store.db, pullPolicy(spot), now);
+          const owner = identify(request);
+          if (!owner || !queue.submit(owner, action, body)) return new Response(null, { status: 409 });
+        }
+        const { error, seat } = await res.clone().json() as { error?: { code: string }; seat?: string };
+        audit({ event: 'spot', job: action, peer, seat, outcome: res.ok ? 'ok' : 'refused', code: error?.code });
+        return res;
+      }
+      if (path === '/v1/spot/brain' || path === '/v1/spot/search') return spotBrain(request, deps, readJson, onLongRun);
       const hello = path === '/v1/desktop/hello' && request.method === 'GET';
       const report = desktopReport(request);
       if (!report && !hello) return route(request, onLongRun);
@@ -426,14 +474,15 @@ export function makeGrantRelay(deps: GrantRelayDeps): { handle(request: Request,
         const skipped: string[] = [];
         // Reserve every wanted member seat synchronously before awaiting any async key mint, so a concurrent
         // device past the seat limit cannot jump ahead of awaiting redeems and claim seats in sibling credit pools.
-        // If any reservation or key mint throws, drop every freshly reserved seat so no member seat leaks.
+        // Roll back token rotations and released-seat reactivation together on write failure.
+        // Ordinary benefit refusals are values, so available benefits still commit.
         const planned: Array<{
           member: { code: string; grant_id: string; provider: string };
           grant: GrantRow;
           unavailable: RefusalCode | null;
           reserved: ReturnType<GrantStore['redeem']> | null;
         }> = [];
-        try {
+        deps.store.db.transaction(() => {
           for (const member of [{ code, grant_id: primary.id, provider: primary.provider }, ...members]) {
             const grant = deps.store.grant(member.grant_id)!;
             if (want && !want.includes(kindOf(grant))) { skipped.push(member.provider); continue; }
@@ -442,6 +491,9 @@ export function makeGrantRelay(deps: GrantRelayDeps): { handle(request: Request,
             if (unavailable) { planned.push({ member, grant, unavailable, reserved: null }); continue; }
             planned.push({ member, grant, unavailable: null, reserved: deps.store.redeem(member.code, install, name, redeemKey) });
           }
+        }).immediate();
+        // Provider I/O stays outside the write lock. Clean up fresh seats if minting throws.
+        try {
           for (const item of planned) {
             const response = item.unavailable ? refuse(item.unavailable) : await redeemMember(item.member.code, item.grant, item.reserved!);
             if (response.ok) seats.push(await response.json());
@@ -580,8 +632,8 @@ export function makeGrantRelay(deps: GrantRelayDeps): { handle(request: Request,
         }
       }
 
-      if (url.pathname === '/v1/grant/run' && request.method === 'POST') {
-        const started = now();
+      if (url.pathname === '/mcp' && request.method !== 'POST') return new Response(null, { status: 405, headers: { Allow: 'POST' } });
+      if ((url.pathname === '/v1/grant/run' || url.pathname === '/mcp') && request.method === 'POST') {
         const token = bearer(request);
         if (!token) return refuse('unknown-seat');
         const defaultLimit = policy.relay.maxBodyBytes;
@@ -595,8 +647,52 @@ export function makeGrantRelay(deps: GrantRelayDeps): { handle(request: Request,
             jobLimits.set(id, candidate.maxBodyBytes);
           }
         }
-        const body = await readJson(request, Math.max(defaultLimit, ...jobLimits.values()),
-          (value) => jobLimits.get(typeof value.job === 'string' ? value.job : '') ?? defaultLimit);
+        if (url.pathname === '/mcp') {
+          if (knownSeat.revoked_at || knownSeat.released_at || !knownGrant || knownGrant.status !== 'active'
+            || Date.parse(knownGrant.expires_at) <= now() || (knownGrant.valid_from && Date.parse(knownGrant.valid_from) > now()))
+            return refuse('seat-revoked');
+          const allow = new Set<string>(JSON.parse(knownGrant.allow_json));
+          const tools = Object.entries(policy.jobs).flatMap(([name, job]) => {
+            if (!allow.has(name) || job.provider !== 'meshy' || !acceptsGrantProvider(job, knownGrant.provider)) return [];
+            const field = job.meshyTask === 'image-to-3d' ? 'image_b64' : 'prompt';
+            return [{ name, description: 'Generate a 3D model and return its seat-protected GLB link.',
+              inputSchema: { type: 'object', properties: { [field]: { type: 'string' } }, required: [field], additionalProperties: false } }];
+          });
+          if (!tools.length) return refuse('job-not-allowed');
+          const limits = new Map(tools.map(t => [t.name, jobLimits.get(t.name) ?? defaultLimit]));
+          const rpc = await readJson(request, Math.max(defaultLimit, ...limits.values()), value =>
+            limits.get((value.params as { name?: string })?.name ?? '') ?? defaultLimit);
+          const id = typeof rpc?.id === 'string' || typeof rpc?.id === 'number' ? rpc.id : null;
+          const reply = (result: unknown) => json({ jsonrpc: '2.0', id, result });
+          const error = (code: number, message: string) => Response.json({ jsonrpc: '2.0', id, error: { code, message } });
+          if (rpc?.jsonrpc !== '2.0' || typeof rpc.method !== 'string') return error(-32600, 'Invalid request');
+          if (id === null && rpc.method.startsWith('notifications/')) return new Response(null, { status: 202 });
+          if (id === null) return error(-32600, 'Missing request ID');
+          if (rpc.method === 'initialize') return reply({ protocolVersion: '2025-06-18', capabilities: { tools: {} },
+            serverInfo: { name: 'elanous-meshy', version: '1' } });
+          if (rpc.method === 'ping') return reply({});
+          if (rpc.method === 'tools/list') return reply({ tools });
+          if (rpc.method !== 'tools/call') return error(-32601, 'Method not found');
+          const params = rpc.params as { name?: string; arguments?: Record<string, unknown> } | undefined;
+          const tool = tools.find(t => t.name === params?.name);
+          if (!tool) return refuse('job-not-allowed');
+          const field = tool.inputSchema.required[0]!;
+          const value = params?.arguments?.[field];
+          if (typeof value !== 'string' || !value.trim() || Object.keys(params!.arguments!).length !== 1)
+            return error(-32602, 'Invalid tool arguments');
+          if (!deps.files || !policy.files.keep[tool.name]) return refuse('job-not-ready');
+          onLongRun?.();
+          const response = await run(token, { job: tool.name, input: { [field]: value } });
+          const data = await response.json() as { output?: { fileStatus?: string; fileUrl?: string }; error?: { message?: string } };
+          const link = data.output?.fileStatus === 'kept' && data.output.fileUrl;
+          return reply({ isError: !link, content: [{ type: 'text', text: link || data.error?.message || 'GLB unavailable.' }] });
+        }
+        return run(token, await readJson(request, Math.max(defaultLimit, ...jobLimits.values()),
+          (value) => jobLimits.get(typeof value.job === 'string' ? value.job : '') ?? defaultLimit));
+      }
+
+      async function run(token: string, body: Record<string, unknown> | null) {
+        const started = now();
         const jobId = typeof body?.job === 'string' ? body.job : '';
         const job = Object.hasOwn(policy.jobs, jobId) ? policy.jobs[jobId] : undefined;
         const adapter = job ? deps.adapters[job.provider] : undefined;

@@ -1,8 +1,10 @@
 // HAND-PR-CHANGED-TSC-RED. The same installer runs in the remote launch shell and the local fleet driver.
 // Keep state outside the checkout so add -A cannot ship it. Nested harness worktrees share the capsule's guard.
+import { opsNumber } from '../kit/ops-values/reader.js';
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { enableWorktreeConfigShellLines } from '../git-fs/worktree-config-shell.js';
 import { parse } from 'yaml';
 import { loadRepairTargetPolicy } from './capsule-repair-target.js';
 import { loadRemoteUniversePolicy } from './remote-universe.js';
@@ -26,6 +28,8 @@ export function capsulePushSetup(): string {
   };
   const { repoUrl, fetchTimeoutS } = loadRemoteUniversePolicy();
   const settings = {
+    fileCap: opsNumber('fleet-conductor.yaml#foreign_pr.file_cap'),
+    extraFiles: opsNumber('fleet-conductor.yaml#foreign_pr.extra_files'),
     repairRemote: loadRepairTargetPolicy(path).remote, repoUrl, fetchTimeoutS,
     ratchetGuides, errors: limit(policy.pre_push_tsc.errors), repairs: limit(policy.continue.max_continues),
   };
@@ -47,7 +51,7 @@ export function capsulePushSetup(): string {
     `printf '%s' ${quote(JSON.stringify(settings))} > "$dir/settings.json" || exit 1`,
     `printf '%s\\n' '#!/bin/sh' 'exec bun "$(dirname "$0")/check.ts" "$@"' > "$dir/pre-push" || exit 1`,
     'chmod +x "$dir/pre-push" || exit 1',
-    'git config extensions.worktreeConfig true || exit 1',
+    ...enableWorktreeConfigShellLines(''),
     'git config --worktree core.hooksPath "$dir" || exit 1',
   ].join('\n');
 }

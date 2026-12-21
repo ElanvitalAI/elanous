@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/LEASE-EXTEND": {
+      "expect": "green",
+      "reason": "VM extension enforces the TTL and budget limits, records the new expiration, and defers cleanup until that expiration.",
+      "greenSince": "2026-12-14"
+    }
+  }
+}

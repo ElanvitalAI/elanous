@@ -1,0 +1,10 @@
+startedAt: '2026-12-21T00:00:00.000Z'
+hosts: [sim-union-east, sim-union-west]
+workers:
+  - { id: member-1, host: sim-union-east }
+  - { id: member-2, host: sim-union-west }
+  - { id: member-3, host: sim-union-west }
+  - { id: member-4, host: sim-union-west }
+  - { id: member-5, host: sim-union-west }
+  - { id: reserve, host: sim-union-west }
+capacity: { totalRamMb: 65536, freeRamMb: 65536, cpus: 16, load1: 0 }

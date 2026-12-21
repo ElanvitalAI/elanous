@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/SPOT-FORECAST-RESERVATION-ACCOUNTING-FU": {
+      "expect": "green",
+      "reason": "SPOT-FORECAST-RESERVATION-ACCOUNTING-FU: the real guardian forecast debits relay slots in policy order (impl then review) so review keeps its room.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

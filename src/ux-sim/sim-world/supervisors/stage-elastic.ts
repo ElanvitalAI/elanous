@@ -9,21 +9,22 @@ import { recordTestStageSignal } from '../../../kit/gate-desk/live.js';
 import type { DeskStore, DispatchReport } from '../../../kit/gate-desk/index.js';
 import { spotWorld } from '../fleet/guardian-spot-workers.js';
 import { STAGES, implSignalOf, landSignalOf, landSlotsFrom, releaseSignalOf, reviewSignalOf, stageSignals, stageSlotsTick, testSignalOf, type Stage, type StageSlotsSnapshot } from '../../../kit/stage-slots/index.js';
-import { readStageSignals, recordAllocatorSignals, recordStageSignal, stageSignalsPath } from '../../../kit/stage-slots/live.js';
+import { publishStageSlots } from '../../../kit/stage-slots/node.js';
+import { parseSignalFile, stageRunsPath, readStageSignals, recordAllocatorSignals, recordStageSignal, stageSignalsPath } from '../../../kit/stage-slots/live.js';
 import { fileReviewLedgerStore, loadReviewStagePolicy, recordReviewResult, requestReview } from '../../../kit/stage-ledger/review.js';
 import type { SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome } from '../types.js';
 import { policy, StageSlotsWorld } from './stage-slots.js';
 
-const caps = (snapshot: StageSlotsSnapshot): Record<Stage, number> => Object.fromEntries(
+export const caps = (snapshot: StageSlotsSnapshot): Record<Stage, number> => Object.fromEntries(
   STAGES.map(stage => [stage, 'cap' in snapshot.stages[stage] ? snapshot.stages[stage].cap : 0]),
 ) as Record<Stage, number>;
 
-function tick(world: StageSlotsWorld, rows: readonly unknown[], prev: StageSlotsSnapshot | null): StageSlotsSnapshot {
+export function tick(world: StageSlotsWorld, rows: readonly unknown[], prev: StageSlotsSnapshot | null): StageSlotsSnapshot {
   return stageSlotsTick({ now: world.now, policy, signalRows: rows, prev, hosts: world.hosts, testHosts: world.hosts,
     implHosts: world.hosts, ghShareLeft: 0.8, review: { unblocked: ['terra', 'claude-acp'] } }).snapshot;
 }
 
-function row(stage: string, at: number, cap: number, waiting: number): Record<string, unknown> {
+export function row(stage: string, at: number, cap: number, waiting: number): Record<string, unknown> {
   const date = new Date(at);
   const common = { waiting, cap, done: 0, waitMinutes: [40] };
   if (stage === 'land') return { ...landSignalOf({ landed: [], decisions: Array.from({ length: waiting }, () => ({ action: 'wait', why: `slots ${cap} full` })) }, [], cap, date, date), waitMinutes: [40] };
@@ -34,7 +35,7 @@ function row(stage: string, at: number, cap: number, waiting: number): Record<st
   return { at: date.toISOString(), stage, ...common, refused: {} };
 }
 
-function appendSignal(path: string, signal: Record<string, unknown>): void {
+export function appendSignal(path: string, signal: Record<string, unknown>): void {
   if (!recordStageSignal(signal, { path, keepRows: policy.signalsKeepRows })) throw new Error(`failed to record ${path}`);
 }
 
@@ -52,18 +53,28 @@ async function perStage(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioO
       world.step(duration - 1);
       appendSignal(ledgerKey, row(stage, world.now, old[stage], 40));
     }
-    const preEligible = duration > 1 ? tick(world, readStageSignals(ledgerKey), first) : first;
+    const preEligible = duration === 0 ? before : duration > 1 ? tick(world, readStageSignals(ledgerKey), first) : first;
     const preCaps = caps(preEligible);
     world.step(duration > 1 ? 1 : duration);
     appendSignal(ledgerKey, row(stage, world.now, old[stage], 40));
-    const after = tick(world, readStageSignals(ledgerKey), preEligible);
+    const after = duration === 0 ? first : tick(world, readStageSignals(ledgerKey), preEligible);
     const next = caps(after);
-    return { stage, queueDepth: 40, waitP50: after.stages[stage].waitP50Min, signalAgeMin: 0,
+    const root = mkdtempSync(join(ctx.universeRoot, 'resize-'));
+    const runId = `sim-grow-${stage}`;
+    if (!publishStageSlots(preEligible, 'live', [], 'sim-hold', root)
+      || !publishStageSlots(after, 'live', [], runId, root)) throw new Error('Snapshot write failed');
+    const changes = parseSignalFile(stageRunsPath(root));
+    const change = changes[0] as Record<string, unknown> | undefined;
+    return { stage, changes, queueDepth: 40, waitP50: after.stages[stage].waitP50Min, signalAgeMin: 0,
       ledgerKey, before: old, first: firstCaps, preEligible: preCaps, after: next,
       why: 'why' in after.stages[stage] ? after.stages[stage].why : 'unwired',
       // first eligible tick = the tick where the wait has held for the stage's sustain_min: before it the cap holds (no premature
-      // growth), at it the cap grows (wired) or stays (unwired), and no other stage moves at any tick.
-      ok: firstCaps[stage] === old[stage] && preCaps[stage] === old[stage] && (policy.stages[stage] ? next[stage] > old[stage] : next[stage] === old[stage])
+      // growth), at it the cap grows, and no other stage moves at any tick.
+      ok: firstCaps[stage] === (duration === 0 ? next[stage] : old[stage]) && preCaps[stage] === old[stage] && next[stage] > old[stage]
+        && changes.length === 1 && change?.stage === stage && change.runId === runId
+        && change.at === after.at && change.previousTickAt === preEligible.at
+        && change.queueDepth === 40 && change.signalAgeMin === 0
+        && change.slotsBefore === old[stage] && change.slotsAfter === next[stage]
         && STAGES.every(other => other === stage || (firstCaps[other] === old[other] && preCaps[other] === old[other] && next[other] === old[other])) };
   });
   ctx.recorder.event('stage-elastic.per-stage', { results });
@@ -185,7 +196,7 @@ async function noSupply(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioO
   for (const r of roots) rmSync(r, { recursive: true, force: true });
   const result = { real, counterfactual, reviewLedgerKey: real.reviewLedgerKey, reviewRows: real.reviewRows, observations: real.ticks };
   ctx.recorder.event('stage-elastic.no-supply', result);
-  const blocked = (t: typeof real.ticks[number]) => 'cap' in t.review && t.review.cap === 0 && t.review.blocked !== null && 'cap' in t.land && t.land.cap === 0 && t.land.blocked === 'host-room';
+  const blocked = (t: typeof real.ticks[number]) => 'blocked' in t.review && t.review.cap === 0 && t.review.blocked !== null && 'blocked' in t.land && t.land.cap === 0 && t.land.blocked === 'host-room';
   // the review row's waiting is the ledger's open requests (3 PRs stuck in rounds) — removing the rounds makes it 0 and the scene fails
   const fromLedger = real.ticks.every(t => t.reviewRow?.waiting === 3) && real.ticks.at(-1)!.reviewRow?.done !== undefined && real.reviewRows.length === 9;
   const inputMatters = counterfactual.ticks.every(t => (t.reviewRow?.waiting ?? 0) === 0);
@@ -270,37 +281,39 @@ export async function day(ctx: SimWorldScenarioContext, runTick: typeof tickTrig
 }
 
 async function reclaim(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcome> {
-  let demand: StageSlots = null;
+  // The same unsatisfied land queue must drive both admission and refill.
+  const pressure = new StageSlotsWorld([]);
+  pressure.seed(4, []);
+  pressure.signal(800);
+  pressure.tick();
+  const measured = pressure.land();
+  const demand: StageSlots = { stages: { land: { cap: measured.cap, blocked: measured.blocked, kpi: { waitPerSlot: measured.kpi.waitPerSlot } } } };
   const world = spotWorld(ctx.universeRoot, { stageSlots: () => demand });
   try {
-    for (let i = 0; i < 7; i++) {
-      world.setPressure(true);
-      await world.walk('guardian-spot-workers');
-      for (const worker of world.fleet().workers.filter(worker => worker.state === 'ready')) world.load[worker.host] = 6;
-      world.tick(25);
-    }
+    world.setPressure(true);
+    await world.walk('guardian-spot-workers');
     const before = world.fleet().workers.filter(worker => worker.state === 'ready' && worker.market === 'spot').map(worker => worker.host);
     const callsBeforeWatch = world.calls.filter(call => call.startsWith('launch')).length;
     for (const host of before) world.cloud[host] = { state: 'terminated', reason: 'Server.SpotInstanceTermination' };
     const watchPath = await world.walk('guardian-spot-watch');
     const gone = world.fleet().workers.filter(worker => worker.state === 'gone').map(worker => worker.host);
     const afterWatchLaunches = world.calls.filter(call => call.startsWith('launch')).length - callsBeforeWatch;
-    const pressure = new StageSlotsWorld([]);
-    pressure.seed(4, []);
-    pressure.signal(800);
-    pressure.tick();
-    const measured = pressure.land();
-    demand = { stages: { land: { cap: measured.cap, blocked: measured.blocked, kpi: { waitPerSlot: measured.kpi.waitPerSlot } } } };
     world.tick(1);
     world.setPressure(true);
-    const nextPath = await world.walk('guardian-spot-workers');
-    const after = world.fleet().workers.filter(worker => worker.state === 'ready').map(worker => ({ host: worker.host, ready: world.ready(worker.host) }));
+    // Seven losses hold the affected region. Supply a quote at the policy
+    // ceiling for the alternate market through the real rate-table reader.
+    const deps = world.deps();
+    const lost = new Set(world.fleet().workers.map(worker => worker.provider));
+    const rates = deps.policy.offers.filter(o => o.market === 'spot' && !lost.has(o.provider))
+      .map(o => ['vm-spot', o.type, o.region, 'linux', o.maxHourlyUsd].join('\t'));
+    const nextPath = await world.walk('guardian-spot-workers', { ...deps, ratesTsv: () => [deps.ratesTsv(), ...rates].join('\n') });
+    const after = world.fleet().workers.filter(worker => worker.state === 'ready').map(worker => ({ host: worker.host, provider: worker.provider, ready: world.ready(worker.host) }));
     const nextLaunches = world.calls.filter(call => call.startsWith('launch')).length - callsBeforeWatch;
     const result = { before, watchPath, gone, afterWatchLaunches, demand: demand?.stages?.land, nextPath, after, nextLaunches,
       ledgerKey: join(world.root, 'spot-workers/fleet.json') };
     ctx.recorder.event('stage-elastic.reclaim', result);
     return before.length === 7 && gone.length === 7 && afterWatchLaunches === 0 && after.length === 7 && nextLaunches === 7
-      && after.every(w => !before.includes(w.host) && w.ready === 'ready')
+      && after.every(w => !lost.has(w.provider) && !before.includes(w.host) && w.ready === 'ready')
       ? { ok: true } : { ok: false, reason: 'spot-reclaim-refill', diff: JSON.stringify(result) };
   } finally {
     world.restoreEnv();
@@ -379,7 +392,15 @@ async function budget(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOut
     ? { ok: true } : { ok: false, reason: 'budget-card', diff: JSON.stringify(result) };
 }
 
+async function doneWhen(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcome> {
+  const recovery = await reclaim(ctx);
+  if (!recovery.ok) return recovery;
+  const { stageTable } = await import('./stage-table.js');
+  return stageTable(ctx);
+}
+
 export const simWorldScenarios: readonly SimWorldScenario[] = [
+  { id: 'GOAL-HETERO-M4-DONE-WHEN-PROOF', title: 'Refill outside the held market, then trace review and land growth in the weekly table', run: doneWhen },
   { id: 'M4-ELASTIC-L1-PER-STAGE', title: 'Each wired stage expands alone at its first eligible tick', run: perStage },
   { id: 'M4-ELASTIC-SHIFT-GATE-LAND', title: 'Gate (gate-desk signal) grows · land arrives while gate waits → land alone · gate steps down', run: shift },
   { id: 'M4-ELASTIC-SPOT-RECLAIM', title: 'Seven reclaimed workers are replenished on the next tick', run: reclaim },

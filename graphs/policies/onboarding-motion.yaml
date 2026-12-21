@@ -1,0 +1,9 @@
+seconds_per_shot: 3
+min_mean_db: -55
+max_peak_db: -1
+cue_hz: 523
+recipes:
+  install: [Open the installer, Follow the installation steps, Launch the app]
+  signup: [Create your account, Verify your email, Open your workspace]
+  chat: [Start a new chat, Send your first message, Read the reply]
+min_width: 768

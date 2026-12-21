@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "browser/BROWSER-FORM-AUTOCOMPLETE-UNDERSTAND": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Six synthetic forms retain field identity and only the granted document receives the vault fill."
+    }
+  }
+}

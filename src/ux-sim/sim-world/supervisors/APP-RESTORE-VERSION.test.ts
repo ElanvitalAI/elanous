@@ -29,6 +29,7 @@ describe('APP-RESTORE-VERSION sim-world conformance', () => {
         expectBaseFile: null,
         runDir,
       });
+      expect(out.rows.filter(row => row.actual !== 'pass').map(row => [row.engine, row.diffFirstLine])).toEqual([]);
       expect(out.rows.map((r) => `${r.engine}:${r.actual}:${r.verdict}`)).toEqual([
         'legacy:pass:pass',
         'graph:pass:pass',

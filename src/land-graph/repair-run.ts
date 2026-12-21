@@ -7,6 +7,7 @@
  * Writes: <stateRoot>/land-graph/repair-lane.jsonl (one row per repair) · repair-lane.json (the board) · one info line to the
  * writer seat per repair push · rework cases (kit/incident · domain `repair-lane` · writer seat → no writer → DSP).
  */
+import { preRebasePlan, bundleReady, type OverlapNode } from './pre-rebase.js';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { appendRepairRow, boardOf, excludedHeads, inParallel, readRepairRows, readRepairWake, repairedWaiting, selectTargets, writeRepairBoard, type RepairBoard, type RepairOutcome, type RepairPolicy, type RepairRow, type Target, type TargetClass, type TriageRow } from '../kit/smart-merge/repair-lane.js';
@@ -29,6 +30,9 @@ export const LAND_WAIT_OWNER = 'GUARDIAN';
 
 export interface RepairRunDeps {
   stateRoot: string; now: Date; prs: readonly PrInfo[]; policy: RepairPolicy; incident: IncidentPolicy | null;
+  overlap?(): readonly OverlapNode[];
+  capsule?(t: Target): Promise<RepairOutcome>;
+  completedAt?(): Date;
   behind(head: string): number | null;
   /** One repair · may be async (the live side runs each in its own child process · `policy.parallel` at once). */
   repair(t: Target, i: number): RepairOutcome | Promise<RepairOutcome>;
@@ -164,7 +168,17 @@ export async function repairRun(d: RepairRunDeps): Promise<RepairRunResult> {
   const freshness = new Set(wakes.filter(x => x.freshness).map(x => `${x.pr}@${x.head}`));
   let p0: ReadonlySet<number> = new Set();
   try { p0 = d.p0?.() ?? p0; } catch { /* the roster unreadable → no P0 order this tick */ }
+  const since = d.now.getTime() - d.policy.windowH * 3_600_000;
+  const preRebase = preRebasePlan(d.stateRoot, enrichedOpen, rows, since, d.synthetic, d.overlap);
+  const qPath = landTrainQueuePath(d.stateRoot);
+  const queue = d.queue ?? (!d.synthetic && existsSync(qPath) ? fileQueueStore(qPath) : null);
+  if (preRebase.pending.size) for (const line of queue?.read() ?? []) {
+    if (line.note.startsWith('pre-rebase bundle after #') && line.note.endsWith('head=' + byNo.get(line.pr)?.head))
+      preRebase.pending.delete(line.pr);
+  }
+  for (const p of enrichedOpen) if (preRebase.pending.has(p.number)) woken.add(`${p.number}@${p.head}`);
   const sel = selectTargets({
+    preRebase,
     prs: enrichedOpen.map(p => ({ number: p.number, head: p.head, branch: p.headRef ?? null, draft: p.draft, base: p.base, ...(p.crossRepo ? { crossRepo: true } : {}), ...(p.createdAt ? { createdAt: p.createdAt } : {}) })),
     landRows, triage: readTriageRows(d.stateRoot), repairRows: rows,
     behind: d.behind, policy: d.policy, nowMs: d.now.getTime(), p0, woken, freshness,
@@ -174,13 +188,18 @@ export async function repairRun(d: RepairRunDeps): Promise<RepairRunResult> {
   // ③ a · c never take a repair slot: a vanished head → its row (off the land line · close recommended) · a semantic head → the
   // rework row straight away (the writer's case below) — the ladder already said so on this head and the policy settles nothing more.
   for (const t of sel.vanished) record({ at: d.now.toISOString(), pr: t.pr, head: t.head, result: 'vanished', why: `${t.why} · ${t.clsWhy ?? ''}`.slice(0, 2000), ...tag });
-  for (const t of sel.semantic) record({ at: d.now.toISOString(), pr: t.pr, head: t.head, result: 'rework', why: `pre-sort: ${t.clsWhy ?? 'semantic'} · ${t.why}`.slice(0, 2000), ...tag });
-  const targets = sel.targets;
+  for (const t of sel.semantic) record({ preRebase: preRebase.pending.get(t.pr), at: d.now.toISOString(), pr: t.pr, head: t.head, result: 'rework', why: `pre-sort: ${t.clsWhy ?? 'semantic'} · ${t.why}`.slice(0, 2000), ...tag });
+  const targets = bundleReady(queue, preRebase.groups, sel.targets);
   // ② up to policy.parallel repairs at once (each its own worktree · its focused tests on a remote host)
   const outcomes = await inParallel(targets, d.policy.parallel, async (t, i) => {
     let o: RepairOutcome;
     try { o = await d.repair(t, i); } catch (e) { o = { pr: t.pr, head: t.head, result: 'failed', why: `repair threw: ${String(e).slice(0, 300)}` }; }
-    record({ at: d.now.toISOString(), pr: o.pr, head: o.head, result: o.result, why: `${t.why}${t.cls ? ` · ${t.cls}` : ''} · ${o.why}`.slice(0, 2000), ...(o.newHead ? { newHead: o.newHead } : {}), ...tag });
+    const pre = preRebase.pending.get(t.pr);
+    if (pre && o.result === 'rework' && d.capsule) {
+      try { o = await d.capsule(t); }
+      catch (e) { o = { ...o, why: 'Smart merge failed: ' + String(e) }; }
+    }
+    record({ ...(pre ? { preRebase: { ...pre, through: d.now.toISOString() } } : {}), at: (d.completedAt?.() ?? d.now).toISOString(), pr: o.pr, head: o.head, result: o.result, why: `${t.why}${t.cls ? ` · ${t.cls}` : ''} · ${o.why}`.slice(0, 2000), ...(o.newHead ? { newHead: o.newHead } : {}), ...tag });
     return o;
   });
   for (const o of outcomes) {
@@ -273,9 +292,7 @@ export async function repairRun(d: RepairRunDeps): Promise<RepairRunResult> {
   }
   if (queueUpdates.length) {
     try {
-      const qPath = landTrainQueuePath(d.stateRoot);
-      const q = d.queue ?? (!d.synthetic && existsSync(qPath) ? fileQueueStore(qPath) : null);
-      if (q) reconcileRepairQueue(q, queueUpdates);
+      if (queue) reconcileRepairQueue(queue, queueUpdates);
     } catch { /* fail-soft: repair ledger + board remain authoritative */ }
   }
   if (d.incident && !d.synthetic) {
@@ -305,12 +322,16 @@ export async function repairRun(d: RepairRunDeps): Promise<RepairRunResult> {
       post: (to, body, o) => { try { d.post(to, body, { ...o, kind: o.kind ?? 'event' }); } catch { /* the case row stands */ } } });
     cases = { opened: t.opened, open: t.open };
   }
-  const settled = outcomes.filter(o => o.result !== 'transient').length;
+  const settled = sel.targets.length - targets.length + outcomes.filter(o => o.result !== 'transient').length;
   const openHeads = new Map(open.map(p => [p.number, p.head] as const));
   const board = boardOf(rows, openHeads, Math.max(0, sel.waiting - settled), d.policy, d.now, {
     ...(sel.fleetClaimed.length ? { fleetClaimed: sel.fleetClaimed } : {}),
     ...(sel.leaseReadNote ? { leaseNote: sel.leaseReadNote } : {}),
   });
+  const minutes = rows.flatMap(r => r.preRebase && r.result === 'repaired' && r.newHead && Date.parse(r.at) >= since
+    ? [(Date.parse(r.at) - Date.parse(r.preRebase.landedAt)) / 60_000] : []).filter(m => m >= 0).sort((a, b) => a - b);
+  const n = minutes.length;
+  board.preRebase = { samples: n, p50Minutes: n ? (minutes[Math.floor((n - 1) / 2)]! + minutes[Math.floor(n / 2)]!) / 2 : null };
   // ⑤ the next bottleneck: repaired heads waiting for a land slot vs the land slot cap (the slot policy itself is the guardian's)
   let landCap: number | null = null;
   try { landCap = d.landCap?.() ?? null; } catch { landCap = null; }

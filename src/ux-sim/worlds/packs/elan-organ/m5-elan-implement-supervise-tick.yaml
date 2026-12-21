@@ -1,0 +1,5 @@
+schema: 1
+world: elan-organ
+scenarios:
+  - id: M5-ELAN-IMPLEMENT-SUPERVISE-TICK
+    module: src/ux-sim/sim-world/elan-organ/m5-elan-implement-supervise-tick.ts

@@ -110,7 +110,7 @@ test('seed ⑤ configured retry hosts exclude retired and removed registry rows,
   expect(f.retiredHosts?.map(h => [h.host, h.state])).toEqual([
     ['removed-box', 'removed'], ['retired-box', 'retired'],
   ]);
-  expect(defaultRetryHosts(f)).toEqual(['msb1', 'external']);
+  expect(defaultRetryHosts(f)).toEqual(['msb1']);
   expect(f).toMatchObject({ registryRead: true });
   for (const purpose of HEAVY) {
     expect(filterRoutable(f.retryHosts, purpose, f, probe)).toEqual(['msb1', 'external']);
@@ -151,7 +151,7 @@ test('seed ⑧ a synthetic ledger read failure fails closed without relying on w
 
 test('seed ⑦ a facts snapshot without retirement information fails closed for all hosts', () => {
   const ready = resolveFacts({ actors: [], policy: retryPolicy });
-  expect(defaultRetryHosts(ready)).toContain(retryPolicy.retryHosts[0]);
+  expect(defaultRetryHosts(ready)).toEqual([]); // Policy alone cannot admit a host.
   const f = { ...ready, retiredHosts: undefined };
   expect(defaultRetryHosts(f)).toEqual([]);
   for (const purpose of HEAVY) {

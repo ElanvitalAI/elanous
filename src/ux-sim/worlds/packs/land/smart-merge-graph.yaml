@@ -5,7 +5,7 @@ scenarios:
     module: src/ux-sim/sim-world/land/smart-merge-graph.ts
   - id: SMART-MERGE-TEXT-CONFLICT
     module: src/ux-sim/sim-world/land/smart-merge-graph.ts
-  - id: SMART-MERGE-UNRESOLVABLE-CARD
+  - id: SMART-MERGE-UNRESOLVABLE-ASIDE
     module: src/ux-sim/sim-world/land/smart-merge-graph.ts
   - id: SMART-MERGE-STALE-BASE-REVERT
     module: src/ux-sim/sim-world/land/smart-merge-graph.ts
@@ -29,13 +29,13 @@ scenarios:
     module: src/ux-sim/sim-world/land/smart-merge-graph.ts
   - id: SMART-MERGE-SUPERVISOR-SILENT
     module: src/ux-sim/sim-world/land/smart-merge-graph.ts
-  - id: SMART-MERGE-OWNER-MAIN-WINS
+  - id: SMART-MERGE-OWNER-DROP-ASIDE
     module: src/ux-sim/sim-world/land/smart-merge-graph.ts
-  - id: SMART-MERGE-OWNER-SILENT-CARD
+  - id: SMART-MERGE-OWNER-SILENT-ASIDE
     module: src/ux-sim/sim-world/land/smart-merge-graph.ts
   - id: SMART-MERGE-FIXUP
     module: src/ux-sim/sim-world/land/smart-merge-graph.ts
-  - id: SMART-MERGE-ARG-SKIP-OWNER
+  - id: SMART-MERGE-ARG-RESOLVE
     module: src/ux-sim/sim-world/land/smart-merge-graph.ts
   - id: SMART-MERGE-MAIN-MOVES-DISJOINT
     module: src/ux-sim/sim-world/land/smart-merge-graph.ts

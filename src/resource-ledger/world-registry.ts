@@ -93,6 +93,11 @@ export function foldWorldInto(fold: WorldFold, events: readonly (ResourceLedgerE
     if (e.event === 'world-actor') {
       const prev = m.get(e.actor.id);
       const next = applyActor(prev, e.actor, e.at, e.by);
+      if (e.actor.meta && 'capability' in e.actor.meta && !e.checkpointCreatedAt
+        && (e.by !== 'loop:heal/readiness' || e.actor.mode !== 'owner') && (next.kind === 'host' || next.kind === 'vm')) {
+        if (prev?.meta.capability !== undefined) next.meta.capability = prev.meta.capability;
+        else delete next.meta.capability;
+      }
       if (!prev && e.checkpointCreatedAt) next.createdAt = e.checkpointCreatedAt;
       m.set(e.actor.id, next);
       continue;
@@ -108,6 +113,8 @@ export function foldWorldInto(fold: WorldFold, events: readonly (ResourceLedgerE
 export function finishWorld(fold: WorldFold, now: Date): WorldView {
   const actors: WorldActor[] = [];
   for (const a0 of fold.m.values()) {
+    // A HEAL tombstone hides only the stale VM. Discovery or registration makes it visible again.
+    if (a0.kind === 'vm' && a0.meta.shadowRetired === true && !a0.registered && !a0.present && a0.declaredState === 'off') continue;
     const a = { ...a0 };
     if (a.present && a.scope) {
       const seen = fold.lastOk.get(a.scope) ?? a.seenAt;

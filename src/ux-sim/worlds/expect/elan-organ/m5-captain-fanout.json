@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/M5-CAPTAIN-FANOUT-SMART-ROUTER": {
+      "expect": "green",
+      "reason": "Five fleet placements carry the selected routes and reasons in one captain receipt.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

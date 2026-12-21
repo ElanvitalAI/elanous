@@ -216,12 +216,12 @@ test('SMART-RECEIPT-ONE: GREEN intake asks the identity door — main-merge head
   try {
     const repo = join(root, 'repo');
     const g = (...args: string[]) => {
-      const r = spawnSync('git', args, { cwd: repo, encoding: 'utf8' });
+      const r = spawnSync('git', ['-c', 'commit.gpgSign=false', ...args], { cwd: repo, encoding: 'utf8' });
       if (r.status !== 0) throw new Error(`git ${args.join(' ')}: ${r.stderr}`);
       return r.stdout.trim();
     };
     spawnSync('git', ['init', '-q', '-b', 'main', repo]);
-    g('config', 'user.email', 'sim@example.invalid'); g('config', 'user.name', 'sim'); g('config', 'commit.gpgsign', 'false');
+    g('config', 'user.email', 'sim@example.invalid'); g('config', 'user.name', 'sim');
     writeFileSync(join(repo, 'a.txt'), 'main 1\n'); g('add', '.'); g('commit', '-qm', 'main 1');
     g('checkout', '-qb', 'pr');
     writeFileSync(join(repo, 'own.txt'), 'the PR change\n'); g('add', '.'); g('commit', '-qm', 'pr change');
@@ -320,7 +320,7 @@ function staleFixture(prefix: string) {
   git(['init', '-q']);
   const ident = { GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: 't@example.com' };
   const commit = (message: string, when: string) => {
-    git(['commit', '--allow-empty', '-q', '-m', message], { ...ident, GIT_AUTHOR_DATE: when, GIT_COMMITTER_DATE: when });
+    git(['commit', '--no-gpg-sign', '--allow-empty', '-q', '-m', message], { ...ident, GIT_AUTHOR_DATE: when, GIT_COMMITTER_DATE: when });
     return git(['rev-parse', 'HEAD']);
   };
   const h1 = commit('H1', '2026-12-01T00:00:00Z');

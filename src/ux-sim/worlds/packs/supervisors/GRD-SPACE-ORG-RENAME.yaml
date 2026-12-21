@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GRD-SPACE-ORG-RENAME, module: src/ux-sim/sim-world/supervisors/GRD-SPACE-ORG-RENAME.ts }

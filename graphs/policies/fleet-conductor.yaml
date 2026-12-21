@@ -23,6 +23,12 @@ board:
   # deficit = throughput-targets.yaml lands_per_hour − lands in the last hour (the throughput controller's row). At or over target
   # (or unmeasured) the conductor still writes one batch's worth — never idle while there are cells.
   goals_per_tick_max: 24
+  # DSP-KPI-PICKABLE-HONEST (OP 12-17): an ended goal releases its cell only on a CONFIRMED closed-unmerged PR — the read node confirms
+  # at most this many unconfirmed PRs a tick (one gh view each · the terminal answer is cached for good in pr-terminal.json) · Source:
+  # 12-17 dry run — 5 such cells on the release line, so one tick confirms them; a burst spreads over ticks instead of a gh storm
+  confirm_closed_per_tick: 5
+  # the ended goal rows a retaken cell keeps (summaries · newest first) · Source: r1b m2 — enough to see a cell's repeated retakes
+  retaken_history_max: 5
   throughput_fresh_min: 90                  # a lands/h row older than this is «unmeasured»
   # eligibility from the cell's own fields (never a cell-id list): a hand's claim younger than claim_fresh_min · an owner the
   # fleet keeps away from (a hand seat · a Claude-OP-dedicated `OP/claude` cell) · non-code dispatch kinds · a blocked / moved cell.
@@ -44,8 +50,13 @@ board:
          'INCIDENT-MODE', 'UMBRELLA', 'WORKER-UNIFY-V2', 'FLEET-CONDUCTOR']   # id substrings never auto-goaled
   # goal kind by id prefix (first match) · the rest = sim-scene (a done-when scene for a cell without evidence)
   kinds:
+    - { prefix: 'REVIEW-', kind: review }
+    - { prefix: 'CHEAP-CHECK-', kind: cheap-check }
+    - { prefix: 'CLEANUP-', kind: cleanup }
+    - { prefix: 'JUDGE-EVIDENCE-', kind: judge-evidence }
     - { prefix: 'LAND-REPAIR-', kind: land-repair, repairs_pr: true }   # id = LAND-REPAIR-<pr> · the capsule works on that PR's branch
     - { prefix: 'MAIN-RED-', kind: main-red }
+    - { prefix: 'SCENE-AUTHOR-', kind: sim-scene } # Judge scene authoring shares the evidence stage.
     - { prefix: 'SIM-SCENE-', kind: sim-scene }                         # a cell that asks only for a done-when scene
   # 12-04 대표 «현재가 막히는 것을 수정»: the default goal is the cell's own work — implement it to its done-when, with a sim scene
   # as the evidence (before: every non-repair cell became «give cell X a sim scene», which lands nothing of value by itself).
@@ -144,6 +155,7 @@ capacity:
 # takes this share of new board work first — repairs fill the rest.
 mix:
   feature_share: 0.5
+  stage_share: {}  # TC replaces the whole map for one council interval
 
 # ── place (one node · today the fleet batch path · later runFleetPool) ──────────────────────────────────────────────
 placement:
@@ -176,16 +188,7 @@ placement:
   # every launch there died «cd: no such file or directory» and ended the placement).
   repo_url: https://github.com/joosung80/elanous-agent.git
   place_budget_sec: 600                     # a failed launch moves to the next host; no new host is started past this
-  # FLEET-GATE-ROOM (12-06 12:5x: msb1 at load 37–42 on 32 cores with fleet batches — pregate's full-scan ratchet overran its 5 s/30 s
-  # bound and went RED twice on #42935). A free host at/above this 1-min load per core takes no new batch; overflow waits for spot.
-  host_load_per_cpu_max: 0.8
-  # FLEET-HOST-MULTI-BATCH (OP 12-11 21:5x: 11 free slots · 7 goals waiting · the 32-core hand host took one goal per 20 min —
-  # a host with any placed batch read «busy», and a mission placement stopped at one goal). Busy = no batch room left, not «any
-  # placed batch»: a host runs up to min(host_batches_max, floor(ncpu / host_cores_per_batch)) placed batches at once (≥ 1 · ncpu is
-  # the host's resource fact — never a host name here). 12-11 measured: 32 cores → 5 · 14 → 2 · 16 (spot) → 2 · the M5 hand ≈ 3.
-  # A host with a batch already placed takes another only while its load/cpu stays under host_load_per_cpu_max (gate room).
-  host_batches_max: 5
-  host_cores_per_batch: 6
+  # Host admission and batch limits belong to resource-readiness.yaml placement.actions.fleet-goal. Spot RAM room = fleet-goal spot_gib_per_batch (SPOT-HAND-FLEET-BODY).
   remote_work: { host: work, owner: fleet }  # HOST-LAYOUT-YAML: elan-workdir.yaml host_layout decides the path
   ssh_argv: [ssh, -n, -o, ConnectTimeout=15, -o, BatchMode=yes]
   scp_argv: [scp, -q, -o, ConnectTimeout=15, -o, BatchMode=yes]
@@ -201,6 +204,9 @@ placement:
   # attempt) · a host whose ssh fails this many harvest ticks in a row (≈ 10 min each) = lost now. lost_after_min stays for a host
   # that left placement and is never read.
   unreachable_ticks: 2
+  # FLEET-ROOM-EXCLUDE-STUCK (#49261): a place-stuck list (verified goals the last place tick left behind while a host had room)
+  # older than this no longer counts — the goals take room again
+  stuck_ttl_min: 20
 
 # ── ship (a preemptible capsule's branch → HQ push ⊕ draft PR) ──────────────────────────────────────────────────────
 # SPOT-SHIP-VIA-HQ (12-04 live: spot capsule spot-aws-…-imux · batch fc-202612041328-1spot passed implement · gate · judge on the
@@ -247,11 +253,13 @@ ship:
 # the train. For example, #45880 and #45885 ([OP] p0) moved 86e469ff4 → 9437a56d8 and gained out-of-scope commits; the train
 # answered «reboard-wait: PR-own diff changed» and the owner's receipt and review no longer matched the head.
 # During repair only a PR's owner pushes to its branch. The fleet owns the branches it opened (`own_branch`) and any branch its owner hands
-# over with a delegate label. For any other PR, the repair starts at the PR head but pushes to `proposal_branch`, opens a draft PR
-# on top of the owner's branch, and the conductor leaves one comment (`comment`) on the original PR. A PR on hq-lane with a receipt
+# over with a delegate label. For any other PR, the repair starts on main merged with the PR head but pushes to `proposal_branch`, opens a draft PR
+# against main, and the conductor leaves one comment (`comment`) on the original PR. A PR on hq-lane with a receipt
 # at its current head is never touched: the goal is carded. Inside the mission, a pre-push hook refuses the owner's branch.
 # Code: src/kit/fleet-conductor/foreign-pr.ts.
 foreign_pr:
+  file_cap: 60
+  extra_files: 3
   idle_min: 45
   auto_accept_owners: [capsule, fleet]
   sweep_limit: 150  # 12-16 backlog fits in one tick
@@ -262,9 +270,10 @@ foreign_pr:
   hq_lane_queue: land-graph/train/hq-lane.queue   # under the instance state root (the train's own queue file)
   proposal_branch: 'fleet/proposal-{pr}-{head}'
   proposal_hand: >-
-    Repair proposal for PR #{pr}, which {owner} owns. This worktree starts at its head ({head}). Never push to `{branch}`:
+    Repair proposal for PR #{pr}, which {owner} owns. This worktree includes its head ({head}) merged into fresh origin/main. Never push to `{branch}`:
     that branch belongs to {owner}, and a pre-push hook refuses it. Commit your repair here, then
-    `git push origin HEAD:refs/heads/{proposal}` and `gh pr create --draft --base {branch} --head {proposal} --title "fleet proposal for #{pr}"`
+    run this as one command (stop on refusal, never bypass the hook):
+    `git push origin HEAD:refs/heads/{proposal} && gh pr create --draft --base main --head {proposal} --title "fleet proposal for #{pr}"`
     (body: what you changed and the focused test lines). Do not comment on #{pr} yourself: the conductor does that.
     Your CHILD_RESULT names the proposal PR and its head.
   goal_rewrite:
@@ -275,7 +284,7 @@ foreign_pr:
     - { match: 'merge main into the PR branch', replace: 'merge main into this worktree' }
     - { match: 'make the real change and the real push', replace: 'make the real change and push it to the proposal branch' }
   comment: >-
-    Fleet repair proposal for #{pr} (head {head}): #{proposal_pr} (branch `{proposal}`, based on this PR's branch).
+    Fleet repair proposal for #{pr} (head {head}): #{proposal_pr} (branch `{proposal}`, based on main with this PR merged).
     The fleet did not push to this PR (FLEET-NO-PUSH-FOREIGN-PR), so its receipt and review still hold.
     {owner}: close #{proposal_pr} to decline. After a sealed GREEN check the conductor can fast-forward an unchanged,
     idle or auto-accept branch outside the train and request fresh checks.
@@ -374,9 +383,8 @@ autopsy:
     #   brain-relay-saturated = every brain backend was full for the relay's wait — retried.
     # RECARD-NAMED-RETRY-FIX (12-17 #47173 first tick): a retry class with attempts left is never NAMED by the reclassify pass — it stays
     # «unclassified» until its turn under recard_per_tick (a name would end its retry) · a row an earlier tick named «<cls> · retries
-    # spent» with attempts left is retried again, in turn. on_main reads main from the conductor's PRIVATE ref
-    # (refs/fleet-conductor-audit/main · fetch --refmap= --no-write-fetch-head — never the shared origin/main or FETCH_HEAD the train
-    # uses) · every on_main row is checked · only the evidence writes are bounded by recard_per_tick.
+    # spent» with attempts left is retried again, in turn. on_main reads the local tracking ref without fetching.
+    # Check every row. Matches wait for their evidence write turn under recard_per_tick.
     - { class: relay-nothing-to-ship, match: 'HQ relay mission: nothing to ship|no-commit-after-\d+-nudges', action: retry, on_main: judge }
     - { class: brain-auth-refused, match: '401 Unauthorized|HTTP 451|Could not parse your authentication token', action: retry, avoid_host: true }
     - { class: hq-identity-unknown, match: 'HQ identity unknown — refuse_local_on_hq requires a verified host', action: retry }
@@ -525,11 +533,13 @@ templates:
 
     1. `git fetch origin main && git checkout -B {{branch}} origin/main`.
     2. Reproduce with `bun test <the failing file>` — record the raw `N pass / M fail` line and each failing name.
+    For a RECOVERY inbox task, if the named checks all ran and passed on that clean main checkout, do not change files or open a PR. Report the command and output, then stop with this last line instead of the PR result:
+    CHILD_RESULT {{id}} pr=none test-green <40-char main sha> <positive count> pass 0 fail
     3. Per failing test: a real product bug → fix the product (smallest change); a stale test → update it to the intended behaviour with independent literals. Never skip, delete or loosen a test; never widen a timeout to hide a hang.
-    4. Commit `fix(<area>): … green on main — <root cause> ({{id}})` + trailer `Co-authored-by: fleet-batch <fleet-batch@elanous.local>`; push `git push -u origin {{branch}}`; `gh pr create --draft --base main --head {{branch}} --label elanous:keep` (body: before/after raw lines · Root cause · `지도 갱신 메모: none`).
+    4. Commit `fix(<area>): … green on main — <root cause> ({{id}})` + trailer `Co-authored-by: fleet-batch <fleet-batch@elanous.local>`; write the PR body (before/after raw lines, root cause, required markers and `지도 갱신 메모: none`) to a temporary file. Publish ONLY via `bun src/land-graph/train/repair-pr.ts publish {{repair_key}} <body-file>`. Use the returned PR and head. If refused, report the error without opening another PR.
     {{rules}}
     Last line exactly: `CHILD_RESULT {{id}} pr=<number> head=<12-char sha> before=<pass>/<fail> after=<pass>/<fail> <root cause in one line>`.
-  implement: |-
+  implement: &board_work |-
     {{id}} — implement board cell {{id}} ({{version}} · {{priority}}) to its done-when, with a SimKit sim scene as the evidence.
 
     Task: {{brief}}
@@ -542,6 +552,10 @@ templates:
     4. Commit `feat|fix(<area>): <what is now true> ({{id}})` + trailer `Co-authored-by: fleet-batch <fleet-batch@elanous.local>`; push `git push -u origin {{branch}}`; `gh pr create --draft --base main --head {{branch}} --label elanous:keep` (body: done-when lines · what changed · raw focused-test and sim lines · evidence command · `지도 갱신 메모: none`).
     {{rules}}
     Last line exactly: `CHILD_RESULT {{id}} pr=<number> head=<12-char sha> expect=green evidence=eln sim run {{scene_ref}} --cell {{id}} <one-line reason>`.
+  review: *board_work
+  cheap-check: *board_work
+  cleanup: *board_work
+  judge-evidence: *board_work
   # FLEET-AUTOPSY-RECARD: no «check out its branch» / «push to the PR branch» here — the capsule repair note (worker-fleet.yaml
   # repair_target) starts the child on the PR head and pushes for it; the old steps contradicted it (12-04: #42190 · #40781 parked
   # goal-elaboration-fixed-layer-conflict).
@@ -560,6 +574,7 @@ templates:
     Last line exactly: `CHILD_RESULT {{id}} pr=<number> head=<12-char sha> tests=<pass>/<fail> <one-line reason>`.
   rules: |-
     Rules (read AGENTS.md and .rules/README.md first):
+    - For each failure reproduced on main include a separate line before CHILD_RESULT: MAIN_FAIL: <test file> > <exact test name>.
     - No shadow mode: make the real change and the real push.
     - Smallest correct change. No new CLI options/flags/switches. Brain layer only — no raw `claude -p` / `codex exec` in product code. Never touch src/dashboard. User-facing strings in English.
     - Run FOCUSED tests only (`bun test <files>`); no full suite, no whole-repo tsc on this host. Expected values are independent literals.

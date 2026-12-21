@@ -16,6 +16,7 @@
 //   undo/<lever>-<at>.json / 판단 근거 = self-breach-levers.yaml ⊕ coordinator-authority.yaml (owner · per_hour_max · undo) ⊕ the
 //   flow KPI against its target in force / 수복과 인계 = the undo file (the lever's snapshot before the act) · an unverified pull frees
 //   the next lever after its settle window · no lever → Rx row (tc organ ledger) TC → COS → OP.
+import { loopDirectoryId, organId } from '../../loop-agent/organ-id.js';
 import { judgeGuards, judgeDemand, type judgeCap } from './judge-caps.js';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
@@ -40,7 +41,7 @@ export function loadSelfAuthority(organ: string, id: string, path = AUTHORITY_PA
   if (!d || typeof d.owner !== 'string') return null;
   const cap = typeof d.per_hour_max === 'number' && Number.isFinite(d.per_hour_max) && d.per_hour_max >= 0 ? d.per_hour_max : null;
   const guards = judgeGuards(d);
-  return { owner: d.owner.toUpperCase(), guards, perHourMax: guards?.floor ?? cap, undo: typeof d.undo === 'string' ? d.undo : null };
+  return { owner: organId(d.owner), guards, perHourMax: guards?.floor ?? cap, undo: typeof d.undo === 'string' ? d.undo : null };
 }
 
 export interface SelfLeverRule { readonly lever: string; readonly authority: string; readonly settleMin: number }
@@ -138,6 +139,15 @@ function readRows(p: string): SelfRow[] {
 }
 const append = (p: string, row: SelfRow): void => { mkdirSync(dirname(p), { recursive: true }); appendFileSync(p, `${JSON.stringify(row)}\n`); };
 
+/** JUDGE-SELF-BREACH-ALIAS (12-21 19:4x KST · judge 0/h): #49137 made JUDGE-BUTLER an alias of REVIEW-LOOP, so organId() turned the
+ *  butler's own door into REVIEW-LOOP's row (kpi review_oldest_queued_min ≠ greens_per_hour → flow null → «held» every tick) and the
+ *  judge levers (landed core review · scene job · scene author · rerequest) were never pulled after 05:48Z. The lever table row of the
+ *  address itself wins; an address with no row of its own still resolves through the alias. Pure. */
+export function selfBreachActor(address: string, policy: SelfBreachPolicy): string {
+  const raw = address.trim().toUpperCase();
+  return Object.hasOwn(policy.actors, raw) ? raw : organId(raw);
+}
+
 /** One tick of the «own breach → own lever» door. Never throws for a lever (a thrown lever = a failed pull with its reason). */
 export function selfBreachTick(o: {
   readonly stateRoot: string; readonly actor: string; readonly now: Date; readonly flow: FlowRead | null;
@@ -146,12 +156,12 @@ export function selfBreachTick(o: {
   readonly otherPulls?: (lever: string, nowMs: number) => { readonly count: number; readonly lastAt: string | null };
   readonly policy?: SelfBreachPolicy; readonly authority?: (organ: string, id: string) => SelfAuthority | Authority | null; readonly ledger?: ElanLedgerPolicy;
 }): SelfBreachResult {
-  const actor = o.actor.trim().toUpperCase();
+  const pol = o.policy ?? loadSelfBreachPolicy();
+  const actor = selfBreachActor(o.actor, pol);
   const at = o.now.toISOString(); const nowMs = o.now.getTime();
   const out = { actor, flow: o.flow, breached: o.flow ? breached(o.flow) : null, pulled: [] as Array<{ lever: string; why: string; undo: string | null }>, failed: [] as Array<{ lever: string; why: string }>,
     skipped: [] as Array<{ lever: string; why: string }>, verified: [] as Array<{ lever: string; ok: boolean; why: string }>, escalated: null as SelfBreachResult['escalated'], incident: null as string | null,
     unfit: [] as Array<{ lever: string; count: number; why: string }> };
-  const pol = o.policy ?? loadSelfBreachPolicy();
   const rule = pol.actors[actor];
   if (!rule) return out; // not an actor this table governs
   const p = selfBreachLogPath(o.stateRoot, actor);
@@ -199,7 +209,7 @@ export function selfBreachTick(o: {
   for (const l of rule.levers) {
     if (mainRed && (l.lever === 'land-order-pin' || l.lever === 'land-stack-rebind')) continue;
     const a = auth(AUTHORITY_ORGAN, l.authority);
-    if (!a || a.owner !== actor) { skip(l.lever, `no authority (coordinator-authority ${AUTHORITY_ORGAN}.${l.authority} owner ${a?.owner ?? 'undeclared'})`); continue; }
+    if (!a || organId(a.owner) !== organId(actor)) { skip(l.lever, `no authority (coordinator-authority ${AUTHORITY_ORGAN}.${l.authority} owner ${a?.owner ?? 'undeclared'})`); continue; }
     const fn = o.levers[l.lever];
     if (!fn) { skip(l.lever, `not wired in ${actor}'s body`); continue; }
     const mine = rows.filter(r => r.lever === l.lever);
@@ -278,7 +288,7 @@ export function selfBreachTick(o: {
 /** The live flow read of a coordinator: its liaison primary KPI (= agent.yaml kpis[0]) measured on the situation snapshot · target in
  *  force = the OP phase ledger over the agent.yaml base (phasePolicies · the ORGAN-TARGET-FROM-PHASE-LEDGER read) · null = not a
  *  coordinator with a measured flow KPI. Never throws. */
-export function liveFlowRead(agentId: string, address: string, stateRoot: string, now: Date): FlowRead | null {
+export function liveFlowRead(agentId: string, address: string, stateRoot: string, now: Date, want?: string): FlowRead | null {
   try {
     const { loadLiaisonMap, SITUATION_FILE } = require('../liaison/index.js') as typeof import('../liaison/index.js');
     const { situationDir } = require('../liaison/live.js') as typeof import('../liaison/live.js');
@@ -287,14 +297,17 @@ export function liveFlowRead(agentId: string, address: string, stateRoot: string
     const { valueAt } = require('../../loop-agent/v3/listed.js') as typeof import('../../loop-agent/v3/listed.js');
     const { phasePolicies } = require('../op-phase/live.js') as typeof import('../op-phase/live.js');
     const map = loadLiaisonMap();
-    const primary = map?.actors.get(address.toUpperCase())?.primaryKpi;
+    // JUDGE-SELF-BREACH-ALIAS (12-21 20:00 KST after #49258: the butler's row is back but «greens_per_hour unmeasured»): #49137 folded
+    // JUDGE-BUTLER into REVIEW-LOOP, whose liaison row has no primary_kpi — the lever-table row's KPI stands in when the actor lists it.
+    const row = map?.actors.get(organId(address));
+    const primary = row?.primaryKpi ?? (want && row?.kpis[want] ? want : undefined);
     if (!primary) return null;
     const compiled = lintAgentDir(join(cardsRoot(), agentId), { triggersDir: join(cardsRoot(), '..', 'triggers') }).compiled;
     const kpi = compiled?.kpis.find(k => k.name === primary); // #47378 r1 should: the primary by name, not by position
     if (!kpi) return null;
-    const inForce = kpi.ref ? phasePolicies(address.toUpperCase(), compiled?.policies ?? {}, stateRoot, now.getTime())[kpi.ref] : undefined;
+    const inForce = kpi.ref ? phasePolicies(organId(address), compiled?.policies ?? {}, stateRoot, now.getTime())[kpi.ref] : undefined;
     const target = typeof inForce === 'number' && Number.isFinite(inForce) ? inForce : kpi.target;
-    const measure = map?.kpiTree.stages.find(s => s.owner === address.toUpperCase() && s.kpi === primary)?.measure
+    const measure = map?.kpiTree.stages.find(s => s.owner === organId(address) && s.kpi === primary)?.measure
       ?? map?.kpiTree.stages.find(s => s.kpi === primary)?.measure;
     if (!measure) return { kpi: primary, dir: kpi.dir, value: null, target };
     const snap = JSON.parse(readFileSync(join(situationDir(stateRoot), SITUATION_FILE), 'utf8')) as unknown;
@@ -369,17 +382,19 @@ export const SELF_LEVER_BODIES: Readonly<Record<string, (stateRoot: string, acto
 };
 export function liveSelfLevers(address: string, stateRoot: string, policy: SelfBreachPolicy = loadSelfBreachPolicy()): Record<string, SelfLever> {
   const out: Record<string, SelfLever> = {};
-  for (const l of policy.actors[address.toUpperCase()]?.levers ?? []) {
+  const actor = selfBreachActor(address, policy);
+  for (const l of policy.actors[actor]?.levers ?? []) {
     const make = SELF_LEVER_BODIES[l.lever];
-    const lever = make ? make(stateRoot, address.toUpperCase()) : null;
+    const lever = make ? make(stateRoot, actor) : null;
     if (lever) out[l.lever] = lever;
   }
   return out;
 }
 
 /** The shared tick door's call (fail-open · never throws): the flow read ⊕ the levers ⊕ the tick · null = not governed. */
-export function liveSelfBreachTick(stateRoot: string, agentId: string, now = new Date()): { result: SelfBreachResult | null; why: string | null } {
+export function liveSelfBreachTick(stateRoot: string, agentId: string, now = new Date(), makeLevers = liveSelfLevers): { result: SelfBreachResult | null; why: string | null } {
   try {
+    agentId = loopDirectoryId(agentId);
     const policy = loadSelfBreachPolicy();
     const { readLoopAgentFacts } = require('../liaison/index.js') as typeof import('../liaison/index.js');
     const address = readLoopAgentFacts().find(x => x.id === agentId)?.address?.toUpperCase() ?? null;
@@ -387,7 +402,7 @@ export function liveSelfBreachTick(stateRoot: string, agentId: string, now = new
     // HAND-UTILIZATION-KPI-DSP-RUNDOCTOR · REVIEW-THROUGHPUT-KPI: a KPI the stage-capacity table carries for this actor (own stage throughput ≥
     // the back-solved target · idle-with-work · dead reviewers) is read from the table first — the liaison primary KPI otherwise
     const staged = (require('../stage-capacity/live.js') as typeof import('../stage-capacity/live.js')).stageFlowRead(stateRoot, address, policy.actors[address]!.kpi, now);
-    return { result: selfBreachTick({ stateRoot, actor: address, now, flow: staged ?? liveFlowRead(agentId, address, stateRoot, now), levers: liveSelfLevers(address, stateRoot, policy), policy,
+    return { result: selfBreachTick({ stateRoot, actor: address, now, flow: staged ?? liveFlowRead(agentId, address, stateRoot, now, policy.actors[address]!.kpi), levers: makeLevers(address, stateRoot, policy), policy,
       otherPulls: rxLogPulls(stateRoot, address) }), why: null };
   } catch (e) { return { result: null, why: `self-breach door failed: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}` }; }
 }

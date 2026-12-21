@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/M5-UNION-LIVE-RUN-5X2": {
+      "expect": "green",
+      "reason": "Only five successful members across two hosts with no repeated failure earn one receipt.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

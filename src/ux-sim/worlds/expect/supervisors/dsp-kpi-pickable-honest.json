@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/DSP-KPI-PICKABLE-HONEST": {
+      "expect": "green",
+      "greenSince": "2026-12-17 DSP-KPI-PICKABLE-HONEST (this PR)",
+      "reason": "The real conductor read ⊕ route nodes release a cell held by an ended goal only when its PR is known closed unmerged (picked and routed again · retaken kept), keep it for an open or merged PR or a live goal, and keep every ended goal's cell when the open-PR snapshot is unread."
+    }
+  }
+}

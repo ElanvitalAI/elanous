@@ -93,7 +93,7 @@ export function evaluateVmBudgetGuard(
 ): GuardVerdict {
   let policy;
   try {
-    policy = loadVmBudgetPolicy(opts.policyPath);
+    policy = loadVmBudgetPolicy(opts.policyPath, stateRoot);
   } catch (e) {
     return { deny: true, to: 'OP', why: `VM 예산 정책 판독 실패(fail-closed): ${(e as Error).message.slice(0, 120)}` };
   }

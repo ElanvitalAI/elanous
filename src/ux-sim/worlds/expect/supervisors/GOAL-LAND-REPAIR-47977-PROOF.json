@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-47977-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21 LAND-REPAIR-47977",
+      "reason": "PR #47977 keeps computer-use supervision green and the landing tick lands the repaired head once with a same-head green receipt."
+    }
+  }
+}

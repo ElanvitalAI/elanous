@@ -3,11 +3,11 @@
 # Rule:
 #   monthly_accumulated_krw (from alloc ledger) + vm_hourly_rate * planned_hours <= monthly_cap_krw
 #     -> allowed under Guardian action rights (VM 켜기 · 예산 안)
-#   projected > warn_ratio (80% = 3,360,000 KRW) -> raise OP warning card
-#   projected > crown_ratio (100% = 4,200,000 KRW) -> deny start + raise OP / CEO decision card
+#   projected > warn_ratio (80%) -> raise OP warning card
+#   projected > crown_ratio (100%) -> deny start + raise OP / CEO decision card
 schema: vm-budget/1
 currency: KRW
-monthly_cap_krw: 4200000  # CEO 12-19 10:2x «세 상한도 ₩420만으로» (3,000,000 → 4,200,000 · ratios follow) · money keys = YAML-canonical until OPS-VALUES-MONEY-KEYS
+monthly_cap_krw: 5600000  # Fallback only. Change via eln ops-value set.
 warn_ratio: 0.8
 crown_ratio: 1.0
 krw_per_usd: 1400

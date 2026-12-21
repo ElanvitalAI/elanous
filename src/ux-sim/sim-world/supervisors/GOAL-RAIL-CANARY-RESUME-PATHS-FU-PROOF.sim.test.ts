@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { railLedgerRun } from '../../../cli/rail-ledger-cli.js';
@@ -65,7 +65,10 @@ for (const stop of ['handoff', 'receipt', 'harvest']) test('rail resumes after i
     expect(bulkHeld(root)).toBe(true);
     expect(launchIfOpen(root, () => { throw Error('bulk escaped'); })).toBe(false);
     expect(db.query('SELECT * FROM results').values()).toEqual([]);
-    commit('undecided');
+    const next = commit('undecided');
+    expect(await install(() => {})).toBe(78);
+    // A recorded hold keeps the installed SHA eligible for canary recovery.
+    appendFileSync(decisions(root), JSON.stringify({ ...inspectLanding(root, sha, next), decision: 'reject' }) + '\n');
     const retry = await run();
     expect(codes.at(-1)).toBe(4);
     expect(retry.path).toContain('canary');

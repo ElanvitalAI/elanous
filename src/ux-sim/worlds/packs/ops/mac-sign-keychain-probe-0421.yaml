@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: MAC-SIGN-KEYCHAIN-PROBE-0421
+    module: src/ux-sim/sim-world/ops/mac-sign-keychain-probe-0421.ts

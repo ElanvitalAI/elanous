@@ -322,7 +322,7 @@ export function liveRemoteIo(policy: LandChecksPolicy, bundleNamespace = 'land-c
   };
 }
 
-export function runRemoteCheck(kind: LandCheckKind, input: { pr: string; head: string; main: string; tree: string; hosts: string[] }, io: RemoteIo, policy: LandChecksPolicy): LandCheckResult {
+export function runRemoteCheck(kind: LandCheckKind, input: { pr: string; head: string; main: string; tree: string; hosts: string[]; fast?: boolean }, io: RemoteIo, policy: LandChecksPolicy): LandCheckResult {
   const started = io.now();
   const tried: LandCheckResult['tried'] = [];
   const prefix = kind === 'tsc' ? 'TSC' : 'ISOLATION';
@@ -344,9 +344,11 @@ export function runRemoteCheck(kind: LandCheckKind, input: { pr: string; head: s
     const copied = bundle !== null && copyBudget > 0 && io.copy(host, bundle, remote, Math.min(policy.copyTimeoutSec * 1000, copyBudget));
     const timeoutMs = kind === 'tsc' ? Math.max(0, policy.timeoutSec.tsc * 1000 - (io.now() - started)) : policy.timeoutSec[kind] * 1000;
     const result = timeoutMs > 0 && !(kind === 'tsc' && copied === 'timeout')
-      ? io.ssh(host, [input.pr, input.head, input.main, copied === true ? remote : '-', (policy.sourceDirs ?? []).join(':')], scriptPath(kind), timeoutMs)
+      ? io.ssh(host, [input.pr, input.head, input.main, copied === true ? remote : '-', (policy.sourceDirs ?? []).join(':'), ...(input.fast ? ['fast'] : [])], scriptPath(kind), timeoutMs)
       : { status: 124, stdout: '', stderr: '' };
     const parsed = parseCheckOutput(kind, result.stdout);
+    if (input.fast && parsed.status === 'passed' && (result.status !== 0 || !parsed.line.includes(' fast=complete ')))
+      parsed.status = 'unmeasured';
     const fail = result.status === 255 ? 'ssh-255' : result.status === 124 ? 'timeout' : result.status === null ? 'process-terminated' : parsed.status === 'unmeasured' ? (parsed.line || 'no-result') : undefined;
     const status = result.status === 255 || result.status === 124 || result.status === null ? 'unmeasured' : parsed.status;
     tried.push(fail ? { host, status, why: fail } : { host, status });
@@ -539,14 +541,15 @@ if (import.meta.main) {
     try {
       const policy = loadLandChecksPolicy();
       // TSC-RADIUS: a change that can never alter the typecheck (docs · YAML · shell …) skips the host round trip entirely.
-      const skip = kind === 'tsc' ? radiusSkipForRange(repo, head, main) : null;
+      const fast = kind === 'tsc' && process.env.LAND_TRAIN_FAST === '1';
+      const skip = kind === 'tsc' && !fast ? radiusSkipForRange(repo, head, main) : null;
       if (skip) {
         console.log(`TSC_PREFLIGHT result=passed main=${main} head=${head} host=- secs=0 radius=skip reason=${skip}`);
         process.exitCode = 0;
       } else {
         const drift = runnerDrift();
         if (drift?.length) console.error(`LAND_CHECK_RUNNER_DRIFT tree=${resolve(import.meta.dir, '../..')} differs from origin/main: ${drift.join(' ')}`);
-        const result = runRemoteCheck(kind, { pr, head, main, tree: repo, hosts: hosts ?? defaultHostsFor(kind) }, liveRemoteIo(policy), policy);
+        const result = runRemoteCheck(kind, { pr, head, main, tree: repo, fast, hosts: hosts ?? defaultHostsFor(kind) }, liveRemoteIo(policy), policy);
         console.error(`LAND_CHECK_TRIED ${result.tried.map(t => `${t.host}:${t.status}${t.why ? `:${t.why.replace(/\s+/g, '_')}` : ''}`).join(',') || '-'}`);
         if (json) console.log(JSON.stringify(result));
         else {

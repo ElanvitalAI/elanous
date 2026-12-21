@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FLEET-PLACEMENT-VIA-ACTION-DOOR-PROOF": {
+      "expect": "green",
+      "reason": "Fleet batches spread across ready workers, queue at capacity and resume after recovery.",
+      "greenSince": "2026-12-21 FLEET-PLACEMENT-VIA-ACTION-DOOR"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/COEVO-BROWSER-SCREEN-HANDOFF": {
+      "expect": "green",
+      "greenSince": "2026-12-18 COEVO-BROWSER-SCREEN-HANDOFF",
+      "reason": "Two upload boundaries, exclusive control, DOM replay without screen input and ledgered credential refusal."
+    }
+  }
+}

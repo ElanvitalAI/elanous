@@ -2,7 +2,6 @@ import { openForFlush, syncParentDirectory } from '../../../platform/durable-dir
 import { chmodSync, closeSync, existsSync, fsyncSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { dirname, join } from 'node:path';
-import { Database } from 'bun:sqlite';
 import type { SecretBackendId } from './types.js';
 import { acquireLockSync } from '../../../storage/file-lock.js';
 import { elanousConfigDir } from '../paths.js';
@@ -192,6 +191,7 @@ export async function withAppSecretLock<T>(app: string, operation: (assertHeld: 
   const dir = elanousConfigDir();
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const lockPath = join(dir, `app-secret-${app}.lock.sqlite`);
+  const { Database } = require('bun:sqlite') as typeof import('bun:sqlite');
   const db = new Database(lockPath, { create: true, strict: true });
   try {
     chmodSync(lockPath, 0o600);
@@ -218,6 +218,7 @@ export function withAppSecretLockSync<T>(app: string, operation: (assertHeld: ()
   const dir = elanousConfigDir();
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const lockPath = join(dir, `app-secret-${app}.lock.sqlite`);
+  const { Database } = require('bun:sqlite') as typeof import('bun:sqlite');
   const db = new Database(lockPath, { create: true, strict: true });
   try {
     chmodSync(lockPath, 0o600);

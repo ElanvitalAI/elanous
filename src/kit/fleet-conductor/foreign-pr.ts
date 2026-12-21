@@ -1,3 +1,4 @@
+import { clampOpsNumber } from '../ops-values/reader.js';
 import type { ProposalPr, EndedParent } from './proposal-snapshot.js';
 import type { PregateRow } from './pregate-ledger.js';
 
@@ -14,8 +15,8 @@ import type { PregateRow } from './pregate-ledger.js';
 // Q: who may push to an open PR's branch?
 // A: only the PR's owner during repair. After harvest, sweepProposals can fast-forward a verified draft under the idle policy.
 //    The fleet owns only the branches it opened (`own_branch`), or a branch its owner handed over with a
-//    delegate label. For any other PR, the repair works on the PR head but pushes to a proposal branch, opens a draft PR on top of
-//    the owner's branch and leaves one comment on the original PR. A PR that sits on hq-lane with a receipt at its current head is
+//    delegate label. For any other PR, the repair merges the PR head into main, pushes to a proposal branch, opens a draft PR against
+//    main and leaves one comment on the original PR. A PR that sits on hq-lane with a receipt at its current head is
 //    never touched: no repair, no proposal. Every word and pattern lives in graphs/policies/fleet-conductor.yaml `foreign_pr`.
 // 세 얼굴: 관측 = the conductor events `foreign-pr-refused`, `foreign-pr-proposal` and `foreign-pr-head-moved`, plus the
 //          batch's `proposals` row · 판단 근거 = the PR's branch, title and labels (gh) and the hq-lane queue line for that PR ·
@@ -24,6 +25,7 @@ import type { PregateRow } from './pregate-ledger.js';
 
 /** The policy block `foreign_pr` in graphs/policies/fleet-conductor.yaml. */
 export interface ForeignPrPolicy {
+  readonly fileCap: number;
   readonly idleMin: number;
   readonly autoAcceptOwners: readonly string[];
   readonly sweepLimit: number;
@@ -78,6 +80,7 @@ export function parseForeignPrPolicy(raw: unknown): ForeignPrPolicy {
   const owners = o.auto_accept_owners;
   if (!Array.isArray(owners) || owners.some(x => typeof x !== 'string' || !x.trim())) throw new Error('invalid foreign_pr.auto_accept_owners');
   const policy: ForeignPrPolicy = {
+    fileCap: clampOpsNumber('fleet-conductor.yaml#foreign_pr.file_cap', positive('file_cap')),
     idleMin: positive('idle_min'), autoAcceptOwners: owners.map(x => x.trim()),
     sweepLimit: positive('sweep_limit'), openScanLimit: positive('open_scan_limit'),
     ownBranch: re('own_branch'), delegateLabels: labels.map(x => String(x).trim()), ownerTitle: re('owner_title'),
@@ -159,7 +162,7 @@ export function prePushHook(branch: string, pr: number, owner: string, proposal:
     `deny='refs/heads/${branch}'`,
     'while read -r lref lsha rref rsha; do',
     '  if [ "$rref" = "$deny" ]; then',
-    `    echo "FLEET-NO-PUSH-FOREIGN-PR: push to ${branch} refused — ${owner} owns PR #${pr}. Push to ${proposal} and open a draft PR on ${branch}." >&2`,
+    `    echo "FLEET-NO-PUSH-FOREIGN-PR: push to ${branch} refused — ${owner} owns PR #${pr}. Push to ${proposal} and open a draft PR on main." >&2`,
     '    exit 1',
     '  fi',
     'done',
@@ -174,13 +177,14 @@ export interface OpenProposal {
 }
 export interface ProposalSweepPorts extends ProposalPorts {
   /** `branch` · `title` · `labels` = FLEET-NO-PUSH-FOREIGN-PR: who owns the PR (a view without them is never pushed to) */
-  prView(pr: number, timeoutMs?: number): { state: string; isDraft: boolean; head: string; createdAt?: string; branch?: string; base?: string; title?: string; body?: string; updatedAt?: string; isCrossRepository?: boolean; labels?: readonly string[] } | null;
+  prView(pr: number, timeoutMs?: number): { state: string; isDraft: boolean; head: string; changedFiles?: number; createdAt?: string; branch?: string; base?: string; title?: string; body?: string; updatedAt?: string; isCrossRepository?: boolean; labels?: readonly string[] } | null;
   /** FLEET-NO-PUSH-FOREIGN-PR: the train's hq-lane queue text (policy foreign_pr.hq_lane_queue) · null = unreadable · absent = no lane */
   hqLaneText?(): string | null;
   /** FLEET-NO-PUSH-FOREIGN-PR: one comment on a PR (the proposal note on the owner's PR) · true = posted */
   prComment?(pr: number, body: string): boolean;
 }
 export interface ProposalPorts {
+  alertOversize?(pr: number, head: string, message: string): boolean;
   proposalSnapshot?(): readonly ProposalPr[] | null;
   endedParents?(ids: readonly number[]): Map<number, EndedParent>;
   retargetProposal?(pr: number, base: string): boolean;
@@ -232,7 +236,20 @@ export function sweepProposals(d: SweepDeps, ledger: SweepLedger, save: () => vo
   const open = new Map<number, OpenProposal>();
   const byId = new Map(list.map(pr => [pr.number, pr]));
   for (const item of list) {
-    if (item.state === 'OPEN' && item.headRefName && item.baseRefName && item.baseRefName !== d.policy.ship.base &&
+    if (item.state !== 'OPEN') continue;
+    const parent = pattern.exec(item.headRefName ?? '')?.groups?.pr;
+    const fleet = parent && item.isCrossRepository === false && item.title?.trim().toLowerCase() === 'fleet proposal for #' + parent;
+    if (item.changedFiles !== undefined && item.changedFiles > p.fileCap) {
+      const message = `WATCH: PR #${item.number} changes ${item.changedFiles} files (cap ${p.fileCap})`;
+      const sent = ports.alertOversize?.(item.number, item.headRefOid, message);
+      const live = fleet && ports.prView(item.number);
+      const closed = !!live && live.state === 'OPEN' && live.isCrossRepository === false && live.head === item.headRefOid
+        && live.branch === item.headRefName && live.title === item.title && (live.changedFiles ?? 0) > p.fileCap
+        && ports.closeProposal?.(item.number) === true;
+      log({ kind: 'oversized-pr', pr: item.number, message, sent, closed });
+      continue;
+    }
+    if (item.headRefName && item.baseRefName && (item.baseRefName !== d.policy.ship.base || fleet) &&
         item.isCrossRepository === false && item.isDraft && Number.isSafeInteger(item.number) && pattern.test(item.headRefName)
         && /^[0-9a-f]{40}$/.test(item.headRefOid)) open.set(item.number, { ...item, headRefName: item.headRefName, baseRefName: item.baseRefName, isCrossRepository: false, isDraft: true, createdAt: item.createdAt ?? '' });
   }
@@ -325,11 +342,12 @@ export function sweepProposals(d: SweepDeps, ledger: SweepLedger, save: () => vo
       if (!item || !groups) continue;
       row.head = item.headRefOid;
       delete row.proposalHead;
-      const branch = item.baseRefName;
+      const branch = item.baseRefName === d.policy.ship.base ? owner?.branch ?? terminal?.headRefName : item.baseRefName;
+      if (!branch) { note('owner-unread'); continue; }
       if (terminal && terminal.headRefName === branch && terminal.isCrossRepository === false) {
         if (terminal.state === 'MERGED') {
           // PR Steward consumes main-based drafts on its next inventory tick.
-          if (row.why === 'retargeted-to-pr-steward' || ports.retargetProposal?.(id, d.policy.ship.base)) {
+          if (item.baseRefName === d.policy.ship.base || row.why === 'retargeted-to-pr-steward' || ports.retargetProposal?.(id, d.policy.ship.base)) {
             open.delete(id);
             note('retargeted-to-pr-steward');
             save();

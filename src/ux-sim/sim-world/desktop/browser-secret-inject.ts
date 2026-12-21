@@ -120,14 +120,17 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     if (second) return second;
     const consent = SiteConsent.at(ctx.universeRoot, 'browser-site-consent.json');
     if (dialogs.length !== 1 || consent.decision('login.example') !== 'allow' || consent.decision('other.example') !== 'ask') return fail('always-allow consent is not scoped to the approved site', { dialogs: dialogs.length, login: consent.decision('login.example'), other: consent.decision('other.example') });
-    await pane.agentAction('open', { url: 'https://other.example/signin' });
+    // Cross-origin navigation on a consent-denied site is handed to the person (split-pane navigation policy):
+    // the agent's open of other.example is refused, the tab is handed off, and no read or fill happens.
     const beforeReads = reads.length;
     const beforeFills = fills.length;
     let denial = '';
-    try { await pane.agentAction('fill', {}); } catch (error) { denial = String((error as { code?: string }).code); }
+    try { await pane.agentAction('open', { url: 'https://other.example/signin' }); } catch (error) { denial = String((error as { code?: string }).code); }
+    // The refusal requires a handoff: the agent hands the tab to the person, who completes the cross-origin step.
+    await pane.agentAction('handoff', {});
     const state = await pane.agentAction('state', {});
     ctx.recorder.event('consent-denied', { denial, reads: reads.length - beforeReads, fills: fills.length - beforeFills });
-    if (Number(dialogs.length) !== 2 || denial !== 'consent-denied' || reads.length !== beforeReads || fills.length !== beforeFills || (state.handoff as { mode?: string } | undefined)?.mode !== 'handed-off') return fail('denied consent did not hand off without reading or filling', { dialogs: dialogs.length, denial, readDelta: reads.length - beforeReads, fillDelta: fills.length - beforeFills, handoff: state.handoff });
+    if (Number(dialogs.length) !== 1 || denial !== 'refused' || reads.length !== beforeReads || fills.length !== beforeFills || (state.handoff as { mode?: string } | undefined)?.mode !== 'handed-off') return fail('denied consent did not hand off without reading or filling', { dialogs: dialogs.length, denial, readDelta: reads.length - beforeReads, fillDelta: fills.length - beforeFills, handoff: state.handoff });
     return { ok: true };
   },
 }];

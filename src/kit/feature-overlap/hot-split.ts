@@ -18,8 +18,9 @@
 // Pure except the ports: `hotSplitTick(io, policy, now)` does no I/O of its own (live.ts / the train manager fill the io).
 import { createHash } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
-import { basename, dirname, extname, join } from 'node:path';
-import type { HotFileSplitPolicy, OverlapMap } from './index.js';
+import { basename, dirname, extname, join, posix } from 'node:path';
+import { parse } from 'yaml';
+import { OVERLAP_POLICY_PATH, type HotFileSplitPolicy, type OverlapMap } from './index.js';
 
 /** logs.db category of every receipt. */
 export const HOT_SPLIT_LOG = 'feature-overlap.hot-split';
@@ -245,4 +246,74 @@ export function hotSplitTick(io: HotSplitIo, policy: HotFileSplitPolicy, now: Da
   }
   if (!out.length) out.push(emit(io, { event: 'none', at, ok: true, reason: rows.some(r => r.kind === 'heat') ? 'under-threshold' : 'no-overlap', line: '핫파일 분리 후보 없음' }));
   return out;
+}
+
+// ── the structure receipt (the split cell's done criterion: lines · reference graph · cycles 0) ──────────────────────────
+
+export interface SplitReceiptPolicy { readonly minModules: number }
+/** policy.yaml split_receipt — no default: a missing or bad min_modules throws. */
+export function parseSplitReceiptPolicy(text: string): SplitReceiptPolicy {
+  const y = parse(text) as { split_receipt?: { min_modules?: unknown } } | null;
+  const n = y?.split_receipt?.min_modules;
+  if (typeof n !== 'number' || !Number.isInteger(n) || n < 1) throw new Error('feature-overlap policy: split_receipt.min_modules must be a whole number ≥ 1');
+  return { minModules: n };
+}
+export function loadSplitReceiptPolicy(path = OVERLAP_POLICY_PATH): SplitReceiptPolicy { return parseSplitReceiptPolicy(readFileSync(path, 'utf8')); }
+
+export interface SplitModule { readonly path: string; readonly text: string }
+export interface SplitStructureReceipt {
+  readonly ok: boolean; readonly line: string; readonly reason: string | null;
+  readonly modules: ReadonlyArray<{ readonly path: string; readonly lines: number }>;
+  /** [from, to] — only edges between the given modules (packages and outside files are not part of the split's graph) */
+  readonly edges: ReadonlyArray<readonly [string, string]>;
+  /** each strongly connected group of ≥ 2 modules (or a self-import), members sorted */
+  readonly cycles: ReadonlyArray<readonly string[]>;
+}
+const IMPORT_RE = /(?:^|\n)\s*(?:import|export)\b[^'"`;]*?from\s*['"]([^'"]+)['"]|(?:^|\n)\s*import\s*['"]([^'"]+)['"]/g;
+const lineCount = (t: string): number => (t === '' ? 0 : t.split('\n').length - (t.endsWith('\n') ? 1 : 0));
+
+/** Pure: the structure of a split (the files' texts in, the receipt out) — ok = ≥ min_modules modules and no cycle. */
+export function splitStructureReceipt(mods: readonly SplitModule[], policy: SplitReceiptPolicy): SplitStructureReceipt {
+  const paths = mods.map(m => posix.normalize(m.path));
+  const known = new Set(paths);
+  const resolve = (from: string, spec: string): string | null => {
+    if (!spec.startsWith('.')) return null;
+    const raw = posix.join(posix.dirname(from), spec);
+    const stem = raw.replace(/\.(?:js|mjs|cjs|ts|tsx)$/, '');
+    return [raw, `${stem}.ts`, `${stem}.tsx`, `${raw}/index.ts`].find(c => known.has(c)) ?? null;
+  };
+  const edges: Array<[string, string]> = [];
+  const seen = new Set<string>();
+  mods.forEach((m, i) => {
+    for (const hit of m.text.matchAll(IMPORT_RE)) {
+      const to = resolve(paths[i]!, hit[1] ?? hit[2] ?? '');
+      const key = `${paths[i]}\u0000${to}`;
+      if (to && !seen.has(key)) { seen.add(key); edges.push([paths[i]!, to]); }
+    }
+  });
+  // Tarjan: a cycle = a strongly connected group of ≥ 2 · or a module importing itself
+  const out = new Map(paths.map(p => [p, edges.filter(([f]) => f === p).map(([, t]) => t)]));
+  const index = new Map<string, number>(); const low = new Map<string, number>(); const stack: string[] = []; const on = new Set<string>();
+  const cycles: string[][] = []; let next = 0;
+  const visit = (v: string): void => {
+    index.set(v, next); low.set(v, next); next += 1; stack.push(v); on.add(v);
+    for (const w of out.get(v) ?? []) {
+      if (!index.has(w)) { visit(w); low.set(v, Math.min(low.get(v)!, low.get(w)!)); }
+      else if (on.has(w)) low.set(v, Math.min(low.get(v)!, index.get(w)!));
+    }
+    if (low.get(v) === index.get(v)) {
+      const group: string[] = [];
+      for (let w = stack.pop()!; ; w = stack.pop()!) { on.delete(w); group.push(w); if (w === v) break; }
+      if (group.length > 1 || (out.get(v) ?? []).includes(v)) cycles.push(group.sort());
+    }
+  };
+  for (const p of paths) if (!index.has(p)) visit(p);
+  const modules = mods.map((m, i) => ({ path: paths[i]!, lines: lineCount(m.text) }));
+  const reasons = [
+    ...(modules.length < policy.minModules ? [`모듈 ${modules.length} < ${policy.minModules}`] : []),
+    ...(cycles.length ? [`순환 ${cycles.length}: ${cycles.map(c => c.join(' ↔ ')).join(' · ')}`] : []),
+  ];
+  const ok = reasons.length === 0;
+  return { ok, reason: ok ? null : reasons.join(' · '), modules, edges, cycles,
+    line: `구조 영수 ${ok ? 'ok' : 'NOT ok'} — 모듈 ${modules.length} (${modules.map(m => `${m.path} ${m.lines}줄`).join(' · ')}) · 참조 ${edges.length} · 순환 ${cycles.length}${ok ? '' : ` — ${reasons.join(' · ')}`}` };
 }

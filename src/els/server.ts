@@ -1118,7 +1118,7 @@ async function dispatch(core: ElsCore, request: ElsRequest, parent: SpawnParent 
     }
     case 'move-tab': return core.moveTab(request.tab, request.ws);
     case 'reorder': return core.reorder({ kind: request.kind, id: request.id, ...(request.before === undefined ? {} : { before: request.before }) });
-    case 'close': return core.close(request.pane);
+    case 'close': return request.duplicate ? core.closeDuplicate(request.pane, request.duplicate) : core.close(request.pane);
     case 'close-workspace': return core.closeWorkspace(request.ws);
     case 'close-tab': return core.closeTab(request.tab);
     case 'do': {
@@ -1337,6 +1337,7 @@ function serveAttach(core: ElsCore, socket: Socket, request: Extract<ElsRequest,
   }
   if (humanApprovalKeys) childTabsOf.get(core)?.viewed(paneId);
   attachState.sockets.add(socket);
+  const dropView = core.trackView(paneId, socket);
   const detachLoopView = attachState.loopViews?.attach(paneId);
   // Only the full, authenticated human view represents selection; one-pane
   // attaches and machine clients must not replace the remembered location.
@@ -1654,6 +1655,7 @@ function serveAttach(core: ElsCore, socket: Socket, request: Extract<ElsRequest,
     byteSub?.dispose();
     discontSub?.dispose();
     attachState.sockets.delete(socket);
+    dropView();
     detachLoopView?.();
     // ELS-OP-INPUT-FLICKER: the owner left — the latest active remaining view's size applies.
     core.releasePopupInput?.(paneId, desktopController);
@@ -2240,6 +2242,12 @@ export function serveConnection(ready: Promise<ElsCore | undefined>, socket: Soc
     catch { handled = true; answer({ exitCode: 2, message: 'els: malformed request' }); return; }
     // Valid JSON that is not an object (null, 7, "x", [..]) has no `.op`: refuse this connection, never throw in the owner.
     if (!isRequestObject(request)) { handled = true; answer({ exitCode: 2, message: 'els: malformed request' }); return; }
+    // Older servers refuse the new wire verb. Apply all normal close authorization to the exact target.
+    if ((request as { op: string }).op === 'close-idle-duplicate') {
+      const close = { ...request, op: 'close' } as Extract<ElsRequest, { op: 'close' }>;
+      if (!close.duplicate || close.duplicate.target !== close.pane) { handled = true; answer({ exitCode: 2, message: 'Invalid duplicate' }); return; }
+      request = close;
+    }
     if (isCloseRequest(request)) closeRequest = request;
     // CLAUDE-OP-PROXY-IDENTITY — `proxyConfirmed` is set only here, from the kernel peer's ancestry (never a client field):
     // the verified CEO-proxy session closes a tab no seat owns without a person's prompt. The audit row ⊕ OP notice are

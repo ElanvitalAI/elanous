@@ -238,3 +238,53 @@ function clearManagedEnv(envPath: string, state: ClassState | null, deps: CodexS
   if (!next) rmSync(envPath, { force: true });
   else writeAtomic(envPath, next, protect);
 }
+
+// HTTP seat setup is independent of the class LLM and the shared local Studio server.
+// The leading newline belongs to us. Remember absence separately from an empty file.
+const meshEnv = 'ELANOUS_MESHY_SEAT';
+const meshStart = '# managed by elanous — Meshy seat';
+const meshEnd = '# end elanous Meshy seat';
+function meshOriginal(text: string | null): string | null {
+  if (text === null || !text.includes(meshStart)) return text;
+  const start = text.indexOf('\n' + meshStart);
+  const end = text.indexOf(meshEnd + '\n', start);
+  if (start < 0 || end < start || text.lastIndexOf(meshStart) !== start + 1) throw new Error('Check the Meshy seat markers.');
+  const rest = text.slice(0, start) + text.slice(end + meshEnd.length + 1);
+  return !rest && text.startsWith('\n' + meshStart + ' (new file)\n') ? null : rest;
+}
+
+export function configureMeshySeat(deps: CodexSetupDeps, seat?: { relay: string; token: string }): boolean {
+  const problem = codexHomeProblem(deps.env);
+  if (problem) throw new Error(problem);
+  const path = codexConfigPath(deps.home, deps.env);
+  const envPath = codexEnvPath(deps.home, deps.env);
+  const protect = deps.protect ?? ownerOnly(deps.platform);
+  const config = readOrNull(path), env = readOrNull(envPath);
+  let next = meshOriginal(config), nextEnv = meshOriginal(env);
+  if (seat) {
+    const url = new URL(seat.relay);
+    if (!/^https?:$/.test(url.protocol) || url.username || url.password || url.search || url.hash ||
+        !/^egs_[A-Za-z0-9_-]{20,80}$/.test(seat.token)) throw new Error('Invalid Meshy seat.');
+    if (new RegExp('^\\s*(?:export\\s+)?' + meshEnv + '\\s*=', 'm').test(nextEnv ?? '') || deps.env?.[meshEnv])
+      throw new Error(meshEnv + ' is already set.');
+    const append = (base: string | null, body: string) =>
+      (base ?? '') + '\n' + meshStart + (base === null ? ' (new file)' : '') + '\n' + body + '\n' + meshEnd + '\n';
+    const endpoint = url.href.replace(/\/+$/, '') + '/mcp';
+    const server = (text: string) => (Bun.TOML.parse(text.replace(/^\uFEFF/, '')) as {
+      mcp_servers?: Record<string, { url?: string }>;
+    }).mcp_servers?.['elanous-meshy'];
+    if (server(next ?? '')) throw new Error('Meshy server already configured.');
+    if (env !== nextEnv && server(config ?? '')?.url !== endpoint)
+      throw new Error('Undo the previous Meshy seat before changing relays.');
+    next = append(next, '[mcp_servers.elanous-meshy]\nurl = ' + q(endpoint) + '\nbearer_token_env_var = ' + q(meshEnv));
+    if (server(next)?.url !== endpoint) throw new Error('Check the Meshy server entry.');
+    nextEnv = append(nextEnv, meshEnv + '=' + seat.token);
+  }
+  const put = (p: string, text: string | null, acl?: (p: string) => void) =>
+    text === null ? rmSync(p, { force: true }) : writeAtomic(p, text, acl);
+  if (config === next && env === nextEnv) return false;
+  if (config !== next) put(path, next);
+  try { if (env !== nextEnv) put(envPath, nextEnv, protect); }
+  catch (error) { if (config !== next) put(path, config); throw error; }
+  return true;
+}

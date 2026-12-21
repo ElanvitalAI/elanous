@@ -21,7 +21,7 @@ type Site = Record<string, SitePage>;
 const CB = 'http://localhost:47213/oauth2callback?code=abc&state=s1';
 
 /** A scripted provider: each page reports facts; a click on a label goes to the next URL (or opens a popup). */
-function installSite(site: Site): () => void {
+export function installSite(site: Site): () => void {
   type Exec = (this: FakeWebContents, code: string) => Promise<unknown>;
   const proto = FakeWebContents.prototype as unknown as { loadURL: FakeWebContents['loadURL']; executeJavaScript: Exec };
   const { loadURL, executeJavaScript } = proto;

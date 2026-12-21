@@ -16,13 +16,17 @@
 schema: stage-capacity@1
 # 주소는 여기 적지 않는다(대표 12-18 13:2x «하드코딩 금지») — 모든 주인은 liaison-map.yaml rnr.domains.<domain>.A 를 읽어 정한다.
 owner_domain: TC 기술 파이프라인 조율   # 흐름 주인(대표 12-18 13:1x) = 산출 행의 owner 필드
-writer: bottleneck-doctor               # TC 소속 코드 기관(흐름 설계자 · loop-agent id) — 매 틱 표를 쓴다
+writer: stage-meter
 
 # 전환율 — 최근 window_h 이동값 · 매 틱 재계산 · 범위 밖은 clamp · 표본이 min_samples 미만이면 default(그 행에 rate_source: default).
 # Source(범위·기본값): 12-17~18 실측 — 열차 take→landed 0.7~0.9 · 리뷰 pass+warn 0.35~0.45 · pregate rc0 0.5~0.8 · 손 1개 PR 주기 1~3h.
 rates:
   window_h: 6
   min_samples: 5
+  # One staffing step above observed live hands (source: op-pulse.rhythm.yaml burst.lanes.hands.step).
+  # Budget one extra submission per failed author-card, weighted by its frequency among reviews.
+  # Keep the unrestricted demand in aux. The reachable verdict still uses live hands.
+  headcount_expansion_cap: 2
   train_success:  { min: 0.3,  max: 1,  default: 0.8 }   # 착지 PR ÷ 열차에 오른(take) PR
   review_pass:    { min: 0.2,  max: 1,  default: 0.5 }   # 통과 판정(pass_verdicts) ÷ 리뷰 결과
   pregate_green:  { min: 0.2,  max: 1,  default: 0.6 }   # rc 0 ÷ 끝난 작성자 pregate(인프라 실패 제외)
@@ -34,6 +38,7 @@ rates:
 
 # 측정원 규칙 — 1급 원장만(⛔ logs.db). 꼬리만 읽는다(창 6h 를 덮는 크기 · 12-18 실측 desk 6 MB ≈ 44h · review 2 MB ≈ 10h · train 3 MB ≈ 10h).
 sources:
+  output_timeout_ms: 10000  # Per history source, within the five-minute meter tick
   facts_tail_bytes: 8000000      # fed-state/facts.jsonl · bounded work-event history
   desk_tail_bytes: 8000000       # <stateRoot>/gate-desk/events.jsonl
   review_tail_bytes: 3000000     # <stateRoot>/stage-ledger/review.jsonl
@@ -58,7 +63,7 @@ board:
 stages:
   - { id: supply,  label: 칸 공급(claimable),   unit: 칸,   domain: 공급,      queue: { min: 3, ratio: 0 }, doctor_stage: supply, action: 'claimable 칸을 일하는 손 목표 × 2 까지 채운다(분해 · 선행 풀기 · 다음 판 당겨오기) — 지시→칸 수요는 COS→BRD' }
   - { id: hands,   label: 일하는 손,           unit: 손,   domain: 배정,      queue: { min: 1, ratio: 1, of: supply }, doctor_stage: supply, action: '노는 손에 준비 칸을 대신 잡아 준다(claim-for) — 손이 모자라면 수호자에게 용량 요청 행' }
-  - { id: impl,    label: 구현(pregate 제출/h), unit: PR/h, domain: 구현-공급, queue: { min: 1, ratio: 0.8, of: hands }, doctor_stage: impl,   action: '일하는 손의 산출(pregate 제출)이 목표 미달 — 손별 마지막 push·제출을 읽고 멈춘 손은 RUN-DOCTOR, 칸 없는 손은 재배정' }
+  - { id: impl,    label: PRs created/h, unit: PR/h, domain: 구현-공급, queue: { min: 1, ratio: 0.8, of: hands }, doctor_stage: impl,   action: 'Check PR creation across workers and reassign stalled work' }
   - { id: pregate, label: pregate GREEN/h,     unit: PR/h, domain: pregate,   queue: { min: 4, ratio: 0.25, age_min: 30 }, doctor_stage: test,   action: 'GREEN/h 미달 — 대기·room 을 읽고 room 이 묶음이면 수호자 증설 요청 행 · RED 상위 사유는 작성자에게' }
   - { id: review,  label: 리뷰 처리/h,         unit: PR/h, domain: 리뷰,      queue: { min: 4, ratio: 0.25, age_min: 30 }, doctor_stage: review, action: '리뷰 처리/h 미달 — 0건 리뷰어 교체(reviewer-swap) · 리뷰어 용량(구독 pace)은 수호자 요청 행' }
   - { id: judge, label: Judge, unit: cells/h, domain: 판정, queue: { min: 1, ratio: 0.25 }, doctor_stage: judge, action: 'Check missing evidence and re-request eligible signatures' }

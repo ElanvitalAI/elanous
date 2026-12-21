@@ -1,6 +1,6 @@
 // COEVO-CHAT-CARD-THREE-DOORS — the chat's result card (rtcu.output-card@1) as a chat block and its door / correction requests.
 // Types only from the run side: the ledger write happens in the daemon (POST OUTPUT_CARD_ACTION_PATH).
-import type { OutputCard } from '../../../../src/rtcu/output-first-card';
+import type { OutputCard } from '../../../../src/rtcu/output-card-types';
 
 export type { OutputCard };
 export type OutputCardEvent = { door: OutputCard['buttons'][number]['door']; runId: string } | { correction: string };
@@ -13,8 +13,11 @@ const text = (v: unknown): v is string => typeof v === 'string';
 function isCard(rec: Record<string, unknown>): boolean {
   const ref = rec.ref as Record<string, unknown> | null;
   const replay = rec.replay as Record<string, unknown> | null;
+  const evidence = rec.evidence as Record<string, unknown> | null;
   const blocked = rec.blocked as Record<string, unknown> | null | undefined;
   return !!ref && typeof ref === 'object' && text(ref.run) && text(ref.graph) && text(ref.node)
+    && !!evidence && typeof evidence === 'object' && text(evidence.mode)
+    && Array.isArray(evidence.frameHashes) && evidence.frameHashes.every(text)
     && text(rec.title) && text(rec.result) && text(rec.status)
     && !!replay && typeof replay === 'object' && text(replay.href) && text(replay.label)
     && (blocked === undefined || (!!blocked && text(blocked.what) && text(blocked.humanAction)))

@@ -1,11 +1,11 @@
 // DR-FAILOVER-DOOR — the control host's one-line cloud move door: guards · dry-run plan · token refusal · apply side effects · crown card.
 import { describe, expect, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, symlinkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { admitDrDecision } from './dr-failover.js';
-import { buildDecision, crownAnswer, DR_DOOR_POLICY, drFailoverDoorMain, judgeDoor, kstSec, loadDoorPolicy, type DoorObservation, type DoorPorts } from './dr-failover-door.js';
+import { buildDecision, crownAnswer, drFailoverDoorMain, judgeDoor, kstSec, loadDoorPolicy, type DoorObservation, type DoorPorts } from './dr-failover-door.js';
 import { kst, loadDrLadderPolicy } from './dr-ladder.js';
 
 const lp = loadDrLadderPolicy();
@@ -111,18 +111,56 @@ describe('start — dry-run by default · apply only with the token on a dead HQ
     expect(w.calls).toEqual([]);
     expect(decisions(w)).toEqual([]);
     expect(w.lines.join('\n')).toContain(`${dp.confirm.env}=${dp.confirm.value} is required`);
-    // r1 ①: only the door policy is read — a missing ladder policy and config do not matter to the refusal.
-    expect(await drFailoverDoorMain(['start', '--apply', '--policy', join(w.home, 'missing.yaml'), '--config-dir', join(w.home, 'missing-cfg')], w.ports, () => {})).toBe(3);
+    w.ports.env[dp.confirm.env] = '';
+    expect(await run(w, ['start', '--apply', '--door-policy', join(w.home, 'missing.yaml')])).toBe(3);
+    expect(w.reads).toEqual([]);
     expect(w.calls).toEqual([]);
-    // r2 ①: file reads are counted — the door policy (the token's name) is the only file a tokenless apply reads.
-    expect(w.reads).toEqual([DR_DOOR_POLICY, DR_DOOR_POLICY]);
+    expect(w.sent).toEqual([]);
   });
-  test('dry-run on a dead HQ prints the plan and writes nothing', async () => {
-    const w = world({ renewAgo: 3600, alive: false });
+  test('empty approval allows an audited preview outside the VM decision directory', async () => {
+    const w = world({ renewAgo: 3600, alive: false, env: { [dp.confirm.env]: '' } });
     expect(await run(w, ['start'])).toBe(0);
     expect(starts(w)).toEqual([]);
     expect(decisions(w)).toEqual([]);
-    expect(w.lines.join('\n')).toContain('the door is OPEN');
+    const dir = join(w.home, lp.paths.stateDir);
+    expect(JSON.parse(readFileSync(join(dir, 'failover-preview.json'), 'utf8'))).toMatchObject({ dry_run: true, open: true });
+    expect(w.sent[0]).toContain('no VM start requested');
+    for (const file of [dp.files.doorLedger, 'ledger.jsonl']) {
+      expect(JSON.parse(readFileSync(join(dir, file), 'utf8'))).toMatchObject({ action: 'dry-run', telegram: true });
+    }
+  });
+  test('unreadable latest decision blocks apply without replacing evidence', async () => {
+    const w = world({ renewAgo: 3600, alive: false, env: { [dp.confirm.env]: dp.confirm.value } });
+    const path = join(w.home, lp.paths.decisionsDir, 'bad.json');
+    writeFileSync(path, '{');
+    expect(await run(w, ['start', '--apply'])).toBe(3);
+    expect(w.lines.join(' ')).toContain('STOP decision-readable');
+    expect(starts(w)).toEqual([]);
+    expect(decisions(w)).toEqual(['bad.json']);
+  });
+  test('either unwritable ledger leaves a failure in the other before approval publication', async () => {
+    for (const [bad, good] of [[dp.files.doorLedger, 'ledger.jsonl'], ['ledger.jsonl', dp.files.doorLedger]] as const) {
+      const w = world({ renewAgo: 3600, alive: false, env: { [dp.confirm.env]: dp.confirm.value } });
+      const dir = join(w.home, lp.paths.stateDir);
+      mkdirSync(join(dir, bad));
+      expect(await run(w, ['start', '--apply'])).toBe(1);
+      expect(readFileSync(join(dir, good), 'utf8')).toContain('"action":"ledger-failed"');
+      expect(w.sent[0]).toContain('ledger write failed');
+      expect(starts(w)).toEqual([]);
+      expect(decisions(w)).toEqual([]);
+    }
+  });
+  test('installed wrapper enters the repository tree from an unrelated working directory', () => {
+    const w = world({ renewAgo: 3600, alive: false });
+    const root = join(import.meta.dir, '../..');
+    const hq = join(w.home, 'monad-agent', 'src', 'hq');
+    mkdirSync(hq, { recursive: true });
+    symlinkSync(join(root, 'src/hq/dr-failover-door.ts'), join(hq, 'dr-failover-door.ts'));
+    const result = Bun.spawnSync([join(root, 'bin/hq-failover'), 'start', '--apply'], {
+      cwd: w.home, env: { HOME: w.home, PATH: process.env.PATH, [dp.confirm.env]: '' },
+    });
+    expect(result.exitCode).toBe(3);
+    expect(result.stdout.toString()).toContain('apply refused');
   });
   test('apply with the token on a living HQ is refused (no decision · no start)', async () => {
     const w = world({ renewAgo: 60, alive: true, env: { [dp.confirm.env]: dp.confirm.value } });
@@ -140,7 +178,9 @@ describe('start — dry-run by default · apply only with the token on a dead HQ
     expect(d).toMatchObject({ scenario: 'B_CLOUD', approval: { state: 'yes', card_id: 'cli:control-1' }, fence: { lease_generation: 16 } });
     expect(readFileSync(join(w.home, '.elanous-hq', 'dr', dp.files.doorLedger), 'utf8')).toContain('"action":"started"');
     expect(w.sent.join('\n')).toContain('Cloud HQ move started');
-    // A second apply within the freshness window reuses the decision (never two decisions for one move).
+    expect(await run(w, ['start', '--apply'])).toBe(4);
+    expect(starts(w)).toHaveLength(1);
+    w.ports.now = () => T0 + dp.startRetrySec;
     expect(await run(w, ['start', '--apply'])).toBe(0);
     expect(decisions(w)).toHaveLength(1);
   });
@@ -348,6 +388,18 @@ describe('review r4 (12-16) — the door lock is an OS lock: no reclaim, no rena
   const fileStarts = (home: string) => fileCalls(home).filter((c) => c.argv[0] === 'gcloud' && c.argv[3] === 'start');
   const ledgerRows = (home: string) => { try { return readFileSync(join(home, '.elanous-hq', 'dr', dp.files.doorLedger), 'utf8').trim().split('\n').map((l) => JSON.parse(l) as { action: string }); } catch { return []; } };
 
+  test('fresh tick and watch processes report the persisted decision and ledger without replay', async () => {
+    const w = world({ renewAgo: 3600, alive: false });
+    expect(await rcOf(spawnDoor(w.home, ['start', '--apply'], { [dp.confirm.env]: dp.confirm.value }))).toBe(0);
+    const id = decisions(w)[0]!.slice(0, -5);
+    for (const command of ['tick', 'watch']) {
+      const child = spawnDoor(w.home, [command]);
+      expect(await new Response(child.stdout).text()).toContain(`decision ${id} · ledger started`);
+      expect(await child.exited).toBe(0);
+    }
+    expect(fileStarts(w.home)).toHaveLength(1);
+  });
+
   test('a held lock (another connection) answers busy and touches nothing; released, the same apply runs', async () => {
     const w = world({ renewAgo: 3600, alive: false, env: { [dp.confirm.env]: dp.confirm.value } });
     mkdirSync(join(w.home, '.elanous-hq', 'dr'), { recursive: true });
@@ -386,7 +438,7 @@ describe('review r4 (12-16) — the door lock is an OS lock: no reclaim, no rena
     expect(rcs.every((r) => r === 0 || r === 4)).toBe(true);
     expect(rcs).toContain(4);                                    // they overlapped: the lock turned someone away
     expect(decisions(w)).toHaveLength(1);                         // one move · one decision
-    expect(fileStarts(w.home)).toHaveLength(rcs.filter((r) => r === 0).length);
+    expect(fileStarts(w.home)).toHaveLength(1);
     expect(ledgerRows(w.home).filter((r) => r.action === 'started')).toHaveLength(rcs.filter((r) => r === 0).length);
   }, 30_000);
 

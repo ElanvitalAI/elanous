@@ -47,7 +47,7 @@ const sleepSync = (ms: number) => { if (ms > 0) Atomics.wait(new Int32Array(new 
 export function retryTransient(call: () => ReturnType<PrlRun>, r: ExecRetry = NO_RETRY, sleep = sleepSync) {
   for (let i = 1; ; i++) {
     const out = call();
-    const transient = out.status !== 0 && !out.timedOut && PRL_TRANSIENT.test((out.stderr ?? '') + '\n' + out.stdout);
+    const transient = out.status !== null && out.status !== 0 && !out.timedOut && PRL_TRANSIENT.test((out.stderr ?? '') + '\n' + out.stdout);
     if (!transient || i >= r.tries) return transient ? { ...out, transientExhausted: true } : out;
     sleep(Math.min(r.maxMs, r.baseMs * 2 ** (i - 1)));
   }
@@ -95,20 +95,44 @@ export function guest(run: PrlRun, vm: string, timeoutMs: number, id = randomUUI
     dir,
     /** Right after resume the guest tools answer late (and flap): poll a no-op until it answers `settle` times in a row. */
     async ready(maxMs = 90_000, gapMs = 2_000) {
+      const end = Date.now() + maxMs;
+      const remaining = () => {
+        const ms = end - Date.now();
+        if (ms <= 0) throw Object.assign(Error('guest not ready'), { code: 'ETIMEDOUT' });
+        return ms;
+      };
       let ok = 0;
-      for (const end = Date.now() + maxMs; ;) {
-        ok = raw('exit 0', 30_000).status === 0 ? ok + 1 : 0;
-        if (ok >= (opts.settle ?? 1)) return;
-        if (Date.now() >= end) throw Object.assign(Error('guest not ready'), { code: 'ETIMEDOUT' });
-        if (!ok) await new Promise(r => setTimeout(r, gapMs));
+      while (ok < (opts.settle ?? 1)) {
+        const probe = () => {
+          const answer = raw('exit 0', Math.min(30_000, remaining()));
+          if (answer.status !== 0) ok = 0;
+          return answer;
+        };
+        if (opts.retry) {
+          must(retryTransient(probe, opts.retry, ms => (opts.sleep ?? sleepSync)(Math.min(ms, remaining()))), 'guest readiness');
+        } else {
+          // Legacy callers without a retry policy poll while guest tools have no answer.
+          const answer = probe();
+          if (answer.timedOut || answer.status === null) must(answer, 'guest readiness');
+          if (answer.status !== 0) {
+            if ((answer.stderr || answer.stdout) && !PRL_TRANSIENT.test(answer.stderr || answer.stdout))
+              must(answer, 'guest readiness');
+            await new Promise(r => setTimeout(r, Math.min(gapMs, remaining())));
+            continue;
+          }
+        }
+        remaining();
+        ok++;
       }
     },
     mkdir() { must(ps(`New-Item -ItemType Directory -Force -Path ${dir} | Out-Null`), 'guest mkdir'); },
     /** Read-only: does any of these guest paths exist? (the carrier's home share must not be exposed) */
     visible(paths: readonly string[]) {
       if (!paths.every(x => /^\\\\[\w.-]+(?:\\[\w.-]+)+$/.test(x))) throw Error('guest path');
-      const r = must(ps(`if (${paths.map(x => `(Test-Path -LiteralPath '${x}')`).join(' -or ')}) { 'yes' } else { 'no' }`), 'guest check');
-      return r.stdout.trim().split(/\s+/).at(-1) === 'yes';
+      const r = must(ps(`$ErrorActionPreference = 'Stop'; if (${paths.map(x => `(Test-Path -LiteralPath '${x}')`).join(' -or ')}) { 'yes' } else { 'no' }`), 'guest check');
+      const answer = r.stdout.trim();
+      if (answer !== 'yes' && answer !== 'no') throw Error('guest check: unexpected response');
+      return answer === 'yes';
     },
     /** With a carrier share: one host-side write ⊕ one guest copy. Without: numbered base64 parts (each write idempotent, so a
      *  transient retry never doubles a chunk) combined once after a part-count check. */
@@ -123,7 +147,7 @@ export function guest(run: PrlRun, vm: string, timeoutMs: number, id = randomUUI
       let n = 0;
       for (let i = 0; i < b64.length || i === 0; i += chunk, n++)
         must(ps(`Set-Content -NoNewline -Encoding ascii -LiteralPath (Join-Path ${dir} '${name}.b64.${n}') -Value '${b64.slice(i, i + chunk)}'`), 'guest put');
-      must(ps(`$p = 0..${n - 1} | % { Get-Content -Raw -LiteralPath (Join-Path ${dir} ('${name}.b64.' + $_)) }; ` +
+      must(ps(`$ErrorActionPreference = 'Stop'; $p = 0..${n - 1} | % { Get-Content -Raw -LiteralPath (Join-Path ${dir} ('${name}.b64.' + $_)) }; ` +
         `[IO.File]::WriteAllBytes((Join-Path ${dir} '${name}'), [Convert]::FromBase64String(($p -join '').Trim()))`), 'guest put');
     },
     get(name: string): Buffer {

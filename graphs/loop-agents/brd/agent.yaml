@@ -23,7 +23,7 @@ manifest:
     facts: []
   provides:
     agent: brd
-    kpis: [ready_cells]
+    kpis: [pickable_per_idle, ready_cells]
     nodes: []   # tier ② is the shared kind rights-turn.observe — nothing agent-specific
 identity:
   id: brd
@@ -42,8 +42,8 @@ rights_turn:
   # 110) said «충족» while claims were 12/h < 50 · subjects 0 · no pull ever ran.
   measure: readyToClaimPerH                         # the situation board number (kit/liaison situation.json · flow-measures readyClaimsPerHour)
   pull:                                             # policy pull when the supply brain is unavailable (rights-turn-kind pullSupply)
-    contract: contract_intake                      # structured prescriptions before voice, independent of the stock KPI
-    stock: readyCells                               # ready cells on the working board · deficit = KPI target − this
+    contract: contract_intake                      # one prescription before voice regardless of stock KPI, security4 stays in the BRD ledger
+    stock: readyCells                               # ready cells on the working board · deficit = pull target − this
     action: cell-move                               # «공급이 모자라면 다음 판의 준비된 칸을 지금 판으로 당긴다» (brd.yaml#rights)
     then: ask-dsp                                   # claims are DSP's — one ask after every pull (stock enough → the miss is on the claim side)
     priorities: [P0, P1]
@@ -95,9 +95,9 @@ card:
     - 30분마다 (max_wait 30분)
   voice_role: coordinator
   fallback_seat: OP
-goal: "지금 판의 준비 칸 ≥ 시간당 착지 목표 · BRD 앞 요청은 15분 안에 행동권 표의 행동이나 OP 카드로 닫힌다"
+goal: "집을 수 있는 골 ÷ 노는 손 ≥ 하한(throughput-targets pickable_per_idle) · BRD 앞 요청은 15분 안에 행동권 표의 행동이나 OP 카드로 닫힌다"
 policies:   # tier ① — the loop numbers (the kind reads them through pv())
-  pickable_per_idle_min: 1  # One admitted working-board cell per idle fleet host
+  pickable_per_idle_min: $targets.pickable_per_idle  # One admitted working-board cell per idle fleet host
   ready_cells_min: 20       # KPI: = graphs/policies/throughput-targets.yaml lands_per_hour (kpi_tree 공급 want: at_least $targets.lands_per_hour)
   evidence_cmd_share: 0.7   # OP-PHASE-CALIBRATE-V4-KNOBS: share of yellow cells carrying an executable done-when evidence command
   turn_every_min: 30        # one KPI turn (one LLM call) at most this often while the KPI misses
@@ -114,6 +114,7 @@ policies:   # tier ① — the loop numbers (the kind reads them through pv())
   subject_lost_ticks: 3     # situation / rights table unreadable this many ticks → reattach proposal to the L0
   # FEDERATION-HOMEOSTASIS (대표 12-05 crown 7911 «R&R·KPI 업데이트») — 흐름 주 KPI 목표 · 숫자는 여기만(측정 = 정보 줄 · 상한 래칫 아님)
   ready_to_claim_per_hour_min: $targets.lands_per_hour   # Source: graphs/policies/throughput-targets.yaml — 착지 하나 = claim 하나 (LAND-TARGET-50)
+  pickable_source_fresh_min: 30                          # Source: one BRD turn window (turn_every_min 30) — an idle source older than this reads unread
   oldest_p0_age_max_min: 240   # Source: 레일 2주기(2h × 2) — P0 는 두 레일을 넘기지 않는다
   cells_without_evidence_cmd_ratio_max: 0   # Source: 증거 명령 없는 칸은 판정이 못 잰다
 phase:   # OP 국면 원장 구독 (칸 OP-PHASE-LEDGER · 내부 문서 `OP-PHASE` §6) — 공급 준비셀 하한(KPI 목표 $policies.ready_cells_min 도 따라감 · v3 supervisor phaseCard)
@@ -134,7 +135,7 @@ kpis:
   - { name: oldest_p0_age_min, consumer: BRD, tier: info, at_most: $policies.oldest_p0_age_max_min, unit: "분", source: pending, note: "열린 P0 칸 최고령 · 측정원 = BRD-KPI-FLOW-NOT-STOCK" }
   - { name: cells_without_evidence_cmd_ratio, consumer: BRD, tier: info, at_most: $policies.cells_without_evidence_cmd_ratio_max, unit: "비율", source: pending, note: "준비 칸 중 증거 명령 없는 비율 · 측정원 = BRD-KPI-FLOW-NOT-STOCK" }
 done_when:
-  - "상황판 준비 칸(readyCells) ≥ ready_cells_min 한 틱"
+  - "상황판 집을 수 있는 골 ÷ 노는 손(pickablePerIdle) ≥ pickable_per_idle_min 한 틱 (UNMEASURED 는 완료 아님)"
   - "BRD 앞 요청 우편마다 행동권 표의 행동 ⊕ 답, 또는 거부 목록이면 OP 카드 한 장"
 never_auto: &never
   - "판 발행 · 컷·발행 시각 변경 (비가역 — OP)"

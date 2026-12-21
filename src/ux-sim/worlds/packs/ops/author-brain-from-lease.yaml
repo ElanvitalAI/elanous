@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: AUTHOR-BRAIN-FROM-LEASE
+    module: src/ux-sim/sim-world/ops/author-brain-from-lease.ts

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/RTCU-AUTO-CAPTURE-WINDOWS-FROZEN-UIA": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "A blocked UIA watchdog leaves only the final timestamp and reason. Previously masked frames cannot become the final snapshot."
+    }
+  }
+}

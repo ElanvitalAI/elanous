@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-BROWSER-DEMO-TO-RECIPE-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21 BROWSER-DEMO-TO-RECIPE",
+      "reason": "A person records one row, repeats three and corrects the target for the fourth."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HOT-FILE-SPLIT-ELAN-SIM-SIM-TEST-C09C76": {
+      "expect": "green",
+      "greenSince": "2026-12-21 HOT-FILE-SPLIT-ELAN-SIM-SIM-TEST-C09C76",
+      "reason": "The three card-owned BRD scenes (BRD-KPI-OK-QUIET, BRD-FLOW-MISS-ACTS, BRD-DENY-LIST-CARD) keep passing at the elan-sim tick door after the elan-sim.sim.test.ts split because their overlay pins the flow KPI (ready_to_claim_per_hour); re-applying the card's own control_kpi fails all three."
+    }
+  }
+}

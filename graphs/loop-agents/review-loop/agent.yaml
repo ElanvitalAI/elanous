@@ -57,6 +57,7 @@ card:
     - slot-reclaim
     - waiver-card
     - review-direction
+    - fleet-scale
     - over-cap-note
   wake_events:
     - 착지 그래프 원장이 바뀌면 (review-required 행)
@@ -142,7 +143,7 @@ elan:
   brain: { model: brain-high, per_hour_max: $policies.brain_per_hour_max, timeout_sec: $policies.brain_timeout_sec, picks_max: $policies.brain_picks_max }
   contract:
     organs:
-      review_waiting: [review, settle, slot-reclaim, waiver-card, over-cap-note, review-direction]
+      review_waiting: [review, settle, slot-reclaim, waiver-card, over-cap-note, review-direction, fleet-scale]
       review_capsule_success_ratio: [capsule-scale]
     graph_organs:
       capsule-scale: { graph: review-loop-agent, file: organs/capsule-scale.json }

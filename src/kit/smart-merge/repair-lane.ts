@@ -1,3 +1,4 @@
+import { mainOverlap } from '../land-overlap/index.js';
 /**
  * REPAIR-LANE — landing-heal's repair nodes (대표 12-01 08:5x «기존에 수리 레인을 뒀었다 · 새너타이징하고(헤드나 기타 최신으로 맞추고)
  * 그 내용 고민해 달라» · 09:0x «그림자 없이 시뮬에서 충분한 검증을 하고 바로 실가동»).
@@ -261,9 +262,11 @@ export function beforePush(policy: RepairPolicy, d: { exec: Exec; focused: Focus
     const head = git(['rev-parse', 'HEAD']).stdout.trim();
     const facts = receiptDeltaFacts(git, o.head, head, o.main);
     if (facts.ownDiffEqual === null || facts.ownFilesChanged === null) return { ok: false, why: 'own diff unreadable — receipt rule cannot judge' };
-    if (facts.ownDiffEqual) receipt.kept = true;
+    const impact = mainOverlap(git, o.head, o.main);
+    if (!impact) return { ok: false, why: 'Main delta unreadable during repair' };
+    if (facts.ownDiffEqual && impact.verdict === 'disjoint') receipt.kept = true;
     else {
-      receipt.focused = focusedTests(worktree, facts.ownFilesChanged);
+      receipt.focused = focusedTests(worktree, facts.ownDiffEqual ? [...impact.ownFiles] : facts.ownFilesChanged);
       if (fast) receipt.fast = true;
       else if (receipt.focused.length) {
         const r = d.focused(worktree, receipt.focused, head);
@@ -332,7 +335,7 @@ export function repairPr(req: Pick<SmartMergeRequest, 'repo' | 'pr' | 'head' | '
 
 // ── ① targets · ⑥ unrepairable · the ledger ───────────────────────────────────────────────────────────────────────
 
-export interface RepairRow { at: string; pr: number; head: string; result: RepairResultKind; why: string; cause?: 'train-pretsc'; newHead?: string; synthetic?: boolean; engineHash?: string }
+export interface RepairRow { preRebase?: import('../../land-graph/pre-rebase.js').PreRebase; at: string; pr: number; head: string; result: RepairResultKind; why: string; cause?: 'train-pretsc'; newHead?: string; synthetic?: boolean; engineHash?: string }
 export const repairLedgerPath = (stateRoot: string): string => join(stateRoot, 'land-graph', 'repair-lane.jsonl');
 export function readRepairRows(stateRoot: string): RepairRow[] {
   const p = repairLedgerPath(stateRoot);
@@ -456,6 +459,7 @@ export function selectTargets(o: {
   /** ④ PR·heads the event entrance woke the lane for (`pr@head`) — right after roster P0. */
   woken?: ReadonlySet<string>;
   freshness?: ReadonlySet<string>;
+  preRebase?: { pending: ReadonlyMap<number, { source: number; file: string }>; cap: number };
   /** Explicit active `LAND-REPAIR-<PR>` claims, or resolved automatically when `stateRoot`/`leasePath` is provided. */
   claimedPrs?: ReadonlyMap<number, Pick<RepairCellClaim, 'seat'>>;
   stateRoot?: string;
@@ -516,7 +520,8 @@ export function selectTargets(o: {
     const behind = refusedEnough || triage ? null : o.behind(p.head);
     const stale = behind !== null && behind >= o.policy.staleBehind;
     const freshness = o.freshness?.has(k);
-    if (!refusedEnough && !triage && !stale && !freshness) continue;
+    const pre = o.preRebase?.pending.get(p.number);
+    if (!pre && !refusedEnough && !triage && !stale && !freshness) continue;
     if (selectedPrs.has(p.number)) continue;
     selectedPrs.add(p.number);
     const activeClaim = claimed?.get(p.number);
@@ -524,7 +529,7 @@ export function selectTargets(o: {
       fleetClaimed.push({ pr: p.number, head: p.head, seat: activeClaim.seat, why: `fleet-claimed ${activeClaim.seat}` });
       continue;
     }
-    const why = [freshness ? 'train freshness diversion' : '', refusals >= o.policy.refusalsMin ? `refused ${refusals}× in ${o.policy.windowH}h` : clsMet ? `${clsMet[0]} ${clsMet[1]}× in ${o.policy.windowH}h` : '', triage ? 'triage class c' : '', stale ? `${behind} behind main` : ''].filter(Boolean).join(' · ');
+    const why = [pre ? `Merge origin/main after #${pre.source} (${pre.file})` : '', freshness ? 'train freshness diversion' : '', refusals >= o.policy.refusalsMin ? `refused ${refusals}× in ${o.policy.windowH}h` : clsMet ? `${clsMet[0]} ${clsMet[1]}× in ${o.policy.windowH}h` : '', triage ? 'triage class c' : '', stale ? `${behind} behind main` : ''].filter(Boolean).join(' · ');
     const first = o.landRows.filter(r => !r.synthetic && r.pr === p.number && r.head === p.head && ((r.event === 'refused' && !!r.cls && CHURN.includes(r.cls)) || (r.event === 'smart-merge' && r.result === 'semantic-conflict')))
       .map(r => r.at).sort()[0];
     const waitedSince = first ?? p.createdAt;
@@ -538,9 +543,17 @@ export function selectTargets(o: {
   }
   const rank = (t: Target) => (t.cls === 'mechanical' ? 0 : 1);
   const ms = (t: Target) => (t.since && Number.isFinite(Date.parse(t.since)) ? Date.parse(t.since) : Number.MAX_SAFE_INTEGER);
+  // Rotate transient heads behind untried peers within the same priority class.
+  const tried = new Map(o.repairRows.filter(r => r.preRebase && r.result === 'transient')
+    .map(r => [r.pr, Date.parse(r.at)]));
+  const order = (t: Target) => o.preRebase?.pending.has(t.pr) ? tried.get(t.pr) ?? 0 : 0;
   const repairable = all.filter(t => t.cls === 'mechanical' || t.cls === 'normal')
-    .sort((a, b) => Number(!!b.p0) - Number(!!a.p0) || Number(!!o.woken?.has(`${b.pr}@${b.head}`)) - Number(!!o.woken?.has(`${a.pr}@${a.head}`)) || rank(a) - rank(b) || ms(a) - ms(b) || a.pr - b.pr);
-  return { targets: repairable.slice(0, o.policy.perTickMax), waiting: repairable.length, byClass,
+    .sort((a, b) => Number(!!b.p0) - Number(!!a.p0)
+      || Number(!!o.woken?.has(`${b.pr}@${b.head}`)) - Number(!!o.woken?.has(`${a.pr}@${a.head}`))
+      || order(a) - order(b) || rank(a) - rank(b) || ms(a) - ms(b) || a.pr - b.pr);
+  let slots = o.preRebase?.cap ?? 0;
+  const admitted = repairable.filter(t => !o.preRebase?.pending.has(t.pr) || slots-- > 0);
+  return { targets: admitted.slice(0, o.policy.perTickMax), waiting: repairable.length, byClass,
     vanished: all.filter(t => t.cls === 'vanished'), semantic: all.filter(t => t.cls === 'semantic'),
     fleetClaimed,
     ...(leaseReadNote ? { leaseReadNote } : {}) };
@@ -590,6 +603,7 @@ export function classifyTarget(git: GitRun, o: { head: string; main: string; pol
 // ── board · «수리 레인 대기 N · 오늘 수리 N · 수리 불가 N» ──────────────────────────────────────────────────────────
 
 export interface RepairBoard {
+  preRebase?: { samples: number; p50Minutes: number | null };
   at: string; waiting: number; repairedToday: number; unrepairable: number; rework: number;
   /** open PRs whose head the lane found content-vanished (close recommended to the writer). */
   vanished?: number;

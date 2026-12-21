@@ -3,7 +3,7 @@ import { gitLandCount, parseWindow } from '../fed-state/kpi.js';
 const landingWindowMs = parseWindow('1h');
 export const LAND_SOURCE = `git first-parent ${landingWindowMs / 60_000}m`;
 
-/** Distinct PR numbers from origin/main first-parent subjects ending in (#N). */
+/** Every first-parent commit on origin/main in the last hour. */
 export function landedLastHour(now: Date, run?: Parameters<typeof gitLandCount>[2]): number | null {
   return gitLandCount(new Date(now.getTime() - landingWindowMs), now, run);
 }

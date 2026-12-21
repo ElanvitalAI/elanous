@@ -13,6 +13,7 @@
 //   level.json       — live | L1 | shadow | off
 //   policy.json      — the bounded policy overlay (card.ts POLICY_KEYS)
 //   threads/<key>.jsonl — multi-turn conversation per channel thread
+import { loopDirectoryId } from './organ-id.js';
 import { classifyVoiceReply, replayableTurn } from './voice-refusal.js';
 import { createHash } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
@@ -30,6 +31,7 @@ export const oldAgentIds = (id: string): string[] => Object.entries(RENAMED_LOOP
 /** The agent's state home. A renamed agent whose home has not moved yet (the move failed · nothing ran since the rename) keeps
  *  reading and writing its OLD home — never an empty new one next to a full old one (DSP-RENAME). */
 export const agentHome = (stateRoot: string, id: string): string => {
+  id = loopDirectoryId(id);
   const home = join(stateRoot, 'loop-agents', id);
   if (!Object.hasOwn(RENAMED_LOOP_AGENTS, id) && oldAgentIds(id).length && !existsSync(home))
     for (const old of oldAgentIds(id)) { const o = join(stateRoot, 'loop-agents', old); if (existsSync(o)) return o; }

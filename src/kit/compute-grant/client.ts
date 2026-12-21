@@ -6,8 +6,8 @@ import grantPolicy from '../../../graphs/policies/compute-grant.yaml';
 import tour from '../../../graphs/policies/booth-studio-tour-video.yaml';
 import { join, parse } from 'node:path';
 import type { MissingBenefit } from './class-bundle.js';
-import { clearEndedClassEnv, type CodexSetupDeps } from './codex-setup.js';
-import { parseShareInput } from './policy.js';
+import { configureMeshySeat, clearEndedClassEnv, type CodexSetupDeps } from './codex-setup.js';
+import { parseGrantPolicy, parseShareInput, surfaceImagePath } from './policy.js';
 
 import { readSeats, updateState, type SeatEntry, type SeatState } from './seat-state.js';
 export { seatsFile, readSeats, deviceSeatsFile, deviceInstallIdFile, deviceInstallId, adoptSeatsInto } from './seat-state.js';
@@ -62,6 +62,7 @@ export async function previewCode(input: string, opts: { relay?: string | null; 
 /** Accept: take one seat for this install and keep its token locally. A retry key is written down before asking, so an answer
  *  lost on the way (or a local write that failed) is recovered by asking again with the same code — the same seat comes back. */
 export async function redeemCode(input: string, opts: { install: string; name: string; seatsPath: string; relay?: string | null; fetch?: Fetch; now?: () => Date;
+  meshyCodex?: CodexSetupDeps;
   /** class code v1 — set up Codex desktop / Elanous chat with the key the relay issued (codex-setup.ts · applyClassLlm). The key
    *  is handed to this callback only; it is not written to the seat file. */
   onLlm?: (llm: import('./codex-setup.js').ClassLlmSetup, ctx: { grant: string; benefit: CodeBenefit }) => Promise<{ ok: boolean; detail?: string }>;
@@ -157,6 +158,14 @@ export async function redeemCode(input: string, opts: { install: string; name: s
     // refill) — train review ② · every caller, the CLI included.
     if (llm.applied) await updateState(opts.seatsPath, dropPending).catch(() => {});
     if (!llm.applied) return refuse('setup-failed', `Could not set it up on this device: ${llm.detail ?? 'not set up'} — fix that and redeem the code again.`);
+  }
+  if (opts.meshyCodex) {
+    const jobs = parseGrantPolicy(grantPolicy).jobs;
+    const mesh = entries.find(s => s.jobs.some(id => jobs[id]?.provider === 'meshy'));
+    if (mesh) {
+      try { configureMeshySeat(opts.meshyCodex, mesh); }
+      catch { return clientRefusal('setup-failed', 'Seat saved. Check Codex config.toml and .env, then retry setup.'); }
+    }
   }
   return result(entry, entries, llm);
 }
@@ -328,7 +337,9 @@ export async function runImageOnSeat(opts: { codex?: CodexSetupDeps; seatsPath: 
   const seat = llmSeats.find((s) => !s.until || Date.parse(s.until) > now);
   // a model seat that is only past its end → the session ended (review r1 · #46549), not «no credit»
   if (!seat) return llmSeats.length ? { ok: false, refusal: 'seat-ended', message: 'the class session has ended' } : { ok: false, refusal: 'no-credit', message: 'no class seat with a model credit on this device' };
-  const r = await call(opts.fetch ?? fetch, `${seat.relay}/llm/openai/v1/images`, { method: 'POST', headers: { authorization: `Bearer ${seat.token}` },
+  const imagePath = surfaceImagePath(grantPolicy.llm_keys['openrouter-relay']?.relay_surfaces?.openai?.image?.path);
+  if (!imagePath) return { ok: false, refusal: 'engine-unavailable', message: 'Image generation is unavailable.' };
+  const r = await call(opts.fetch ?? fetch, `${seat.relay}/llm/openai/${imagePath}`, { method: 'POST', headers: { authorization: `Bearer ${seat.token}` },
     body: JSON.stringify({ prompt, ...(opts.size && /^\d{2,4}x\d{2,4}$/.test(opts.size) ? { size: opts.size } : {}) }) });
   if (r.status !== 200) {
     observeSeatEnd(seat, opts.codex, r);

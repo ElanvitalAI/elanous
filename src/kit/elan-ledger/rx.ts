@@ -1,5 +1,6 @@
 // kit/elan-ledger/rx — prescription rows: build, read, append, sweep, triage, card.
 // The succession clock and the card close live here; knob rows do not.
+import { organId, resolveOrganAlias } from '../../loop-agent/organ-id.js';
 import { appendFileSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { liveOwnerLiveness } from './owner-liveness.js';
@@ -40,6 +41,7 @@ export function rxRow(i: RxInput, now: Date, p: ElanLedgerPolicy, o: { readonly 
   if (!verifyIsMachine(i.verify, p)) throw new Error(`Rx ${i.id}: verify «${i.verify.slice(0, 80)}» is text — use «<kpi> <op> <n>» · «<kpi> measured» · probe:<${p.rx.probes.join('|')}>:<arg>`);
   // V9 on prescriptions: an Elan does not prescribe to itself (a self row is a wish, not a hand-off) — an act receipt (the writer's
   // own reversible act, read back by machine in the same call) is the one exception, and it says so
+  i = { ...i, elan: resolveOrganAlias(i.elan), actor: resolveOrganAlias(i.actor), succession: i.succession?.map(resolveOrganAlias) };
   if (!o.actReceipt && i.actor.trim().toUpperCase() === i.elan.trim().toUpperCase()) throw new Error(`Rx ${i.id}: actor ${i.actor} = elan ${i.elan} — a prescription names another owner (self_owned_rx)`);
   if (!Number.isFinite(Date.parse(i.due))) throw new Error(`Rx ${i.id}: due must be a time`);
   const noReader = new Set((p.rx.noReader ?? []).map(a => a.toUpperCase()));
@@ -58,15 +60,15 @@ export function normalizeRx(raw: unknown): RxRow | null {
   if (!isObj(raw)) return null;
   const pred = parsePredicate(s(raw.verify));
   const id = s(raw.id) || (raw.unit && raw.since ? `${s(raw.organ)}:${s(raw.unit)}@${s(raw.since)}` : '');
-  const actor = s(raw.actor) || s(raw.owner) || s(raw.restorer);
+  const actor = resolveOrganAlias(s(raw.actor) || s(raw.owner) || s(raw.restorer));
   const due = s(raw.due) || s(raw.due_at) || s(raw.dueAt) || s(raw.deadline);
   if (!id || !actor || !Number.isFinite(Date.parse(due))) return null;
   const st = s(raw.status) || s(raw.state) || 'open';
   const deputy = s(raw.deputy);
   return {
-    kind: 'rx', id, elan: s(raw.elan) || s(raw.issued_by) || s(raw.organ) || '?', kpi: s(raw.kpi) || pred?.kpi || s(raw.metric) || '?',
+    kind: 'rx', id, elan: resolveOrganAlias(s(raw.elan) || s(raw.issued_by) || s(raw.organ) || '?'), kpi: s(raw.kpi) || pred?.kpi || s(raw.metric) || '?',
     symptom: s(raw.symptom) || s(raw.cause_key) || s(raw.unit) || s(raw.finding) || '?', actor, door: s(raw.door) || s(raw.action) || '?',
-    due: new Date(due).toISOString(), verify: s(raw.verify), succession: Array.isArray(raw.succession) ? raw.succession.map(String) : deputy ? [deputy, 'OP'] : [],
+    due: new Date(due).toISOString(), verify: s(raw.verify), succession: Array.isArray(raw.succession) ? raw.succession.map(String).map(resolveOrganAlias) : deputy ? [resolveOrganAlias(deputy), 'OP'] : [],
     step: typeof raw.step === 'number' ? raw.step : 0, status: rxStatusOf(st), at: s(raw.at) || new Date(due).toISOString(),
     ...(raw.no_act_door ? { no_act_door: s(raw.no_act_door) } : {}),
     ...(raw.why ? { why: s(raw.why) } : {}),
@@ -106,7 +108,9 @@ export const appendLine = (path: string, row: unknown): void => { mkdirSync(dirn
 export function appendRx(path: string, list: readonly RxRow[], extra: (r: RxRow) => Record<string, unknown> = () => ({})): void {
   if (!list.length) return;
   mkdirSync(dirname(path), { recursive: true });
-  withFileLockSync(`${path}.lock`, () => { for (const r of list) appendLine(path, { ...extra(r), ...r }); }, { breakDeadHolder: true });
+  withFileLockSync(`${path}.lock`, () => { for (const r of list) appendLine(path, {
+    ...extra(r), ...r, actor: resolveOrganAlias(r.actor), elan: resolveOrganAlias(r.elan), succession: r.succession.map(resolveOrganAlias),
+  }); }, { breakDeadHolder: true });
 }
 /** Append only the rows whose id is not in the ledger yet (once per id). Returns what was written. */
 export function appendRxOnce(path: string, list: readonly RxRow[], extra?: (r: RxRow) => Record<string, unknown>): RxRow[] {
@@ -183,7 +187,7 @@ export function triage(stateRoot: string, family: string, vars: Readonly<Record<
   const treg: TregClass = row.treg ?? 'none';
   if (!TREG.has(treg)) throw new Error(`Rx ${row.id}: treg class required`);
   const live = io.liveness ?? liveOwnerLiveness(stateRoot, now);
-  const address = (role: string) => role.trim().replace(/^role:/iu, '').split('/')[0]!.toUpperCase();
+  const address = (role: string) => organId(role.trim().replace(/^role:/iu, '').split('/')[0]!);
   const primary = address(row.actor);
   // OWNER-BODY-RESOLVE r1: the default succession = THE canonical breadth-first deputy ⊕ up order (kit/owner-body walkDeputyUp) — an
   // acting up behind a dead deputy is on the chain (before: [deputy, up] of the primary only)

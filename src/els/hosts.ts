@@ -425,6 +425,8 @@ export function deriveHostsFromWorldLedger(opts: DeriveWorldHostsOptions): HostR
     hosts.push(host);
   };
 
+  // Ephemeral peers are derived on every read. Never persist a reclaimed tailnet address.
+  const transient = new Set<string>();
   for (const host of baseRegistry.hosts) pushHost(host);
 
   const port = opts.httpPort ?? 8790;
@@ -432,7 +434,15 @@ export function deriveHostsFromWorldLedger(opts: DeriveWorldHostsOptions): HostR
   for (const fact of facts?.hosts ?? []) {
     const key = fact.host.toLowerCase();
     if (retired.has(key) || seen.has(key) || selfNames.has(key)) continue;
+    const peer = fact.preemptible && fact.roles.includes('hand') && fact.spotProfile?.tailnetIp;
     const rawElsUrl = elsUrls.get(key);
+    if (!rawElsUrl && peer && /^[0-9.]+$/.test(peer) && isTailnetOrLoopback(peer) && peer.startsWith('100.')) {
+      if (HOST_NAME.test(fact.host)) {
+        transient.add(key);
+        pushHost({ name: fact.host, baseUrl: `http://${peer}:${port}` });
+      }
+      continue;
+    }
     const candidateUrl = rawElsUrl
       ? tailnetOrigin(rawElsUrl)
       : fact.tags?.includes('role:els') && domain
@@ -457,10 +467,11 @@ export function deriveHostsFromWorldLedger(opts: DeriveWorldHostsOptions): HostR
   };
 
   if (opts.syncFile && !baseExisting.problem && (existsSync(hostsFile) || (facts !== null && hosts.length > 0))) {
-    if (JSON.stringify(hosts) !== JSON.stringify(baseExisting.hosts)) {
+    const persistent = hosts.filter(h => !transient.has(h.name.toLowerCase()));
+    if (JSON.stringify(persistent) !== JSON.stringify(baseExisting.hosts)) {
       mkdirSync(dirname(hostsFile), { recursive: true });
       const tmp = `${hostsFile}.${process.pid}.tmp`;
-      writeFileSync(tmp, `${JSON.stringify({ hosts }, null, 2)}\n`, 'utf8');
+      writeFileSync(tmp, `${JSON.stringify({ hosts: persistent }, null, 2)}\n`, 'utf8');
       renameSync(tmp, hostsFile);
     }
   }

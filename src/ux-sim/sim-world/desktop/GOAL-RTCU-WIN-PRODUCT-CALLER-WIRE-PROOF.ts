@@ -15,7 +15,7 @@ import type { NativeHandHelper, TargetBinding } from '../../../../apps/desktop/s
 import type { WinPermissionSource } from '../../../../apps/desktop/src/os-permissions-win.js';
 import { createNativeComputerUseHost, type NativeInputBackend, type NativeInputCommand } from '../../../graph-runner/capability-providers/computer-use-host-native.js';
 import { supervisedBrain } from '../elan/rtcu-elan-supervisor.js';
-import { screenLedger } from './rtcu-native-execute-through-gate.js';
+import { screenLedger, supervisedStep } from './rtcu-native-execute-through-gate.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
 
 const TARGET_APP = 'FixtureApp';
@@ -66,7 +66,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const session = await host.bind({ goal: `case ${c.name}`, target_app: TARGET_APP, data: { mode: 'drive' } }, signal);
       const cmdId = `c-${i}`;
       const line = 'click 12 34';
-      const reply = await session.execute({ cmd_id: cmdId, line }, signal) as { ok?: boolean; reason?: string };
+      const reply = await supervisedStep(session, { cmd_id: cmdId, line }, signal) as { ok?: boolean; reason?: string };
       await session.close();
       const applied = c.phase === 'applied';
       const expectedInput = applied ? [{ cmdId, line, verb: 'click', mode: 'drive', targetApp: TARGET_APP }] : [];

@@ -3,7 +3,7 @@
 // C: all three CLIs sign in with a loopback OAuth — they «open» a browser on the host and wait on http://localhost:<port>/…callback.
 // Q: one agent-driven flow, no human (one click at most when Google asks)?
 // A: `runBodyLogin` — reach → launch (Gatekeeper / first-run diagnosis) → probe (already signed in = no-op) → start the CLI's own sign-in
-//    with an `open` shim that hands the URL back → approve in the CEO's signed-in Aside browser → replay the localhost callback on the host →
+//    with an `open` shim that hands the URL back → approve in the first available policy browser → replay the localhost callback on the host →
 //    wait for the CLI to finish → verify with a zero-cost probe → tag body:<b>=ok. Policy = graphs/policies/body-login.yaml.
 // 세 얼굴: 관측 = BodyLoginReceipt (steps · outcome · reason) / 판단 근거 = the policy file / 수복과 인계 = one CEO line per human step.
 import { readFileSync } from 'node:fs';
@@ -44,18 +44,18 @@ export interface BodyLoginPolicy {
   readonly callbackHosts: readonly string[];
   readonly localHosts: readonly string[];
   readonly bodies: Readonly<Record<BodyName, BodySpec>>;
-  readonly browser: { readonly agentLabel: string; readonly approveButtons: readonly string[]; readonly humanMarkers: readonly string[]; readonly maxSteps: number; readonly order: readonly BrowserDriverName[]; readonly autoHosts: readonly string[]; readonly pollSec: number };
+  readonly browser: { readonly asideBindingEnv?: string; readonly signedOutMarkers: readonly string[]; readonly agentLabel: string; readonly approveButtons: readonly string[]; readonly humanMarkers: readonly string[]; readonly maxSteps: number; readonly order: readonly BrowserDriverName[]; readonly autoHosts: readonly string[]; readonly pollSec: number };
   readonly registry: { readonly by: string; readonly states: readonly string[] };
   readonly remedies: Readonly<Record<string, string>>;
 }
 
 /** BROWSER-OAUTH-ADAPTER — the browsers an approval may run in, tried in order: the Elanous desktop's own browser, Aside,
- *  and the person (the link in one line). */
+ *  and the person (a handoff card). */
 export type BrowserDriverName = 'desktop' | 'aside' | 'human';
 export const BROWSER_DRIVERS: readonly BrowserDriverName[] = ['desktop', 'aside', 'human'];
 function browserOrder(v: unknown): BrowserDriverName[] {
   if (v === undefined) return [...BROWSER_DRIVERS];
-  if (!Array.isArray(v) || v.length === 0 || !v.every((x) => (BROWSER_DRIVERS as readonly string[]).includes(x))) {
+  if (!Array.isArray(v) || v[0] !== 'desktop' || new Set(v).size !== v.length || !v.every((x) => (BROWSER_DRIVERS as readonly string[]).includes(x))) {
     throw new Error(`body-login policy: browser.order must list ${BROWSER_DRIVERS.join(' · ')}`);
   }
   return v as BrowserDriverName[];
@@ -70,9 +70,9 @@ export async function approveInOrder(order: readonly BrowserDriverName[], driver
   for (const name of order) {
     const drive = drivers[name];
     if (!drive) { tried.push(`${name}: not wired`); continue; }
-    const verdict = await drive(url, account, label).catch((err: unknown): ApproveVerdict => ({ kind: 'unavailable', detail: err instanceof Error ? err.message : String(err) }));
+    const verdict = await drive(url, account, label).catch((): ApproveVerdict => ({ kind: 'unavailable', detail: 'browser unavailable' }));
     if (verdict.kind !== 'unavailable') return { verdict, via: name, tried };
-    tried.push(`${name}: ${verdict.detail}`);
+    tried.push(name);
   }
   return { verdict: { kind: 'unavailable', detail: tried.join(' · ') || 'no browser' }, via: 'none', tried };
 }
@@ -107,7 +107,8 @@ export function parseBodyLoginPolicy(source: string): BodyLoginPolicy {
     callbackHosts: strs(d.callback_hosts).length ? strs(d.callback_hosts) : ['localhost', '127.0.0.1'],
     localHosts: strs(d.local_hosts),
     bodies,
-    browser: { agentLabel: str(d.browser?.agent_label) ?? 'claude-code', approveButtons: strs(d.browser?.approve_buttons), humanMarkers: strs(d.browser?.human_markers), maxSteps: num(d.browser?.max_steps, 10), order: browserOrder(d.browser?.order), autoHosts: strs(d.browser?.auto_hosts), pollSec: num(d.browser?.poll_sec, 3) },
+    browser: { asideBindingEnv: str(d.browser?.aside_binding_env), signedOutMarkers: strs(d.browser?.signed_out_markers).slice(0, 40),
+      agentLabel: str(d.browser?.agent_label) ?? 'claude-code', approveButtons: strs(d.browser?.approve_buttons), humanMarkers: strs(d.browser?.human_markers), maxSteps: Math.min(40, Math.ceil(num(d.browser?.max_steps, 10))), order: browserOrder(d.browser?.order), autoHosts: strs(d.browser?.auto_hosts), pollSec: num(d.browser?.poll_sec, 3) },
     registry: { by: str(d.registry?.by) ?? 'GUARDIAN', states: strs(d.registry?.states) },
     remedies: Object.fromEntries(Object.entries(d.remedies ?? {}).filter(([, v]) => typeof v === 'string')) as Record<string, string>,
   };
@@ -153,15 +154,15 @@ export function authUrlRefusal(policy: BodyLoginPolicy, body: BodyName, authUrl:
 /** The callback the browser landed on must be the host's own loopback, on the port the sign-in URL named. */
 export function callbackRefusal(policy: BodyLoginPolicy, authUrl: string, callbackUrl: string): string | null {
   let cb: URL;
-  try { cb = new URL(callbackUrl); } catch { return `callback «${callbackUrl.slice(0, 80)}» is not a URL`; }
+  try { cb = new URL(callbackUrl); } catch { return 'invalid callback URL'; }
   if (cb.protocol !== 'http:' || !policy.callbackHosts.includes(cb.hostname)) return `callback host ${cb.hostname} is not a loopback (${policy.callbackHosts.join(' · ')})`;
   const want = redirectOf(authUrl);
   if (!want) return 'the sign-in URL names no loopback redirect_uri — nothing to check the callback against';
   if (!policy.callbackHosts.includes(want.host)) return `the sign-in URL redirects to ${want.host}, not a loopback`;
   if (portOf(cb) !== want.port) return `callback port ${portOf(cb)} ≠ the sign-in URL's redirect port ${want.port}`;
-  if (want.path && cb.pathname !== want.path) return `callback path ${cb.pathname} ≠ ${want.path}`;
+  if (want.path && cb.pathname !== want.path) return 'callback path mismatch';
   if (!cb.searchParams.get('code') && !cb.searchParams.get('error')) return 'callback carries no code';
-  if (cb.searchParams.get('error')) return `the provider answered error=${cb.searchParams.get('error')}`;
+  if (cb.searchParams.get('error')) return cb.searchParams.get('error') === 'access_denied' ? 'access_denied' : 'provider refused sign-in';
   return null;
 }
 
@@ -177,11 +178,12 @@ export interface LoginSession {
   finished(timeoutMs: number): Promise<{ ok: boolean; detail: string }>;
   close(): void;
 }
-export type ApproveVerdict =
+export type ApproveVerdict = { via?: BrowserDriverName | 'desktop-tunnel' | 'none' } & (
+  | { kind: 'delivered' }
   | { kind: 'callback'; url: string }
   | { kind: 'human'; detail: string }
   | { kind: 'ambiguous'; detail: string }
-  | { kind: 'unavailable'; detail: string };
+  | { kind: 'unavailable'; detail: string });
 
 export interface BodyLoginPorts {
   reach(host: string): Promise<boolean>;
@@ -189,7 +191,7 @@ export interface BodyLoginPorts {
   launch(host: string, body: BodyName): Promise<LaunchVerdict>;
   probe(host: string, body: BodyName): Promise<ProbeVerdict>;
   start(host: string, body: BodyName): Promise<LoginSession>;
-  approve(url: string, account: string | null, label?: string): Promise<ApproveVerdict>;
+  approve(url: string, account: string | null, label?: string, remoteHost?: string): Promise<ApproveVerdict>;
   notify(text: string): Promise<boolean>;
   tag(host: string, body: BodyName, state: 'ok' | 'needs-login' | 'blocked', reason: string): Promise<{ ok: boolean; detail: string }>;
   now(): number;
@@ -201,6 +203,7 @@ export interface BodyLoginReceipt {
   readonly host: string;
   readonly body: BodyName;
   readonly outcome: BodyLoginOutcome;
+  readonly browser?: ApproveVerdict['via'];
   /** The step the run ended on. */
   readonly step: BodyLoginStep;
   readonly reason: string;
@@ -225,6 +228,7 @@ export interface BodyLoginRequest {
 /** The whole door, pure over its ports. Never throws: every end is a receipt with the step and the reason. */
 export async function runBodyLogin(req: BodyLoginRequest, ports: BodyLoginPorts, policy: BodyLoginPolicy): Promise<BodyLoginReceipt> {
   const steps: { step: BodyLoginStep; ok: boolean; ms: number; detail: string }[] = [];
+  let browser: ApproveVerdict['via'];
   let notified: string | null = null;
   let tagged: string | null = null;
   const { host, body } = req;
@@ -241,7 +245,7 @@ export async function runBodyLogin(req: BodyLoginRequest, ports: BodyLoginPorts,
     }
   };
   const end = (outcome: BodyLoginOutcome, step: BodyLoginStep, reason: string): BodyLoginReceipt =>
-    ({ host, body, outcome, step, reason: tagged?.startsWith('NOT WRITTEN') ? `${reason} · registry tag not written` : reason, account: req.account, notified, tag: tagged, steps });
+    ({ host, body, browser, outcome, step, reason: tagged?.startsWith('NOT WRITTEN') ? `${reason} · registry tag not written` : reason, account: req.account, notified, tag: tagged, steps });
   const tell = async (kind: string, detail: string): Promise<void> => {
     const line = remedyLine(policy, kind, { host, body, detail });
     if (req.notify === false) { notified = `(not sent) ${line}`; return; }
@@ -300,15 +304,18 @@ export async function runBodyLogin(req: BodyLoginRequest, ports: BodyLoginPorts,
 
       const badUrl = authUrlRefusal(policy, body, url);
       if (badUrl) { await tag('needs-login', badUrl); return end('failed', 'url', `refused before the browser: ${badUrl}`); }
-      const approved = await mark('browser', () => ports.approve(url, req.account, `Signing in to ${body} on ${host}`), (r) => r.kind === 'callback', (r) => (r.kind === 'callback' ? 'callback read' : `${r.kind}: ${r.detail}`));
+      const approved = await mark('browser', () => ports.approve(url, req.account, `Signing in to ${body} on ${host}`, host), (r) => r.kind === 'callback' || r.kind === 'delivered', (r) => (r.kind === 'callback' || r.kind === 'delivered' ? 'callback read' : `${r.kind}: ${r.detail}`));
+      browser = approved.via;
       if (approved.kind === 'unavailable') { await tag('needs-login', `browser: ${approved.kind}`); await tell('aside-unavailable', approved.detail); return end('needs-human', 'browser', `aside unavailable: ${approved.detail}`); }
       if (approved.kind === 'ambiguous') { await tag('needs-login', `browser: ${approved.kind}`); await tell('account-ambiguous', approved.detail); return end('needs-human', 'browser', `account ambiguous: ${approved.detail}`); }
       if (approved.kind === 'human') { await tag('needs-login', `browser: ${approved.kind}`); await tell('browser-human', approved.detail); return end('needs-human', 'browser', `browser needs a person: ${approved.detail}`); }
 
-      const refusal = callbackRefusal(policy, url, approved.url);
-      if (refusal) { await tag('needs-login', refusal); return end('failed', 'relay', `code rejected: ${refusal}`); }
-      const relayed = await mark('relay', () => session.deliver(approved.url), (r) => r.ok, (r) => r.detail);
-      if (!relayed.ok) { await tag('needs-login', relayed.detail); return end('failed', 'relay', `code rejected: the host's loopback refused the callback (${relayed.detail})`); }
+      if (approved.kind === 'callback') {
+        const refusal = callbackRefusal(policy, url, approved.url);
+        if (refusal) { await tag('needs-login', refusal); return end('failed', 'relay', `code rejected: ${refusal}`); }
+        const relayed = await mark('relay', () => session.deliver(approved.url), (r) => r.ok, (r) => r.detail);
+        if (!relayed.ok) { await tag('needs-login', relayed.detail); return end('failed', 'relay', `code rejected: the host's loopback refused the callback (${relayed.detail})`); }
+      }
       const fin = await mark('finish', () => session.finished(T.finishSec * 1000), (r) => r.ok, (r) => r.detail);
       if (!fin.ok) { await tag('needs-login', fin.detail); return end('failed', 'finish', `code rejected: ${body} did not accept the sign-in (${fin.detail})`); }
     } finally {

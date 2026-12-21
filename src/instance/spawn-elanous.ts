@@ -100,11 +100,16 @@ export function spawnElanousSync(args: readonly string[], opts: SpawnElanousOpti
 /** Launch the installed CLI in the SSH account's production instance. The caller must resolve and authorize that route. */
 export function spawnElanousSshSync(host: string, args: readonly string[], remoteEnv: Readonly<Record<string, string>>): SpawnSyncReturns<Buffer> {
   if (!/^[a-zA-Z0-9][a-zA-Z0-9.-]*$/.test(host)) throw new Error('Invalid SSH destination');
+  const command = elanousSshCommand(args, remoteEnv);
+  return spawnSync('ssh', ['-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', host, command], { stdio: 'inherit' });
+}
+
+/** Also used inside a single worker SSH sweep alongside non-CLI probes. */
+export function elanousSshCommand(args: readonly string[], remoteEnv: Readonly<Record<string, string>> = {}): string {
   const quote = (arg: string): string => "'" + arg.replaceAll("'", "'\\''") + "'";
   const assignments = Object.entries(remoteEnv).map(([name, value]) => {
     if (!/^[A-Z_][A-Z0-9_]*$/.test(name)) throw new Error('Invalid SSH environment name');
     return `${name}=${quote(value)}`;
   });
-  const command = [...assignments, 'eln', ...args.map(quote)].join(' ');
-  return spawnSync('ssh', ['-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', host, command], { stdio: 'inherit' });
+  return [...assignments, 'eln', ...args.map(quote)].join(' ');
 }

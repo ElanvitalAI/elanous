@@ -101,7 +101,7 @@ export type ElsRequest =
   | { readonly op: 'reorder'; readonly kind: string; readonly id: string; readonly before?: string }
   | { readonly op: 'rename'; readonly kind: string; readonly id: string; readonly name: string }
   /** `confirmed`: the person said yes (the view's y / button) — the control door refuses close without it (#39143). */
-  | { readonly op: 'close'; readonly pane: string; readonly confirmed?: boolean }
+  | { readonly op: 'close'; readonly pane: string; readonly duplicate?: { target: string; keep: string; seat: string; idleMs: number }; readonly confirmed?: boolean }
   | { readonly op: 'close-workspace'; readonly ws: string; readonly confirmed?: boolean }
   | { readonly op: 'close-tab'; readonly tab: string; readonly confirmed?: boolean; readonly proxyConfirmed?: boolean }
   | { readonly op: 'do'; readonly pane: string; readonly text: string; readonly from: string; readonly at?: { readonly ws: string; readonly tab: string } }

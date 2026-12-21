@@ -13,6 +13,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSy
 import { join, resolve } from 'node:path';
 import { debug } from '../../debug/log.js';
 import { getTestStateRoot, setTestStateRoot } from '../../nexus/paths.js';
+import { isOperationalEnv } from '../operational-env.js';
 import { sandboxedRunnerCommand, sandboxIsolationEvents } from '../world.js';
 import { compareDeviceResponseShapes, deviceFidelityStatus } from '../device-fidelity.js';
 import { classifySimWorldOutcome, judgeSimWorldScenario, resolveSimWorldExpectation, SIM_WORLD_RED_VERDICTS } from './expect.js';
@@ -207,12 +208,6 @@ export async function runSimWorldPackInProcess(request: SimWorldPackRequest, rec
   return { rows, events };
 }
 
-// Operational train paths must never cross the kernel boundary, including empty values
-// and explicit pack environment overrides. Add new operational namespaces here.
-const OPERATIONAL_ENV_PREFIXES = ['LAND_TRAIN_'] as const;
-function isOperationalEnv(key: string): boolean {
-  return OPERATIONAL_ENV_PREFIXES.some((prefix) => key.startsWith(prefix));
-}
 function stripOperationalEnv(env: Record<string, string | undefined>): void {
   for (const key of Object.keys(env)) if (isOperationalEnv(key)) delete env[key];
 }

@@ -76,7 +76,7 @@ test('a new config disappears on undo, later user edits are protected', async ()
   edited.mcp.servers.push(other);
   writeFileSync(path, JSON.stringify(edited));
   expect((await studio.disconnectElanousStudio({ configDir })).restored).toBe(true);
-  expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual({ ...edited, mcp: { servers: [other] } });
+  expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual({ ...edited, stateGeneration: 2, mcp: { servers: [other] } });
 });
 
 test('an edited managed command is refused with guidance', async () => {
@@ -94,7 +94,7 @@ test('packaged process without Bun uses the same executable and arguments as Cod
   const resourcesPath = join(configDir, 'resources');
   mkdirSync(join(resourcesPath, 'studio-mcp'), { recursive: true });
   writeFileSync(execPath, '');
-  writeFileSync(join(resourcesPath, 'studio-mcp', 'entry.cjs'), '');
+  await buildStudioMcpBundle(join(resourcesPath, 'studio-mcp'));
   const located = resolveStudioMcpServer({ execPath, resourcesPath });
   if ('missing' in located) throw new Error('Codex fixture missing');
   const spec = studio.studioServerSpec(located.command, located.entry, { seatsPath: seatsFile(configDir) });

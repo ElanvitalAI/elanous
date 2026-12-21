@@ -64,7 +64,9 @@ function setup(ctx: SimWorldScenarioContext, name: string, policy: RunTimeoutPol
       maxAttempts: 1, backoffSec: [policy.deferSec], cutoverAfter: 0, staleAfterMin: policy.defaultSec / 60 }, { now: new Date(t0 - 3 * minute), packageRoot: root });
   };
   const aIds = Array.from({ length: crowd }, (_, i) => `sim-a-${String(i).padStart(2, '0')}`);
-  for (const id of aIds) register(id, opts.owner ?? GROUP_A);
+  // Reproduce the pre-cap registry. New admissions cannot create this overload.
+  for (const id of aIds) register(id, opts.owner ?? GROUP_A, id);
+  db.exec("UPDATE graph_trigger_registry SET decl_json=json_remove(decl_json,'$.group')");
   return { db, deps, aIds, register, t0, root, stateRoot, setClock: (ms: number) => { clock = ms; } };
 }
 

@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { JSDOM } from 'jsdom';
@@ -12,8 +12,13 @@ import { atelierKeyRefs, createEngineSettings, createHiggsfieldKeyCheck } from '
 import { mountSettings } from '../../../../apps/desktop/src/atelier-app/settings-renderer.js';
 import { createSafeStorageKeyStore } from '../../../../apps/desktop/src/atelier-app/key-store-safe-storage.js';
 import { adoptSeat } from '../../../kit/compute-grant/client.js';
-import { HiggsfieldAuth } from '../../../kit/higgsfield/auth.js';
-import { HiggsfieldClient } from '../../../kit/higgsfield/client.js';
+import { initialStudioState } from '../../../../apps/desktop/src/booth-studio/booth-model.js';
+import { handleGen3dGenerate } from '../../../../apps/desktop/src/booth-studio/gen3d-progress.js';
+import { handleGen3dStart } from '../../../../apps/desktop/src/booth-studio/gen3d-main.js';
+import { selectTourEngine } from '../../../../apps/desktop/src/booth-studio/booth-studio-window.js';
+import gpuPolicy from '../../../../graphs/policies/runpod-mcp-gpu.yaml';
+import pack from '../../../../graphs/policies/booth-studio-gen3d.yaml';
+import { fixtureGlb } from './atelier-engine-runpod.js';
 import { parseProviderPickPolicy } from '../../../kit/provider-pick/model.js';
 import { resolve } from '../../../kit/provider-pick/resolve.js';
 import type { SimWorldScenario } from '../types.js';
@@ -197,13 +202,20 @@ export async function saveWhileBusy(): Promise<boolean> {
 async function saveEdges(baseDir: string): Promise<{ failed: boolean; concurrent: boolean }> {
   const root = join(baseDir, 'save-edges');
   mkdirSync(root);
-  const keys = createSafeStorageKeyStore(join(root, 'vault'), {
+  const storage = {
     isEncryptionAvailable: () => true,
-    encryptString: value => Buffer.from(value),
-    decryptString: value => value.toString(),
-  });
+    encryptString: (value: string) => Buffer.from(value),
+    decryptString: (value: Buffer) => value.toString(),
+  };
+  const keys = createSafeStorageKeyStore(join(root, 'vault'), storage);
   const ref = atelierKeyRefs.get('meshy')!;
   await keys.set(ref, 'previous');
+  // NAME_MAX is 255 bytes. This vault is readable, but its UUID-suffixed temporary sibling
+  // cannot be created, even under a SimKit sandbox that can override directory permissions.
+  const longPath = join(root, 'v'.repeat(255));
+  copyFileSync(join(root, 'vault'), longPath);
+  const blocked = createSafeStorageKeyStore(longPath, storage);
+  const blockedSettings = createEngineSettings({ userData: root, keys: blocked });
   const settings = createEngineSettings({ userData: root, keys });
   const html = readFileSync(new URL('../../../../apps/desktop/src/atelier-app/settings.html', import.meta.url), 'utf8');
   const { window } = new JSDOM(html, { runScripts: 'outside-only' });
@@ -219,7 +231,7 @@ async function saveEdges(baseDir: string): Promise<{ failed: boolean; concurrent
     const { action, name } = JSON.parse(command);
     if (action !== 'save') return { state };
     if (failing) {
-      const message = await settings.act(action, name, input);
+      const message = await blockedSettings.act(action, name, input);
       queueMicrotask(() => failedDone.resolve());
       return { message };
     }
@@ -241,13 +253,11 @@ async function saveEdges(baseDir: string): Promise<{ failed: boolean; concurrent
   try {
     window.eval(`(${mountSettings.toString()})({"settings.save":"Add","settings.saving":"Saving","settings.saved":"Saved","settings.failed":"Failed"}, "", "")`);
     await within(mounted.promise, 'save edges mount');
-    chmodSync(root, 0o500);
     submit('rejected');
     await within(failedDone.promise, 'failed save');
     await new Promise(resolve => setTimeout(resolve, 0));
     const failed = doc.getElementById('message')!.textContent === 'Failed'
-      && doc.querySelector<HTMLInputElement>('#secret')!.value === '' && await keys.get(ref) === 'previous';
-    chmodSync(root, 0o700);
+      && doc.querySelector<HTMLInputElement>('#secret')!.value === '' && await blocked.get(ref) === 'previous';
     failing = false;
     submit('first');
     await within(entered.promise, 'first save entered');
@@ -258,7 +268,37 @@ async function saveEdges(baseDir: string): Promise<{ failed: boolean; concurrent
     await new Promise(resolve => setTimeout(resolve, 0));
     return { failed, concurrent: queued && seen.join(',') === 'first,second'
       && await keys.get(ref) === 'second' && doc.getElementById('message')!.textContent === 'Saved' };
-  } finally { gate.resolve(); chmodSync(root, 0o700); window.close(); }
+  } finally { gate.resolve(); window.close(); }
+}
+
+async function enterKey(settings: ReturnType<typeof createEngineSettings>, provider: string, value: string) {
+  const html = readFileSync(new URL('../../../../apps/desktop/src/atelier-app/settings.html', import.meta.url), 'utf8');
+  const { window } = new JSDOM(html, { runScripts: 'outside-only' });
+  const doc = window.document;
+  const rows = doc.getElementById('rows')!;
+  const rendered = () => new Promise<void>(resolve => {
+    const observer = new window.MutationObserver(() => { observer.disconnect(); resolve(); });
+    observer.observe(rows, { childList: true });
+  });
+  try {
+    Object.assign(window.HTMLDialogElement.prototype, { showModal() {}, close() {} });
+    Object.assign(window, { elanousGrant: { async accept(command: string, input: string | null) {
+      const { action, name } = JSON.parse(command);
+      const message = action === 'save' ? await settings.act(action, name, input) : undefined;
+      return { message, state: await settings.snapshot() };
+    } } });
+    const ready = rendered();
+    window.eval(`(${mountSettings.toString()})({"settings.${provider}":"${provider}","settings.saved":"Saved"}, "", "")`);
+    await within(ready, 'key rows');
+    const row = Array.from(rows.children).find(item => item.querySelector('strong')?.textContent === provider);
+    row!.querySelector<HTMLButtonElement>('button')!.click();
+    const input = doc.querySelector<HTMLInputElement>('#secret')!;
+    input.value = value;
+    const saved = rendered();
+    doc.querySelector('#key-form')!.dispatchEvent(new window.Event('submit', { cancelable: true }));
+    await within(saved, 'save from settings');
+    return !input.value && !doc.body.innerHTML.includes(value) && doc.getElementById('message')!.textContent === 'Saved';
+  } finally { window.close(); }
 }
 
 function scene(edges: boolean): SimWorldScenario {
@@ -309,6 +349,10 @@ function scene(edges: boolean): SimWorldScenario {
           }
           return Response.json({ usd: '0' });
         }
+        if (url.pathname === higgsfieldPack.uploadPath && new Headers(init.headers).get('Authorization') === `Key ${videoKey}`) {
+          return Response.json({ upload_url: 'https://fixture.invalid/upload', public_url: 'https://fixture.invalid/photo' });
+        }
+        if (url.pathname === '/upload' && init.method === 'PUT' && !new Headers(init.headers).has('authorization')) return new Response();
         if (url.pathname === higgsfieldPack.video.path && new Headers(init.headers).get('Authorization') === `Key ${videoKey}`) {
           videoCalls++;
           return Response.json({ status: 'completed', video: { url: 'https://fixture.invalid/video' } });
@@ -342,14 +386,32 @@ function scene(edges: boolean): SimWorldScenario {
           ? actual?.source === 'missing' && actual.guidance === expected.guidance
           : actual?.provider === expected.provider && actual.source === expected.source);
       };
-      const photo = Buffer.from('fixture photo');
+      const photo = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
+      const model = fixtureGlb();
       let meshyCalls = 0;
-      const generate3d = () => settings.generateWithOwnKey('gen3d', photo, {
-        meshy: async (key, bytes) => {
+      let rejectMesh = false;
+      let received = false;
+      const transport = Object.assign(async (url: string | URL | Request, init?: RequestInit) => {
+        const req = new Request(url, init);
+        const auth = req.headers.get('authorization');
+        const origin = new URL(req.url).origin;
+        if (origin === pack.meshy.asset_origin && !auth) return new Response(new Uint8Array(model));
+        if (origin !== new URL(policy.byok.meshy_balance_url).origin || auth !== `Bearer ${meshyKey}`) {
+          return new Response(null, { status: 403 });
+        }
+        if (req.method === 'POST') {
           meshyCalls++;
-          if (key !== meshyKey) throw new Error('wrong fixture key');
-          return bytes;
-        },
+          if (rejectMesh) return Response.json({ message: meshyKey }, { status: 401 });
+          if ((await req.json()).image_url !== 'data:image/png;base64,' + photo.toString('base64')) throw Error('wrong image');
+          return Response.json({ result: 'fixture-task' }, { status: 202 });
+        }
+        return Response.json({ status: 'SUCCEEDED', model_urls: { glb: pack.meshy.asset_origin + '/fixture.glb' } });
+      }, { preconnect() {} });
+      const generate3d = () => handleGen3dStart('photo-meshy', photo, {
+        ...settings.gen3d(), policy: gpuPolicy, fetch: transport, now: () => new Date(now()),
+        outPath: stage => join(project, stage + '.glb'),
+      }, new AbortController().signal, (_, update) => {
+        if (update.type === 'quality-ready') received = model.equals(update.bytes);
       });
       try {
         if (edges) {
@@ -366,7 +428,7 @@ function scene(edges: boolean): SimWorldScenario {
           await compareDisplay('gen3d');
         }
         mkdirSync(project);
-        check('Meshy stored', await settings.act('save', 'meshy', meshyKey) === 'saved');
+        check('Meshy stored', await enterKey(settings, 'meshy', meshyKey));
         check('own key selected', (await engine('gen3d'))?.source === 'own-key');
         await compareDisplay('gen3d');
         const message = await settings.act('check', 'meshy', null);
@@ -380,12 +442,10 @@ function scene(edges: boolean): SimWorldScenario {
           check('own key remains selected after expiry', (await engine('gen3d'))?.source === 'own-key');
         }
         const generated = await generate3d();
-        check('photo request used Meshy own key once', generated.ok && generated.output.equals(photo) && meshyCalls === 1);
-        if (generated.ok) writeFileSync(join(project, 'model.fixture'), generated.output);
-        const meshFailure = await settings.generateWithOwnKey('gen3d', photo, {
-          meshy: async key => { throw new Error(key); },
-        });
-        check('echoed provider error classified', !meshFailure.ok);
+        check('photo request used Meshy own key once', generated.status === 'finished' && received && meshyCalls === 1);
+        rejectMesh = true;
+        const meshFailure = await generate3d();
+        check('echoed provider error classified', meshFailure.status === 'fallback' && meshFailure.reason === 'provider');
         logs.push(meshFailure, { message, state: await settings.snapshot() });
 
         if (edges) {
@@ -396,27 +456,40 @@ function scene(edges: boolean): SimWorldScenario {
           const saveEdgeResults = await saveEdges(userData);
           check('vault write failure reaches renderer and preserves prior key', saveEdgeResults.failed);
           check('overlapping saves serialize and reach vault', saveEdgeResults.concurrent);
+          const calls = meshyCalls;
+          await settings.act('fallback', 'own_key', false);
+          check('expired code cannot spend when disabled', (await generate3d()).status === 'fallback' && meshyCalls === calls);
+          await settings.act('fallback', 'own_key', true);
           check('key removed', await settings.act('remove', 'meshy', null) === 'removed');
+          check('removed key cannot spend', (await generate3d()).status === 'fallback' && meshyCalls === calls);
           check('missing key shown after removal', (await engine('gen3d'))?.source === 'missing');
           await compareDisplay('gen3d');
           check('fallback change saved', await settings.act('fallback', 'wall_photo', false) === 'saved');
+          let attached = false;
+          await handleGen3dGenerate(null, {
+            start: generate3d, flushProgress: async () => {}, hasModel: () => false,
+            fallbackAsset: async () => { attached = true; return undefined; }, studio: () => initialStudioState(),
+          });
+          check('wall fallback disabled skips photo import', !attached);
           const reopened = createEngineSettings({ keys, userData });
           check('fallback restored after reopening', (await reopened.snapshot()).fallback.wall_photo === false);
           check('offline rule remains fixed', await settings.act('fallback', 'offline', false) === 'failed'
             && (await reopened.snapshot()).fallback.offline);
         } else {
-          check('Higgsfield stored', await settings.act('save', 'higgsfield', videoKey) === 'saved');
+          check('Higgsfield stored', await enterKey(settings, 'higgsfield', videoKey));
           check('Higgsfield check accepted', await settings.act('check', 'higgsfield', null) === 'verified');
           rejectVideoKey = true;
           check('Higgsfield check rejected', await settings.act('check', 'higgsfield', null) === 'invalidKey');
           await compareDisplay('video');
-          const video = await settings.generateWithOwnKey('video', 'https://fixture.invalid/photo', {
-            higgsfield: (key, image) => new HiggsfieldClient(new HiggsfieldAuth({
-              policy: higgsfieldPack, fetch: videoTransport,
-              keyStore: { async get() { return key; }, async set() {} },
-            }), project, event => logs.push(event)).imageToVideo({ image, prompt: 'fixture' }),
-          });
-          check('video request used Higgsfield own key once', video.ok && video.output.ok && videoCalls === 1);
+          rejectVideoKey = false;
+          const auth = await settings.tourAuth(videoTransport);
+          const tour = selectTourEngine(auth, codes.seatsPath)?.(project, event => logs.push(event));
+          const input = { image: new Blob([new Uint8Array(photo)], { type: 'image/png' }),
+            prompt: 'fixture', seconds: higgsfieldPack.video.defaultSeconds };
+          const video = await tour?.imageToVideo(input);
+          check('video request used Higgsfield own key once', tour?.kind === 'apiKey' && !!video?.ok && videoCalls === 1);
+          await settings.act('remove', 'higgsfield', null);
+          check('open tour forgets removed key', !(await tour?.imageToVideo(input))?.ok && videoCalls === 1);
         }
         logs.push(await settings.snapshot());
         writeFileSync(logPath, JSON.stringify(logs));

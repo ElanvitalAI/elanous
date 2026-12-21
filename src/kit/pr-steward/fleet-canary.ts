@@ -5,6 +5,8 @@ import { withOpsValues } from '../ops-values/reader.js';
 type Template = { kind: 'implement' | 'repair'; task: string };
 // FLEET-CANARY-ONE-PROBE: the bulk-open rule (bulk_open.required · bulk_open.gates.pN) is an operating value — YAML default with the
 // ops-value ledger overlay on top (`eln ops-value set fleet-canary.yaml#bulk_open.required …`). gates = goal indexes that decide.
+// FLEET-CANARY-OBSERVE-ONLY: required 0 = observe only (every probe still runs and mails its autopsy · bulk placement never
+// waits on it) · the only valid value when no gate is on. The ops-value door refuses a combination this reader would throw on.
 export function canaryPolicy(source?: string) {
   const raw = parse(source ?? readFileSync(new URL('../../../graphs/policies/fleet-canary.yaml', import.meta.url), 'utf8'));
   const p = (source === undefined ? withOpsValues('fleet-canary.yaml', raw) : raw) as typeof raw;
@@ -12,11 +14,11 @@ export function canaryPolicy(source?: string) {
   const gates = goals.map((_, i) => i).filter(i => p.bulk_open?.gates?.['p' + (i + 1)] === true);
   const required = p.bulk_open?.required;
   if (goals.map(g => g.kind).join() !== 'implement,repair,repair' || goals.some(g => !g.task?.trim()) ||
-      !Number.isInteger(required) || required < 1 || required > gates.length ||
+      !Number.isInteger(required) || required < 0 || required > gates.length ||
       typeof p.file !== 'string' || !/^\.fleet-canary\/[a-z0-9-]+\.txt$/.test(p.file) ||
       typeof p.branch_prefix !== 'string' || !/^canary\/(?:[a-z0-9-]+\/)?$/.test(p.branch_prefix) ||
       p.pass.stage !== 'S10' || p.pass.reason !== 'ok') throw Error('Invalid fleet canary policy');
-  return { goals, gates, required: required as number, file: p.file as string, prefix: p.branch_prefix as string, pass: p.pass,
+  return { regressions: new Set<string>(p.regression_reasons), goals, gates, required: required as number, file: p.file as string, prefix: p.branch_prefix as string, pass: p.pass,
     minSpot: Math.min(goals.length, Math.max(1, Math.trunc(p.min_spot) || 1)) };
 }
 

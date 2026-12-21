@@ -180,6 +180,8 @@ export interface RightsTurnDeps {
   table(ref: string): RightsTable;
   /** the situation number · null = unread / not a number */
   measure(key: string): number | null;
+  /** SUPPLY-KPI-PICKABLE-PER-IDLE: what the measure is made of (numerator ⊕ denominator ⊕ an UNMEASURED reason) · absent / null = none */
+  measureDetail?(key: string): string | null;
   /** the shared situation line(s) for the turn · '' = unread */
   situation(): string;
   /** BRD-BREACH-COOLDOWN-NEXT-LEVER r1 s②: the situation snapshot's own time (situation.json `at`) · null = unread / none */
@@ -295,9 +297,13 @@ export function createRightsTurnBody(env: BodyEnv, deps: RightsTurnDeps = liveRi
       } catch { /* the ledger is observation */ }
     } else if (snap && !snap.supply && env.card.kpi.name === 'pickable_per_idle') facts.push(`pickable_per_idle 모름 — ${snap.why}`);
     if (supply && spec.brain) {
+      let detail: string | null = null;
+      try { detail = deps.measureDetail?.('pickablePerIdle') ?? null; } catch { detail = null; }
+      const withDetail = detail ? { kpiDetail: `현재 판 ${supply.pickable}/${supply.idle} · 전체 공급 ${detail}` } : {};
+      if (detail) facts.push(`근거 ${detail}`);
       if (st.effect && st.effect.after === undefined) {
         judgeEffect(env.stateRoot, card.id, st.effect, supply, ctx.now);
-        if (st.effect.after === undefined) return { kpi: supply.ratio, subjects: [], facts: [...facts, 'Waiting for a newer conductor snapshot'] };
+        if (st.effect.after === undefined) return { ...withDetail, kpi: supply.ratio, subjects: [], facts: [...facts, 'Waiting for a newer conductor snapshot'] };
         const prior = st.turns.at(-1);
         if (prior) prior.lines.push(`Supply outcome ${st.effect.before} → ${st.effect.after} · no-effect count ${st.effect.misses}`);
         if (!writeTurnState(home, st)) throw Error('Could not save supply outcome');
@@ -306,8 +312,8 @@ export function createRightsTurnBody(env: BodyEnv, deps: RightsTurnDeps = liveRi
       facts.push(summary);
       const gap = supply.idle > 0 && supply.ratio < ratioTarget;
       const due = !st.lastTurnAt || ctx.now.getTime() - Date.parse(st.lastTurnAt) >= turnEveryMs();
-      if (gap || due) return { kpi: supply.ratio, subjects: [{ id: gap ? 'supply:breach' : 'supply:periodic', kind: 'kpi-gap', summary }], facts };
-      return { kpi: supply.ratio, subjects: [], facts };
+      if (gap || due) return { ...withDetail, kpi: supply.ratio, subjects: [{ id: gap ? 'supply:breach' : 'supply:periodic', kind: 'kpi-gap', summary }], facts };
+      return { ...withDetail, kpi: supply.ratio, subjects: [], facts };
     }
     const kpi = env.card.kpi.name === 'pickable_per_idle' ? null : value;
     if (value === null || tabLive || met(card.kpi.dir, value, card.kpi.target)) return { kpi, subjects: [], facts };
@@ -690,6 +696,10 @@ export function liveRightsTurnDeps(env: BodyEnv): RightsTurnDeps {
         const v = (JSON.parse(readFileSync(p, 'utf8')) as Record<string, unknown>)[key];
         return typeof v === 'number' && Number.isFinite(v) ? v : null;
       } catch { return null; }
+    },
+    measureDetail(key) {
+      if (key !== 'pickablePerIdle') return null;
+      try { return (require('../../kit/supply-pickable/saved.js') as typeof import('../../kit/supply-pickable/saved.js')).savedSupplyPickable().line.replace(/^supply pickable\/idle: /u, ''); } catch { return null; }
     },
     situationAt() {
       try {

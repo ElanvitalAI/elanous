@@ -20,6 +20,7 @@
 // 세 얼굴: 관측 = `elanous logs --category codex-cli-home` (event pick · account · home · source · why) / 판단 근거 =
 //          llm/accounts.yaml homes ⊕ the host's auth.json ⊕ mix.yaml pace / 수복과 인계 = a missing login falls to the lowest-pace
 //          logged-in account (one line why) · no login at all = the CLI default, said in the line.
+import { mirrorHome } from '../secret/codex-cli-mirror.js';
 import { accessSync, constants } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -37,7 +38,7 @@ export interface CodexHomeCandidate {
   readonly pace: number | null;
 }
 
-export type CodexCliHomeSource = 'pinned-home' | 'pinned' | 'caller-codex-home' | 'pace' | 'none';
+export type CodexCliHomeSource = 'mirror' | 'pinned-home' | 'pinned' | 'caller-codex-home' | 'pace' | 'none';
 export interface CodexCliHomeChoice {
   /** the account the CLI runs on · null = unchanged / unknown */
   readonly account: string | null;
@@ -122,9 +123,16 @@ export const liveCodexHomePorts = (homeDir: string = homedir()): LiveCodexHomePo
 
 /**
  * Live: set CODEX_HOME (⊕ ELANOUS_CODEX_ACCOUNT) on a codex CLI child env, in place. `pinSource` is where the pin is read
- * (the parent env — a mission child env may have dropped it). Never throws: any failure leaves the env as it was (logged).
+ * (the parent env — a mission child env may have dropped it). An unusable managed mirror blocks launch.
  */
 export function applyCodexCliHome(env: Record<string, string | undefined>, pinSource: Readonly<Record<string, string | undefined>> = env, portsIn?: LiveCodexHomePorts): CodexCliHomeChoice {
+  const home = pinSource.HOME || env.HOME;
+  const account = pinSource.ELANOUS_CODEX_ACCOUNT?.trim() || undefined;
+  const mirrored = home && mirrorHome(home, account, env.CODEX_HOME);
+  if (mirrored) {
+    env.CODEX_HOME = mirrored;
+    return { account: account ?? null, home: mirrored, source: 'mirror', why: 'Verified access-only CLI mirror' };
+  }
   const ports = portsIn ?? liveCodexHomePorts(pinSource.HOME?.trim() || env.HOME?.trim() || homedir());
   let choice: CodexCliHomeChoice;
   try {

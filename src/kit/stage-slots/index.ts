@@ -25,7 +25,7 @@
 // step sized by the queue.
 
 import type { FastWindow } from './fast.js';
-import { STAGES, type Stage, type StageCapPolicy, type StageSlotsPolicy } from './policy.js';
+import { QUEUE_STAGES, STAGES, type Stage, type StageCapPolicy, type StageSlotsPolicy } from './policy.js';
 import { planRemoteLane, ratchetOrder, type LaneHost, type LanePlan } from './remote-lane.js';
 
 export { STAGES, parseStageSlotsPolicy, type Stage, type RemoteLanePolicy, type StageCapPolicy, type StageSlotsPolicy } from './policy.js';
@@ -57,9 +57,9 @@ export function sustainedOver<T extends { readonly at: number; readonly carried?
 
 // ── signals (one row per consumer tick) ──────────────────────────────────────────────────────────────────────────────
 
-export interface StageSignal {
+export interface StageSignal<S extends string = Stage> {
   readonly at: number;
-  readonly stage: Stage;
+  readonly stage: S;
   /** Units ready for the stage but waiting for a slot this tick. */
   readonly waiting: number;
   /** The slot count the consumer ran this tick with. */
@@ -94,8 +94,8 @@ export function activeTickBridges(tick: ActiveTick | null | undefined, last: { r
 }
 
 /** The signal rows of one stage, oldest first (rows that do not parse are skipped). */
-export function stageSignals(rows: readonly unknown[], stage: Stage): StageSignal[] {
-  const out: StageSignal[] = [];
+export function stageSignals<S extends string>(rows: readonly unknown[], stage: S): StageSignal<S>[] {
+  const out: StageSignal<S>[] = [];
   for (const r of rows) {
     if (!r || typeof r !== 'object') continue;
     const o = r as Record<string, unknown>;
@@ -204,7 +204,7 @@ function median(xs: number[]): number | null {
 }
 
 /** Queue-age observations are independent of the legacy queue-depth KPI. */
-function waitP50Min(signals: readonly StageSignal[], now: number, windowMin: number): number | null {
+export function waitP50Min(signals: readonly StageSignal<string>[], now: number, windowMin: number): number | null {
   return median(signals.filter(s => !s.carried && !s.sensed && s.at > now - windowMin * MIN && s.at <= now)
     .flatMap(s => s.waitMinutes ?? []));
 }
@@ -307,6 +307,15 @@ export interface ThroughputGap { readonly measured: number; readonly target: num
 /** Behind = measured below target × gap_ratio (a large gap · «?» never counts). */
 export const isBehind = (t: ThroughputGap | null, gapRatio: number): boolean => !!t && t.target > 0 && t.measured < t.target * gapRatio;
 
+function upStep(p: StageCapPolicy, prev: number, waiting: number, behind: boolean): number {
+  const upAt = behind ? p.behind.waitPerSlotUp : p.waitPerSlotUp;
+  return p.stepUp === null ? Math.max(1, Math.ceil(waiting / Math.max(1, upAt)) - prev)
+    : behind ? Math.max(p.stepUp, Math.ceil(waiting / Math.max(1, p.waitPerSlotUp)) - prev) : p.stepUp;
+}
+
+const inCooldown = (p: StageCapPolicy, now: number, changed: number | null) =>
+  changed !== null && now - changed < p.cooldownMin * MIN;
+
 export function planStageCap(input: {
   now: number; stage: Stage; policy: StageCapPolicy; signals: readonly StageSignal[];
   /** The cap in force (the previous snapshot) · null = none yet → policy.start. */
@@ -350,7 +359,7 @@ export function planStageCap(input: {
   const waitPerSlot = fresh ? round2(fresh.waiting / slotsOf(fresh)) : null;
   const base = { stage: input.stage, prev, waitPerSlot, conflictRate, attempts, doneInWindow: attempts - conflicts, ...(latest ? { queueDepth: latest.waiting, signalAgeMin: Math.max(0, (now - latest.at) / MIN) } : {}) };
   // The lane bound applies whatever the rule says: never more slots than the remote hosts can check (msb1 full → fewer).
-  const roomLabel: Record<Stage, string> = {
+  const roomLabel: Partial<Record<Stage, string>> = {
     land: '원격 착지 레인',
     test: '원격 테스트(pregate) 레인',
     impl: '손 풀 호스트 레인',
@@ -379,7 +388,11 @@ export function planStageCap(input: {
     const hold = Math.max(input.lastGood ?? prev, p.start);
     return bound(hold, `${head} — 신호 없음(${latest ? `${Math.round((now - latest.at) / MIN)}분 전` : '없음'} > ${p.signalMaxAgeMin}분) · ${hold === prev ? '그대로' : `마지막 정상값/시작값 ${hold}`}`, 'no-signal');
   }
-  const cooling = input.lastChangeAt !== null && now - input.lastChangeAt < p.cooldownMin * MIN;
+  if (p.demand) {
+    const cap = clamp(Math.ceil(fresh.waiting / p.waitPerSlotUp));
+    return bound(cap, `${p.demand.scalerOwner} · ${p.demand.jobKind} · ${fresh.waiting} waiting · target ${p.waitPerSlotUp} per slot`);
+  }
+  const cooling = inCooldown(p, now, input.lastChangeAt);
   const fast = input.fast ?? null;
   const fastTxt = fast ? ` · FAST ~${new Date(fast.until).toISOString().slice(11, 16)}Z(${fast.by})` : '';
   // Down first: conflicts mean too many lands at once on the same files.
@@ -426,8 +439,7 @@ export function planStageCap(input: {
     if (input.ghShareLeft !== null && input.ghShareLeft < p.ghMinShareLeft) return bound(prev, `${head} ${p.sustainMin}분 지속 — GitHub 예산 남은 몫 ${Math.round(input.ghShareLeft * 100)}% < ${Math.round(p.ghMinShareLeft * 100)}%`, 'gh-budget');
     if (prev >= p.ceiling) return bound(prev, `${head} ${p.sustainMin}분 지속 — 상한 ${p.ceiling}`, 'ceiling');
     // stepUp null = one jump to the slots the queue needs at the target rate (⌈waiting ÷ up bar⌉ · at least +1).
-    const step = p.stepUp === null ? Math.max(1, Math.ceil(fresh.waiting / Math.max(1, upAt)) - prev)
-      : behind ? Math.max(p.stepUp, Math.ceil(fresh.waiting / Math.max(1, p.waitPerSlotUp)) - prev) : p.stepUp;
+    const step = upStep(p, prev, fresh.waiting, behind);
     if (prev >= input.laneRoom) return { ...bound(prev, `${head} ${p.sustainMin}분 지속 — ${roomLabel[input.stage]} 여유 ${input.laneRoom}${roomTxt}`, roomBlock), requestedCap: clamp(prev + step) };
     const shown = Math.min(step, p.ceiling - prev, Math.max(0, input.laneRoom - prev));
     return bound(prev + step, `${head} ${p.sustainMin}분 지속 → 슬롯 +${shown}${p.stepUp === null ? ' (대기 비례)' : ''}${behind ? ' (목표 연동)' : ''}`);
@@ -502,10 +514,11 @@ export interface StageSlotsSnapshotStage extends StageWaitDuration {
   readonly hostOrder?: readonly string[];
 }
 export interface StageSlotsSnapshot {
+  readonly previousTickAt?: string;
   readonly at: string;
   /** THROUGHPUT-FAST-MODE: the open FAST window (who · until) · null = normal rules. */
   readonly fast?: { readonly until: string; readonly by: string } | null;
-  readonly stages: { readonly judge?: ReturnType<typeof import('../gate-desk/judge-fleet.js').liveJudgeDemand> } &
+  readonly stages: { readonly judge?: { localRoom?: number; oldestAgeMin?: number | null; cap?: number; queueDepth?: number } } &
     Readonly<Record<Stage, StageSlotsSnapshotLand | StageSlotsSnapshotReview | StageSlotsSnapshotStage | (StageWaitDuration & { readonly wired: false })>>;
   readonly line: string;
 }
@@ -580,8 +593,10 @@ export function stageSlotsTick(input: {
   // FAST: the lane room per host is measured under the FAST headroom (the guardian's overload line) instead of scale_headroom.
   const p = landPolicy && landPolicy.remoteLane && fast ? { ...landPolicy, remoteLane: { ...landPolicy.remoteLane, headroom: Math.max(landPolicy.remoteLane.headroom ?? 0, fast.headroom) } } : landPolicy;
   if (p && p.remoteLane) {
-    const signals = stageSignals(input.signalRows, 'land');
-    const train = signals.filter(s => s.source === 'train' && s.at <= input.now).at(-1);
+    // Only consumer history can sustain land pressure, seed its cap or prove liveness.
+    const rows = stageSignals(input.signalRows, 'land');
+    const signals = rows.filter(s => s.source !== 'train');
+    const train = rows.filter(s => s.source === 'train' && s.at <= input.now).at(-1);
     const prev = previousStage(input.prev, 'land');
     const all = planRemoteLane({ hosts: input.hosts, need: Number.MAX_SAFE_INTEGER, prevOpen: [], policy: p.remoteLane });
     // No snapshot yet → the cap the consumer last ran with (its old fixed number · 8 at 20:59), not the policy start: the first
@@ -589,15 +604,24 @@ export function stageSlotsTick(input: {
     const current = prev.cap ?? signals.at(-1)?.cap ?? null;
     plan = planStageCap({ now: input.now, stage: 'land', policy: p, signals, current, lastChangeAt: prev.changedAt, lastGood: prev.lastGood, laneRoom: all.roomAll,
       ghShareLeft: input.ghShareLeft, throughput: input.throughput?.[p.behind.target] ?? null, activeTick: input.landActiveTick ?? null, fast , demand: input.demand?.land ?? null });
-    // Train demand is an independent producer: a later land-graph row must not erase it.
-    if (train && input.now - train.at <= p.signalMaxAgeMin * MIN && plan.blocked !== 'gh-budget'
-      && !(plan.conflictRate !== null && plan.attempts >= p.conflictMinAttempts && plan.conflictRate > p.conflictRateDown)) {
-      const want = Math.max(p.floor, Math.min(p.ceiling, Math.ceil(train.waiting)));
-      const cap = Math.max(0, Math.min(want, all.roomAll));
-      if (cap <= plan.cap || input.ghShareLeft === null || input.ghShareLeft >= p.ghMinShareLeft) {
-        plan = { ...plan, queueDepth: train.waiting, signalAgeMin: (input.now - train.at) / MIN,
-          cap, delta: cap - plan.prev, requestedCap: want, why: `Train demand ${train.waiting} → cap ${cap}`,
-          ...(cap < want ? { blocked: 'host-room' as const } : { blocked: undefined }) };
+    // Compete from the same previous cap, never stack two steps or undo conflict backoff.
+    if (train && input.now - train.at <= p.signalMaxAgeMin * MIN) {
+      const age = (input.now - train.at) / MIN;
+      const behind = isBehind(input.throughput?.[p.behind.target] ?? null, p.behind.gapRatio);
+      const want = Math.min(p.ceiling, Math.ceil(train.waiting), plan.prev + upStep(p, plan.prev, train.waiting, behind));
+      const conflict = plan.conflictRate !== null && plan.attempts >= p.conflictMinAttempts && plan.conflictRate > p.conflictRateDown;
+      if (plan.blocked === 'no-signal') plan = { ...plan, queueDepth: train.waiting, signalAgeMin: age };
+      if (want > Math.max(plan.cap, plan.prev) && !conflict) {
+        const blocked = inCooldown(p, input.now, prev.changedAt) ? 'cooldown'
+          : input.ghShareLeft !== null && input.ghShareLeft < p.ghMinShareLeft ? 'gh-budget' : null;
+        const cap = Math.min(want, all.roomAll);
+        if (blocked) {
+          if (plan.blocked === 'no-signal' || !plan.blocked)
+            plan = { ...plan, blocked, why: `Train demand ${train.waiting} held by ${blocked}` };
+        } else if (cap > plan.cap || (cap === plan.cap && want > (plan.requestedCap ?? plan.cap))) {
+          plan = { ...plan, queueDepth: train.waiting, signalAgeMin: age, cap, delta: cap - plan.prev,
+            requestedCap: want, why: `Train demand ${train.waiting} → cap ${cap}`, blocked: cap < want ? 'host-room' : undefined };
+        }
       }
     }
     lane = planRemoteLane({ hosts: input.hosts, need: plan.cap, prevOpen: prev.open, policy: p.remoteLane });
@@ -690,31 +714,33 @@ export function stageSlotsTick(input: {
     const changedAt = releasePlan.delta !== 0 ? at : prev.changedAt !== null ? new Date(prev.changedAt).toISOString() : null;
     const kpi = { waitP50: waitP50(signals, input.now, input.policy.kpiWindowMin), waitPerSlot: releasePlan.waitPerSlot, conflictRate: releasePlan.conflictRate };
     const silence = silenceOf(signals, input.now, rp);
-    stages.release = { waitP50Min: waitP50Min(signals, input.now, input.policy.kpiWindowMin),
+    stages.release = { queueDepth: releasePlan.queueDepth, signalAgeMin: releasePlan.signalAgeMin, waitP50Min: waitP50Min(signals, input.now, input.policy.kpiWindowMin),
       cap: releasePlan.cap, prev: releasePlan.prev, delta: releasePlan.delta, blocked: releasePlan.blocked ?? null, why: releasePlan.why, changedAt,
       lastGoodCap: releasePlan.blocked === 'no-signal' ? prev.lastGood : releasePlan.cap, silence, kpi, room,
     };
     lines.push(`발행 슬롯 ${releasePlan.prev}→${releasePlan.cap}${releasePlan.blocked ? ` [${releasePlan.blocked}]` : ''} · 대기 p50 ${kpi.waitP50 ?? '?'}`);
   }
 
-  const author = input.policy.stages.author;
-  if (author) {
-    const signals = stageSignals(input.signalRows, 'author');
-    const prev = previousStage(input.prev, 'author');
+  for (const stage of ['author', ...QUEUE_STAGES] as const) {
+    const config = input.policy.stages[stage];
+    if (!config) continue;
+    const signals = stageSignals(input.signalRows, stage);
+    const prev = previousStage(input.prev, stage);
     const plan = planStageCap({
-      now: input.now, stage: 'author', policy: author, signals,
+      now: input.now, stage, policy: config, signals,
       current: prev.cap ?? signals.at(-1)?.cap ?? null, lastChangeAt: prev.changedAt,
-      lastGood: prev.lastGood, laneRoom: author.ceiling, ghShareLeft: null,
+      lastGood: prev.lastGood, laneRoom: config.ceiling, ghShareLeft: null,
     });
-    const duration = waitP50Min(signals, input.now, input.policy.kpiWindowMin);
-    stages.author = {
+    const duration = (config.demand ? reviewWaitP50Min : waitP50Min)(signals, input.now, input.policy.kpiWindowMin);
+    stages[stage] = {
+      queueDepth: plan.queueDepth, signalAgeMin: plan.signalAgeMin,
       wired: true, cap: plan.cap, prev: plan.prev, delta: plan.delta, blocked: plan.blocked ?? null, why: plan.why,
       changedAt: plan.delta !== 0 ? at : prev.changedAt === null ? null : new Date(prev.changedAt).toISOString(),
       lastGoodCap: plan.blocked === 'no-signal' ? prev.lastGood : plan.cap,
-      silence: silenceOf(signals, input.now, author), room: author.ceiling, waitP50Min: duration,
+      silence: silenceOf(signals, input.now, config), room: config.ceiling, waitP50Min: duration,
       kpi: { waitP50: waitP50(signals, input.now, input.policy.kpiWindowMin), waitPerSlot: plan.waitPerSlot, conflictRate: plan.conflictRate },
     };
-    lines.push(`Author slots ${plan.prev} → ${plan.cap} · queue age p50 ${duration === null ? 'unavailable' : `${duration} min`}`);
+    lines.push(`${stage === 'author' ? 'Author' : stage} slots ${plan.prev} → ${plan.cap} · queue age p50 ${duration === null ? 'unavailable' : `${duration} min`}`);
   }
 
   // GUARDIAN-SLOT-STALE-GH-BUDGET: every bound carries its basis and age — the same reason held tick after tick is visible as a number
@@ -728,7 +754,8 @@ export function stageSlotsTick(input: {
     if (since && st.blocked && input.now - Date.parse(since) >= 60_000) ages.push(`${s}:${st.blocked} ${Math.round((input.now - Date.parse(since)) / 60_000)}분`);
   }
   if (ages.length) lines.push(`근거 나이 ${ages.join(', ')}`);
-  return { snapshot: { at, stages, line: lines.join(' · '), fast: fast ? { until: new Date(fast.until).toISOString(), by: fast.by } : null }, plan, lane, reviewPlan, testPlan, testLane, implPlan, implLane, releasePlan };
+  const previousTickAt = (input.prev as { at?: unknown } | null)?.at;
+  return { snapshot: { at, ...(typeof previousTickAt === 'string' ? { previousTickAt } : {}), stages, line: lines.join(' · '), fast: fast ? { until: new Date(fast.until).toISOString(), by: fast.by } : null }, plan, lane, reviewPlan, testPlan, testLane, implPlan, implLane, releasePlan };
 }
 
 /** Test stage (pregate) signal row. */
@@ -755,9 +782,10 @@ export function reviewSignalOf(m: { waiting: number; inflight: number; cap: numb
 /** A carried row: the consumer is busy (its tick holds the lock) and wrote nothing since — the last waiting count stands for
  *  now, so a long tick is not «silence» and the sustained fold keeps its run. null = nothing to carry (no prior row). */
 export function carriedSignalOf(rows: readonly unknown[], stage: Stage, at: Date, why: string): Record<string, unknown> | null {
-  const last = stageSignals(rows, stage).at(-1);
+  const consumerRows = rows.filter(r => (r as StageSignal | null)?.source !== 'train');
+  const last = stageSignals(consumerRows, stage).at(-1);
   if (!last) return null;
-  const raw = [...rows].reverse().find((r) => (r as Record<string, unknown>)?.stage === stage) as Record<string, unknown> | undefined;
+  const raw = consumerRows.reverse().find((r) => (r as Record<string, unknown>)?.stage === stage) as Record<string, unknown> | undefined;
   return { at: at.toISOString(), stage, waiting: last.waiting, cap: last.cap, done: 0, refused: {}, ...(typeof raw?.reviewWaiting === 'number' ? { reviewWaiting: raw.reviewWaiting } : {}), carried: why };
 }
 
@@ -814,14 +842,7 @@ export function stageWaitP50Map(snapshot: StageSlotsSnapshot): Readonly<Record<S
     const kpi = (st as { kpi?: { waitP50?: unknown } })?.kpi;
     return typeof kpi?.waitP50 === 'number' && Number.isFinite(kpi.waitP50) ? kpi.waitP50 : null;
   };
-  return {
-    land: read(snapshot.stages.land),
-    test: read(snapshot.stages.test),
-    impl: read(snapshot.stages.impl),
-    review: read(snapshot.stages.review),
-    release: read(snapshot.stages.release),
-    author: read(snapshot.stages.author),
-  };
+  return Object.fromEntries(STAGES.map(stage => [stage, read(snapshot.stages[stage])])) as Record<Stage, number | null>;
 }
 
 /** A review consumer's read: the guardian's review cap when the snapshot is fresh · null = stale / absent / unwired. */

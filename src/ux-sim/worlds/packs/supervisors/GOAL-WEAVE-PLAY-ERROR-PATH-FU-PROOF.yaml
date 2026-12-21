@@ -1,0 +1,11 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-WEAVE-PLAY-ERROR-PATH-FU-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-WEAVE-PLAY-ERROR-PATH-FU-PROOF.ts
+  - id: GOAL-WEAVE-PLAY-ERROR-PATH-FU-THROW-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-WEAVE-PLAY-ERROR-PATH-FU-PROOF.ts
+  - id: GOAL-WEAVE-PLAY-ERROR-PATH-FU-FIVE-ROWS-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-WEAVE-PLAY-ERROR-PATH-FU-PROOF.ts
+  - id: GOAL-WEAVE-PLAY-ERROR-PATH-FU-LEGACY-REOPEN-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-WEAVE-PLAY-ERROR-PATH-FU-PROOF.ts

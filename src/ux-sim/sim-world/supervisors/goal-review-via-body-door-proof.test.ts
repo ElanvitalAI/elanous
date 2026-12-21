@@ -1,4 +1,7 @@
 // GOAL-REVIEW-VIA-BODY-DOOR-PROOF · POSIX fleet only (Windows does not run the SSH gate supervisor).
+import { writeHostFacts } from '../../../guardian-agent/hosts.js';
+import { writeHost } from '../../../resource-ledger/host-registry.js';
+import { resourceLedgerPath } from '../../../resource-ledger/resource-ledger.js';
 import { afterAll, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -9,6 +12,7 @@ import type { BodyCtx, Observation } from '../../../loop-agent/runtime.js';
 import { emptyReviewLoopState, readReviewLoopState, writeReviewLoopState } from '../../../kit/review-loop/index.js';
 import { fileReviewLedgerStore } from '../../../kit/stage-ledger/review.js';
 import { join } from 'node:path';
+import { tmpdir } from 'node:os';
 import { dispatchReview, publishReview, reviewJobCommands } from '../../../agent-substrate/review-body.js';
 import { EX_TEMPFAIL, loadReviewPlacementPolicy, type PlacementRunDeps } from '../../../agent-substrate/review-placement.js';
 import { pinFixedReviewColumn } from '../../../kit/review-mix/fixed-column.fixture.js';
@@ -20,7 +24,7 @@ afterAll(pinFixedReviewColumn());
 const pr = 51842;
 const head = 'b'.repeat(40);
 const timing = { pollIntervalSeconds: 0.05, termGraceSeconds: 0.05, readyIntervalSeconds: 0.01, cleanupMarginSeconds: 0.05 };
-const fixture = () => mkdtempSync(join('/tmp', 'review-body-'));
+const fixture = () => mkdtempSync(join(tmpdir(), 'review-body-'));
 const watchdog = parse(readFileSync(join(import.meta.dir, '../../../self-implement/gate-remote-supervise.policy.yaml'), 'utf8')).test.watchdog_ms;
 const shell = (cmd: string) => spawnSync('sh', ['-c', cmd], { timeout: watchdog });
 
@@ -28,6 +32,8 @@ for (const mode of ['remote', 'relay', 'death', 'timeout', 'exhausted', 'local',
   'body-deadline-two-attempts', 'body-cap-unknown', 'body-outbox-pull-failure', 'body-outbox-empty', 'body-outbox-merge-failure']) {
   test('review-loop start → ' + mode, async () => {
     const root = fixture();
+    const prior = process.env.RESOURCE_FACTS_LEDGER;
+    const ledgerPath = process.env.RESOURCE_FACTS_LEDGER = resourceLedgerPath(root);
     try {
       const dir = join(root, 'review-results');
       const entry = join(root, 'fake-cli');
@@ -41,6 +47,9 @@ for (const mode of ['remote', 'relay', 'death', 'timeout', 'exhausted', 'local',
       const waitEnds: number[] = [];
       const exits: (number | null)[] = [];
       const hosts = mode === 'local' || unknown ? [] : ['body-a', 'body-b', 'body-c'];
+      for (const host of hosts) writeHost({ op: 'add', host, by: 'GUARDIAN', health: 'ready',
+        reason: 'Synthetic review body', addTags: ['role:review'] }, { ledgerPath });
+      writeHostFacts(hosts.map((host, load1) => ({ host, reachable: true, load1, ncpu: 16, memAvailGb: 32, diskFreeMb: 60000 })), new Date(), ledgerPath);
       const policy = { ...loadReviewPlacementPolicy(), remoteCwd: root, remoteEntry: entry, remoteConfigDir: root + '/remote',
         sshConnectTimeoutSec: 2, loopBodyLimitSec: stalled ? 10 : watchdog / 1000 };
       const row = { pr, headCommit: head, currentHeadCommit: head, reviewed: true, verdict: 'fail', mustFix: ['synthetic finding'] };
@@ -64,12 +73,11 @@ exec "${process.execPath}" "${root}/save.ts"
         console.log(JSON.stringify(row));
       `);
       const ports: PlacementRunDeps & { localHost: string } = {
-        localHost: 'origin', hosts: () => ({ localCap: unknown ? null : mode === 'relay' ? 0 : 1, hosts: hosts.map((host, load1) => ({ host, load1, cap: 1, ncpu: 4 })) }),
+        localHost: 'origin', hosts: () => ({ localCap: unknown ? null : mode === 'relay' ? 0 : 1, hosts: hosts.map((host, load1) => ({ host, load1, cap: 1, ncpu: 4, preemptible: mode === 'relay' })) }),
         isHq: () => true, claimLocalAcp: () => () => {},
         relayFor: () => () => ({ backend: 'fixture', url: 'http://localhost' }),
-        brainChoices: () => host => mode === 'relay' && host !== 'origin'
-          ? { ok: false, host, role: 'review', refused: 'relay only', skipped: [], allOut: true }
-          : ({ ok: true, role: 'review', host, id: host, account: host, provider: '', model: '',
+        // SPOT-REVIEW-BODY-CAPS: cached logins must not override a preemptible body's relay.
+        brainChoices: () => host => ({ ok: true, role: 'review', host, id: host, account: host, provider: '', model: '',
           billing: 'subscription', why: 'fixture', skipped: [], failoverLeft: 0 }),
         out: stdout => writeFileSync(join(root, 'log'), stdout),
         log(event, data) { if (event === 'body-infra') failures.push(String(data.host)); },
@@ -115,7 +123,7 @@ exec "${process.execPath}" "${root}/save.ts"
       });
       const reviewer = decideReviewer({ pr, policy: loadReviewMixPolicy(), signals: null }).primary;
       const log = join(root, 'log');
-      const start = deps.start(pr, head, reviewer, log);
+      const start = deps.start(pr, head, reviewer, log, mode === 'remote' ? { fleetHost: hosts[1] } : {});
       if (!start.ok) throw new Error(start.why);
       const code = await done;
       const refused = mode === 'local' || mode === 'exhausted' || unknown || stalled;
@@ -139,7 +147,7 @@ exec "${process.execPath}" "${root}/save.ts"
         }
         expect(Math.max(...waitEnds)).toBeLessThanOrEqual(firstTick! + policy.loopBodyLimitSec * 1000);
       }
-      expect(seen).toEqual(unknown || mode === 'local' ? [] : mode === 'remote' || mode === 'relay' ? ['body-a'] : ['body-a', 'body-b']);
+      expect(seen).toEqual(unknown || mode === 'local' ? [] : mode === 'remote' ? ['body-b'] : mode === 'relay' ? ['body-a'] : ['body-a', 'body-b']);
       expect(failures).toEqual(refused ? seen : seen.slice(0, -1));
       if (refused) {
         expect(readReviewResultView(dir, pr, head)).toBeNull();
@@ -167,7 +175,10 @@ exec "${process.execPath}" "${root}/save.ts"
         if (mode !== 'local') publishReview(root, seen.at(-1)!, pr, head, publication!);
         expect(readdirSync(dir)).toEqual([name]);
       }
-    } finally { rmSync(root, { recursive: true, force: true }); }
+    } finally {
+      if (prior === undefined) delete process.env.RESOURCE_FACTS_LEDGER; else process.env.RESOURCE_FACTS_LEDGER = prior;
+      rmSync(root, { recursive: true, force: true });
+    }
   }, 30000);
 }
 

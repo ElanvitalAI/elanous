@@ -76,7 +76,7 @@ test('independent run-doctor watch: seeds 1–5 open one SUP incident only when 
       expect(fresh).toMatchObject({ stalled: false, incident: null, stallAfterMin: 15 });
       const stopped = watchRunDoctor(root, defs, now, () => (15 + seed) * MIN);
       expect(stopped.stalled).toBe(true);
-      expect(stopped.incident).toMatchObject({ key: 'loop-stalled:run-doctor', owner: 'SUP', severity: 'P1' });
+      expect(stopped.incident).toMatchObject({ key: 'loop-stalled:run-doctor', owner: 'FED-AUDITOR', severity: 'P1' });
       expect(stopped.ageMin).toBe(15 + seed);
       const again = watchRunDoctor(root, defs, now, () => (15 + seed) * MIN);
       expect(again.incident?.key).toBe(stopped.incident?.key);

@@ -15,11 +15,14 @@
 // 세 얼굴 — 관측: `world-host-observation` rows ⊕ `eln world host show <h>` (registryReason names the tick) · 판단 근거: the policy
 //   block (window · streak · transport rc · common-failure hold · HQ never down) · 수복과 인계: down ⊕ ready are both the guardian's
 //   own reversible writes; a transition whose verify fails is an incident row (`result: failed`) for the guardian's next pulse.
+import { reconcileHostLifecycle, reflexLeaseHold } from '../../res-graphs/host-ledger-lifecycle.js';
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { appendRx, appendRxOnce, loadElanLedgerPolicy, rxPath, rxRow, sweepRxFile, type ElanLedgerPolicy, type RxRow } from '../elan-ledger/index.js';
+import { logDiagnostic } from '../../mss/logging/diagnostic-sink.js';
+import { readJson, writeJsonAtomic } from '../homeostasis/ledger.js';
 import { loadActorContractPolicy } from '../../worker/actor-register.js';
 import { healthReasonOf } from '../../resource-ledger/host-registry.js';
 import {
@@ -211,7 +214,7 @@ export function recovered(obs: readonly WorldHostObservationEvent[], p: HostObse
 }
 
 /** Pure: one tick's verdicts. */
-export function judgeHostHealth(rows: readonly HostHealthRow[], events: readonly { event: string }[], p: HostObservationPolicy, now: Date): HostHealthJudgement {
+export function judgeHostHealth(rows: readonly HostHealthRow[], events: readonly { event: string }[], p: HostObservationPolicy, now: Date, fresh: readonly WorldHostObservationEvent[] = []): HostHealthJudgement {
   const byHost = observationsByHost(events, p, now);
   // Common failure: most RECENTLY ALIVE hosts (an ok transport observation inside the window) fail their newest one at once — the
   // dark side is us (HQ network), not them. A host dead for the whole window (12-09 live: 73 of 80 «active» rows were long-gone
@@ -237,14 +240,17 @@ export function judgeHostHealth(rows: readonly HostHealthRow[], events: readonly
         reason: `host-health: ${streak} transport failures in a row within ${p.windowMin}m (${tail.join(' · ')}) — reversible: ssh ⊕ tailnet ok ×${p.recoverConsecutiveOk} → ${p.readyHealth}` });
       continue;
     }
-    if (health === p.downHealth && streak === 0 && recovered(obs, p)) {
+    const reflexRecovered = reflexLeaseHold(r.reason) && p.recoverRequires.every(signal =>
+      fresh.some(o => o.host === r.host && o.signal === signal && o.ok)) &&
+      !fresh.some(o => o.host === r.host && isTransportFail(o, p));
+    if (health === p.downHealth && (reflexRecovered || (streak === 0 && recovered(obs, p)))) {
       // a down row with no reason at all is read as a transport down (12-16 elangram: down · reason empty → held forever) — a disk or
       // maintenance down must name its reason, and a named reason outside the tokens is still held
       const why = (r.reason ?? '').trim().toLowerCase();
-      if (why && !p.recoverReasonTokens.some(t => why.includes(t.toLowerCase()))) { held.push({ host: r.host, why: `down for another reason («${(r.reason ?? '').slice(0, 80)}») — not lifted by transport probes` }); continue; }
+      if (!reflexRecovered && why && !p.recoverReasonTokens.some(t => why.includes(t.toLowerCase()))) { held.push({ host: r.host, why: `down for another reason («${(r.reason ?? '').slice(0, 80)}») — not lifted by transport probes` }); continue; }
       const ev = obs.filter(o => o.ok && p.recoverRequires.includes(o.signal)).slice(-p.recoverRequires.length * p.recoverConsecutiveOk).map(brief);
       transitions.push({ host: r.host, from: r.health, to: p.readyHealth, evidence: ev,
-        reason: `host-health: recovered — ${p.recoverRequires.join(' ⊕ ')} ok ×${p.recoverConsecutiveOk} after the last failure (${ev.join(' · ')})` });
+        reason: `host-health: recovered — ${p.recoverRequires.join(' ⊕ ')} ok ${reflexRecovered ? 'in the current tick (lease reflex)' : `×${p.recoverConsecutiveOk}`} after the last failure (${ev.join(' · ')})` });
     }
   }
   return { transitions, held, commonFailure };
@@ -271,7 +277,7 @@ export function selfProbeTargets(rows: readonly HostHealthRow[], events: readonl
     if (o.source === 'guardian:self-probe' && t > (lastSelfProbeAt.get(o.host) ?? 0)) lastSelfProbeAt.set(o.host, t);
   }
   const down = (r: HostHealthRow) => Number(r.health === p.downHealth);
-  const ordered = rows.filter(r => !r.hq && (r.health === p.downHealth || (lastAt.get(r.host) ?? 0) < silentFrom))
+  const ordered = rows.filter(r => !r.hq && r.health !== 'standby' && (r.health === p.downHealth || (lastAt.get(r.host) ?? 0) < silentFrom))
     .sort((a, b) => down(b) - down(a) || (lastAt.get(a.host) ?? 0) - (lastAt.get(b.host) ?? 0) || a.host.localeCompare(b.host));
   // r1 must (no starvation): answering down hosts take at most budget − 1 slots — the rest stays on the old order, so a set of
   // answering hosts that never meet ssh ⊕ tailnet cannot keep every other down row from its probe forever.
@@ -293,7 +299,8 @@ export function selfProbeTargets(rows: readonly HostHealthRow[], events: readonl
   const rank = (r: HostHealthRow) => r.health !== p.downHealth ? 2 : lastOkAt.has(r.host) ? 1 : 0;
   const rest = ordered.filter(r => !picked.has(r.host)).map((r, i) => ({ r, i }))
     .sort((a, b) => rank(a.r) - rank(b.r) || (rank(a.r) < 2 ? byProbe(a.r, b.r) : 0) || a.i - b.i).map(x => x.r);
-  return [...first, ...rest].slice(0, budget).map(r => r.host);
+  return [...first, ...rest].sort((a, b) => Number(reflexLeaseHold(b.reason)) - Number(reflexLeaseHold(a.reason)))
+    .slice(0, budget).map(r => r.host);
 }
 
 /** One observation row (observers call this through `recordHostObservation`). */
@@ -323,7 +330,9 @@ function guardianProbe(row: WorldHostObservationEvent): boolean {
 
 /** Same observation ignoring the timestamp — a lease probe or self-probe that repeats ok/fail/rc/detail is not a new fact. */
 function sameHostObservation(a: WorldHostObservationEvent, b: WorldHostObservationEvent): boolean {
-  return a.host === b.host && a.signal === b.signal && a.ok === b.ok && a.source === b.source
+  return a.host === b.host && a.signal === b.signal && a.ok === b.ok
+    // Both guardian paths report tailnet offline. Keep independent transport evidence distinct.
+    && (a.source === b.source || (a.signal === 'tailnet' && guardianProbe(a) && guardianProbe(b)))
     && (a.rc ?? null) === (b.rc ?? null) && (a.detail ?? '') === (b.detail ?? '');
 }
 
@@ -343,6 +352,7 @@ function observationWrites(rows: readonly WorldHostObservationEvent[], prior: re
   for (const row of rows) {
     // Independent transport attempts count toward the failure streak, even with identical results.
     if (!guardianProbe(row)) {
+      last.set(`${row.host}|${row.signal}`, row);
       out.push(row);
       continue;
     }
@@ -356,10 +366,72 @@ function observationWrites(rows: readonly WorldHostObservationEvent[], prior: re
   return out;
 }
 
+// The guardian can exit between pulses. Keep the timestamps of consecutive failures
+// beside this universe's ledger, so the policy window can age them out individually.
+type LeaseStreak = { at: number; failures: number[] };
+const streakPath = (ledger: string) => ledger + '.lease-streaks.json';
+
+function leaseStreaks(ledger: string, since: number): Map<string, LeaseStreak> {
+  const saved = readJson<Record<string, LeaseStreak>>(streakPath(ledger));
+  const streaks = new Map<string, LeaseStreak>();
+  for (const [host, row] of Object.entries(saved ?? {})) {
+    if (!Number.isFinite(row?.at) || row.at < since || !Array.isArray(row.failures)) continue;
+    const failures = row.failures.filter(t => Number.isFinite(t) && t >= since && t <= row.at);
+    streaks.set(host, { at: row.at, failures });
+  }
+  return streaks;
+}
+
+/** Under the existing ledger lock, before write-on-change filters the batch.
+ * A repeated host in the same pulse or a delayed older batch cannot advance the count. */
+function countLeaseFailures(ledger: string, rows: readonly WorldHostObservationEvent[]): void {
+  const probes = rows.filter(r => r.source === 'guardian:lease-probe');
+  if (!probes.length) return;
+  const policy = loadHostObservationPolicy();
+  const since = Math.max(...probes.map(r => Date.parse(r.at))) - policy.windowMin * 60_000;
+  const streaks = leaseStreaks(ledger, since);
+  for (const row of probes) {
+    const at = Date.parse(row.at);
+    const last = streaks.get(row.host);
+    if (!Number.isFinite(at) || at < since || (last && last.at >= at)) continue;
+    const failures = isTransportFail(row, policy) ? [...(last?.failures ?? []), at] : [];
+    streaks.set(row.host, { at, failures });
+  }
+  writeJsonAtomic(streakPath(ledger), Object.fromEntries(streaks));
+}
+
+export function leaseReclaimHosts(ledger: string, now: Date, depth: number, trigger: 'watch' | 'lease'): Set<string> {
+  const since = now.getTime() - loadHostObservationPolicy().windowMin * 60_000;
+  const urgent = new Set<string>();
+  for (const [host, row] of leaseStreaks(ledger, since)) {
+    if (row.at > now.getTime() || (trigger === 'lease' && row.at !== now.getTime())) continue;
+    if (row.failures.length >= depth) urgent.add(host);
+  }
+  return urgent;
+}
+
 let observationKeepaliveMs: number | undefined;
+
+/** Count answered failures before write-on-change coalesces identical lease observations. */
+export function leaseCommandCounts(probes: Parameters<typeof leaseProbeObservations>[0]) {
+  const counts = { 'probe-command-failed': 0, unknown: 0 };
+  for (const probe of probes) if (probe.commandFailure) counts[probe.commandFailure]++;
+  return counts;
+}
 
 /** Append observations to the lease ledger (validated · one lock). Never throws — an observer is never broken by its report.
  *  Unchanged lease/self-probe facts inside the keepalive window are not appended (RES-LEDGER-WRITE-ON-CHANGE). */
+/** SPOT-RECLAIM-DETECT-LAG: record lease probe rows at probe time — one row builder (with the ssh rc) the guardian pulse and the
+ *  proof scenes share (HOST-PROBE-RC-NOT-TRANSPORT). Lives in the kit, not the supervisor path (PLUGIN-FIRST-RATCHET). */
+export function recordLeaseProbes(probes: Parameters<typeof leaseProbeObservations>[0], now: Date, path?: string): boolean {
+  const counts = leaseCommandCounts(probes);
+  if (counts['probe-command-failed'] || counts.unknown) {
+    try { logDiagnostic('guardian.lease', 'command-failures', counts, { level: 'warn' }); }
+    catch { /* A diagnostic failure must not drop the observation. */ }
+  }
+  return recordHostObservations(leaseProbeObservations(probes, now.toISOString()), path);
+}
+
 export function recordHostObservations(rows: readonly WorldHostObservationEvent[], path?: string): boolean {
   if (!rows.length) return true;
   try {
@@ -371,9 +443,17 @@ export function recordHostObservations(rows: readonly WorldHostObservationEvent[
       return true;
     }
     const keepalive = observationKeepaliveMs ??= loadActorContractPolicy().refreshMs;
-    r.recordWorldEventsWith(ledger, prior =>
-      observationWrites(rows, prior, keepalive) as unknown as readonly WorldLedgerEvent[]);
-    return true;
+    let counted = true;
+    r.recordWorldEventsWith(ledger, prior => {
+      try { countLeaseFailures(ledger, rows); }
+      catch (error) {
+        counted = false;
+        try { logDiagnostic('guardian.lease', 'streak-write-failed', { error: String(error) }, { level: 'warn' }); }
+        catch { /* Keep recording observations even if diagnostics fail. */ }
+      }
+      return observationWrites(rows, prior, keepalive) as unknown as readonly WorldLedgerEvent[];
+    });
+    return counted;
   } catch { return false; }
 }
 
@@ -469,7 +549,7 @@ export function hostHealthTick(d: HostHealthTickDeps): HostHealthTickReport {
   const probed = selfProbeTargets(rows, before, d.policy, d.now);
   const fresh = probed.flatMap(h => d.probe(h));
   if (fresh.length) d.record(fresh);
-  const j = judgeHostHealth(rows, [...before, ...fresh], d.policy, d.now);
+  const j = judgeHostHealth(rows, [...before, ...fresh], d.policy, d.now, fresh);
   const applied: HostHealthTransition[] = []; const failed: Array<HostHealthTransition & { after: string | null }> = [];
   const rx: WorldHostCognitionEvent[] = [];
   for (const t of j.transitions) {
@@ -557,6 +637,7 @@ export { healthReasonOf };
 /** The live tick: candidates = active registry hosts (resource facts) · health/reason from the world ledger · write = writeHost. */
 export function liveHostHealthTick(now = new Date(), opts: {
   ledgerPath?: string; policyPath?: string; stateRoot?: string;
+  leases?: readonly import('../../res-graphs/burst.js').Lease[];
   recoveryPorts?: import('../host-readiness/recovery.js').RecoveryPorts;
   /** the network boundary (tailnet ⊕ ssh) — sims replace it; live = selfProbe */
   probe?: (host: string) => WorldHostObservationEvent[];
@@ -569,6 +650,7 @@ export function liveHostHealthTick(now = new Date(), opts: {
   /* eslint-enable @typescript-eslint/no-require-imports */
   const path = opts.ledgerPath ?? rl.resourceLedgerPath();
   const policy = loadHostObservationPolicy(opts.policyPath);
+  reconcileHostLifecycle(path, now, opts.leases ?? (opts.ledgerPath ? [] : undefined));
   // ELAN-V2 RX-LEDGER: the guardian family of the path policy (elan/guardian/rx.jsonl) · swept each pulse (a failed write → OP → DIRECTOR)
   let rxFile: string | null = null; let rxPolicy: ElanLedgerPolicy | null = null;
   try {
@@ -584,6 +666,7 @@ export function liveHostHealthTick(now = new Date(), opts: {
   } catch { rxFile = null; /* the cognition rows still carry the transition */ }
   let seen: readonly { event: string }[] = [];
   const rowOf = (host: string) => { const actors = wr.foldWorld(rl.readResourceLedger(path), new Date()).actors; return hr.hostRowOf(actors, host); };
+  const revisions = new Map<string, number | undefined>();
   let report = hostHealthTick({
     now, policy,
     rows: () => {
@@ -593,6 +676,7 @@ export function liveHostHealthTick(now = new Date(), opts: {
       // written (refused «not in the registry»), and judging it re-appended the same refusal every tick (12-11 ~680×/day).
       return rf.resourceFacts(opts.ledgerPath ? { ledgerPath: opts.ledgerPath } : {}).hosts.filter(f => (f.state ?? 'active') === 'active' && hr.hostRowOf(actors, f.host)?.registered === true).map(f => {
         const row = hr.hostRowOf(actors, f.host);
+        revisions.set(f.host, row?.registryHealthRevision);
         // the reason of the write that MOVED health — a later tag / proposal row overwrites meta.registryReason but not the health
         // (12-17 elangram: an OP tag proposal at 09:52 replaced the transport reason → «down for another reason» held it forever)
         const reason = row ? healthReasonOf(events, f.host) : null;
@@ -603,7 +687,7 @@ export function liveHostHealthTick(now = new Date(), opts: {
     probe: h => (opts.probe ? opts.probe(h) : selfProbe(h, policy, now)),
     record: r => { recordHostObservations(r as unknown as WorldHostObservationEvent[], path); },
     write: (host, health, reason) => {
-      hr.writeHost({ op: 'set', host, by: 'GUARDIAN', reason, health }, { ledgerPath: path });
+      hr.writeHost({ op: 'set', host, by: 'GUARDIAN', reason, health }, { ledgerPath: path, guard: row => row?.state === 'active' && row.registryHealthRevision === revisions.get(host) });
       return rowOf(host)?.health ?? null;
     },
     ...(rxFile && rxPolicy ? { rx: { policy: rxPolicy, append: (rows: readonly RxRow[]) => appendRx(rxFile, rows), appendOnce: (rows: readonly RxRow[]) => { appendRxOnce(rxFile, rows); } } } : {}),
@@ -613,6 +697,8 @@ export function liveHostHealthTick(now = new Date(), opts: {
     try {
       const { recoverWorkers } = require('../host-readiness/recovery.js') as typeof import('../host-readiness/recovery.js');
       const root = opts.stateRoot ?? (require('../../instance/resolve.js') as typeof import('../../instance/resolve.js')).effectiveInstanceRoot();
+      const { recordSeen } = require('../res-organs/world-rows-live.js') as typeof import('../res-organs/world-rows-live.js');
+      recordSeen(root, returned.map(host => ({ host, reachable: true })), now.toISOString());
       report = { ...report, recoverySteps: recoverWorkers(root, returned, now, opts.ledgerPath, opts.recoveryPorts) };
     } catch (e) { report = { ...report, recoverySteps: [String(e)] }; }
   }

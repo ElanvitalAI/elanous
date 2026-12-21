@@ -119,4 +119,5 @@ doors:
   phase-set: ['phase', 'set', '{phase}', '--land', '{land}', '--green', '{green}', '--why', '{why}', '--by', 'OP']
   worktree-remove: ['git', '-C', '{repo}', 'worktree', 'remove', '{path}']
   director-card: ['msg', 'post', '--from', 'OP', '--to', 'OP', '--kind', 'decision', '--intent', 'decision', '--body', '[OP 엘란 · 크리티컬 · Director 결정 필요] {body}']
-  digest: ['msg', 'post', '--from', 'OP', '--to', 'OP', '--kind', 'info', '--intent', 'info', '--no-needs-reply', '--body', '[OP 엘란 · 사후보고 · {n}건] {body}']
+  # Info self-mail becomes a wake. Keep each report separate from unrelated OP threads.
+  digest: ['msg', 'post', '--from', 'OP', '--to', 'OP', '--kind', 'report', '--intent', 'info', '--no-needs-reply', '--no-reply-to', '--no-coalesce', '--body', '[OP decision report · {n}] {body}']

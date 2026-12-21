@@ -175,6 +175,7 @@ export function parseOrganSpec(text: string, liaison?: LiaisonSource): { spec: O
   if (id && !/^[a-z][a-z0-9-]*$/u.test(id)) errors.push('id: lower-case letters, digits, dashes');
   const level = doc.level as OrganLevel;
   if (!LEVELS.includes(level)) errors.push(`level: one of ${LEVELS.join(' · ')}`);
+  if (id === 'dev-mission' && level === 'shadow') errors.push('level: dev-mission requires live or off');
   const audience = doc.audience as OrganAudience | undefined;
   if (audience !== undefined && !AUDIENCES.includes(audience)) errors.push(`audience: one of ${AUDIENCES.join(' · ')}`);
   const members: OrganMember[] = [];
@@ -371,6 +372,7 @@ export function loadOrgans(repo = REPO, catalog: VerbCatalog | null = shippedVer
     if (!existsSync(file)) return [];
     const { spec, errors } = parseOrganSpec(readFileSync(file, 'utf8'), liaison);
     const errs = spec && spec.id !== name ? [`id ${spec.id} ≠ directory ${name}`] : errors;
+    if (spec?.level === 'shadow') errs.push('level: shadow is unsupported for installed organs; use live or off');
     const ok = spec && !errs.length ? withVerbCalls(spec, catalog) : null;
     return [{ dir: join(root, name), name, spec: ok, errors: errs, members: ok ? resolveMembers(ok, repo, packTemplates) : [], verbs: ok ? resolveVerbs(ok) : [],
       source, templateRoots: [repoTemplates, ...packTemplates] }];

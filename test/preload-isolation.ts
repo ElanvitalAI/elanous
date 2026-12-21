@@ -21,8 +21,8 @@
 // `tmpdir()/elanous-test-*-<pid>`)과 동형. `homedir()`+`.elanous` 하드코딩은 격리 게이트
 // (scripts/ci-isolation-hardcode-gate.ts) 위반이자 격리의 정반대이므로 금지.
 import { homedir, tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { mkdirSync, rmSync } from 'node:fs';
+import { join, sep } from 'node:path';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { GIT_LOCATION_ENV_KEYS } from '../scripts/lib/deterministic-env.js';
 import { logPreloadEvent } from './preload-debug.js';
 import { normRoot, prodInstanceRoot, TEST_USER_HOME_ENV, TEST_USER_HOME_PID_ENV } from '../src/instance/resolve.js';
@@ -34,6 +34,17 @@ import { normRoot, prodInstanceRoot, TEST_USER_HOME_ENV, TEST_USER_HOME_PID_ENV 
 // ⛔ TEST-ISOLATION-HOLES (12-03): logging initialises the debug sink (logs dir · identity.json) under whatever state
 //   root is current. Logging before ELANOUS_STATE_DIR is isolated wrote into the inherited/operating root, so every
 //   preload event is queued here and flushed at the end, after isolation.
+// Mission workers can inherit a temp directory inside the operating ledger tree.
+// Keep the production write guard closed and put test fixtures in the checkout.
+const temp = normRoot(tmpdir());
+if (temp === prodInstanceRoot() || temp.startsWith(prodInstanceRoot() + sep)) {
+  const base = join(import.meta.dir, '..', '.elanous-test');
+  mkdirSync(base, { recursive: true });
+  const scratch = mkdtempSync(join(base, 'tmp-'));
+  process.on('exit', () => rmSync(scratch, { recursive: true, force: true }));
+  process.env.TMPDIR = scratch;
+}
+
 const pendingEvents: Array<[string, unknown]> = [];
 
 const SCRUBBED_ENV_PREFIXES = ['ELANOUS_POD_', 'KUBERNETES_', 'ELANOUS_HARNESS_'] as const;

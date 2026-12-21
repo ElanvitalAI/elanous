@@ -58,8 +58,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     lease(60);
     await invoke(3, 'start', '--apply');
     assert.equal(calls, 0);
-    assert.equal(reads.length, 1);
-    assert.match(reads[0]!, /hq-dr-failover-door\.yaml$/);
+    assert.equal(reads.length, 0);
     assert.deepEqual(readdirSync(dr), ['decisions']);
     assert.match(await invoke(3, 'start'), /door is CLOSED/);
     ports.env.DR_FAILOVER_CONFIRM = 'TRANSFER';
@@ -101,16 +100,16 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     }
     assert.match(messages.join('\n'), /Cloud HQ move started/);
     now++;
-    await invoke(0, 'start', '--apply');
+    await invoke(4, 'start', '--apply');
     assert.equal(readdirSync(decisions).length, 1);
-    assert.equal(starts, 2);
+    assert.equal(starts, 1);
     ports.env = {};
     now++;
     await invoke(0, 'request', '--reason', 'check cancellation');
     await invoke(0, 'cancel', '--reason', 'office restored');
     assert.equal(latest().scenario, 'NONE');
     assert.ok(!readdirSync(dr).includes('failover-request.json'));
-    assert.equal(starts, 2);
+    assert.equal(starts, 1);
 
     for (const answer of ['no', 'yes', 'timeout']) {
       now++;
@@ -126,7 +125,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         assert.equal(latest().scenario, 'B_CLOUD');
         await invoke(0, 'tick');
       } else assert.match(result, answer === 'no' ? /declined/ : /expired/);
-      assert.equal(starts, answer === 'no' ? 2 : 3);
+      assert.equal(starts, answer === 'no' ? 1 : 2);
     }
     return { ok: true };
   },

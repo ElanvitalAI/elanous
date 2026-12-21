@@ -16,7 +16,7 @@ interface Route {
 
 interface LightCliPolicy {
   routes: Route[];
-  kpi: { candidatePerHour: number; topFullLimit: number };
+  kpi: { windowsStartupBudgetMs: number; candidatePerHour: number; topFullLimit: number };
 }
 
 export type LightCliRoute = Route['id'];

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-UPDATE-BUSY-SIGNAL-SHEET-FU": {
+      "expect": "green",
+      "reason": "The real sheet renders owner and recent-output busy signals, including missing owner metadata.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

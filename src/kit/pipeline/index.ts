@@ -130,6 +130,7 @@ export function parsePipelineContract(text: string): { contract: PipelineContrac
 // ── lint: the contract against the facts the caller reads (liaison map · decision routing · agents · stage-slots · op-phase) ──
 
 export interface PipelineLintFacts {
+  readonly actorOf?: (address: string) => string;
   /** liaison-map rnr: the A of a domain (null = no such domain). */
   readonly rnrA: (domain: string) => string | null;
   /** liaison-map actors: sla_min · up (null = no such actor). */
@@ -165,12 +166,12 @@ export function lintPipelineContract(c: PipelineContract, f: PipelineLintFacts):
       if (row.measure === null) err('pipeline-kpi-measure-null', `${at}: kpi_tree ${s.liaisonStage} measure null — a pipeline stage KPI must be measured`);
       else if (row.measure !== s.kpi.measure) err('pipeline-kpi-measure', `${at}: measure ${s.kpi.measure} but kpi_tree ${s.liaisonStage} measure = ${row.measure}`);
     }
-    const a = f.agent(s.A);
+    const a = f.agent(s.demand);
     if (a) {
-      if (!a.kpis.includes(s.kpi.name)) err('pipeline-kpi-owner', `${at}: ${s.A} agent.yaml has no KPI ${s.kpi.name}`);
-      if (!a.contractStages.includes(s.id)) err('pipeline-contract-ref', `${at}: ${s.A} agent.yaml has no contract: { file: graphs/contracts/pipeline.yaml, stage: ${s.id} }`);
+      if (!a.kpis.includes(s.kpi.name)) err('pipeline-kpi-owner', `${at}: ${s.demand} agent.yaml has no KPI ${s.kpi.name}`);
+      if (!a.contractStages.includes(s.id)) err('pipeline-contract-ref', `${at}: ${s.demand} agent.yaml has no contract: { file: graphs/contracts/pipeline.yaml, stage: ${s.id} }`);
     }
-    if (s.demand !== s.A) err('pipeline-signal-writer', `${at}: demand ${s.demand} ≠ A ${s.A} — the stage's demand has one writer, its A`);
+    if ((f.actorOf?.(s.demand) ?? s.demand) !== s.A) err('pipeline-signal-writer', `${at}: demand ${s.demand} ≠ A ${s.A} — the stage's demand has one writer, its A`);
     const owner = f.decisionOwner(s.decisionKind);
     if (owner === null) err('pipeline-decision-kind', `${at}: decision_kind ${s.decisionKind} is not a decision-routing.yaml kind`);
     else if (owner !== s.A) err('pipeline-decision-owner', `${at}: decision ${s.decisionKind} owner ${owner} ≠ A ${s.A}`);

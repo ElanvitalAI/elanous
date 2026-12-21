@@ -102,7 +102,7 @@ export interface HandBlockRow {
 }
 /** `ignored` = the tree holds git-ignored files (`git status --porcelain --ignored` «!!») — an archive branch cannot keep them,
  *  so such a tree is never removed (Terra #40824 must-fix 1). Absent = unknown → treated as present. */
-export interface HandWorktree { readonly path: string; readonly branch: string | null; readonly head: string; readonly dirty: boolean; readonly unpushed: number; readonly ignored?: boolean }
+export interface HandWorktree { readonly remote?: true; readonly path: string; readonly branch: string | null; readonly head: string; readonly dirty: boolean; readonly unpushed: number; readonly ignored?: boolean }
 export interface HandProcess { readonly pid: number; readonly cwd: string }
 export interface HandMail { readonly id: number; readonly from: string; readonly body: string; readonly refs?: readonly string[] }
 
@@ -168,7 +168,7 @@ export interface HandReleaseReport {
   readonly claim?: { readonly writer: string; readonly owner: string };
   readonly tagsDropped?: readonly string[];
   readonly othersHeld?: readonly string[];
-  readonly worktrees?: ReadonlyArray<{ readonly path: string; readonly branch: string | null; readonly archived?: string; readonly sha?: string; readonly removed: boolean; readonly kept?: 'ignored-files'; readonly error?: string }>;
+  readonly worktrees?: ReadonlyArray<{ readonly path: string; readonly branch: string | null; readonly archived?: string; readonly sha?: string; readonly removed: boolean; readonly kept?: 'ignored-files' | 'remote'; readonly error?: string }>;
   readonly stopped?: readonly number[];
   readonly stopFailed?: readonly number[];
   readonly mailForwarded?: ReadonlyArray<{ readonly id: number; readonly to: string; readonly as: number }>;
@@ -177,6 +177,12 @@ export interface HandReleaseReport {
   /** HAND-RELEASE-BLOCK-RESUME ② — the open blocks this return closed (closed-unanswered). */
   readonly blocksResumed?: ReadonlyArray<{ readonly cell: string; readonly version: string; readonly on: string }>;
   readonly errors: readonly string[];
+}
+
+/** Human-readable claim outcome for work release. Keep the raw CAS results in JSON. */
+export function formatReleaseClaim(report: HandReleaseReport): string {
+  const owner = report.claim?.owner === 'swapped' ? 'cleared' : report.claim?.owner;
+  return `  ① claim writer=${report.claim?.writer} owner=${owner} · tags dropped ${report.tagsDropped?.length ?? 0}`;
 }
 
 const err = (e: unknown): string => (e instanceof Error ? e.message : String(e)).split('\n')[0]!.slice(0, 160);
@@ -263,8 +269,8 @@ export function releaseHand(input: { readonly seat: string; readonly cell: strin
     } catch (e) { errors.push(`worktrees: ${err(e)}`); }
   }
   // Ignored files cannot ride an archive branch: such a tree stays (marked for a manual keep) and so do its processes.
-  const keptIgnored = trees.filter((t) => t.ignored !== false);
-  trees = trees.filter((t) => t.ignored === false);
+  const keptIgnored = trees.filter((t) => t.remote || t.ignored !== false);
+  trees = trees.filter((t) => !t.remote && t.ignored === false);
   const stopped: number[] = []; const stopFailed: number[] = [];
   if (trees.length) {
     try {
@@ -275,8 +281,8 @@ export function releaseHand(input: { readonly seat: string; readonly cell: strin
       }
     } catch (e) { errors.push(`processes: ${err(e)}`); }
   }
-  const worktrees: Array<{ path: string; branch: string | null; archived?: string; sha?: string; removed: boolean; kept?: 'ignored-files'; error?: string }> =
-    keptIgnored.map((t) => ({ path: t.path, branch: t.branch, removed: false, kept: 'ignored-files' as const }));
+  const worktrees: Array<{ path: string; branch: string | null; archived?: string; sha?: string; removed: boolean; kept?: 'ignored-files' | 'remote'; error?: string }> =
+    keptIgnored.map((t) => ({ path: t.path, branch: t.branch, removed: false, kept: t.remote ? 'remote' : 'ignored-files' }));
   for (const wt of trees) {
     let archived: string | undefined; let sha: string | undefined;
     if (wt.dirty || wt.unpushed > 0) {

@@ -1,3 +1,4 @@
+import { organLabel } from '../../loop-agent/organ-id.js';
 /**
  * MAIL-TRIAGE-TASKQUEUE (0.3.36 P0 · owner: «메시지 도착을 보고 taskqueue 에 바로 트리아지 · 쏟아지는 메시지를 우아하게»).
  *
@@ -319,7 +320,7 @@ export function createMailTriageLedger(options: MailTriageLedgerOptions = {}): M
       digestSince = null;
       digestSerial += 1;
       const announces = items.filter((item) => item.kind === 'announce');
-      const lines = items.map((item) => `#${item.msgId} · ${item.from} · ${item.kind} · ${item.body}`);
+      const lines = items.map((item) => `#${item.msgId} · ${organLabel(item.from)} · ${item.kind} · ${item.body}`);
       const text = [
         `[mail digest] ${items.length} info item${items.length === 1 ? '' : 's'} (batched every ${Math.round(digestMs / 60_000)} min)`,
         ...lines,

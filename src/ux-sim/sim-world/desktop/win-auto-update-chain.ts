@@ -1,4 +1,5 @@
 import { parse } from 'yaml';
+import nativePolicy from '../../../../graphs/policies/desktop-win-native-fallback.yaml';
 import assert from 'node:assert/strict';
 import { loadGraphPluginFromDir } from '../../../graph-runner/graph-manifest-loader.js';
 import { executeDecisionNodeStep } from '../../../graph-runner/decision-node.js';
@@ -7,7 +8,7 @@ import type { SimWorldScenario } from '../types.js';
 import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { networkInterfaces, tmpdir } from 'node:os';
+import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { PassThrough } from 'node:stream';
 import { FirstRunSetup, firstRunPolicy } from '../../../../apps/desktop/src/first-run-setup.js';
@@ -17,7 +18,6 @@ import { bundledCli } from '../../../../apps/desktop/src/first-run-host.js';
 import { cliReleasePolicy } from '../../../../apps/desktop/src/first-run-cli-release.js';
 import { dirname, join } from 'node:path';
 import { DESKTOP_AUTO_UPDATE_INTERVAL_MS, startDesktopAutoUpdater, type AutoUpdateTimer } from '../../../../apps/desktop/src/auto-update.js';
-import { runAutoUpdateCheckAndDownload } from '../../../../apps/desktop/src/win-sign-update.js';
 import { loadFeedPolicy, runDesktopFeedGraphNode, type PublishPlan } from '../../../../scripts/release-loop/desktop-feed-publish.js';
 import { parseVerifiedEvidence } from '../../../../scripts/release-loop/desktop-win-sign-node.js';
 import { stageWindowsFeed, runWindowsFeedNode, type WinReceipt } from '../../../../scripts/release-loop/desktop-win-feed-stage.js';
@@ -29,8 +29,6 @@ import { renderSecretEnvExports } from '../../../nexus/config/secrets/env-import
 import { spawnElanousSync } from '../../../instance/spawn-elanous.js';
 import { readInstallRecord } from '../../../cli/self-update.js';
 
-const A = '0.4.17';
-const B = '0.4.18';
 const publisher = 'Fixture Publisher';
 const policy = loadFeedPolicy();
 const graphs = loadGraphPluginFromDir(join(import.meta.dir, '../../../../graphs/release')).graphs;
@@ -54,7 +52,7 @@ Succeeded` };
 } };
 const repo = join(import.meta.dir, '../../../..');
 const cliPolicy = cliReleasePolicy();
-function childEnv(root: string): NodeJS.ProcessEnv {
+export function childEnv(root: string): NodeJS.ProcessEnv {
   return {
     NODE_ENV: 'test', HOME: root, PATH: process.env.PATH, TMPDIR: root, ELANOUS_STATE_DIR: root,
     ELANOUS_STATE_DIR_SOURCE: 'explicit',
@@ -104,7 +102,11 @@ async function installer(root: string, version: string, product = 'Elanous'): Pr
     assets: [{ name, sha256 }], verification: verified.evidence };
 }
 
-async function chain(root: string) {
+type Options = Parameters<typeof startDesktopAutoUpdater>[0];
+type Entry = (host: ReturnType<typeof createWindowsFallbackHost>, resources: string, options: Options) =>
+  Promise<ReturnType<typeof startDesktopAutoUpdater>>;
+
+export async function chain(root: string, A = '0.4.17', B = '0.4.18', entry?: Entry) {
   const caBundle = join(root, 'fixture-ca.pem');
   writeFileSync(caBundle, 'fixture CA');
   const verifier = { ...fixtureVerifier, caBundle };
@@ -131,6 +133,13 @@ async function chain(root: string) {
   const live: PublishPlan['pointer'] = JSON.parse(readFileSync(join(aDir, 'pointer.json'), 'utf8'));
   const commit = 'a'.repeat(40);
   const receipt = { ...await installer(assets, B), commit };
+  if (entry) {
+    const staged = stageWindowsFeed(receipt, policy, 'elanous', env, feedKey.signer, live, undefined, verifier);
+    for (const file of [policy.windows_manifest, receipt.assets[0]!.name]) {
+      objects.set(policy.feed_prefix + policy.windows_stable_path + file, readFileSync(join(staged, policy.windows_stable_path, file)));
+    }
+    return { atelier: undefined, ...await launch(root, A, B, objects, aDir, previous, entry) };
+  }
   const atelier = { ...await installer(assets, B, 'Atelier'), commit };
   const releasePolicy = desktopReleasePolicy();
   writeFileSync(join(root, releasePolicy.release_manifest), JSON.stringify({ version: B, tag: 'v' + B, sourceCommit: commit,
@@ -177,7 +186,7 @@ async function chain(root: string) {
   assert.equal(atelierStage.outcome, 'ok', String(atelierStage.summary));
   const atelierDir = join(root, 'release-atelier');
   mkdirSync(atelierDir);
-  const atelierName = 'Atelier-0.4.18-windows-x64-setup.exe';
+  const atelierName = `Atelier-${B}-windows-x64-setup.exe`;
   const atelierBytes = readFileSync(join(assets, atelierName));
   writeFileSync(join(atelierDir, atelierName), atelierBytes);
   const event = { event: 'windows.installer.verified', installer: atelierName, version: B, commit, ...atelier.verification };
@@ -196,10 +205,10 @@ async function chain(root: string) {
   assert.equal(staged.outcome, 'ok', String(staged.summary));
   const stagedDir = String(staged.stagedDir);
   const stable = JSON.parse(readFileSync(join(stagedDir, 'pointer.json'), 'utf8')).channels.stable;
-  assert.equal(stable.version, '0.4.17');
-  assert.equal(stable.darwin.version, '0.4.17');
+  assert.equal(stable.version, A);
+  assert.equal(stable.darwin.version, A);
   assert.equal(stable.linux.version, '0.4.16');
-  assert.equal(stable.win32.version, '0.4.18');
+  assert.equal(stable.win32.version, B);
   const file = join(assets, receipt.assets[0]!.name);
   const signed = readFileSync(file);
   writeFileSync(file, 'tampered');
@@ -245,6 +254,16 @@ async function chain(root: string) {
   assert.equal(await visit('plan'), 0);
   assert.equal(await route(outputs.plan!), 'rollback-approval');
   live.channels.stable!.win32!.version = A;
+  // A sibling release landed after signing. The signed pointer would undo its Linux update.
+  const linux = live.channels.stable!.linux;
+  live.channels.stable!.linux = { version: B };
+  assert.equal(await visit('plan'), 0);
+  assert.equal(outputs.plan!.standing, false, 'Windows approval cannot overwrite a concurrent Linux release');
+  assert.equal(await route(outputs.plan!), 'rollback-approval');
+  outputs.route = { choice: 'publish' };
+  assert.equal(await visit('upload'), 1);
+  assert.equal(outputs.upload!.failureClass, 'approval-required');
+  live.channels.stable!.linux = linux;
   assert.equal(await visit('plan', stagedDir, 'atelier'), 1);
   assert.equal(await route(outputs.plan!), 'refuse');
   assert.equal(await visit('plan', String(atelierStage.stagedDir), 'elanous'), 1);
@@ -272,8 +291,8 @@ async function chain(root: string) {
   const atelierStable = JSON.parse(objects.get(atelierPrefix + 'pointer.json')!.toString()).channels.stable;
   assert.equal(atelierStable.win32.app, 'atelier');
   assert.equal(atelierStable.win32.url, atelierBase + 'stable/win-x64/' + atelierName);
-  assert.equal(atelierStable.win32.version, '0.4.18');
-  assert.equal(atelierStable.darwin.version, '0.4.17');
+  assert.equal(atelierStable.win32.version, B);
+  assert.equal(atelierStable.darwin.version, A);
   const yml = parse(objects.get(atelierPrefix + 'stable/win-x64/latest.yml')!.toString());
   assert.equal(yml.publisherName, 'Fixture Publisher');
   assert.deepEqual(yml.files, [{ url: atelierName, size: atelierBytes.length,
@@ -288,14 +307,20 @@ async function chain(root: string) {
   assert.equal(JSON.parse(objects.get(policy.feed_prefix + 'pointer.json')!.toString()).channels.stable.win32.app, 'elanous');
 
   assert.ok(release.template.nodes.some(n => n.kind === 'hitl' && n.recipe === 'approval:win-signed-upload'));
-  const address = Object.values(networkInterfaces()).flat().find(a => a?.internal && a.family === 'IPv4')!.address;
+  return { atelier: atelierStable.win32.version, ...await launch(root, A, B, objects, aDir, previous) };
+}
+
+async function launch(root: string, A: string, B: string, objects: Map<string, Buffer>, aDir: string, previous: WinReceipt, entry?: Entry) {
+  let missing = false;
   let broken = false;
-  const server = Bun.serve({ port: 0, hostname: address, fetch(request) {
-    const path = decodeURIComponent(new URL(request.url).pathname.slice(1));
+  const respond = (path: string) => {
     const bytes = objects.get(policy.feed_prefix + policy.windows_stable_path + path);
+    if (missing) return new Response(null, { status: 404 });
     if (broken && path.endsWith('.exe')) return new Response('corrupt');
     return bytes ? new Response(new Uint8Array(bytes)) : new Response(null, { status: 404 });
-  } });
+  };
+  // Both entries consume the staged bytes in memory, including in network-isolated SimKit workers.
+  const feed = new URL(policy.windows_stable_path, policy.public_feed_base).href;
   const appVersion = (): string => JSON.parse(readFileSync(join(root, 'resources/app/package.json'), 'utf8')).version;
   const prefix = join(root, nativeFallbackPolicy().installPrefix);
   const cliVersion = () => {
@@ -314,8 +339,8 @@ async function chain(root: string) {
   };
   const paths = nativePaths(root, root);
   // Exercise the host installer with the exact tarball selected by the native kit.
+  const windows = process.platform === 'win32';
   const install = (source: string) => {
-    const windows = process.platform === 'win32';
     const script = join(root, windows ? 'install.ps1' : cliPolicy.installerName);
     copyFileSync(join(windows ? join(resources, cliPolicy.bundledDir) : join(repo, 'scripts'), windows ? 'install.ps1' : cliPolicy.installerName), script);
     const command = windows ? nativeFallbackPolicy().installShells.map(name => Bun.which(name)).find(Boolean) : script;
@@ -328,7 +353,7 @@ async function chain(root: string) {
       cwd: root, encoding: 'utf8', env: childEnv(root), timeout: nativeFallbackPolicy().installTimeoutMs,
     });
     assert.equal(result.status, 0, result.error?.message ?? result.stderr);
-    for (const dep of ['cli', 'harness', 'instance', 'code-edit', 'git-fs']) {
+    for (const dep of ['cli', 'harness', 'instance', 'code-edit', 'git-fs', 'platform']) {
       symlinkSync(join(repo, 'src', dep), join(prefix, 'current/node_modules/elanous/src', dep), 'junction');
     }
     if (!windows) writeFileSync(paths.shim, String.raw`rem elanous-wrapper
@@ -336,7 +361,8 @@ async function chain(root: string) {
 `);
   };
   let daemonVersion: string | undefined = A;
-  let locked = true;
+  // Only the original chain injects a transient lock.
+  let locked = !entry;
   const spawnImpl = ((command: string, args: string[]) => {
     const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough(), unref() {}, kill() {} });
     queueMicrotask(() => {
@@ -395,25 +421,19 @@ async function chain(root: string) {
   const events = new EventEmitter();
   const updater = Object.assign(events, {
     autoDownload: false, autoInstallOnAppQuit: false, allowPrerelease: true,
-    configOnDisk: { value: Promise.resolve({ publisherName: [publisher], url: server.url.href }) },
+    configOnDisk: { value: Promise.resolve({ publisherName: [publisher], url: feed }) },
     async checkForUpdates() {
       attempts++;
       if (offline) throw new Error('ENOTFOUND');
-      // New desktop hosts verify the final cached file inside startDesktopAutoUpdater.
-      if (!this.autoInstallOnAppQuit) {
-        const info = parse(await (await fetch(new URL(policy.windows_manifest, server.url))).text());
-        if (info.version === current) return;
-        downloaded = join(root, info.path);
-        writeFileSync(downloaded, new Uint8Array(await (await fetch(new URL(info.path, server.url))).arrayBuffer()));
-        events.emit('update-downloaded', { ...info, downloadedFile: downloaded });
-        return;
-      }
-      const r = await runAutoUpdateCheckAndDownload({ currentVersion: current, feedBaseUrl: server.url.href,
-        stagingDir: join(root, 'download'), expectedPublisher: publisher,
-        verifier: async (_, expected) => ({ valid: signer === expected }) });
-      if (r.status !== 'ready-to-install') throw new Error(r.status);
-      downloaded = r.downloadedPath!;
-      events.emit('update-downloaded', { version: r.toVersion });
+      assert.equal(this.autoInstallOnAppQuit, false, 'Windows must verify the cached installer before applying it');
+      assert.equal(this.autoDownload, true);
+      const response = respond(policy.windows_manifest);
+      if (!response.ok) throw new Error('HTTP ' + response.status);
+      const info = parse(await response.text());
+      if (info.version === current) return;
+      downloaded = join(root, info.path);
+      writeFileSync(downloaded, new Uint8Array(await respond(info.path).arrayBuffer()));
+      events.emit('update-downloaded', { ...info, downloadedFile: downloaded });
     },
     quitAndInstall(silent: boolean, restart: boolean) {
       assert.ok(silent && restart);
@@ -422,31 +442,40 @@ async function chain(root: string) {
     },
   });
   let verifiedFile: string | undefined;
-  const options = { appId: 'elanous', feed: server.url.href,
+  const options = { appId: 'elanous', feed,
     verifySigner: async (file: string) => {
       assert.equal(file, downloaded);
       verifiedFile = file;
       return { valid: true, publisher: signer };
     } };
   let elapsed = 0;
-  const start = () => startDesktopAutoUpdater({ ...options, now: () => new Date(elapsed), platform: 'win32', currentVersion: current, isPackaged: true, updater,
-    userDataDir: join(root, 'Elanous'), env: { ELANOUS_DESKTOP_NO_UPDATE_CHECK: '0' },
-    setIntervalImpl(fn) { tick = fn; return {} as AutoUpdateTimer; }, clearIntervalImpl() {} });
-  let handle: ReturnType<typeof start> | undefined;
+  let installingScreen = false;
+  const start = () => {
+    const input: Options = {
+      showInstalling: async () => { installingScreen = true; },
+      ...options, embeddedFeed: options.feed, now: () => new Date(elapsed), platform: 'win32',
+      currentVersion: current, isPackaged: true, updater, userDataDir: join(root, 'Elanous'),
+      env: { ELANOUS_DESKTOP_NO_UPDATE_CHECK: '0' },
+      setIntervalImpl(fn) { tick = fn; return {} as AutoUpdateTimer; }, clearIntervalImpl() {},
+    };
+    return entry ? entry(host, resources, input) : startDesktopAutoUpdater(input);
+  };
+  let handle: Awaited<ReturnType<typeof start>> | undefined;
   try {
     await unpackApp(join(aDir, policy.windows_stable_path, previous.assets[0]!.name));
     install(join(resources, cliPolicy.bundledDir, cliPolicy.packageName));
     mkdirSync(paths.stateDir, { recursive: true });
     writeFileSync(native.markerPath, JSON.stringify({ mode: 'native' }));
     mkdirSync(dirname(paths.runtime), { recursive: true });
-    writeFileSync(paths.runtime, JSON.stringify({ pid: process.pid, httpPort: server.port }));
+    writeFileSync(paths.runtime, JSON.stringify({ pid: process.pid, httpPort: nativePolicy.windows.simulation.daemon_port }));
     current = appVersion();
-    assert.equal(current, '0.4.17');
+    assert.equal(current, A);
     const installedBefore = readInstallRecord(prefix)?.version;
-    assert.equal(installedBefore, '0.4.17');
+    assert.equal(installedBefore, A);
     const cliBefore = cliVersion();
-    handle = start();
-    assert.equal(cliBefore, '0.4.17');
+    handle = await start();
+    assert.equal(cliBefore, A);
+    assert.equal(attempts, 1, 'startup must check before any manual request');
     assert.equal(await handle.checkNow(), false);
     assert.match(JSON.stringify(handle.getCheckStatus()), /signature-invalid|wrong-publisher/);
     assert.equal(handle.applyOnRestart(), false);
@@ -455,45 +484,67 @@ async function chain(root: string) {
     assert.equal(await handle.checkNow(), false);
     assert.match(JSON.stringify(handle.getCheckStatus()), /hash-mismatch/);
     broken = false;
+    missing = true;
+    assert.equal(await handle.checkNow(), false);
+    assert.equal(handle.applyOnRestart(), false);
+    assert.equal(cliVersion(), A);
+    const deps = { env: { APPDATA: root }, exists: existsSync, run: () => null };
+    assert.match(windowsUpdateRow(deps, 'en').value, /failed feed missing → .*retry/);
+    missing = false;
     offline = true;
     assert.equal(await handle.checkNow(), false);
     assert.equal(handle.applyOnRestart(), false);
-    assert.equal(current, '0.4.17');
-    const deps = { env: { APPDATA: root }, exists: existsSync, run: () => null };
-    assert.match(windowsUpdateRow(deps, 'ko').value, /\(doctor\).*실패 네트워크 → .*재시도/);
+    assert.equal(current, A);
+    assert.match(windowsUpdateRow(deps, 'ko').value, /실패 네트워크 → .*재시도/);
     assert.match(windowsUpdateRow(deps, 'en').value, /failed network → .*retry/);
-    assert.equal(appVersion(), '0.4.17');
-    assert.equal(cliVersion(), '0.4.17');
+    assert.equal(appVersion(), A);
+    assert.equal(cliVersion(), A);
     offline = false;
     verifiedFile = undefined;
     const before = attempts;
     elapsed += DESKTOP_AUTO_UPDATE_INTERVAL_MS;
     tick();
     assert.equal(attempts, before + 1);
+    // The important-update signal arrives during the automatic retry. No dialog choice is supplied.
+    if (!entry) handle.hint(B, true);
     assert.equal(await handle.checkNow(), true);
-    assert.equal(handle.getState()?.pendingVersion, '0.4.18');
-    assert.equal(handle.getState()?.fromVersion, '0.4.17');
+    assert.equal(handle.getState()?.pendingVersion, B);
+    assert.equal(handle.getState()?.fromVersion, A);
     assert.equal(verifiedFile, downloaded);
     assert.equal(installation, undefined);
-    assert.equal(handle.applyOnRestart(), true);
+    if (entry) {
+      assert.equal(handle.applyOnRestart(), true);
+    } else {
+      assert.equal(handle.getState()?.lastCheck?.reason, 'interval');
+      assert.equal(handle.getState()?.critical, true);
+      handle.stop();
+      updater.removeAllListeners();
+      verifiedFile = undefined;
+      handle = await start();
+      assert.equal(await handle.startup, true);
+      assert.ok(installingScreen);
+      assert.equal(verifiedFile, downloaded);
+    }
     assert.ok(installation);
     await installation;
     handle.stop();
     updater.removeAllListeners();
     current = appVersion();
-    handle = start();
+    handle = await start();
     const applied = handle.getState()?.lastApplied;
-    assert.equal(applied?.fromVersion, '0.4.17');
-    assert.equal(applied.toVersion, '0.4.18');
-    assert.equal(cliVersion(), '0.4.17');
-    await host.start(current, showSetup);
+    assert.equal(applied?.fromVersion, A);
+    assert.equal(applied.toVersion, B);
+    if (!entry) {
+      assert.equal(cliVersion(), A);
+      await host.start(current, showSetup);
+    }
     const installedAfter = readInstallRecord(prefix)?.version;
-    assert.equal(installedAfter, '0.4.18');
+    assert.equal(installedAfter, B);
     const cliAfter = cliVersion();
-    assert.equal(cliAfter, '0.4.18');
+    assert.equal(cliAfter, B);
     await handle.checkNow();
-    return { atelier: atelierStable.win32.version, from: applied.fromVersion, to: applied.toVersion, installedBefore, installedAfter, cliBefore, cliAfter };
-  } finally { handle?.stop(); server.stop(true); }
+    return { from: applied.fromVersion, to: applied.toVersion, installedBefore, installedAfter, cliBefore, cliAfter };
+  } finally { handle?.stop(); }
 }
 
 async function route(plan: Record<string, unknown>) {

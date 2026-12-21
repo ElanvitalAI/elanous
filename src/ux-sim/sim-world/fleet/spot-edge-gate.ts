@@ -106,7 +106,7 @@ export function observeEdgeF(seed: number) {
 }
 
 // ── ⓗ relayed review on a vanished spot ──────────────────────────────────────────────────────────────────────────────
-export async function observeEdgeH(universe: string, seed: number) {
+export async function observeEdgeH(universe: string, seed: number, notice = false) {
   const prev = process.env.ELANOUS_STATE_DIR; process.env.ELANOUS_STATE_DIR = join(universe, 'state'); mkdirSync(process.env.ELANOUS_STATE_DIR, { recursive: true });
   try {
     const PR = 45301 + 2 * seed;   // keep a claude-acp-only mix so the PR number does not change the reviewer
@@ -118,6 +118,8 @@ export async function observeEdgeH(universe: string, seed: number) {
       const dispatched: string[] = []; const retryFailures: string[] = []; const fails: string[] = []; const logs: string[] = [];
       const choice = (host: string): BrainChoice => ({ ok: false, role: 'review', host, refused: `not signed in on ${host}`, skipped: [], allOut: true } as BrainChoice);
       const deps: PlacementRunDeps = {
+        place: ({ candidates }) => candidates.map(c => c.host),
+        interrupted: host => notice && vanished.has(host) && dispatched.includes(host),
         hosts: () => ({ localCap: 0, hosts }), isHq: () => true, brainChoices: () => (host) => choice(host),
         relayFor: () => (host, reviewer) => relayReviewChoice({ reviewer, host,
           hostKind: host.startsWith('spot-') ? { kind: 'relay', why: 'name spot-*' } : { kind: 'permanent', why: 'not a spot' },
@@ -129,7 +131,7 @@ export async function observeEdgeH(universe: string, seed: number) {
           const raw = /ELANOUS_REVIEW_BRAIN='([^']+)'/u.exec(command)?.[1];
           placedReviewBrain({ [REVIEW_BRAIN_ENV]: raw } as unknown as NodeJS.ProcessEnv);
           dispatched.push(host);
-          return { rc: vanished.has(host) ? 255 : 0 };
+          return { rc: vanished.has(host) ? (notice ? 1 : 255) : 0 };
         },
         localFiles: () => null, takeFiles: () => {}, overCapAllow: () => null, seedOutbox: () => null,
         mergeOutbox: async () => ({ appended: {}, jud: [] }), callId: () => `edge-h-${seed}`,

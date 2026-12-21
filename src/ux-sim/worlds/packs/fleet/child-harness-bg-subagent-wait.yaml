@@ -1,5 +1,5 @@
 schema: 1
 world: fleet
 scenarios:
-  - id: CHILD-HARNESS-BG-SUBAGENT-WAIT-1
-    module: src/ux-sim/sim-world/fleet/child-harness-bg-subagent-wait.ts
+  - id: CHILD-HARNESS-BG-SUBAGENT-WAIT-RECEIPT
+    module: src/ux-sim/sim-world/fleet/CHILD-HARNESS-BG-SUBAGENT-WAIT-RECEIPT.ts

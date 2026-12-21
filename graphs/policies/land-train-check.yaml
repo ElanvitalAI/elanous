@@ -9,6 +9,9 @@ check:
   # TRAIN-BUNDLE-FIRST: a red shard whose output matches one of these is a host / infra fact → unmeasured (re-hosted · the bundle
   # stays), never a red that splits the train (12-07: «host fails most shards» 8 · SIGTERM «Polite quit» kills · ssh drops).
   infra_red:
+    - '(?:[Pp]reflight|PREFLIGHT).*(?:died|crash|aborted|segmentation fault)|Segmentation fault|SIGSEGV|reason=(?:process-terminated|no-result)'
+    - 'node-pty|pty\.node|ERR_DLOPEN_FAILED|NODE_MODULE_VERSION|native (?:module|binding)|Cannot find module .*\.node'
+    - '\brc=(?:124|128)\b|(?<!test )[Tt]imed out|\b[Tt]imeout(?=$|[\s:,])|[Dd]isk (?:full|quota exceeded)'
     - 'terminated by signal'
     - 'host fails most shards'
     - 'ETIMEDOUT'
@@ -37,6 +40,8 @@ check:
   # slot cap «0 GB of -1 GB» under slots.mem_reserve_gb 16) · new cars kept drawing them · 1 empty train): the last `after` attempts
   # of one shard kind on a host (any cars · rc 2 «not started») inside `window_min` → that host takes no shard of that kind until the
   # window passes (then one attempt re-probes it). Only while another host is eligible. Remove the block to turn it off.
+  # Train placement also counts unmeasured and infra outcomes across kinds in the world ledger.
+  # At threshold, withhold the host for window_min or until a clean guardian probe. Ops values can override both.
   host_unmeasured_bench:
     after: 2
     window_min: 45

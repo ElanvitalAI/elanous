@@ -13,15 +13,21 @@ import { landTrainQueuePath } from '../land-graph/train/queue.js';
 import { configuredLandRepo } from '../land-graph/land-repo.js';
 import { landingOwner } from '../org/land-authority.js';
 import { installJsonCommit, parseSuspects, SMOKES, tickRailWatch, type RailWatchDeps, type RailWatchRollbackPolicy, type SmokeResult } from '../land-graph/rail-watch.js';
-import { defaultInstallRoot, rollbackDevInstall } from './self-update.js';
+import { defaultInstallRoot, readInstallRecord, rollbackDevInstall } from './self-update.js';
 import { existsSync, readFileSync } from 'node:fs';
 import { resolveLandRepo } from './land-graph-cli.js';
+import { spawnElanousSync } from '../instance/spawn-elanous.js';
+import { opsNumber } from '../kit/ops-values/reader.js';
+import { liveRailIo } from '../kit/stage-ledger/rail-live.js';
+import { openRequest, closeRequest, projectRail, readRailRows, type RailIo } from '../kit/stage-ledger/rail.js';
+import { readDesiredRecord, DESIRED_FILENAME, RAIL_LOCK_FILENAME } from '../kit/stage-ledger/rail-desired.js';
 import { homedir } from 'node:os';
 
-/** Smokes run the CLI of THIS package (the installed build when the trigger runs it), each bounded to 60 s. */
-export function runSmokesWith(bin: string, runtime = process.execPath, timeoutMs = 60_000): SmokeResult[] {
-  return SMOKES.map(s => {
-    const out = spawnSync(runtime, [bin, ...s.argv], { encoding: 'utf8', timeout: timeoutMs, env: { ...process.env, NO_COLOR: '1' } }); // Source: each smoke < 2 s on mshq 11-26; 60 s = hung.
+/** Probe the selected build through the universe-aware launcher, with the operator smoke budget. */
+export function runSmokesWith(bin: string, timeoutMs = opsNumber('rail-watch.yaml#rollback.smoke_timeout_ms'), ids?: readonly string[], busy: () => boolean = () => false): SmokeResult[] {
+  return SMOKES.filter(s => !ids || ids.includes(s.id)).map(s => {
+    if (busy()) return { id: s.id, ok: false, detail: 'rail-busy' };
+    const out = spawnElanousSync(s.argv, { bin, encoding: 'utf8', timeout: timeoutMs, env: { ...process.env, NO_COLOR: '1' } });
     const ok = out.status === 0;
     const timedOut = (out.error as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT';
     const tail = `${out.stderr ?? ''}\n${out.stdout ?? ''}`.trim().split('\n').filter(Boolean).slice(-2).join(' ⏎ ');
@@ -41,13 +47,45 @@ export function loadRailWatchRollbackPolicy(path = join(import.meta.dir, '../../
     const n = (k: string): number => { const v = r[k]; if (typeof v !== 'number' || !Number.isFinite(v) || v < 0) throw new Error(k); return v; };
     if (typeof r.enabled !== 'boolean' || typeof r.rail_source_pattern !== 'string' || !r.rail_source_pattern) return undefined;
     new RegExp(r.rail_source_pattern);
-    return { enabled: r.enabled, confirmReads: n('confirm_reads'), maxPerDay: n('max_per_day'), cooldownMin: n('cooldown_min'), verifyMin: n('verify_min'), railSourcePattern: r.rail_source_pattern };
+    return { enabled: r.enabled, confirmReads: n('confirm_reads'), maxPerDay: n('max_per_day'), cooldownMin: n('cooldown_min'), verifyMin: n('verify_min'), railSourcePattern: r.rail_source_pattern, timeoutBackoffMin: opsNumber('rail-watch.yaml#rollback.timeout_backoff_min') };
   } catch { return undefined; }
 }
 
 const installSourceOf = (root: string): string | null => {
   try { const p = join(root, 'install.json'); if (!existsSync(p)) return null; const v = (JSON.parse(readFileSync(p, 'utf8')) as { source?: unknown }).source; return typeof v === 'string' ? v : null; } catch { return null; }
 };
+
+/** Rail activity is a veto, including verification smokes. Never consume a baseline while busy. */
+export function railWatchBusy(stateRoot: string): boolean {
+  return existsSync(join(stateRoot, 'rail', RAIL_LOCK_FILENAME)) ||
+    projectRail(readRailRows(stateRoot)).entries.some(r => r.outcome === 'open');
+}
+
+export function previousSmokeBin(root: string): string | null {
+  const prev = readInstallRecord(root)?.previous;
+  if (!prev || !/^versions\/[A-Za-z0-9][A-Za-z0-9._-]*$/.test(prev) || prev.includes('..')) return null;
+  const bin = join(root, prev, 'node_modules', 'elanous', 'bin', 'elanous.mjs');
+  return existsSync(bin) ? bin : null;
+}
+
+/** Write the request before touching the installation; DESIRED remains pinned for the rail owner. */
+export function railWatchRollback(io: RailIo, rollback: NonNullable<RailWatchDeps['rollback']>, from: string | null): ReturnType<NonNullable<RailWatchDeps['rollback']>> {
+  const desired = readDesiredRecord(join(io.stateRoot, 'rail', DESIRED_FILENAME))?.sha ?? 'unreadable';
+  const input = { kind: 'rollback', door: 'rail-watch', actor: { actor: 'rail-watch', basis: 'confirmed smoke regression' },
+    why: `Smoke regression on ${from}; DESIRED=${desired}`, target: from };
+  const req = openRequest(io, input);
+  if (!req.ok) return { ok: false, reason: req.reason };
+  const ref = { id: req.id, kind: input.kind, door: input.door, actor: input.actor.actor };
+  try {
+    const r = rollback();
+    const detail = r.ok ? `DESIRED mismatch: desired=${desired}; installed=${r.to}; from=${from}` : r.reason;
+    closeRequest(io, ref, { rc: r.ok ? 0 : 1, detail, target: r.ok ? r.to : from });
+    return r;
+  } catch (e) {
+    closeRequest(io, ref, { rc: 1, detail: String(e) });
+    throw e;
+  }
+}
 
 export function defaultRailWatchDeps(over: Partial<RailWatchDeps> = {}): RailWatchDeps {
   const defaultRoot = join(homedir(), 'elanous-hq', 'repo.git');
@@ -62,7 +100,9 @@ export function defaultRailWatchDeps(over: Partial<RailWatchDeps> = {}): RailWat
     ...(policy && train.root ? { intake: { target: { slug: train.slug, cwd: train.root }, policy, owner, queue: landTrainQueuePath(stateRoot) } } : {}),
     installedSha: () => installJsonCommit(defaultInstallRoot()),
     // The installed build's own CLI (the commit install.json names), not this module's tree.
-    runSmokes: () => runSmokesWith(installedBin()),
+    runSmokes: () => runSmokesWith(installedBin(), undefined, undefined, () => railWatchBusy(stateRoot)),
+    runPreviousSmokes: ids => { const bin = previousSmokeBin(defaultInstallRoot()); return bin ? runSmokesWith(bin, undefined, ids, () => railWatchBusy(stateRoot)) : []; },
+    railBusy: () => railWatchBusy(stateRoot),
     landedBetween(from, to) {
       if (!repo.root) return null;
       spawnSync('git', ['-C', repo.root, 'fetch', '-q', 'origin', 'main'], { timeout: 60_000 }); // Source: one fetch so both rail commits are known.
@@ -78,7 +118,11 @@ export function defaultRailWatchDeps(over: Partial<RailWatchDeps> = {}): RailWat
     recipients: [...new Set([owner, 'OP'])],
     ...(() => { const p = loadRailWatchRollbackPolicy(); return p ? { rollbackPolicy: p } : {}; })(),
     installSource: () => installSourceOf(defaultInstallRoot()),
-    rollback: () => { const r = rollbackDevInstall(); return r.ok ? { ok: true as const, to: r.record.commit ?? null } : { ok: false as const, reason: r.reason }; },
+    rollback: () => {
+      const { io, errors } = liveRailIo({ stateRoot });
+      if (!io) return { ok: false, reason: errors.join('; ') };
+      return railWatchRollback(io, () => { const r = rollbackDevInstall(); return r.ok ? { ok: true, to: r.record.commit ?? null } : r; }, installJsonCommit(defaultInstallRoot()));
+    },
     ...over,
   };
 }

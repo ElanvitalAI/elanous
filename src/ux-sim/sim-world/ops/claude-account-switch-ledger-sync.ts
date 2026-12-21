@@ -6,7 +6,7 @@ import { adaptiveReviewPolicy, loadReviewMixPolicy, pickClaudeAccount } from '..
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
-  id: 'CLAUDE-ACCOUNT-SWITCH-LEDGER-SYNC', title: 'Claude account switch isolates fuel and supply',
+  id: 'CLAUDE-ACCOUNT-SWITCH-LEDGER-SYNC-PACE', title: 'Claude account switch isolates fuel and supply',
   async run(ctx) {
     const root = join(ctx.universeRoot, 'fuel');
     const now = 1_800_000_000_000;
@@ -27,7 +27,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const unknown = liveClaudeAccounts(deps, policy, hands, now + 2);
     const checks = [first[0]?.sample?.overage === true, switched[0]?.sample?.overage === false,
       switched[0]?.sample?.windows.seven_day?.used === 0.3, stored.default.identity.email === 'new@example.test',
-      pick.looked.some(x => x.verdict === 'same account as default'), row?.pace === 125,
+      pick.looked.some(x => x.verdict === 'same account as default'), row?.pace === 5 * policy.mix['claude-acp'],
       unknown[0]?.sample === null, unknown[0]?.unavailableReason === 'account identity unavailable — unmeasured'];
     ctx.recorder.event('identity-checks', { checks });
     return checks.every(Boolean) ? { ok: true } : simWorldFailure('identity isolation failed', `checks: ${checks.join(',')}`);

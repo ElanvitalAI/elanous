@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/COORD-REQUEST-TO-CELLS": {
+      "expect": "green",
+      "reason": "One request registers three unowned repairs. A second reordered request with duplicates preserves their sources.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

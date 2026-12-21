@@ -32,7 +32,8 @@
 import { HandPushWipError, parseChecklistTargetPaths, type ChecklistItem } from '../release-loop/checklist.js';
 import { preapprovalLine, type PreapprovedPool } from './resource-preapproval.js';
 import { isJudgeHand, pickPoolHand, POOL_SEAT, type HandPoolEntry } from './hand-pool.js';
-import { freeHands, noIdleHandLine, wip1Decide, type CellActivity, type HeldCell, type Wip1Decision, type Wip1Policy } from './seat-assign-wip1.js';
+import { isNeverWork } from '../kit/stage-ledger/assign.js';
+import { noIdleHandLine, wip1Decide, type CellActivity, type HeldCell, type Wip1Decision, type Wip1Policy } from './seat-assign-wip1.js';
 import type { AreaFit } from '../kit/seat-area/index.js';
 import { extractDataPointer, formatDataPointerLine } from '../kit/cell-data-pointer/index.js';
 import type { WriterHold } from '../kit/work-pull/index.js';
@@ -274,7 +275,7 @@ export function assignmentMailBody(input: { seat: string; item: ChecklistItem; v
 }
 
 export async function seatAssign(input: SeatAssignInput, deps: SeatAssignDeps): Promise<SeatAssignResult> {
-  let seat = input.seat.trim().toUpperCase();
+  const seat = input.seat.trim().toUpperCase();
   const actor = input.actor.trim().toUpperCase();
   const cellId = input.cellId.trim();
   const caller = input.caller?.trim() || 'unknown';
@@ -292,43 +293,60 @@ export async function seatAssign(input: SeatAssignInput, deps: SeatAssignDeps): 
     log('seat.assign.refused', { seat, cellId, actor, code: 'not-coordinator' });
     return { ok: false, code: 'not-coordinator', reason: `seat assign: ${actor || '(no seat)'} is not a coordinator (${[...coordinators].join(' · ')}${ladder.isCoordinator ? ' · space coordinators' : ''}) — pass --from <coordinator seat>` };
   }
-  // FEDERATION HAND POOL — POOL picks; a named hand is looked up for its home (lend) — judge hands stay in their kingdom.
-  let pooled: HandPoolEntry | undefined;
   let poolEntries: readonly HandPoolEntry[] | undefined;
-  if (deps.handPool && (seat === POOL_SEAT || !isJudgeHand(seat))) {
-    let entries: readonly HandPoolEntry[] = [];
-    try { entries = await deps.handPool(); poolEntries = entries; } catch (error) { log('seat.assign.pool-unavailable', { actor, error: String(error).slice(0, 160) }); }
-    if (seat === POOL_SEAT) {
-      // WIP1-SUGGEST-IDLE: POOL never picks a hand with an active cell (the WIP-1 guard's definition) — none free = stays on board.
-      let candidates = entries;
-      let free = false;
-      try {
-        const policy = deps.heldCells && deps.wip1Policy ? deps.wip1Policy() : null;
-        if (policy && deps.heldCells) { candidates = freeHands(entries, deps.heldCells(), deps.now().getTime(), policy); free = true; }
-      } catch (error) { log('seat.assign.wip1-unavailable', { seat, cellId, actor, error: String(error).slice(0, 160) }); }
-      // SEAT-AREA-GUARD — POOL never picks a seat the cell does not fit (outside the pool · outside its areas).
-      if (deps.seatFit) {
-        const item = deps.findCell(cellId, input.version)?.item;
-        if (item) {
-          candidates = candidates.filter(e => { try { return deps.seatFit!(e.seat, item).ok; } catch { return true; } });
-          const specialist = candidates.filter(e => { try { const f = deps.seatFit!(e.seat, item); return f.ok && f.area; } catch { return false; } });
-          if (specialist.length) candidates = specialist;
-        }
-      }
-      pooled = pickPoolHand(candidates, actor);
-      if (!pooled && free) {
-        log('seat.assign.refused', { seat, cellId, actor, code: 'pool-empty', why: 'no-free-hand' });
-        return { ok: false, code: 'pool-empty', reason: `seat assign: ${noIdleHandLine(cellId)} (${entries.length} hands, none with zero active cells)` };
-      }
-      if (!pooled) {
-        log('seat.assign.refused', { seat, cellId, actor, code: 'pool-empty' });
-        return { ok: false, code: 'pool-empty', reason: `seat assign: no idle hand in the federation pool (${entries.length} hands, all working) — eln seat pool` };
-      }
-      seat = pooled.seat;
-    } else pooled = entries.find(e => e.seat === seat);
-  } else if (seat === POOL_SEAT) {
-    return { ok: false, code: 'pool-empty', reason: 'seat assign: the hand pool view is unavailable here — name the hand' };
+  if (deps.handPool && !isJudgeHand(seat)) {
+    try { poolEntries = await deps.handPool(); } catch (error) { log('seat.assign.pool-unavailable', { actor, error: String(error).slice(0, 160) }); }
   }
+  const context = { input, deps, ladder, actor, cellId, caller, log, poolEntries };
+  if (seat !== POOL_SEAT) return assignToHand(context, seat, poolEntries?.find(e => e.seat === seat));
+  if (!poolEntries) return { ok: false, code: 'pool-empty', reason: 'seat assign: the hand pool view is unavailable here — name the hand' };
+
+  // Match guardHandPush: a yellow writer/owner can still block the write after the activity window.
+  // POOL never preempts or returns work just to make a candidate available.
+  let busy: Set<string>;
+  try {
+    busy = new Set((deps.heldCells?.() ?? [])
+      .filter(c => c.status === 'yellow' && !isNeverWork(c))
+      .map(c => (c.writer?.seat ?? c.owner ?? '').split('/')[0]!.trim().toUpperCase()));
+  } catch (error) {
+    log('seat.assign.wip1-unavailable', { seat, cellId, actor, error: String(error).slice(0, 160) });
+    return { ok: false, code: 'pool-empty', reason: 'seat assign: cannot verify pool WIP — retry when the board is available' };
+  }
+  const item = deps.findCell(cellId, input.version)?.item;
+  const specialists: HandPoolEntry[] = [];
+  const general: HandPoolEntry[] = [];
+  for (const entry of poolEntries) {
+    if (entry.state !== 'idle' || entry.pane !== 'IDLE' || entry.stalled || entry.cell || busy.has(entry.seat.toUpperCase())) continue;
+    try {
+      const fit = item && deps.seatFit?.(entry.seat, item);
+      if (fit && !fit.ok) continue;
+      (fit?.area ? specialists : general).push(entry);
+    } catch { general.push(entry); } // The named-seat guard checks again.
+  }
+  const tried = new Set<string>();
+  let last: SeatAssignResult | undefined;
+  for (const group of [specialists, general]) {
+    for (;;) {
+      const hand = pickPoolHand(group.filter(e => !tried.has(e.seat)), actor);
+      if (!hand) break;
+      tried.add(hand.seat);
+      last = await assignToHand(context, hand.seat, hand);
+      // Only a seat-specific refusal before an owner write is retryable. Never replay mail, hints or wakes.
+      if (last.ok || !['wip-1', 'unknown-seat', 'judge-hand', 'off-area'].includes(last.code)) return last;
+      log('seat.assign.pool-skip', { actor, cellId, seat: hand.seat, code: last.code });
+    }
+  }
+  if (last) return last;
+  log('seat.assign.refused', { seat, cellId, actor, code: 'pool-empty', why: 'no-free-hand' });
+  return { ok: false, code: 'pool-empty', reason: `seat assign: ${noIdleHandLine(cellId)} (${poolEntries.length} hands, none eligible and live)` };
+}
+
+async function assignToHand(context: {
+  input: SeatAssignInput; deps: SeatAssignDeps; ladder: ReturnType<SeatAssignDeps['coordinators']>;
+  actor: string; cellId: string; caller: string; log: NonNullable<SeatAssignDeps['log']>;
+  poolEntries: readonly HandPoolEntry[] | undefined;
+}, seat: string, pooled: HandPoolEntry | undefined): Promise<SeatAssignResult> {
+  const { input, deps, ladder, actor, cellId, caller, log, poolEntries } = context;
   if (isJudgeHand(seat) && !isJudgeHand(actor)) {
     log('seat.assign.refused', { seat, cellId, actor, code: 'judge-hand' });
     return { ok: false, code: 'judge-hand', reason: `seat assign: ${seat} is a judge hand (judiciary kingdom only) — it is not in the federation hand pool` };
@@ -415,6 +433,9 @@ export async function seatAssign(input: SeatAssignInput, deps: SeatAssignDeps): 
       const activityOf = deps.cellActivity;
       wip1 = wip1Decide({ seat, cell: cell.item, held: deps.heldCells(), pool: poolEntries, nowMs, policy, ...(activityOf ? { activity: (id: string, since: number) => activityOf(seat, id, since) } : {}) });
     } catch (error) { log('seat.assign.wip1-unavailable', { seat, cellId: cell.item.id, actor, error: String(error).slice(0, 160) }); wip1 = null; }
+    if (input.seat.trim().toUpperCase() === POOL_SEAT && (!wip1 || wip1.kind === 'preempt' || (wip1.kind === 'clear' && wip1.stale.length))) {
+      return { ok: false, code: 'wip-1', reason: `seat assign: cannot confirm zero WIP for ${seat}` };
+    }
     if (wip1?.kind === 'refuse') {
       log('seat.assign.refused', { seat, cellId: cell.item.id, actor, code: 'wip-1', why: wip1.why, holder: wip1.holder.id, holderPriority: wip1.holder.priority ?? null, priority: cell.item.priority ?? null, ...(wip1.suggest ? { suggest: wip1.suggest } : {}) });
       return { ok: false, code: 'wip-1', reason: `seat assign: ${wip1.line}`, ...(wip1.suggest ? { suggest: wip1.suggest } : {}) };

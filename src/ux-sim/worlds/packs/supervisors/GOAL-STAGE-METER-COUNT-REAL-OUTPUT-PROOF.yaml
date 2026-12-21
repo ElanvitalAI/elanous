@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-STAGE-METER-COUNT-REAL-OUTPUT-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-STAGE-METER-COUNT-REAL-OUTPUT-PROOF.ts

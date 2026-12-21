@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "worker/CHILD-HARNESS-TOOLCAP-STILL-TURN1": {
+      "expect": "green",
+      "greenSince": "2026-12-07",
+      "reason": "A synthetic first-turn tool cap reaches evidence-backed completion in the same implementation session."
+    }
+  }
+}

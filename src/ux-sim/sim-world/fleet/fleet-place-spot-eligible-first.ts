@@ -1,3 +1,4 @@
+import { admittedWorkers } from '../fleet/admitted-workers.js';
 // Done-when: In one tick with 2 implement goals, 3 land-repair goals, 1 local host with 3 batch rooms (listed first) and 4 idle spots,
 // nodePlace places the 2 implement goals on idle preemptible spots and all 3 land-repair goals on the local host.
 // Done-when: When no idle spot exists (all held, busy, or hot), cell goals go to local hosts in the exact existing untried-then-route order.
@@ -20,7 +21,7 @@ import type { SimWorldScenario } from '../types.js';
 
 const NOW = new Date('2026-12-11T15:40:00.000Z');
 
-function basePorts(over: Partial<ConductorPorts>): ConductorPorts {
+export function basePorts(over: Partial<ConductorPorts>): ConductorPorts {
   const no = (): never => { throw new Error('not in this scene'); };
   return {
     boards: () => ['0.4.12'],
@@ -42,7 +43,7 @@ function basePorts(over: Partial<ConductorPorts>): ConductorPorts {
   };
 }
 
-function goalRow(id: string, kind: string, atOffsetSec: number, extra: Partial<GoalRow> = {}): GoalRow {
+export function goalRow(id: string, kind: string, atOffsetSec: number, extra: Partial<GoalRow> = {}): GoalRow {
   return {
     id,
     version: '0.4.12',
@@ -119,10 +120,9 @@ export function runSpotEligibleFirstScene(root: string): SpotEligibleFirstSceneR
     runId: 'run-mixed-tick',
     policy,
     ports: basePorts({
-      hosts: () => ['local-1', ...spotNames],
+      hosts: admittedWorkers(['local-1', ...spotNames]),
       preemptible: (h) => h.startsWith('spot-'),
       batchHost: (h) => hostFacts1[h] ?? null,
-      loadPerCpu: () => 0,
       launch: (host: string, _b: string, goals: readonly BatchGoalRow[]) => {
         launched1.push({ host, goals: goals.map(g => g.id) });
         return { ok: true, detail: 'launched' };
@@ -162,10 +162,9 @@ export function runSpotEligibleFirstScene(root: string): SpotEligibleFirstSceneR
     runId: 'run-no-idle-spot',
     policy,
     ports: basePorts({
-      hosts: () => ['local-1', 'local-2', 'spot-held', 'spot-busy', 'spot-hot'],
+      hosts: admittedWorkers(['local-1', 'local-2', 'spot-held', 'spot-busy', 'spot-hot'], { 'spot-hot': 1 }),
       preemptible: (h) => h.startsWith('spot-'),
       batchHost: (h) => hostFacts2[h] ?? null,
-      loadPerCpu: (h) => (h === 'spot-hot' ? policy.placement.hostLoadPerCpuMax : 0),
       launch: (host: string, _b: string, goals: readonly BatchGoalRow[]) => {
         launched2.push({ host, goals: goals.map(g => g.id) });
         return { ok: true, detail: 'launched' };
@@ -209,10 +208,9 @@ export function runSpotEligibleFirstScene(root: string): SpotEligibleFirstSceneR
     runId: 'run-untried-spot',
     policy,
     ports: basePorts({
-      hosts: () => ['local-1', 'spot-tried', 'spot-fresh'],
+      hosts: admittedWorkers(['local-1', 'spot-tried', 'spot-fresh']),
       preemptible: (h) => h.startsWith('spot-'),
       batchHost: (h) => measuredHost(h, coresPerBatch, 1),
-      loadPerCpu: () => 0,
     }),
   };
   writeLedger(dir3a, {
@@ -230,10 +228,9 @@ export function runSpotEligibleFirstScene(root: string): SpotEligibleFirstSceneR
     runId: 'run-untried-local',
     policy,
     ports: basePorts({
-      hosts: () => ['local-tried', 'local-fresh', 'spot-held'],
+      hosts: admittedWorkers(['local-tried', 'local-fresh', 'spot-held']),
       preemptible: (h) => h.startsWith('spot-'),
       batchHost: (h) => measuredHost(h, coresPerBatch, 1),
-      loadPerCpu: () => 0,
     }),
   };
   writeLedger(dir3b, {
@@ -260,10 +257,9 @@ export function runSpotEligibleFirstScene(root: string): SpotEligibleFirstSceneR
     runId: 'run-spot-spillover',
     policy,
     ports: basePorts({
-      hosts: () => ['local-1', 'spot-fail'],
+      hosts: admittedWorkers(['local-1', 'spot-fail']),
       preemptible: (h) => h.startsWith('spot-'),
       batchHost: (h) => measuredHost(h, coresPerBatch, 1),
-      loadPerCpu: () => 0,
       launch: (host: string) => {
         tried4.push(host);
         return host === 'spot-fail' ? { ok: false, detail: 'ssh connection refused' } : { ok: true, detail: 'launched' };

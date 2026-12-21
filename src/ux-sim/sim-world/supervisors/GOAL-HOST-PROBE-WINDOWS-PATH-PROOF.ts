@@ -1,72 +1,85 @@
-import type { spawnSync } from 'node:child_process';
-import { hostFacts, pickHost, probeHost } from '../../../guardian-agent/hosts.js';
-import { failStreak, isTransportFail, leaseProbeObservations, loadHostObservationPolicy } from '../../../kit/host-liveness/observations.js';
+import { join } from 'node:path';
+import type { ProbeDeps } from '../../../guardian-agent/hosts.js';
+import { failStreak, failureClassOf, hostDownAging, judgeHostHealth, leaseCommandCounts, leaseProbeObservations, leaseReclaimHosts,
+  loadHostObservationPolicy, recordLeaseProbes, selfProbe } from '../../../kit/host-liveness/observations.js';
+import { probeLeaseHosts, probeTickHosts, runHostAvailabilityPulse } from '../../../kit/resource-facts/availability-pulse.js';
+import { resolveFacts } from '../../../kit/resource-facts/facts.js';
+import { writeHost } from '../../../resource-ledger/host-registry.js';
+import { readResourceLedger } from '../../../resource-ledger/resource-ledger.js';
+import { foldWorld } from '../../../resource-ledger/world-registry.js';
 import type { SimWorldScenario } from '../types.js';
-
-/** HOST-PROBE-WINDOWS-PATH proof — only ssh is fake; command choice, parsing, the rc carried to the observation and the
- *  transport judgement are production code (src/guardian-agent/hosts.ts · src/kit/host-liveness/observations.ts · its policy). */
-type Reply = { status: number | null; stdout?: string; stderr?: string; error?: Error };
-function fakeSsh(replies: Reply[]) {
-  const commands: string[][] = [];
-  const ssh = ((_: string, args: string[]) => { commands.push(args.slice(5)); return replies.shift() ?? { status: null, error: new Error('no reply') }; }) as unknown as typeof spawnSync;
-  return { ssh, commands };
-}
-const online = () => 'online';
-// cmd.exe's own words (cp949 on the box, decoded text here): the POSIX script is not runnable on Windows
-const CMD_TEXT = '지정된 경로를 찾을 수 없습니다.';
-const HOST = 'sim-windows-ledger-host';
-
-export function windowsPathProof() {
-  const policy = loadHostObservationPolicy();
-  // the guardian pulse's own row builder (pulse.ts hostHealth → leaseProbeObservations) — the rc on the row is what the probe carried
-  const rows = (p: Parameters<typeof leaseProbeObservations>[0][number], minute = 0) => leaseProbeObservations([p], `2026-12-17T09:0${minute}:00.000Z`);
-  // PowerShell 5.1 by its full System32 path (no pwsh 7 · no PATH lookup) with a base64 UTF-16LE body that is the Windows probe
-  const psBody = (argv: string[] | undefined) => {
-    const i = argv?.indexOf('-EncodedCommand') ?? -1;
-    return argv && i > 0 && argv[0] === 'cmd' && argv[1] === '/c' && /\\System32\\WindowsPowerShell\\v1\.0\\powershell\.exe$/u.test(argv[2] ?? '')
-      && !argv.some(a => /pwsh/iu.test(a)) ? Buffer.from(argv[i + 1] ?? '', 'base64').toString('utf16le') : '';
-  };
-
-  // C1 · U1: POSIX probe answers rc 1 with cmd text → PowerShell 5.1 second call measures the host → healthy, routable
-  const win = fakeSsh([{ status: 1, stderr: CMD_TEXT }, { status: 0, stdout: '8\r\n2.00\r\n4194304\r\n10485760\r\n' }]);
-  const ok = probeHost(HOST, { ssh: win.ssh, tailnetPresence: online });
-  const facts = hostFacts(ok, 0, '2026-12-17T09:00:00.000Z');
-  // C2: the remote answered but neither shell measured → rc carried (not transport) · three in a row still streak 0
-  const answered = fakeSsh([{ status: 1, stderr: CMD_TEXT }, { status: 1, stderr: 'Get-CimInstance : Access denied' }]);
-  const failed = probeHost(HOST, { ssh: answered.ssh, tailnetPresence: online });
-  const failedRows = [0, 1, 2].flatMap(m => rows(failed, m));
-  const streak = failStreak(failedRows, policy);
-  // E1: undecodable / garbled answer with a remote-words 255 (cmd.exe can exit 255) → answered, not a transport fail
-  const garbled = fakeSsh([{ status: 255, stderr: '���' }, { status: 255, stderr: '��' }]);
-  const g = probeHost(HOST, { ssh: garbled.ssh, tailnetPresence: online });
-  // E2: ssh's own refusal → one call only, a transport failure (unchanged)
-  const refused = fakeSsh([{ status: 255, stderr: 'ssh: connect to host sim-windows-ledger-host port 22: Connection refused' }]);
-  const r = probeHost(HOST, { ssh: refused.ssh, tailnetPresence: online });
-
-  const body = psBody(win.commands[1]);
-  const okRow = rows(ok)[0]!;
-  const gRow = rows(g)[0]!;
-  const rRow = rows(r)[0]!;
-  return {
-    C1: win.commands.length === 2 && !/powershell/iu.test(win.commands[0]!.join(' ')) && /nproc/u.test(win.commands[0]!.join(' '))
-      && body.includes('Win32_Processor') && body.includes('FreePhysicalMemory') && body.includes('ProcessorCount')
-      && okRow.signal === 'probe' && okRow.ok === true && ok.reachable === true && ok.ncpu === 8 && ok.load1 === 2 && ok.memAvailGb === 4 && ok.diskFreeMb === 10240,
-    C2: failedRows.length === 3 && failedRows.every(o => o.signal === 'probe' && o.ok === false && o.rc === 1 && o.by === 'GUARDIAN' && !isTransportFail(o, policy))
-      && streak === 0,
-    E1: gRow.ok === false && gRow.rc === 1 && !isTransportFail(gRow, policy),
-    E2: refused.commands.length === 1 && rRow.ok === false && rRow.rc === 255 && isTransportFail(rRow, policy)
-      && failStreak([0, 1, 2].flatMap(m => rows(r, m)), policy) === 3,
-    U1: facts.health === 'healthy' && pickHost([ok]).host === HOST,
-  };
-}
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'GOAL-HOST-PROBE-WINDOWS-PATH-PROOF',
-  title: 'Windows ledger host lease probe — PowerShell path · answered failures are not transport',
+  title: 'Windows ledger leases use PowerShell and distinguish command errors from SSH outages',
   async run(ctx) {
-    const checks = windowsPathProof();
-    ctx.recorder.event('windows-path-proof', checks);
-    const failed = Object.entries(checks).filter(([, v]) => !v).map(([k]) => k);
-    return failed.length ? { ok: false, reason: 'windows-path-unmet', diff: `failed: ${failed.join(', ')}` } : { ok: true };
+    const ledgerPath = join(ctx.universeRoot, 'lease.jsonl');
+    const host = 'sim-' + ctx.seed;
+    const now = new Date('2026-12-18T02:00:00Z');
+    const policy = loadHostObservationPolicy();
+    const down = [{ host, health: 'down', reason: null, hq: false }];
+    const actors = () => foldWorld(readResourceLedger(ledgerPath), now).actors;
+    const register = (tag: string, previous?: string) => {
+      const change = writeHost({ host, op: previous ? 'tag' : 'add', by: 'GUARDIAN', reason: 'Lease simulation',
+        health: 'down', addTags: [tag], removeTags: previous ? [previous] : [] }, { ledgerPath, now });
+      if (change.result !== 'applied') throw new Error(change.why);
+    };
+    const calls: string[][] = [];
+    const bytes = Buffer.from('c1f6c1a4b5c820b0e6b7ceb8a620c3a3c0bb20bcf620bef8bdc0b4cfb4d92e', 'hex');
+    const measure = (status: number | null, stderr: Buffer, tick = false) => {
+      const facts = resolveFacts({ actors: actors(), ledger: null, policy: null, now });
+      const ssh = ((_cmd: string, args: string[]) => {
+        const argv = args.slice(5);
+        calls.push(argv);
+        // Only a real Windows PowerShell command can return the capacity sample.
+        if (argv[2] !== '%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe') return { status: null, stderr: bytes };
+        return { status, stderr, stdout: Buffer.from(status === 0 ? '8\r\n2.00\r\n4194304\r\n10485760\r\n' : '') };
+      }) as unknown as ProbeDeps['ssh'];
+      const probes = (tick ? probeTickHosts : probeLeaseHosts)(facts.hosts, { ssh, tailnetPresence: () => 'online' });
+      return { probes, row: leaseProbeObservations(probes, now.toISOString())[0]! };
+    };
+    register('os:linux');
+    const old = measure(0, Buffer.alloc(0));
+    register('platform:windows', 'os:linux');
+    const answered = measure(null, bytes);
+    const recorded = recordLeaseProbes(answered.probes, now, ledgerPath);
+    const reclaim = leaseReclaimHosts(ledgerPath, now, 1, 'lease');
+    const incidents: string[] = [];
+    const pulse = (sample: typeof answered) => runHostAvailabilityPulse(sample.probes, now, ctx.universeRoot, {
+      checkHq: () => null, poolSize: () => 1, publish: event => incidents.push(event), card: () => null,
+    }, ledgerPath);
+    pulse(answered);
+    const age = hostDownAging(down, readResourceLedger(ledgerPath), [], policy, now)[0];
+    const bad = measure(null, Buffer.from([0xff, 0x81]));
+    const refused = measure(255, Buffer.from('ssh: connect to host ' + host + ' port 22: Connection refused'));
+    const tick = measure(0, Buffer.alloc(0), true);
+    const ok = measure(0, Buffer.alloc(0));
+    pulse(ok);
+    const facts = actors().find(a => a.host === host)?.meta;
+    register('os:windows', 'platform:windows');
+    const legacy = measure(0, Buffer.alloc(0));
+    const counts = leaseCommandCounts([...old.probes, ...answered.probes, ...bad.probes, ...refused.probes, ...ok.probes]);
+    const recovery = Array.from({ length: policy.recoverConsecutiveOk }, (_, i) => policy.recoverConsecutiveOk - i).flatMap(min => selfProbe(host, policy, new Date(now.getTime() - min * 60000), {
+      tailnet: () => 'online', ssh: (() => ({ status: 0, stderr: '' })) as unknown as ProbeDeps['ssh'],
+    }));
+    const history = Array(1601).fill(old.row);
+    const verdict = judgeHostHealth(down, [...recovery, ...history, answered.row, bad.row, ok.row], policy, now);
+    const checks = {
+      C1: calls.length === 7 && calls[0]?.[0]?.includes('nproc') && tick.row.ok && legacy.row.ok && calls.slice(1).every(argv => {
+        const body = Buffer.from(argv[8] ?? '', 'base64').toString('utf16le');
+        return argv[0] === 'cmd' && argv[1] === '/c' && argv[7] === '-EncodedCommand'
+          && body.includes('Win32_Processor') && body.includes('FreePhysicalMemory') && body.includes('ProcessorCount');
+      }),
+      C2: counts['probe-command-failed'] === 2 && recorded && !reclaim.has(host) && !incidents.length && [old.row, answered.row].every(row =>
+        !row.ok && row.rc === undefined && row.detail?.includes('지정된 경로를 찾을 수 없습니다.') && failureClassOf(row) === 'probe-command-failed')
+        && age?.owner === 'GUARDIAN' && age.class === 'probe-command-failed' && failStreak(history, policy) === 0,
+      E1: counts.unknown === 1 && failureClassOf(bad.row) === 'unknown' && bad.row.detail === 'class=unknown base64=/4E='
+        && bad.probes[0]?.rawOutput?.toString('hex') === 'ff81' && failStreak([bad.row], policy) === 0,
+      E2: refused.row.rc === 255 && failStreak([refused.row], policy) === 1,
+      U1: ok.row.ok && facts?.health === 'healthy' && facts.ncpu === 8 && facts.load1 === 2 && facts.memAvailGb === 4
+        && facts.diskFreeMb === 10240 && verdict.transitions[0]?.to === 'ready',
+    };
+    ctx.recorder.event('windows-lease', { checks, counts, failures: failStreak(history, policy), health: facts?.health, transitions: verdict.transitions });
+    return Object.values(checks).every(Boolean) ? { ok: true } : { ok: false, reason: 'Windows lease mismatch', diff: JSON.stringify(checks) };
   },
 }];

@@ -86,17 +86,37 @@ export interface FleetFacts {
   /** merge onto main conflict-free and the merged tree equals main's tree (the change is already there) */
   readonly inMain: boolean;
   readonly conflict: boolean;
+  readonly landed?: string;
 }
+
+// Run once on the routed fleet checkout. Bind registrations to the world, and
+// consider only a single newly added scenario, never a reference in a test.
+const cleanupIndex = String.raw`
+git log --first-parent --format=%s "$M" | sed -nE 's/^.*\(([A-Z][A-Z0-9_-]+)\) \(#[0-9]+\)$/\1/p' | sort -u > "$P.cells"
+git grep -E '^ *- id: ' "$M" -- src/ux-sim/worlds/packs | awk -F/ '{split($NF,a,"id: "); print $5 "/" a[2]}' > "$P.scenes"
+cleanup() {
+  if [ -n "$2" ] && grep -Fxq "$2" "$P.cells"; then echo "cell $2"; return; fi
+  scene=$(git diff -U0 "$mb" "$h" -- src/ux-sim/worlds/packs | awk '
+    /^\+\+\+ b\// {split($2,a,"/"); world=a[6]}
+    /^\+ *- id: [A-Za-z0-9_-]+$/ && world {print world "/" $NF}')
+  if [[ "$scene" =~ ^[A-Za-z0-9_-]+/[A-Za-z0-9_-]+$ ]] && grep -Fxq "$scene" "$P.scenes"; then echo "scene $scene"; fi
+}
+export -f cleanup
+`;
 
 const shq = (s: string): string => `'${s.replace(/'/g, `'\\''`)}'`;
 
 /** One `bash -c` command: fetch main + every PR head into refs/prtriage/*, then one `F` line per PR (tab separated). Read-only
  *  for the working tree (refs only). `repo` may start with `~/`. Runs on the routed host (its login shell may not be bash). */
-export function fleetFactsCommand(repo: string | readonly string[], prs: readonly number[], mainPatchIdDays: number): string {
-  return `bash -c ${shq(fleetFactsScript(repo, prs, mainPatchIdDays))}`;
+export function fleetFactsCommand(repo: string | readonly string[], prs: readonly number[], mainPatchIdDays: number, cells: ReadonlyMap<number, string> = new Map()): string {
+  return `bash -c ${shq(fleetFactsScript(repo, prs, mainPatchIdDays, cells))}`;
 }
-function fleetFactsScript(repo: string | readonly string[], prs: readonly number[], mainPatchIdDays: number): string {
+function fleetFactsScript(repo: string | readonly string[], prs: readonly number[], mainPatchIdDays: number, cells: ReadonlyMap<number, string> = new Map()): string {
   const nums = [...new Set(prs.filter(n => Number.isInteger(n) && n > 0))].sort((a, b) => a - b);
+  const jobs = nums.map(n => {
+    const id = cells.get(n) ?? '';
+    return n + ':' + (/^[A-Z][A-Z0-9_-]+$/.test(id) ? id : '');
+  });
   const enter = typeof repo === 'string'
     ? `cd ${repo.startsWith('~/') ? `"$HOME"/${shq(repo.slice(2))}` : shq(repo)} || exit 3`
     : `${checkoutScript(repo)}; [ -n "$R" ] && cd "$R" || exit 3`;
@@ -111,14 +131,15 @@ function fleetFactsScript(repo: string | readonly string[], prs: readonly number
     '}',
     'M=$(git rev-parse refs/prtriage/main) || exit 5', 'export M MT=$(git rev-parse "$M^{tree}") P=$(mktemp)',
     `git log --since=${Math.floor(mainPatchIdDays)}.days -p --no-merges --format='commit %H' "$M" | git patch-id --stable | cut -d' ' -f1 | sort -u > "$P"`,
+    cleanupIndex,
     `f() { h=refs/prtriage/$1; head=$(git rev-parse -q --verify "$h^{commit}") || { printf 'X\\t%s\\n' "$1"; return; }; mb=$(git merge-base "$M" "$h") || { printf 'X\\t%s\\n' "$1"; return; }; ` +
       `nf=$(git diff --name-only "$mb" "$h" | wc -l | tr -d ' '); pid=$(git diff "$mb" "$h" | git patch-id --stable | cut -d' ' -f1); ` +
       `inp=0; [ -n "$pid" ] && grep -qx "$pid" "$P" && inp=1; out=$(git merge-tree --write-tree --name-only --no-messages "$M" "$h" 2>/dev/null); rc=$?; ` +
       `t=$(printf '%s\\n' "$out" | head -1); inm=0; [ "$rc" = 0 ] && [ "$t" = "$MT" ] && inm=1; ` +
-      `printf 'F\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\n' "$1" "$head" "$mb" "$nf" "\${pid:--}" "$inp" "$inm" "$rc"; }`,
+      `printf 'F\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\n' "$1" "$head" "$mb" "$nf" "\${pid:--}" "$inp" "$inm" "$rc" "$(cleanup "$1" "$2")"; }`,
     'export -f f',
-    `printf '%s\\n' ${nums.join(' ') || '0'} | xargs -P 6 -n 1 bash -c 'f "$0"'`,
-    'rm -f "$P"',
+    `printf '%s\\n' ${jobs.join(' ') || '0:'} | xargs -P 6 -n 1 bash -c 'f "\${0%%:*}" "\${0#*:}"'`,
+    'rm -f "$P" "$P.cells" "$P.scenes"',
   ].join('\n');
 }
 
@@ -130,7 +151,9 @@ export function parseFleetFacts(stdout: string): Map<number, FleetFacts> {
     if (c[0] !== 'F' || c.length < 9) continue;
     const pr = Number(c[1]);
     if (!Number.isInteger(pr) || !/^[0-9a-f]{40}$/.test(c[2]!) || !/^[0-9a-f]{40}$/.test(c[3]!)) continue;
-    out.set(pr, { pr, head: c[2]!, mergeBase: c[3]!, nfiles: Number(c[4]) || 0, patchId: c[5] === '-' ? '' : c[5]!, patchIdInMain: c[6] === '1', inMain: c[7] === '1', conflict: c[8] !== '0' });
+    if (c[8] !== '0' && c[8] !== '1') continue; // merge-tree errors are unknown
+    out.set(pr, { pr, head: c[2]!, mergeBase: c[3]!, nfiles: Number(c[4]) || 0, patchId: c[5] === '-' ? '' : c[5]!, patchIdInMain: c[6] === '1', inMain: c[7] === '1', conflict: c[8] === '1',
+      ...(/^(cell [A-Z0-9_-]+|scene [\w-]+\/[\w-]+)$/.test(c[9] ?? '') ? { landed: c[9] } : {}) });
   }
   return out;
 }

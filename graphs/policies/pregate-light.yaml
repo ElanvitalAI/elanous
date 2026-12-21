@@ -12,9 +12,13 @@
 #    A listed test the checkout lacks = RED ratchet-missing (on_missing: fail) — never a GREEN that skipped a ratchet the train runs.
 #    No ratchet block = the old three steps.
 schema: 1
+receipt_probe: { max_age_seconds: 900, timeout_seconds: 90, retry_seconds: 60 }
 detached_ssh_seconds: 15 # Short launch or receipt read, independent of the supervisor wall clock.
 detached_launch_grace_seconds: 90 # Allow an unacknowledged launch to acquire its lease.
 detached_keep_days: 2 # Only desk-acknowledged receipts are eligible for cleanup.
+detached_pull_long_poll_seconds: 25 # Upper bound of one worker long-poll request for a pregate envelope.
+detached_pull_presence_seconds: 90 # A worker that long-polled inside this window receives pregate envelopes via pull.
+baseline_timeout_sec: 300 # A244 main Bun run, leaving time to publish an infra receipt
 failure_tail_chars: 28000 # combined stdout/stderr tail retained for the failing stage
 ratchet:
   timeout_sec: 600             # shared train and light pregate suite wall

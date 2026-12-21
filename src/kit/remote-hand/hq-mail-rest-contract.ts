@@ -19,6 +19,7 @@ export interface QueueFacts {
 
 export type HqMailRestRequest =
   | { op: 'sweep' | 'check-gates'; hands: readonly GateQuery[]; questions: readonly GateQuery[] }
+  | { op: 'park-check' }
   | { op: 'queue'; ids: readonly number[] }
   | { op: 'reset-done'; at: string; counts: ResetCounts }
   | { op: 'inbox-beat'; beat: InboxBeat }

@@ -59,9 +59,10 @@ export function newWorkHold(target: string, facts: ResourceFacts = resourceFacts
 const BOOT_GATED: ReadonlySet<RoutePurpose> = new Set(['pregate', 'tsc']);
 
 /** Pure: is this host routable for the purpose, and why not. */
-export function eligibility(f: HostFact, purpose: RoutePurpose, schema: HostTagSchema | null = tryHostTagSchema()): Eligibility {
+export function eligibility(f: HostFact, purpose: RoutePurpose, schema: HostTagSchema | null = tryHostTagSchema(), gate = liveReadinessGate(), nowMs = Date.now()): Eligibility {
   const role = PURPOSE_ROLE[purpose];
   const no = (why: string): Eligibility => ({ host: f.host, ok: false, why, fact: f });
+  if (purpose === 'ta-launch' && f.tags?.includes('role:judge-body')) return no('Judge body has not drained');
   // Unknown classes are worker-only until explicitly declared HQ-essential.
   if (f.hq && !liveHqLoadPolicy()?.essential.includes(purpose)) return no('HQ is reserved for essential workloads');
   const registryBlockReason = registryBlock(f, purpose);
@@ -79,7 +80,8 @@ export function eligibility(f: HostFact, purpose: RoutePurpose, schema: HostTagS
   if (healthBlockReason) return no(healthBlockReason);
   if (BOOT_GATED.has(purpose)) { const boot = bootPushBlocks(f); if (boot) return no(boot); }
   // HOST-READINESS-GATE: a host enters a placement lane only after GUARDIAN's readiness probe passed (graphs/policies/host-readiness.yaml)
-  { const gate = liveReadinessGate(); const why = readinessBlocks(f, purpose, gate.policy, gate.done); if (why) return no(why); }
+  // RESOURCE-READINESS-CONTRACT: ⊕ the role checks graphs/policies/resource-readiness.yaml names for this lane (one row · one rule)
+  { const why = readinessBlocks(f, purpose, gate.policy, gate.done, gate.contract, nowMs); if (why) return no(why); }
   // A paid VM is routed only once OP/RES approved it in the registry or policy — no caller flag bypasses that.
   if (f.paid && !f.paidApproved) return no('paid VM not approved');
   return { host: f.host, ok: true, why: `${pinned ? `ledger ${eligibleKnob(purpose)}=1` : `role ${role}`} · ${f.health} · ${f.source}`, fact: f };
@@ -88,11 +90,16 @@ export function eligibility(f: HostFact, purpose: RoutePurpose, schema: HostTagS
 /** Routable hosts for a purpose; pregate additionally probes disk. Light purposes in priority order; heavy ones (HOST-CAPACITY-ORDER ·
  *  대표 12-04 07:13) in capacity order over the guardian's facts — room first, unmeasured in priority order, busy last (routed away,
  *  never dropped). `capacity: null` = priority order (no policy readable). Sync — for callers that only need the list. */
-export function hostsFor(purpose: RoutePurpose, opts: { exclude?: readonly string[]; facts?: ResourceFacts; capacity?: CapacityPolicy | null; nowMs?: number; probe?: (host: string) => HostProbe } = {}): string[] {
+export function hostsFor(purpose: RoutePurpose, opts: { exclude?: readonly string[]; facts?: Pick<ResourceFacts, 'hosts'>; onIneligible?: (row: Eligibility) => void; capacity?: CapacityPolicy | null; nowMs?: number; probe?: (host: string) => HostProbe } = {}): string[] {
   const facts = opts.facts ?? resourceFacts({ fresh: purpose === 'tsc' });
   const ex = new Set((opts.exclude ?? []).map(h => h.toLowerCase()));
   const probe = opts.probe ?? routingProbe(purpose);
-  const ok = facts.hosts.filter(f => !ex.has(f.host.toLowerCase()) && eligibility(f, purpose).ok && pregateDiskAllowed(f.host, purpose, probe, f.diskFreeMb));
+  const ok = facts.hosts.filter(f => {
+    if (ex.has(f.host.toLowerCase())) return false;
+    const row = eligibility(f, purpose);
+    if (!row.ok) opts.onIneligible?.(row);
+    return row.ok && pregateDiskAllowed(f.host, purpose, probe, f.diskFreeMb);
+  });
   if (!HEAVY.has(purpose)) return ok.map(f => f.host);
   const pol = opts.capacity !== undefined ? opts.capacity : liveCapacityPolicy();
   return pol ? capacityRouteOrder(ok, pol, opts.nowMs ?? Date.now()) : ok.map(f => f.host);
@@ -128,6 +135,18 @@ export function workerHosts(opts: { facts?: ResourceFacts } = {}): string[] {
   const facts = opts.facts ?? resourceFacts();
   return facts.hosts.filter(f => !f.hq && f.health === 'healthy' && (!f.paid || f.paidApproved)
     && !bootPushBlocks(f) && f.roles.some(r => WORKER_ROLES.includes(r))).map(f => f.host);
+}
+
+/** RESOURCE-READINESS-CONTRACT: hosts of `purpose` that also pass a NAMED lane of the contract (e.g. release-prepare over full-gate
+ *  hosts) · a caller-given list (`--hosts`) passes the same door — no list bypasses readiness. `refused` = host → why. */
+export function laneHosts(lane: string, hosts: readonly string[], facts: ResourceFacts = resourceFacts({ fresh: true })): { ok: string[]; refused: Record<string, string> } {
+  const gate = liveReadinessGate(); const ok: string[] = []; const refused: Record<string, string> = {};
+  for (const h of hosts) {
+    const f = findHost(h, facts);
+    const why = !f ? 'not in the world ledger' : readinessBlocks(f, lane, gate.policy, gate.done, gate.contract);
+    if (why) refused[h] = why; else ok.push(h);
+  }
+  return { ok, refused };
 }
 
 /** Pure: may this host be used for the purpose (e.g. a `--host` the caller was given)? */

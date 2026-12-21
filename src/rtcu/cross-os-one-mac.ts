@@ -112,6 +112,7 @@ const clean = (text: string): string => redactSecretText(text).replace(/\s+/gu, 
 
 /** Select the first active, ready world-ledger host carrying the mandatory `experiment:allowed` tag. */
 export function selectExperimentVmHost(opts: {
+  readonly eligible?: (host: SelectedVmHost) => boolean;
   readonly stateRoot?: string;
   readonly ledgerPath?: string;
   readonly selector?: string;
@@ -144,7 +145,7 @@ export function selectExperimentVmHost(opts: {
   const extraTerms = opts.selector ? parseSelector(opts.selector) : [];
   const hasExperimentTag = extraTerms.some(t => t.length === 1 && t[0] === 'experiment:allowed');
   const fullSelector = hasExperimentTag ? opts.selector! : ['experiment:allowed', opts.selector ?? ''].filter(Boolean).join(' ');
-  const picked = selectFrom(rows, fullSelector, schema)[0];
+  const picked = selectFrom(rows, fullSelector, schema).find(row => !opts.eligible || opts.eligible(row));
   if (!picked) return null;
   return {
     host: picked.host,

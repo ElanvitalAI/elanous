@@ -137,11 +137,13 @@ export function registerPulseCommands(program: Command): void {
       const pl = await import('../kit/op-phase/live.js');
       const policy = liveFastPolicy();
       const pp = pl.livePhasePolicy();
-      const r = ph.decideSet({ phase: 'ACCEL', budgets: {}, untilMs: now.getTime() + (forMin ?? policy.defaultWindowMin) * 60_000, by: o.by.toUpperCase(), why: o.why || 'eln pulse fast' }, pp, pl.standingTargets(), pl.liveCaps(pp), now, pl.liveDeciderTargets(root)); // PHASE-TARGET-CARRY
+      const untilMs = now.getTime() + (forMin ?? policy.defaultWindowMin) * 60_000;
+      const r = ph.decideSet({ phase: 'ACCEL', budgets: {}, untilMs, by: o.by.toUpperCase(), why: o.why || 'eln pulse fast' }, pp, pl.standingTargets(), pl.liveCaps(pp), now, pl.liveDeciderTargets(root)); // PHASE-TARGET-CARRY
       if (!r.ok) { console.error(`pulse fast → phase ACCEL 거부: ${r.error}`); if (r.row) pl.appendRow(root, r.row); process.exitCode = 1; return; }
-      pl.appendRow(root, r.row);
-      const line = `FAST = 국면 ACCEL ~${r.row.until} (${r.row.by})${r.clamped ? ' · 국면 상한으로 자름' : ''} · 다음 틱부터 감독자 수렴 · eln phase show`;
-      console.log(o.json ? JSON.stringify({ phase: r.row, line }) : line);
+      const committed = pl.appendRow(root, r.row, 'renew');
+      const kept = committed.until !== r.row.until;
+      const line = `${kept ? 'Shortening refused. ' : ''}FAST = Phase ACCEL ~${committed.until} (${committed.by})${r.clamped ? ' · clamped to phase limit' : ''} · supervisors update on the next tick · eln phase show`;
+      console.log(o.json ? JSON.stringify({ kept, phase: committed, line }) : line);
     });
   const burst = pulse.command('burst').description('Pressure-driven elastic mode (local first · front-to-back · anticipate)');
   burst.command('plan').option('--json').action(async (o: { json?: boolean }) => {

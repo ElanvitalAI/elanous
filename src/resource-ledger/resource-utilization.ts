@@ -1,4 +1,4 @@
-import { projectHostReadiness } from './host-readiness.js';
+import { heartbeatDiagnostics, projectHostReadiness } from './host-readiness.js';
 import { activeResourceLeases, RESOURCE_LANES, type ResourceLane, type ResourceLedgerEvent } from './resource-ledger.js';
 import { resourceMatrix } from './resource-lease-measurement.js';
 
@@ -23,9 +23,10 @@ export function resourceUtilizationView(input: {
   const leases = activeResourceLeases(input.events);
   const readiness = projectHostReadiness([...input.events], now);
   const inventory = new Map(input.hosts.map(host => [host.host, host]));
-  const observed = new Map(readiness.map(host => [host.host, host]));
+  const observed = new Map(heartbeatDiagnostics([...input.events], now).map(host => [host.host, host]));
+  const verdicts = new Map(readiness.map(row => [row.host, row.verdict]));
   // A missing inventory row must not hide either an active consumer or a measured host.
-  const names = new Set([...inventory.keys(), ...leases.map(lease => lease.host), ...observed.keys()]);
+  const names = new Set([...inventory.keys(), ...leases.map(lease => lease.host), ...observed.keys(), ...verdicts.keys()]);
   const hosts = [...names].map(host => {
     const capacity = inventory.get(host)?.capacity;
     return { host, capacity: Object.fromEntries(RESOURCE_LANES.flatMap(lane => {
@@ -46,11 +47,11 @@ export function resourceUtilizationView(input: {
       ? capacityRows.reduce((sum, row) => sum + row.capacity!, 0) : null;
     const state = observed.get(host);
     const sample = state?.sample;
-    const load15Percent = state?.freshness === 'fresh' && state.verdict !== 'UNMEASURED'
+    const load15Percent = state?.freshness === 'fresh' && !state.reason
       && sample && Number.isFinite(sample.load15Percent) && sample.load15Percent >= 0
       ? sample.load15Percent : null;
     return {
-      host, leases: leaseCount, capacity,
+      host, readiness: verdicts.get(host) ?? 'UNMEASURED', leases: leaseCount, capacity,
       utilizationRatio: capacity !== null && capacity > 0 ? leaseCount / capacity : null,
       load15Percent,
       idle: leaseCount > 0 ? false : load15Percent === null ? null : load15Percent < IDLE_LOAD15_PERCENT,

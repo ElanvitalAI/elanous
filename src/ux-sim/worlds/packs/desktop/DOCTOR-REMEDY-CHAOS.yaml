@@ -72,3 +72,6 @@ scenarios:
   - id: DRC-REMEDY-OFFLINE-KIT
     module: src/ux-sim/sim-world/desktop/DOCTOR-REMEDY-CHAOS.ts
     packages: [apps/desktop]
+  - id: DOCTOR-REMEDY-CHAOS
+    module: src/ux-sim/sim-world/desktop/DOCTOR-REMEDY-CHAOS.ts
+    packages: [apps/desktop]

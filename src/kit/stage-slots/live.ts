@@ -8,7 +8,10 @@ import { dirname, join, resolve } from 'node:path';
 import { parse } from 'yaml';
 import { elanousStateRoot } from '../../autopilot/state-paths.js';
 import { eligibility, PURPOSE_ROLE, isRoutePurpose, resourceFacts } from '../resource-facts/index.js';
-import { withOpsValues } from '../ops-values/reader.js';
+import { handPurpose, reservedTestSlots, testReserveShare } from './test-reserve.js';
+import { queueSignals } from './queues.js';
+import { QUEUE_STAGES } from './policy.js';
+import { clampOpsNumber, withOpsValues } from '../ops-values/reader.js';
 import { applyStageSlotsOverrides, validateStageSlotsOverride, type StageSlotsOverride } from './knob.js';
 import { fastWindowOf, parseFastPolicy, readFastState, type FastPolicy, type FastWindow } from './fast.js';
 import { authorSlotsFrom, carriedSignalOf, queueAgeMinutes, implSlotsFrom, landSlotsFrom, parseStageSlotsPolicy, releaseSlotsFrom, reviewSignalOf, reviewSlotsFrom, stageSignals, stageSlotsOrBound, stageSlotsTick, type ActiveTick, type LaneHost, type ReviewInput, type Stage, type StageDemand, type StageSilence, type StageSlotsPolicy, type StageSlotsSnapshot, type ThroughputGap } from './index.js';
@@ -17,11 +20,23 @@ const repoRoot = (): string => resolve(import.meta.dir, '../../..');
 export const stageSlotsPolicyPath = (root = repoRoot()): string => join(root, 'graphs', 'policies', 'stage-slots.yaml');
 const guardianDir = (stateRoot = elanousStateRoot()): string => join(stateRoot, 'loop-agents', 'guardian');
 export const stageSlotsSnapshotPath = (stateRoot?: string): string => join(guardianDir(stateRoot), 'stage-slots.json');
+export const stageRunsPath = (stateRoot?: string): string => join(guardianDir(stateRoot), 'stage-runs.jsonl');
 export const stageSignalsPath = (stateRoot?: string): string => join(guardianDir(stateRoot), 'stage-signals.jsonl');
 
 /** CAPACITY-OPS-VALUES: the YAML with the ledger overlay (`eln ops-value set stage-slots.yaml#stages.land.wait_per_slot_up …`). */
 export function liveStageSlotsPolicy(path = stageSlotsPolicyPath(), opts: { stateRoot?: string } = {}): StageSlotsPolicy {
-  return parseStageSlotsPolicy(withOpsValues('stage-slots.yaml', parse(readFileSync(path, 'utf8')), opts));
+  const doc = withOpsValues('stage-slots.yaml', parse(readFileSync(path, 'utf8')), opts) as {
+    stages: Record<string, { ceiling: number }>; queue_defaults?: Record<string, number>;
+  };
+  if (doc.queue_defaults) {
+    for (const key of ['start', 'wait_per_slot_up'])
+      doc.queue_defaults[key] = clampOpsNumber('stage-slots.yaml#queue_defaults.' + key, doc.queue_defaults[key]!);
+    for (const stage of QUEUE_STAGES) {
+      const row = doc.stages[stage];
+      if (row) row.ceiling = clampOpsNumber(`stage-slots.yaml#stages.${stage}.ceiling`, row.ceiling);
+    }
+  }
+  return parseStageSlotsPolicy(doc);
 }
 
 /** LAND-SLOTS-NO-FIXED-BOUNDS: the land lane's per-host room is measured under the guardian's scale_headroom
@@ -65,7 +80,7 @@ function readOnce<T>(key: string, fn: () => T): T {
   return v;
 }
 
-const parseSignalFile = (path: string): unknown[] => {
+export const parseSignalFile = (path: string): unknown[] => {
   if (!existsSync(path)) return [];
   const out: unknown[] = [];
   for (const line of readFileSync(path, 'utf8').split('\n')) { if (!line.trim()) continue; try { out.push(JSON.parse(line)); } catch { /* torn line */ } }
@@ -110,23 +125,25 @@ export function recordStageSignal(row: Record<string, unknown>, opts: { path?: s
 
 /** TEST-RUN-DESK-TICK-TIMEOUT: active host-slot leases per host, folded once per frozen ledger snapshot (the desk asks for every
  *  lane each pass · the shared reader hands back the same frozen array until the ledger grows). Read-only for callers. */
-const activeSlotMemo = new WeakMap<readonly unknown[], { at: number; until: number; active: ReadonlyMap<string, number> }>();
-export function activeHostSlots<E>(events: readonly E[], records: (events: readonly E[]) => ReadonlyArray<{ kind: string; state: string; host: string; expiresAt?: string }>, now = Date.now()): ReadonlyMap<string, number> {
+const activeSlotMemo = new WeakMap<readonly unknown[], { at: number; until: number; active: ReadonlyMap<string, number>; hands: ReadonlyMap<string, number> }>();
+export function activeHostSlots<E>(events: readonly E[], records: (events: readonly E[]) => ReadonlyArray<{ kind: string; state: string; host: string; expiresAt?: string; purpose?: string }>, now = Date.now(), handsOnly = false): ReadonlyMap<string, number> {
   // GATE-DESK-TICK-SUBTHREAD-TIMEOUT: memo first (only immutable arrays are stored) · Object.isFrozen walks a whole JSC array, so the
   // immutability check runs on a miss only and asks the shared reader's snapshot set first (O(1))
   const hit = activeSlotMemo.get(events);
-  if (hit && now >= hit.at && now < hit.until) return hit.active;
+  if (hit && now >= hit.at && now < hit.until) return handsOnly ? hit.hands : hit.active;
   const frozen = (require('../../resource-ledger/resource-ledger.js') as typeof import('../../resource-ledger/resource-ledger.js')).isLedgerSnapshot(events); // r2: only an immutable snapshot is memoized — a mutable array refolds
   const active = new Map<string, number>();
+  const hands = new Map<string, number>();
   let until = Infinity;
   for (const l of records(events)) if (l.kind === 'host' && l.state === 'active') {
     const expiry = Date.parse(l.expiresAt ?? '');
     if (expiry <= now) continue;
     if (Number.isFinite(expiry)) until = Math.min(until, expiry);
     active.set(l.host, (active.get(l.host) ?? 0) + 1);
+    if (handPurpose(l.purpose ?? '')) hands.set(l.host, (hands.get(l.host) ?? 0) + 1);
   }
-  if (frozen) activeSlotMemo.set(events, { at: now, until, active });
-  return active;
+  if (frozen) activeSlotMemo.set(events, { at: now, until, active, hands });
+  return handsOnly ? hands : active;
 }
 
 /** The lane hosts: every registry host with the route purpose's role, its eligibility, its RES host-slot numbers and the
@@ -134,18 +151,22 @@ export function activeHostSlots<E>(events: readonly E[], records: (events: reado
 export function liveLaneHosts(purpose: string, now = Date.now(), loadMaxAgeMin = 15): LaneHost[] {
   if (!isRoutePurpose(purpose)) throw new Error(`stage-slots policy: remote_lane.route_purpose ${purpose} is not a route purpose`);
   const facts = readOnce('resource-facts', () => resourceFacts());
-  const { capOf, activeOf } = liveHostSlots(now);
-  return facts.hosts.filter((f) => f.roles.includes(PURPOSE_ROLE[purpose])).map((f) => {
+  const { capOf, activeOf, handsOf } = liveHostSlots(now);
+  const share = readOnce('test-reserve-share', testReserveShare);
+  return facts.hosts.filter((f) => f.roles.includes(PURPOSE_ROLE[purpose]) || (purpose === 'tsc' && f.roles.includes('test-shard'))).map((f) => {
     const e = eligibility(f, purpose);
     const at = f.loadAt ? Date.parse(f.loadAt) : NaN;
     const fresh = typeof f.load1 === 'number' && Number.isFinite(at) && now - at <= loadMaxAgeMin * 60_000;
-    return { host: f.host, ok: e.ok, why: e.why, capacity: capOf(f.host), active: activeOf(f.host), ...(f.ncpu ? { ncpu: f.ncpu } : {}), ...(fresh ? { load1: f.load1! } : {}) };
+    const cap = capOf(f.host);
+    const testReserve = reservedTestSlots(f.roles, cap ?? f.ncpu ?? 0, share);
+    return { host: f.host, ok: e.ok, why: e.why, capacity: cap === null ? null : Math.max(0, cap - (handPurpose(purpose) ? testReserve : 0)), active: activeOf(f.host), handActive: handsOf(f.host), testReserve, ...(f.ncpu ? { ncpu: f.ncpu } : {}), ...(fresh ? { load1: f.load1! } : {}) };
   });
 }
 
 export function liveHostSlots(now: number) {
   let capOf = (_h: string): number | null => null;
   let activeOf = (_h: string): number => 0;
+  let handsOf = (_h: string): number => 0;
   try {
     const r = require('../../resource-ledger/resource-ledger.js') as typeof import('../../resource-ledger/resource-ledger.js');
     // GATE-DESK-ROOM-PHASE-SLOW: only the slot rows (lease.* ⊕ slot-capacity-policy) — from the room view's byte offset, not the whole ledger
@@ -154,8 +175,10 @@ export function liveHostSlots(now: number) {
     const active = activeHostSlots(events, r.slotLeaseRecords, now);
     capOf = (h) => r.latestSlotCapacityPolicy(events, 'host', h)?.capacity ?? null;
     activeOf = (h) => active.get(h) ?? 0;
+    const hands = activeHostSlots(events, r.slotLeaseRecords, now, true);
+    handsOf = h => hands.get(h) ?? 0;
   } catch { /* no RES ledger: slots_per_host alone bounds each host */ }
-  return { capOf, activeOf };
+  return { capOf, activeOf, handsOf };
 }
 
 /** Share (0–1) of the land graph lane's hourly GraphQL budget left · null = no lane / no governor (never blocks). */
@@ -266,7 +289,7 @@ export function recordLandCarriedSignal(
   const rows = readStageSignals(path);
   const policy = liveStageSlotsPolicy();
   if (!policy.stages.land) return false;
-  const lastLand = stageSignals(rows, 'land').at(-1);
+  const lastLand = stageSignals(rows, 'land').filter(s => s.source !== 'train').at(-1);
   if (!lastLand) return false;
   const minGap = opts.minGapMs ?? 60_000;
   if (at.getTime() - lastLand.at < minGap) return false;
@@ -349,7 +372,7 @@ export function recordAllocatorSignals(opts: { now?: Date; stateRoot?: string; b
   const rows = readStageSignals(path);
   const out: string[] = [];
   const policy = liveStageSlotsPolicy();
-  const lastLand = stageSignals(rows, 'land').at(-1);
+  const lastLand = stageSignals(rows, 'land').filter(s => s.source !== 'train').at(-1);
   if (policy.stages.land && (opts.busy ?? landTickBusy(opts.stateRoot)) && (!lastLand || now.getTime() - lastLand.at >= 60_000)) {
     const c = carriedSignalOf(rows, 'land', now, 'land tick holds the lock');
     if (c && recordStageSignal(c, { path, keepRows: policy.signalsKeepRows })) out.push(`착지 신호 이어 씀(틱 진행 중 · 대기 ${String(c.waiting)})`);
@@ -387,24 +410,26 @@ export interface StageSlotsMeasure { readonly snapshot: StageSlotsSnapshot; read
 export const stageSlotsOverridePath = (root = elanousStateRoot()): string => join(guardianDir(root), 'stage-slots-overrides.jsonl');
 export function recordStageSlotsOverride(row: StageSlotsOverride, opts: { stateRoot?: string; now?: Date } = {}): void {
   const now = opts.now ?? new Date();
-  validateStageSlotsOverride(row, liveStageSlotsPolicy(), now);
+  validateStageSlotsOverride(row, liveStageSlotsPolicy(undefined, opts), now);
   const path = stageSlotsOverridePath(opts.stateRoot);
   mkdirSync(dirname(path), { recursive: true });
   appendFileSync(path, `${JSON.stringify(row)}\n`);
 }
-export function liveStageSlotsOverrides(policy: StageSlotsPolicy, stateRoot?: string, now = new Date()): StageSlotsPolicy {
+export function liveStageSlotsOverrides(policy: StageSlotsPolicy, stateRoot?: string, now = new Date(), ceilings = liveStageCeilings(policy, stateRoot, now.getTime())): StageSlotsPolicy {
   const path = stageSlotsOverridePath(stateRoot);
   let text: string;
   try { text = readFileSync(path, 'utf8'); } catch { return policy; }
   const rows: unknown[] = [];
   for (const line of text.split('\n')) { try { rows.push(JSON.parse(line)); } catch { /* torn row */ } }
-  return applyStageSlotsOverrides(policy, rows, now);
+  return applyStageSlotsOverrides(policy, rows, now, ceilings);
 }
 
 /** Measure (read only): the land cap ⊕ the remote lane ⊕ the KPI from the live ledgers. */
-export function measureStageSlots(opts: { now?: number; stateRoot?: string; review?: ReviewInput | null; landActiveTick?: ActiveTick | null } = {}): StageSlotsMeasure {
+export function measureStageSlots(opts: { now?: number; stateRoot?: string; review?: ReviewInput | null; landActiveTick?: ActiveTick | null; recordQueues?: boolean } = {}): StageSlotsMeasure {
   const now = opts.now ?? Date.now();
-  const policy = liveStageSlotsOverrides(withGuardianHeadroom(liveStageSlotsPolicy()), opts.stateRoot, new Date(now));
+  const base = withGuardianHeadroom(liveStageSlotsPolicy(undefined, opts));
+  const ceilings = liveStageCeilings(base, opts.stateRoot, now);
+  const policy = liveStageSlotsOverrides(base, opts.stateRoot, new Date(now), ceilings);
   const land = policy.stages.land;
   const signalRows = readStageSignals(stageSignalsPath(opts.stateRoot));
   const throughput: Partial<Record<'lands_per_hour' | 'greens_per_hour', ThroughputGap>> = {};
@@ -422,16 +447,25 @@ export function measureStageSlots(opts: { now?: number; stateRoot?: string; revi
   const hc = { now, ...(opts.stateRoot ? { stateRoot: opts.stateRoot } : {}) };
   const testHosts = withHostClamps('test', testP?.remoteLane ? liveLaneHosts(testP.remoteLane.routePurpose, now, policy.snapshotMaxAgeMin) : landHosts, hc);
   const implHosts = implP?.remoteLane ? (() => { try { return withHostClamps('impl', liveLaneHosts(implP.remoteLane.routePurpose, now, policy.snapshotMaxAgeMin), hc); } catch { return undefined; } })() : undefined;
-  const r = stageSlotsTick({ now, policy, signalRows, prev: readJson(stageSlotsSnapshotPath(opts.stateRoot)),
+  const prev = readJson(stageSlotsSnapshotPath(opts.stateRoot));
+  const queues = queueSignals(opts.stateRoot ?? elanousStateRoot(), now, policy, prev);
+  for (const row of queues) {
+    if (opts.recordQueues && !recordStageSignal(row, { path: stageSignalsPath(opts.stateRoot), keepRows: policy.signalsKeepRows }))
+      throw new Error(`Cannot record ${row.stage} demand`);
+  }
+  const r = stageSlotsTick({ now, policy, signalRows: [...signalRows, ...queues], prev,
     hosts: landHosts, testHosts, ...(implHosts ? { implHosts } : {}), ghShareLeft: land || policy.stages.release ? liveLandGhShareLeft() : null, throughput,
     review: policy.stages.review ? (opts.review === undefined ? liveReviewUnblocked(opts.stateRoot) : opts.review) : null, landActiveTick,
-    fast: liveFastWindow(opts.stateRoot ?? elanousStateRoot(), now), ceilings: liveStageCeilings(policy, opts.stateRoot, now),
+    fast: liveFastWindow(opts.stateRoot ?? elanousStateRoot(), now), ceilings,
     demand: liveStageDemand(policy, opts.stateRoot ?? elanousStateRoot(), now) });
   const dropped = [...(r.lane?.dropped ?? []), ...(r.testLane?.dropped ?? []), ...(r.implLane?.dropped ?? [])];
   const open = [...new Set([...(r.lane?.open ?? []), ...(r.testLane?.open ?? []), ...(r.implLane?.open ?? [])].map((o) => o.host))];
   const { liveJudgeDemand } = require('../gate-desk/judge-fleet.js') as typeof import('../gate-desk/judge-fleet.js');
   const judge = liveJudgeDemand(opts.stateRoot ?? elanousStateRoot(), now);
-  const snapshot = judge ? { ...r.snapshot, stages: { ...r.snapshot.stages, judge } } : r.snapshot;
+  const slot = r.snapshot.stages.judge;
+  const snapshot = judge && 'blocked' in slot ? { ...r.snapshot, stages: { ...r.snapshot.stages,
+    judge: { ...slot, localRoom: judge.localRoom, oldestAgeMin: judge.oldestAgeMin, requestedCap: judge.requestedCap,
+      blocked: judge.blocked ? 'host-room' as const : slot.blocked } } } : r.snapshot;
   return { snapshot, dropped, open, policy };
 }
 

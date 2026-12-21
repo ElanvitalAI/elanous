@@ -228,6 +228,7 @@ describe('CLAUDE-OP-PROXY-LANE sim world (seeds 1–5 · a 3-hour evening of pro
         if (g.action === 'refuse') { dups += 1; continue; }
         if (g.action === 'divert' && g.ledger === 'proxy-digest') sent.push({ to: env.to, body: env.body, at: t });
         if (g.action === 'divert') { notes += 1; continue; }
+        if (g.action !== 'post') throw new Error('Seat proxy simulation unexpectedly routed organ context');
         w.store.post(g.envelope);
         rows += 1;
         if (env.from === 'CLAUDE-OP') sent.push({ to: env.to, body: env.body, at: t });

@@ -76,12 +76,24 @@ function workItem(cell: string, source: GoalContract, id: string, ref: string, d
   };
 }
 
-export function judgeSceneAuthorLever(root: string, doors = liveDoors()): SelfLever {
+/** JUDGE-SCENE-AUTHOR-BATCH (12-21 live: 137 cells refused «계약 장면 미등록» · one item per pull at a 4/h floor = 12 items in 12h):
+ *  one pull registers every distinct missing scene the bound queue names, up to `max` (the door's own per-hour ceiling — a guard,
+ *  not a rate). The self-breach cap still counts pulls, never the items inside one (judge-caps). */
+export function sceneAuthorBatchMax(path = join(import.meta.dir, '../../../graphs/policies/coordinator-authority.yaml')): number {
+  try {
+    const { parse } = require('yaml') as typeof import('yaml');
+    const doc = parse(readFileSync(path, 'utf8')) as { organs?: Record<string, { decisions?: Record<string, { per_hour_ceiling?: unknown }> }> };
+    const n = doc.organs?.tc?.decisions?.['judge-scene-author']?.per_hour_ceiling;
+    return typeof n === 'number' && Number.isSafeInteger(n) && n > 0 ? n : 1;
+  } catch { return 1; }
+}
+
+export function judgeSceneAuthorLever(root: string, doors = liveDoors(), max = sceneAuthorBatchMax()): SelfLever {
   const read = () => {
     const tick = JSON.parse(readFileSync(join(butlerHome(root), 'last-tick.json'), 'utf8')) as TickReport;
     return authorRows(tick);
   };
-  let selected: { board: Board; item: ChecklistAddInput } | undefined;
+  let selected: { board: Board; items: ChecklistAddInput[] } | undefined;
   let why = '';
   return {
     inputKey: () => createHash('sha256').update(JSON.stringify(read())).digest('hex'),
@@ -92,32 +104,45 @@ export function judgeSceneAuthorLever(root: string, doors = liveDoors()): SelfLe
       if (!rows.length) return null;
       const board = doors.board();
       const cells = new Map(board.cells.map(c => [c.id, c]));
+      const items: ChecklistAddInput[] = [];
+      const picked: { id: string; cell: string; ref: string; pr: number }[] = [];
+      const taken = new Set<string>();
       for (const row of rows) {
+        if (items.length >= max) break;
         const c = cells.get(row.cell);
         if (row.cell.startsWith('SCENE-AUTHOR-') || c?.status !== 'yellow' || !evidencePrRefs(c.evidence ?? '').includes(row.pr!)) continue;
         const parsed = parseGoalContract(c.contract);
         if ('error' in parsed) { why = `${c.id} needs contract intake first`; continue; }
         const worlds = doors.worlds ?? simWorldScenes;
         for (const ref of contractUnregisteredScenes(parsed.value, worlds)) {
+          if (items.length >= max) break;
           const [world, scene] = ref.split('/');
           if (!world || !worlds(world) || !SIM_WORLD_IDS.some(w => w === world) || !/^[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*$/u.test(scene ?? '') ||
               scene === 'BUILD-SIM-DEVICE' || ref !== `${world}/${scene}`) continue;
           const id = sceneAuthorId(c.id, ref);
-          if (cells.has(id)) { why = `${id} already registered`; continue; }
+          if (cells.has(id) || taken.has(id)) { why = `${id} already registered`; continue; }
           const diff = doors.diff(row.pr!);
           if (!diff) { why = `Landed diff unreadable for #${row.pr}`; continue; }
-          selected = { board, item: workItem(c.id, parsed.value, id, ref, diff) };
-          return { version: board.version, id, cell: c.id, ref, pr: row.pr };
+          taken.add(id);
+          items.push(workItem(c.id, parsed.value, id, ref, diff));
+          picked.push({ id, cell: c.id, ref, pr: row.pr! });
         }
       }
-      return null;
+      if (!items.length) return null;
+      selected = { board, items };
+      return { version: board.version, items: picked };
     },
     pull() {
       if (!selected) return { ok: false, why };
-      const { board, item } = selected;
+      const { board, items } = selected;
       selected = undefined;
-      board.add(item);
-      return { ok: true, why: `Registered ${board.version} ${item.id} — ${item.title}` };
+      const added: string[] = [];
+      let failed = '';
+      for (const item of items) {
+        try { board.add(item); added.push(item.id); } catch (e) { failed ||= `${item.id}: ${(e instanceof Error ? e.message : String(e)).slice(0, 120)}`; }
+      }
+      if (!added.length) return { ok: false, why: `No scene item registered — ${failed}` };
+      return { ok: true, why: `Registered ${board.version} ${added.length} scene item(s) ${added.join(' · ')}${failed ? ` · failed ${failed}` : ''}` };
     },
   };
 }

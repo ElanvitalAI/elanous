@@ -1,0 +1,56 @@
+import { join } from 'node:path';
+import { appendJsonl, readJson, writeJsonAtomic } from '../../kit/homeostasis/ledger.js';
+import { selfBreachLogPath } from '../../kit/elan-organ/lever-pulls.js';
+import { opsNumber } from '../../kit/ops-values/reader.js';
+import { mainRedStatePath, evaluateMainRedSilence, type MainRedSilence } from '../../kit/silence-sources/index.js';
+import type { Incident } from './main-red-state.js';
+
+const sha = /^[a-f0-9]{40}$/i;
+const edge = (root: string, head: string) => join(root, 'land-rail', 'fast-main', head + '.json');
+
+// Only confirmed squash receipts, linked by the actual Git parent, can extend a verdict.
+export function recordFastMain(root: string, head: string, parent: string) {
+  if (sha.test(head) && sha.test(parent)) writeJsonAtomic(edge(root, head), { parent });
+}
+
+function fastPath(root: string, head: string, ancestor: string) {
+  const path = new Set<string>();
+  while (sha.test(head) && !path.has(head)) {
+    path.add(head);
+    if (head === ancestor) return path;
+    head = readJson<{ parent: string }>(edge(root, head))?.parent ?? '';
+  }
+}
+
+export function mainStatus(root: string, now: Date, head: string) {
+  const row = readJson<Incident>(mainRedStatePath(root));
+  const age = (+now - Date.parse(row?.checkedAt ?? '')) / 60_000;
+  const limit = opsNumber('main-red.yaml#status_max_age_min', root);
+  const recent = age >= 0 && age <= limit;
+  const path = recent && row?.status === 'green' ? fastPath(root, head, row.head) : undefined;
+  const red = recent && sha.test(head) && row?.head === head && row.status === 'red' &&
+    Number.isFinite(Date.parse(row.redSince ?? '')) && Array.isArray(row.failingChecks) && row.failingChecks.length;
+  const status = path ? (row?.head === head ? 'green' : 'green-at-ancestor') : red ? 'red' : 'stale';
+  const movedGreen = sha.test(head) && sha.test(row?.head ?? '') && row?.head !== head && row?.status === 'green'
+    && !!row.checkedAt && Number.isFinite(Date.parse(row.checkedAt)) && !row.failingChecks?.length && !row.redSince;
+  return { row, age, limit, status, stale: status === 'stale', movedGreen, path };
+}
+
+// Independent of the verification tick. Neither a claim nor a linked PR excuses stale evidence.
+export function watchMainStatus(root: string, now: Date, head: string): MainRedSilence | null {
+  const { row, age, limit, stale, movedGreen } = mainStatus(root, now, head);
+  if (!stale) return evaluateMainRedSilence(row, now);
+  const actor = 'TRAIN-MANAGER';
+  const kpi = 'main_status_stale';
+  const why = 'LAND main status stale. Verify origin/main before using RED or GREEN.';
+  const incident = { at: now.toISOString(), actor, kpi, head, observedHead: row?.head, checkedAt: row?.checkedAt,
+    value: Number.isFinite(age) ? age : null, target: limit, result: movedGreen ? 'info' : 'intent', requestId: `main-verify:${head}`, lever: 'main-verify', why };
+  const file = join(root, 'land-graph', 'main-red-kpi.json');
+  const prior = readJson<typeof incident>(file);
+  if (prior?.kpi !== kpi || prior.head !== head || prior.checkedAt !== row?.checkedAt) {
+    appendJsonl(movedGreen ? join(root, 'land-graph', 'main-status-info.jsonl') : selfBreachLogPath(root, actor), incident);
+    writeJsonAtomic(file, { ...incident, breaches: movedGreen ? [] : [kpi] });
+  }
+  return { source: 'main-red', head: head || 'unknown', status: 'stale', ageMin: incident.value ?? 0,
+    silent: !movedGreen, claimed: false, ownerSeat: actor, failingChecks: [], summary: why };
+}

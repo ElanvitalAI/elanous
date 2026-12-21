@@ -1,1 +1,1 @@
-{"schema":1,"entries":{"supervisors/GOAL-TRAIN-LOADS-WHILE-MAIN-RATCHET-RED-PROOF":{"expect":"green","greenSince":"2026-12-19","reason":"Confirmed main ratchet failure admits only its repair and dispatches once when missing."}}}
+{"schema":1,"entries":{"supervisors/GOAL-TRAIN-LOADS-WHILE-MAIN-RATCHET-RED-PROOF":{"expect":"green","greenSince":"2026-12-19","reason":"Confirmed main ratchet failure prefers its repair and dispatches once when missing."}}}

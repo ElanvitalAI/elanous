@@ -63,6 +63,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const prescribe = await cos('prescribe', { gather });
     await cos('minutes', { gather, prescribe });
     const last = (home: string) => JSON.parse(readFileSync(join(home, 'last-tick.json'), 'utf8'));
+    for (const home of [councilHome(root), councilHomeOf(root)]) {
+      if (!last(home).line.includes('failures · open 0 · oldest 0m · closed/h 0'))
+        return { ok: false, reason: 'Missing failure numbers', diff: last(home).line };
+    }
     if (!sent.includes('council:stage:pregate@' + at + 'GATE-DESK') || last(councilHome(root)).decisions[0]?.stage !== 'pregate' || rx('op').length)
       return { ok: false, diff: JSON.stringify(board.stages), reason: 'COS omitted the shared agenda' };
     await tc('minutes', { act: { rows: 0 } });

@@ -8083,11 +8083,17 @@ function isSearchOnlyTurn(
  *  more turns before W5-E ([SYNTHESIS IGNORED]) or W5-F (max-turns)
  *  fires the same intervention. Saves 100-130 s of latency on the
  *  analysis path while preserving substantive answer quality. */
-const CONTENT_READ_TOOLS = new Set(['Read', 'Edit', 'Write', 'Lsp']);
+// PROJECT-CHAT-READ — a project chat reads its files through project_read / project_relations (Read refuses .xlsx);
+// those are content reads too, so W5-G counts only steps that read nothing (tool discovery · clock · search).
+const CONTENT_READ_TOOLS = new Set(['Read', 'Edit', 'Write', 'Lsp', 'project_read', 'project_relations']);
 function isNoContentReadTurn(
   pendingCalls: Array<{ id: string; name: string; args: Record<string, unknown> }>,
 ): boolean {
   return pendingCalls.length > 0 && pendingCalls.every((call) => !CONTENT_READ_TOOLS.has(call.name));
+}
+/** W5-G classification, for scenes that prove which steps count as a content read (PROJECT-CHAT-READ). */
+export function isNoContentReadTurnForTest(calls: ReadonlyArray<{ name: string }>): boolean {
+  return isNoContentReadTurn(calls.map((c, i) => ({ id: String(i), name: c.name, args: {} })));
 }
 
 export type ToolLoopPendingCall = { id: string; name: string; args: Record<string, unknown> };

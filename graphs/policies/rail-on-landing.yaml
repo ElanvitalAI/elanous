@@ -1,22 +1,9 @@
 version: 1
 owner: GUARDIAN
-debounce_min: 25
+ceo_urgent_mark: CEO-urgent
 lag_card_min: 60
 facts_unknown_min: 10
-ops_paths:
-  - 'src/{fleet,land-graph,land-guard,land-train,gate,gates,guardian,hand,dsp,loops,els}/**'
-  - 'src/worker/fleet*.ts'
-  - 'src/self-implement/**'
-  - 'src/acp/*hand*.ts'
-  - 'src/kit/{brain-supply,work-pull}/**'
-  - 'src/kit/{fleet*,land*,train*,gate*,guardian*,hand*,dsp*,stage-ledger}/**'
-  - 'src/cli/{fleet,land,train,gate,guardian,hand,dsp,rail}*.ts'
-  - 'graphs/loop-agents/{guardian,dsp,train-manager,gate-desk}/**'
-  - 'graphs/{ops,triggers,policies,land,landing,gates,fleet}/**'
-  - 'scripts/{fleet,land*,train*,gate*,guardian*,hand*,dsp*,rail*}/**'
-  - 'scripts/**/{fleet,land,train,gate,pregate,guardian,hand,dsp,rail}*.{ts,sh,py,mjs}'
-  - '{fleet,land,train,gate,pregate,guardian,hand,dsp,rail}*.{ts,sh,py,mjs}'
-  - 'plugins/{guardian,dsp}/**'
+ops_paths: ['**']
 excluded: ['**/docs/**', '**/*.md', '**/*.test.*', '**/fixtures/**', 'test/**', 'src/ux-sim/**']
 risky:
   security4: security4-paths.yaml

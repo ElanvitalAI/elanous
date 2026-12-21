@@ -1,0 +1,53 @@
+# Only used when the signing role has no ready host. Provider policy caps cost and lifetime.
+provider: azure
+os: windows11
+ttl: 90m
+setup_timeout_ms: 900000
+connect_attempts: 6
+connect_timeout_sec: 10
+ssh_port: 22
+ssh_priority: 1010
+installer: Elanous-{version}-windows-x64-setup.exe
+work_prefix: win-release-
+identity: signing
+known_hosts: known_hosts
+setup: |
+  $ErrorActionPreference = 'Stop'
+  $ProgressPreference = 'SilentlyContinue'
+  function Install-SignedMsi($url, $publisher) {
+    $file = Join-Path $env:TEMP 'setup.msi'
+    Invoke-WebRequest -UseBasicParsing $url -OutFile $file
+    $sig = Get-AuthenticodeSignature $file
+    if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notlike $publisher) { throw 'Invalid setup signature' }
+    $proc = Start-Process msiexec.exe -ArgumentList "/i `"$file`" /qn /norestart" -PassThru -Wait
+    if ($proc.ExitCode -notin 0,3010) { throw 'MSI failed' }
+  }
+  Install-SignedMsi 'https://nodejs.org/dist/v22.16.0/node-v22.16.0-x64.msi' '*OpenJS Foundation*'
+  Install-SignedMsi 'https://github.com/PowerShell/PowerShell/releases/download/v7.5.2/PowerShell-7.5.2-win-x64.msi' '*Microsoft Corporation*'
+  $env:Path = [Environment]::GetEnvironmentVariable('Path','Machine')
+  $tools = Join-Path $env:ProgramFiles 'nodejs'
+  $archive = Join-Path $env:TEMP 'bun.tgz'
+  Invoke-WebRequest -UseBasicParsing 'https://registry.npmjs.org/@oven/bun-windows-x64/-/bun-windows-x64-1.3.5.tgz' -OutFile $archive
+  $hash = [Convert]::ToBase64String([Security.Cryptography.SHA512]::Create().ComputeHash([IO.File]::ReadAllBytes($archive)))
+  if ($hash -cne 'T3xkODItb/0ftQPFsZDc7EAX2D6A4TEazQ2YZyofZToO8Q7y8YT8ooWdhd0BQiTCd66uEvgE1DCZetynwg2IoA==') { throw 'Bun digest mismatch' }
+  tar.exe -xzf $archive -C $tools --strip-components 2 package/bin/bun.exe
+  if ($LASTEXITCODE) { throw 'Bun install failed' }
+  $runtime = Join-Path $env:TEMP 'dotnet-runtime.exe'
+  Invoke-WebRequest -UseBasicParsing 'https://aka.ms/dotnet/8.0/dotnet-runtime-win-x64.exe' -OutFile $runtime
+  $sig = Get-AuthenticodeSignature $runtime
+  if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notlike '*Microsoft Corporation*') { throw 'Invalid runtime signature' }
+  $proc = Start-Process $runtime -ArgumentList '/install /quiet /norestart' -Wait -PassThru
+  if ($proc.ExitCode -notin 0,3010) { throw 'Runtime setup failed' }
+  Get-Command bun, node, pwsh -ErrorAction Stop | Out-Null
+  if (!(Get-Service sshd -ErrorAction SilentlyContinue)) { Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0 | Out-Null }
+  Start-Service sshd
+  $cfg = Join-Path $env:ProgramData 'ssh\sshd_config'
+  $lines = Get-Content $cfg
+  Set-Content $cfg -Encoding ascii -Value (@('PasswordAuthentication no','KbdInteractiveAuthentication no') + $lines)
+  $file = Join-Path $env:ProgramData 'ssh\administrators_authorized_keys'
+  Set-Content $file -Encoding ascii -Value '{publicKey}'
+  icacls.exe $file /inheritance:r /grant '*S-1-5-32-544:F' /grant '*S-1-5-18:F' | Out-Null
+  if ($LASTEXITCODE) { throw 'SSH key ACL failed' }
+  Restart-Service sshd
+  New-NetFirewallRule -Name 'sign-ssh' -DisplayName 'sign-ssh' -Direction Inbound -Protocol TCP -LocalPort {port} -Action Allow | Out-Null
+  Write-Output ('SIGN_READY ' + (Get-Content (Join-Path $env:ProgramData 'ssh\ssh_host_ed25519_key.pub')))

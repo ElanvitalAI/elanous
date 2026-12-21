@@ -50,7 +50,8 @@ supervisor:
   # CORE D18 — the graphs this agent supervises are the top-level `supervises:` (one place · lint checks the pair)
 # LOOP-AGENT-SPACE (대표 11-30 08:2x «루프 에이전트 특정 멤버십»): the els space this agent is a member of — its `els ls` loop row and
 # its view tab (`els loop open guardian`) live there · absent = the space of the L0 seat. 감독 공간 SUP(loop-tabs.yaml 과 같은 공간) — L0 자리 GUARDIAN 은 루프 자리라 기본값이면 OP 로 올라간다.
-space: SUP
+# GRD-SPACE-ORG-RENAME (대표 12-21 15:1x~15:3x): SUP → GRD · GUARDIAN = GRD 공간 조율자(liaison-map space_coordinator) · WATCH·DUTY·MEMORY·TRIGGER·HEAL 은 up: GUARDIAN 으로 여기 파생.
+space: GRD
 goal: "호스트 load/ncpu ≤ 1.0 · 2시간 넘은 고아 0 · 미정상화 사건 0 — 자원이 늘 건강하게 있게"
 hq_cpu_budget:
   other: other
@@ -444,6 +445,7 @@ supervises:
   - { graph: host-registry-reconcile, kpis: [subs_kpi_breached] }    # 임대관(lease) · HOSTS-FROM-REGISTRY-TAGS — 원장 ↔ 클라우드 실측 드리프트(안전 자가수복 · 나머지 제안 · 실패 시 대표)
   - { graph: host-change-react, kpis: [subs_kpi_breached] }          # 임대관(lease) · HOST-CHANGE-RECORD — 머신 변경 기록 → 수호자 인지 행 ⊕ 원장 health/retire ⊕ 미터 행(대표 12-06)
   - { graph: host-readiness, kpis: [subs_kpi_breached] }             # 임대관(lease) · HOST-READINESS-GATE — 신병 준비 점검(node·bun·체크아웃·node_modules·디스크·시계) → 자동 수리 → 격리 · 배치 관문(대표 12-19)
+  - { graph: guardian-machine-lifecycle, kpis: [subs_kpi_breached] }
   - { graph: gh-budget-forecast, kpis: [subs_kpi_breached] }         # 연료(fuel) · GitHub API 예산 예측 고갈 (TRIGGER-PREDICATES-V2)
   - { graph: mirror-fresh-mismatch, kpis: [subs_kpi_breached] }      # 연료(fuel) · 미러 신선도
   # ── PRED-AB-CONSUMERS-RETIRE (0.4.2 P1) — remaining absent·mismatch consumers migrated off cron/launchd ──

@@ -1,0 +1,52 @@
+// TC STAGE METER — the cmd node of graphs/triggers/stage-meter.yaml (recipe stage-meter-node · one operation: measure).
+// 대표 12-21 08:2x «병목 의사는 필요 없다 · TC 가 흡수»: the bottleneck doctor's prescription body retires; its measurement stays as
+// TC's gauge (decision BD-MERGE-INTO-TC 12-19 «진단 = TC 감지 멤버 · 처방·사다리 = TC 하나»). One writer of the stage numbers:
+// <stateRoot>/stage-meter/observations.jsonl (one row per tick: at · metrics · throughputAt · probes) ⊕ last-tick.json.
+// Readers (capacity council · stage jam · terrain · OP organ view · pipeline council) read this file, never the doctor's.
+// Measure = kit/bottleneck-doctor observe() with followUps:false (no doctor state lock · no Rx). No shadow mode.
+import { appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { elanousStateRoot } from '../../autopilot/state-paths.js';
+import { loadDoctor, observe, type Config, type ObserveIo } from '../bottleneck-doctor/live.js';
+import type { Facts } from '../bottleneck-doctor/index.js';
+
+import { liveOutput } from '../stage-capacity/output.js';
+import { stageMeterHome, stageMeterLogPath } from './paths.js';
+export { STAGE_METER_LOG, stageMeterHome, stageMeterLogPath } from './paths.js';
+
+export interface MeterRow { at: string; metrics: Facts['metrics']; throughputAt: string | null; probes?: Facts['probes'] }
+
+type Observe = (root: string, now: number, config: Config, io: ObserveIo) => Promise<Facts>;
+
+/** Measure once and append one row · the last-tick stamp is replaced atomically. */
+export async function meterOnce(root: string, now: number, io: { observe: Observe; output?: ObserveIo['output'] } = { observe, output: liveOutput }, config: Config = loadDoctor()): Promise<MeterRow> {
+  const facts = await io.observe(root, now, config, { followUps: false, ...(io.output ? { output: io.output } : {}) });
+  const row: MeterRow = { at: new Date(facts.at).toISOString(), metrics: facts.metrics, throughputAt: facts.throughputAt, ...(facts.probes ? { probes: facts.probes } : {}) };
+  const home = stageMeterHome(root);
+  mkdirSync(home, { recursive: true });
+  appendFileSync(stageMeterLogPath(root), JSON.stringify(row) + '\n');
+  const tmp = join(home, `last-tick.json.${process.pid}.tmp`);
+  writeFileSync(tmp, JSON.stringify({ at: row.at, metrics: Object.keys(row.metrics).length }) + '\n');
+  renameSync(tmp, join(home, 'last-tick.json'));
+  return row;
+}
+
+interface Context { input?: { vars?: { stateRoot?: string } }; nodeInput: { operation: string } }
+
+export async function runStageMeterNode(context: Context, io?: { observe: Observe }): Promise<{ outcome: 'ok'; at: string; metrics: number }> {
+  if (context.nodeInput.operation !== 'measure') throw new Error(`Unknown stage meter node ${context.nodeInput.operation}`);
+  const row = await meterOnce(context.input?.vars?.stateRoot ?? elanousStateRoot(), Date.now(), io);
+  return { outcome: 'ok', at: row.at, metrics: Object.keys(row.metrics).length };
+}
+
+if (import.meta.main) {
+  try {
+    const path = process.env.ELANOUS_GRAPH_CONTEXT;
+    if (!path) throw new Error('stage meter requires graph context');
+    console.log(JSON.stringify(await runStageMeterNode(JSON.parse(readFileSync(path, 'utf8')) as Context)));
+  } catch (error) {
+    console.log(JSON.stringify({ outcome: 'error', error: String(error) }));
+    process.exitCode = 1;
+  }
+  process.exit();
+}

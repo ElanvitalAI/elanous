@@ -168,7 +168,7 @@ export function parseBoothStudioPolicy(raw: unknown, product: AtelierProduct = a
         top: cameraDirection(pre.top, 'camera.presets.top', orbitAzimuthDeg),
       },
     },
-    export: { widthPx: num(ex.width_px, 'export.width_px', 1), heightPx: num(ex.height_px, 'export.height_px', 1), fileName, views, viewFileName, saveFolder: product.saveFolder() },
+    export: { widthPx: num(ex.width_px, 'export.width_px', 1), heightPx: num(ex.height_px, 'export.height_px', 1), fileName, views, viewFileName, saveFolder: product.saveFolder(locale) },
   };
 }
 

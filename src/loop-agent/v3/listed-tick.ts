@@ -9,6 +9,7 @@
 //   dropped with a reason line (never silently).
 import { withTickBudget, type TickBudget } from '../../kit/tick-clock/index.js';
 import type { ElanOrganDeps } from '../../kit/elan-resident/index.js';
+import { listedKpis } from './listed.js';
 import type { CompiledAgent } from './agent-yaml.js';
 import type { BodyNodeRun, KindRunner } from './kind-runners.js';
 
@@ -33,7 +34,7 @@ export async function runListedTick(o: {
   readonly nowMs?: number;
 }): Promise<ListedTickResult> {
   const { runAgentBody, writeWalkTickFile } = await import('./kind-runners.js');
-  const c = o.compiled;
+  const c = { ...o.compiled, kpis: listedKpis(o.compiled, o.stateRoot, o.startedMs) };
   const clock = o.now ?? (() => new Date());
   const dec = c.elan?.contract ? await import('../../kit/elan-resident/declared.js') : null;
   const pulse = await import('../../kit/elan-resident/pulse.js');
@@ -41,7 +42,10 @@ export async function runListedTick(o: {
   // ELAN-BRAIN-RESULT-WIRING r1 m1: lease, never take — the picks stay on disk (in flight) until this tick settles them
   const lease = dec ? pulse.leasePulseElanPicks(o.stateRoot, o.agentId, o.startedMs, maxAgeMin) : { at: null, picks: [] };
   const queued = lease.picks;
-  const actionNodes = Object.fromEntries(c.actions.filter(a => a.node).map(a => [a.id, a.node!]));
+  // Revalidate the lease against today's contract. A removed organ may still have a routine body node.
+  const organs = new Set(Object.values(c.elan?.contract?.organs ?? {}).flat());
+  const bound = c.actions.filter(a => a.node && organs.has(a.id));
+  const actionNodes = Object.fromEntries(bound.map(a => [a.id, a.node!]));
   const walk = () => withTickBudget(o.wall, () => runAgentBody({ agentId: o.agentId, stateRoot: o.stateRoot, ...(o.nowMs !== undefined ? { nowMs: o.nowMs } : {}), body: c.body,
     ...(o.runners ? { runners: o.runners } : {}), ...(dec ? { picks: queued, actionNodes } : {}) }));
   const recovery = dec ? await dec.runListedGraphRefresh({ picks: queued, agentId: o.agentId, graphOrgans: c.elan!.contract!.graphOrgans,
@@ -60,13 +64,14 @@ export async function runListedTick(o: {
     try {
       const tickNow = clock();
       // one consumer for every listed body — an action's declared node acted = the act · a leased pick gets that node's result
-      const w = dec.walkPickResults({ picks: queued, actions: c.actions, ran: walked.runs, at: tickNow.toISOString(), graphOrgans: elan.contract.graphOrgans ?? {} });
+      const w = dec.walkPickResults({ picks: queued, actions: bound, ran: walked.runs, at: tickNow.toISOString(), graphOrgans: elan.contract.graphOrgans ?? {} });
       const deps = await o.deps();
       const res = await withTickBudget(o.wall, () => dec.runListedElan({
         agentId: o.agentId, address: c.address, supervisor: o.supervisor, stateRoot: o.stateRoot, home: o.home, now: tickNow,
         // r1d: the brain's table offers only actions a pick-aware node runs (actions[].node) — any other pick could never run
-        spec: elan, kpis: c.kpis, actions: c.actions.filter(a => a.node).map(a => a.id), ran: walked.runs,
-        acted: w.acted, pickResults: w.pickResults, picks: queued, maxAgeMin, deps, ...(o.post ? { post: o.post } : {}),
+        spec: elan, kpis: c.kpis, actions: bound.map(a => a.id), ran: walked.runs,
+        // A graph observer must never execute or overwrite a pick already handled by a walk node.
+        acted: w.acted, pickResults: w.pickResults, picks: queued.filter(p => !Object.hasOwn(actionNodes, p.action)), maxAgeMin, deps, ...(o.post ? { post: o.post } : {}),
       }));
       elanPass = res; picks = res?.picks ?? []; recorded = true;
     } catch (e) { elanPass = { error: e instanceof Error ? e.message : String(e) }; }

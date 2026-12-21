@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseLivenessPolicy } from '../pin-liveness/index.js';
 import { buildOverlapMap, loadOverlapPolicy, parseOverlapPolicy, type FeatureNode, type OverlapMap } from './index.js';
-import { fileHeat, hotSplitCellId, hotSplitEvent, hotSplitTick, readHotSplitRows, type HotSplitCell, type HotSplitIo, type HotSplitRow } from './hot-split.js';
+import { fileHeat, hotSplitCellId, hotSplitEvent, hotSplitTick, loadSplitReceiptPolicy, parseSplitReceiptPolicy, readHotSplitRows, splitStructureReceipt, type HotSplitCell, type HotSplitIo, type HotSplitRow } from './hot-split.js';
 import { readSimWorldExpectTable } from '../../ux-sim/sim-world/expect-load.js';
 import { liveHotSplitIo } from './live.js';
 
@@ -255,5 +255,44 @@ describe('HOT-FILE-SPLIT-SUPERVISORS-EAF8ED', () => {
       expect: 'green',
       greenSince: '2026-12-01 GATE-DESK 2a (LOOP-AGENT-V4-FANOUT · this PR)',
     });
+  });
+});
+
+// HOT-FILE-SPLIT-SUPPLY-SIM-TEST-02CEE8 — the done criterion's structure receipt (line counts · reference graph · cycles 0):
+// synthetic modules first (a clean split · a cycle · one module), then the real split of src/kit/review-mix/supply.sim.test.ts.
+describe('HOT-FILE-SPLIT structure receipt', () => {
+  const RP = loadSplitReceiptPolicy();
+  const mod = (path: string, imports: string[], body = 1) => ({ path, text: [...imports.map(i => `import { x } from '${i}';`), ...Array.from({ length: body }, () => 'x;')].join('\n') });
+  test('the policy is read from policy.yaml (split_receipt.min_modules) · a missing value throws', () => {
+    expect(RP.minModules).toBe(2); // 출처: src/kit/feature-overlap/policy.yaml split_receipt.min_modules
+    expect(() => parseSplitReceiptPolicy('schema: feature-overlap-policy/1\n')).toThrow(/split_receipt\.min_modules/);
+  });
+  test('a clean split: lines per module · local edges only · cycles 0 → ok', () => {
+    const r = splitStructureReceipt([mod('a/x.test.ts', ['./y.js', 'bun:test'], 3), mod('a/y.ts', ['../z.js'], 2), mod('a/w.test.ts', ['./y.js'])], RP);
+    expect(r.ok).toBe(true);
+    expect(r.modules.map(m => m.lines)).toEqual([5, 3, 2]);
+    expect(r.edges).toEqual([['a/x.test.ts', 'a/y.ts'], ['a/w.test.ts', 'a/y.ts']]);
+    expect(r.cycles).toEqual([]);
+    expect(r.line).toContain('순환 0');
+  });
+  test('a cycle between modules → not ok · the cycle is named', () => {
+    const r = splitStructureReceipt([mod('a/x.ts', ['./y.js']), mod('a/y.ts', ['./x.js'])], RP);
+    expect(r.ok).toBe(false);
+    expect(r.cycles).toEqual([['a/x.ts', 'a/y.ts']]);
+  });
+  test('one module is not a split → not ok', () => {
+    const r = splitStructureReceipt([mod('a/x.ts', [])], RP);
+    expect(r.ok).toBe(false);
+    expect(r.reason).toContain('모듈 1');
+  });
+  test('the real split of src/kit/review-mix/supply.sim.test.ts: ≥ 2 modules · cycles 0', () => {
+    const paths = ['src/kit/review-mix/supply.sim.test.ts', 'src/kit/review-mix/supply-agy.sim.test.ts', 'src/kit/review-mix/supply-identity.sim.test.ts', 'test/fixtures/review-mix-supply-sim-fixtures.ts'];
+    const root = join(import.meta.dir, '../../..');
+    const r = splitStructureReceipt(paths.map(p => ({ path: p, text: readFileSync(join(root, p), 'utf8') })), RP);
+    expect(r.ok).toBe(true);
+    expect(r.cycles).toEqual([]);
+    // every test file leans on the shared fixture · nothing points back at a test file
+    for (const p of paths.slice(0, 3)) expect(r.edges).toContainEqual([p, paths[3]]);
+    expect(r.edges.some(([, to]) => to.endsWith('.test.ts'))).toBe(false);
   });
 });

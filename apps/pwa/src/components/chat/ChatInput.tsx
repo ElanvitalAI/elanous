@@ -20,6 +20,8 @@ import {
 import { SeatRequestError, type SeatRequestReceipt, type SeatSummary } from '@/lib/daemon-client';
 import { debugLog } from '@/lib/debug';
 import { randomId } from '@/lib/random-id';
+import { createAddresseeGate } from '../../../../../src/voice/addressee';
+import { parseScreenCommand, type ScreenChatGate } from '@/lib/chat-screen-gate';
 
 const INPUT_PERSIST_DEBOUNCE_MS = 300;
 const EMPTY_ATTACHMENTS: AttachmentMeta[] = [];
@@ -157,6 +159,8 @@ interface Props {
    * 생략 시 제출 직후 자체 락(다음 편집 시작으로 해제)이 폴백으로 표시된다.
    */
   responseActive?: boolean;
+  /** RTCU-CHAT-VOICE-SCREEN — the host's gate for `:screen <App>: <task>` background runs (disclosure · consent · Esc twice). */
+  screenGate?: ScreenChatGate;
 }
 
 function fmtKB(bytes: number): string {
@@ -192,7 +196,11 @@ export function ChatInput({
   onListSkills,
   prefill,
   responseActive,
+  screenGate,
 }: Props) {
+  // True while the draft holds dictated text (on-device recognition first); a manual edit does not clear it.
+  const voiceDraftRef = useRef(false);
+  const voiceAddressee = useRef(createAddresseeGate('mic'));
   const { client, config, sessionId } = useDaemon();
   const [seats, setSeats] = useState<SeatSummary[]>([]);
   const [seatReceipts, setSeatReceipts] = useState<SeatRequestReceipt[]>([]);
@@ -461,7 +469,29 @@ export function ChatInput({
   const submit = (): void => submitText(value);
   const submitText = (text: string): void => {
     if (disabled || seatPending) return;
-    const trimmed = text.trim();
+    let trimmed = text.trim();
+    // Hosts without the optional RTCU adapter still must not turn ambient dictation into a chat action.
+    if (voiceDraftRef.current && !screenGate) {
+      const decision = voiceAddressee.current.decide(trimmed);
+      if (decision.kind !== 'command') {
+        setSeatError(decision.kind === 'unknown'
+          ? 'Say “Elanous” followed by your instruction.' : 'Background conversation — no action taken.');
+        return;
+      }
+      text = trimmed = decision.text;
+      voiceDraftRef.current = false;
+    }
+    // RTCU-CHAT-VOICE-SCREEN — `:screen <App>: <task>` (typed, or dictated into the draft) starts one background run
+    // behind the first-use disclosure; the gate answers with one result card, never a chat turn.
+    if (screenGate && (voiceDraftRef.current || parseScreenCommand(trimmed))) {
+      void screenGate.submit({ text: trimmed, via: voiceDraftRef.current ? 'voice' : 'text' });
+      voiceDraftRef.current = false;
+      setValue('');
+      valueRef.current = '';
+      userEditedRef.current = false;
+      clearSnapshot(persistKey);
+      return;
+    }
     if (isCtoAsk(trimmed)) {
       if (attachments.length) { setSeatError('질문에는 첨부를 넣을 수 없습니다'); return; }
       void sendSeatRequest({ seat: 'TC', text: trimmed, attachments: [], key: randomId() });
@@ -600,6 +630,12 @@ export function ChatInput({
   };
 
   const onKey = (e: KeyboardEvent<HTMLTextAreaElement>): void => {
+    // RTCU-CHAT-VOICE-SCREEN — Esc twice stops a running screen task (the first press only arms).
+    if (e.key === 'Escape' && screenGate?.running()) {
+      e.preventDefault();
+      screenGate.escape();
+      return;
+    }
     // PWA Phase 4·F — Ctrl+R reverse search trigger. browser default
     // (page reload) preventDefault.
     if (e.ctrlKey && (e.key === 'r' || e.key === 'R')) {
@@ -1013,6 +1049,7 @@ export function ChatInput({
           <FileAttachButton onAttached={onAttached} chatLimits onLocalFiles={onLocalFiles} />
           <KoreanDictation key={sessionId} disabled={disabled || seatPending} onTranscript={(text) => {
             userEditedRef.current = true;
+            voiceDraftRef.current = true;
             setValue((draft) => draft.trim() ? `${draft.trimEnd()} ${text}` : text);
           }} />
         </div>

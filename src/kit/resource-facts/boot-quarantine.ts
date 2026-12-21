@@ -1,13 +1,13 @@
 import type { HostFact } from './types.js';
+import { isSpotFact } from './spot-fact.js';
 
 /** SPOT-BOOT-REPO-MISSING-QUARANTINE: placement lanes that must not see a spot before its boot push probe passes. */
 export const REPO_MISSING_QUARANTINE_AFTER = 2;
 
 /** Pure: only a spot with a recorded repository failure leaves placement.
  *  Permanent hosts and an absent or unfinished probe keep their existing admission. */
-export function bootPushBlocks(f: Pick<HostFact, 'host' | 'preemptible' | 'bootPush' | 'repoMissingStreak'>): string | null {
-  const spot = f.preemptible === true || f.host.startsWith('spot-');
-  if (!spot) return null;
+export function bootPushBlocks(f: Pick<HostFact, 'host' | 'preemptible' | 'bootPush' | 'repoMissingStreak'> & { readonly tags?: readonly string[] }): string | null {
+  if (!isSpotFact(f)) return null;
   if ((f.repoMissingStreak ?? 0) > 0 || f.bootPush === 'missing') return 'repository does not exist';
   return null;
 }

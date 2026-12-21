@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/RTCU-OUTPUT-FIRST-CARD-NEXT": {
+      "expect": "green",
+      "reason": "Result first with evidence and one process link; ambient voice runs nothing; failures hand back one human action.",
+      "greenSince": "2026-12-22"
+    }
+  }
+}

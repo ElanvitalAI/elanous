@@ -1,0 +1,4 @@
+#!/bin/sh
+set -eu
+cd "$HOME/monad-agent"
+exec bun src/hq/dr-failover-door.ts "$@" --config-dir "$HOME/.elanous-hqcfg"

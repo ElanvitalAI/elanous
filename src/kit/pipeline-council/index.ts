@@ -9,7 +9,12 @@
 
 export const MINUTE = 60_000;
 
-export type Bound = { at_least?: number; at_most?: number; below_path?: string };
+/** want = a KPI's own want instead of a literal: `<kpi>` = the liaison-map kpi_tree row · `<agent>/<kpi>` = that loop agent's
+ *  agent.yaml kpis row (COUNCIL-STAGES-FLEET-RAIL-CAPACITY · policy YAML holds rules, the value lives with the KPI owner).
+ *  Resolved at load (resolveWants) into `wantResolved` · a `$targets.<key>` want reads `targets.<key>` of the same source ·
+ *  unresolved = unmeasured (never a default). want at_least W → red below W · want at_most W → red above W. */
+export type WantBound = { at_least: number | string } | { at_most: number | string };
+export type Bound = { at_least?: number; at_most?: number; below_path?: string; want?: string; wantResolved?: WantBound | null };
 export interface CountSpec {
   at?: string;
   where?: Record<string, string | number | boolean>;
@@ -19,6 +24,8 @@ export interface CountSpec {
 }
 export interface Measure {
   source: string; path?: string; count?: CountSpec;
+  /** 1 when the picked value equals this · 0 otherwise · absent value = unmeasured */
+  equals?: string | number | boolean;
   pending?: { event: string; cleared_by: string[]; field?: string };
   freshness?: { path: string; max_age_min: number };
 }
@@ -125,7 +132,8 @@ export function parseCouncilPolicy(doc: unknown, rnrDomains?: ReadonlySet<string
         errors.push(`signal ${s.id}: freshness requires a timestamp path and a nonnegative max_age_min`);
       }
       const b = c?.red ?? {};
-      if ([b.at_least, b.at_most, b.below_path].filter(v => v !== undefined).length !== 1) errors.push(`signal ${s.id}: red needs exactly one of at_least · at_most · below_path`);
+      if ([b.at_least, b.at_most, b.below_path, b.want].filter(v => v !== undefined).length !== 1) errors.push(`signal ${s.id}: red needs exactly one of at_least · at_most · below_path · want`);
+      if (b.want !== undefined && (typeof b.want !== 'string' || !/^([a-z0-9-]+\/)?[a-z][a-z0-9_]*$/u.test(b.want))) errors.push(`signal ${s.id}: want must be <kpi> or <agent>/<kpi>`);
     }
     if (!s?.action) errors.push(`signal ${s?.id}: action`);
   }
@@ -171,7 +179,7 @@ const ageMinOf = (row: Record<string, unknown>, field: string, now: number): num
 };
 
 export function isFreshFact(at: unknown, now: number, maxAgeMin: number): boolean {
-  const age = typeof at === 'string' ? (now - Date.parse(at)) / MINUTE : NaN;
+  const age = typeof at === 'string' ? (now - Date.parse(at)) / MINUTE : typeof at === 'number' ? (now - at) / MINUTE : NaN;
   return age >= 0 && age <= maxAgeMin;
 }
 
@@ -201,7 +209,23 @@ export function measure(m: Measure, readings: Readings, now: number): number | n
       && (!c.older_than_min || (ageMinOf(row, c.older_than_min.field, now) ?? -1) >= c.older_than_min.min)
       && (!c.window_min || ((a => a !== null && a >= 0 && a <= c.window_min!.min)(ageMinOf(row, c.window_min.field, now))))).length;
   }
+  if (m.path && m.equals !== undefined) {
+    const v = pick(r.value, m.path);
+    return v === undefined || v === null ? null : v === m.equals ? 1 : 0;
+  }
   return m.path ? asNumber(pick(r.value, m.path)) : null;
+}
+
+/** Resolve every `want` bound once (load time) · lookup null = unresolved → that condition reads unmeasured. Pure: returns a copy. */
+export function resolveWants(p: CouncilPolicy, lookup: (ref: string) => WantBound | null): CouncilPolicy {
+  const fix = (c: Condition): Condition => c.red.want === undefined ? c : { ...c, red: { ...c.red, wantResolved: lookup(c.red.want) } };
+  return { ...p, signals: p.signals.map(s => ({ ...s, all: s.all.map(fix), ...(s.binding_when ? { binding_when: s.binding_when.map(fix) } : {}) })) };
+}
+
+function wantNumber(v: number | string, reading: Reading | undefined): number | null {
+  if (typeof v === 'number') return Number.isFinite(v) ? v : null;
+  const m = /^\$targets\.([a-z][a-z0-9_]*)$/u.exec(v);
+  return m && reading?.ok ? asNumber(pick(reading.value, `targets.${m[1]}`)) : null;
 }
 
 /** Depth into red of one reading (≥ 0 red · < 0 green) · null = unmeasured. */
@@ -209,6 +233,13 @@ function depthOf(value: number | null, red: Bound, readings: Readings, source: s
   if (value === null) return null;
   if (red.at_least !== undefined) return value - red.at_least;
   if (red.at_most !== undefined) return red.at_most - value;
+  if (red.want !== undefined) {
+    const w = red.wantResolved;
+    if (!w) return null;
+    const bound = wantNumber('at_least' in w ? w.at_least : w.at_most, readings[source]);
+    if (bound === null) return null;
+    return 'at_least' in w ? bound - value - Number.EPSILON : value - bound - Number.EPSILON;
+  }
   const r = readings[source];
   const bound = r?.ok && red.below_path ? asNumber(pick(r.value, red.below_path)) : null;
   return bound === null ? null : bound - value - Number.EPSILON;
@@ -316,7 +347,8 @@ export function foldTable(p: CouncilPolicy, verdicts: readonly SignalVerdict[], 
     candidate, metric: candidate.id, binding: candidate.binding, bindingUnmeasured: candidate.bindingUnmeasured, misses: candidate.misses,
     direct: signals.get(candidate.id)?.throughput_direct, landingImpact: candidate.landingImpact,
   })), order, p.selection?.no_improvement_after, p.selection?.impact_over_direct_ratio);
-  const priority = impactOverride ?? direct ?? impactRanked[0];
+  // The meter has already compared check failures to actual waits, including review.
+  const priority = eligible.find(v => v.id === 'gate_checks_front') ?? impactOverride ?? direct ?? impactRanked[0];
   const selectedStage = priority?.stage ?? order.find(stage => eligible.some(v => v.stage === stage));
   const stageReds = eligible.filter(v => v.stage === selectedStage);
   const bound = stageReds.find(v => v.binding?.length);
@@ -441,7 +473,11 @@ export function redLineOf(table: readonly StageRow[]): string {
  * action, and the due — or, when no owner can be named, one «cannot decide» reason and who gets the OP card. A
  * different red, a green table, or a shorter streak decides nothing. Pure: the caller holds the earlier lines.
  */
-export function chairDecision(p: CouncilPolicy, table: readonly StageRow[], prior: readonly PriorMeeting[], now: number): ChairDecision | null {
+/** COUNCIL-DECIDE-ACTING-BODY (from #48111 · 대표 12-19 «주인 무응답이면 다음 행동 몸»): the chair names an owner that ACTS. `resolve`
+ *  = the canonical owner-body walk (kit/owner-body resolveOwnerBody · deputy ⊕ up) · proxy = nobody on the chain acts. */
+export type ActingBodyResolve = (owner: string) => { body: string; proxy: boolean; why: string | null };
+
+export function chairDecision(p: CouncilPolicy, table: readonly StageRow[], prior: readonly PriorMeeting[], now: number, resolve?: ActingBodyResolve): ChairDecision | null {
   const front = frontRed(table);
   const line = redLineOf(table);
   if (!front || !line) return null;
@@ -461,8 +497,18 @@ export function chairDecision(p: CouncilPolicy, table: readonly StageRow[], prio
       cardTo: p.meeting.undecided_to,
       line: `cannot decide: ${why} (${line} x${streak}) — card ${p.meeting.undecided_to}` };
   }
-  return { kind: 'decided', stage: front.id, signal: sig.id, owner: front.owner, action: sig.action, due, streak,
-    line: `${p.meeting.chair}: ${front.owner} | ${sig.action} | due ${due}` };
+  // COUNCIL-DECIDE-ACTING-BODY: an owner without an acting body (12-18 night: eight meetings with the Rx sitting on a seat that never
+  // acts) hands the decision to the next acting body on its deputy ⊕ up chain · nobody acts = «cannot decide» ⊕ the card.
+  const body = resolve?.(front.owner);
+  if (body?.proxy) {
+    const why = `no acting body for ${front.owner}${body.why ? ` (${body.why})` : ''}`;
+    return { kind: 'blocked', stage: front.id, signal: sig.id, owner: '', action: '', due: '', streak, cardTo: p.meeting.undecided_to,
+      line: `cannot decide: ${why} (${line} x${streak}) — card ${p.meeting.undecided_to}` };
+  }
+  const owner = body?.body ?? front.owner;
+  const handed = owner !== front.owner ? ` (${front.owner} → ${owner}${body?.why ? `: ${body.why}` : ''})` : '';
+  return { kind: 'decided', stage: front.id, signal: sig.id, owner, action: sig.action, due, streak,
+    line: `${p.meeting.chair}: ${owner}${handed} | ${sig.action} | due ${due}` };
 }
 
 /** The minutes line (one per meeting) — the table in stage order, then the chair line when one was forced. */

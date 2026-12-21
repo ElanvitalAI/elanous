@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "harness/CHILD-HARNESS-BATCH-REMOTE-SPAWN-5-1": {
+      "expect": "green",
+      "reason": "The real focused test and changed-file gate pass, while missing main, a wrong host and SSH loss are detected.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

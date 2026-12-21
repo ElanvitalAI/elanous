@@ -439,6 +439,22 @@ export function workNext(seatRaw: string, deps: WorkNextDeps, opts: WorkNextOpti
   for (const [cell, p] of autoParks) record({ outcome: 'auto-park', cell, pr: p.pr, head12: p.head12, wait: p.wait, owner: p.owner, ...(p.readyAtMs ? { readyAt: new Date(p.readyAtMs).toISOString() } : {}) });
   if (mergedPrSet.size) record({ outcome: 'merged-pr-release', cells: [...mergedPrSet] });
   const active = mine.filter((c) => !waits.get(c.id) && !mergedPrSet.has(c.id));
+  // Share the triage snapshot between WIP and pool decisions. Keep empty WIP probes cheap.
+  const isJudge = deps.isJudge ?? ((s: string) => isJudgeRole(s, { parentOf: deps.scopeOf }));
+  let snapshot: CellLanes | null | undefined;
+  const readLanes = () => {
+    if (snapshot === undefined) {
+      try { snapshot = deps.lanes?.() ?? null; } catch { snapshot = null; }
+    }
+    return snapshot ?? undefined;
+  };
+  const makerHandoff = (cell: BoardCell) => {
+    const lane = readLanes()?.cells[cell.id];
+    if ((lane !== 'judge' && lane !== 'evidence') || isJudge(seat)) return undefined;
+    return lane === 'evidence'
+      ? `${cell.id} · attach evidence only and request a verdict from the judge butler`
+      : `${cell.id} · awaiting judge review`;
+  };
   const held = active[0];
   if (held && active.length >= wipCapacity) {
     const restriction = checkRestriction(seat, held.id);
@@ -446,8 +462,9 @@ export function workNext(seatRaw: string, deps: WorkNextDeps, opts: WorkNextOpti
       record({ outcome: 'policy-restricted', cell: held.id, restrictions: restriction.ids, policyVersion: restriction.version });
       return { code: 3, line: `${held.id} · policy restriction ${restriction.ids.join(', ')} (snapshot ${restriction.version})` };
     }
-    record({ outcome: 'wip', cell: held.id, ...(mine.length > 1 ? { waiting: mine.filter((c) => waits.get(c.id)).map((c) => `${c.id}:${waits.get(c.id)}`) } : {}) });
-    return { code: 4, cell: held, line: `${wipLabel} — continue your own cell ${cellLine(held)}` };
+    const handoff = makerHandoff(held);
+    record({ outcome: 'wip', cell: held.id, ...(handoff ? { lane: readLanes()?.cells[held.id] } : {}), ...(mine.length > 1 ? { waiting: mine.filter((c) => waits.get(c.id)).map((c) => `${c.id}:${waits.get(c.id)}`) } : {}) });
+    return { code: 4, cell: held, line: handoff ?? `${wipLabel} — continue your own cell ${cellLine(held)}` };
   }
   // PR-DONE: a waiting cell whose PR is not yet handed off (dirty tree · unpushed commits) is closed first.
   for (const c of mine) {
@@ -554,8 +571,15 @@ export function workNext(seatRaw: string, deps: WorkNextDeps, opts: WorkNextOpti
   const skippedMergedRepair: string[] = [];
   // FLEET-SKIP-CLAIMED-CELLS — cells someone else is already building (a live claim · an open PR · a conductor goal).
   const skippedBusy: string[] = [];
-  let lanes: CellLanes | undefined;
-  try { lanes = deps.lanes?.(); } catch { lanes = undefined; }
+  const lanes = readLanes();
+  const target = opts.targetCell && byId.get(opts.targetCell);
+  if (target && target.status === 'yellow') {
+    const handoff = makerHandoff(target);
+    if (handoff) {
+      record({ outcome: 'landed-handoff', cell: target.id, lane: lanes?.cells[target.id] });
+      return { code: 3, line: handoff, breakdown: handoff };
+    }
+  }
   let externalStatusById: ReadonlyMap<string, string> | undefined;
   try { externalStatusById = deps.crossVersionStatus?.(); } catch { externalStatusById = undefined; }
   // ROSTER-SUPPLY-FOLLOW-RANK — a ranked cell's open predecessors take its place (right before it): the roster leads through its
@@ -579,10 +603,9 @@ export function workNext(seatRaw: string, deps: WorkNextDeps, opts: WorkNextOpti
     return true;
   };
   const candidates = poolCandidates(cells, { ...(frozen ? { only: freezeCell } : {}), ...(lanes ? { lanes } : {}), ...(externalStatusById ? { externalStatusById } : {}), policy, allowOwnCoordinatorQueue: sharedCapacity !== undefined && isCoordinator(seat), ...(rank ? { rosterRank: rank } : {}), liveWriter: writerOf, prProtected: deps.prProtected, onHeld: (cell) => { if (writerOf(cell) !== seat) skippedWriter.push(cell.id); }, onCoordinatorHold: (cell) => { skippedHold.push(cell.id); }, isMergedRepair, onMergedRepair: (cell) => { skippedMergedRepair.push(cell.id); }, hintedToMe, seat, scope, nowMs, scopeOf: deps.scopeOf, isCoordinator, lastActiveMs: deps.lastActiveMs,
-    isJudge: deps.isJudge ?? ((s: string) => isJudgeRole(s, { parentOf: deps.scopeOf })), priorityOrder: safeOrder(deps), skills: deps.skillsOf?.(seat) ?? [], ...(deps.waitOf ? { waitOf: deps.waitOf } : {}) })
+    isJudge, priorityOrder: safeOrder(deps), skills: deps.skillsOf?.(seat) ?? [], ...(deps.waitOf ? { waitOf: deps.waitOf } : {}) })
     // Landed yellow is not fresh maker work; preserve judge pulls and existing WIP handling.
-    .filter(({ cell }) => (deps.isJudge ?? ((s: string) => isJudgeRole(s, { parentOf: deps.scopeOf })))(seat)
-      || (lanes?.cells[cell.id] !== 'judge' && lanes?.cells[cell.id] !== 'evidence'))
+    .filter(({ cell }) => !makerHandoff(cell))
     .filter(({ cell }) => opts.targetCell === undefined || cell.id === opts.targetCell)
     .filter(({ cell }) => { const b = blockOf(cell); if (b !== 'blocked' && b !== 'reserved') return true; skippedBlocked.push(blockedLine(cell, b)); return false; })
     .filter(({ cell }) => {
@@ -885,7 +908,7 @@ export function workNext(seatRaw: string, deps: WorkNextDeps, opts: WorkNextOpti
     return reasons.length ? [`${c.id}: ${reasons.join(', ')}`] : [];
   });
   const breakdown = emptyBreakdown(cells, { seat, candidates: ordered.length, blocked: cells.filter((c) => { const b = blockOf(c); return b === 'blocked' || b === 'reserved'; }).length,
-    waiting: mine.length, judge: (deps.isJudge ?? ((s: string) => isJudgeRole(s, { parentOf: deps.scopeOf })))(seat) })
+    waiting: mine.length, judge: isJudge(seat) })
     + (exclusions.length ? ` · excluded ${exclusions.join(' ; ')}` : '')
     + (skippedSpec.length ? ` · needs-spec ${skippedSpec.length} (no done-when — OP sets one)` : '')
     + (skippedArea.length ? ` · off-area ${skippedArea.length} (outside your areas — graphs/policies/seat-roles.yaml)` : '')

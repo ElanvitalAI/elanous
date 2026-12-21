@@ -1,0 +1,6 @@
+# One shared importer suffices. Raising this can only downgrade to touching (still solo and remeasure).
+type_roots_min: 1
+scopes:
+  rules: ['.rules/**', 'AGENTS.md', 'CLAUDE.md', 'test/rules-contract.test.ts']
+  bundle: ['scripts/build*', 'bin/**', 'package.json', 'bun.lock*', 'tsconfig*.json', 'src/cli/**', 'src/index.ts']
+  ratchets: ['scripts/ratchets/**', 'graphs/policies/*ratchet*.yaml']

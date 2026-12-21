@@ -1,0 +1,32 @@
+# TC STAGE METER · 단계 계기판 (대표 12-21 08:2x «병목 의사는 필요 없다고 예전에 결정 · TC 가 흡수» · 결정 BD-MERGE-INTO-TC 12-19 ·
+# ELAN-CENSUS-1209 §137 «흡수 또는 보류»). S: 병목 의사(5분)가 처방·사다리까지 하며 TC(흐름 A)·카운슬과 처방 주인이 겹쳤다.
+# A: 측정만 TC 의 계기판으로 남긴다 — 착지/h · 초록/h · 단계 대기 · 가장 앞 빨강의 재료 숫자 · 처방은 카운슬(의장 TC)이 유일 주인.
+# 세 얼굴: 관측 = <stateRoot>/stage-meter/{observations.jsonl · last-tick.json} · 판단 근거 = kit/bottleneck-doctor observe()(측정 정책 =
+# graphs/policies/cos-capacity.yaml doctor · pipeline-council.yaml selection) · 수복과 인계 = 없음(측정 전용 · 빨강 처방 = capacity/pipeline council). No shadow mode.
+graph_id: stage-meter
+version: 1
+supervisors:
+  - { ref: 'loop:tc-super-agent@1', role: primary, scope: run, authority: [repair, hitl] }
+loop:
+  title: TC 단계 계기판 — 착지/h · 초록/h · 단계 대기 측정 한 줄
+  managed_by: trigger-registry
+  description: "5분 주기: 단계 숫자(착지/h · 초록/h · 대기 · pregate · 리뷰 · 열차)를 한 번 재서 stage-meter/observations.jsonl 에 한 줄 — 카운슬·정체 감지·지형·OP 계기판이 읽는다"
+  owner: TC
+  absorbs: [bottleneck-doctor]
+  trigger:
+    cron: '*/5 * * * *'
+  goal:
+    kind: file-mtime
+    path: '{stateRoot}/stage-meter/last-tick.json'
+  failure:
+    goal_deadline_min: 15
+    max_attempts: 1
+    backoff_sec: [60]
+entry_node: measure
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: measure, kind: observe, recipe: 'cmd:stage-meter-node', input: { operation: measure }, max_visits: 1 }
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+edges:
+  - { from: measure, on: outcome, map: { ok: done, fail: failed, error: failed } }

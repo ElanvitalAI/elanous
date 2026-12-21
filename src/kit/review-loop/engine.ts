@@ -38,6 +38,7 @@ export function reviewLoopPolicy(pn: (name: string) => number): ReviewLoopPolicy
 export const runKey = (pr: number, head: string, identity?: string | null): string => `${pr}@${identity ? `id:${identity}` : head.slice(0, 12)}`;
 
 export interface RunRow {
+  readonly fleet?: boolean;
   /** Keep the timeout classification across ticks while SIGTERM takes effect or needs retrying. */
   stopPending?: boolean;
   readonly pr: number; readonly head: string; readonly reviewer: Reviewer;
@@ -90,7 +91,7 @@ export interface ReviewLoopState {
   stalls?: Record<string, number>;
   /** Picks this agent made (reviewer per run · the GLM-0 proof reads it). */
   picks: { at: string; pr: number; reviewer: string }[];
-  kpi?: { review_waiting: number; review_stuck?: number; running: number; cap: number | null; at?: string; split?: ReviewWaitSplit };
+  kpi?: { review_queue_depth?: number; review_wait_p50_min?: number; review_waiting: number; review_stuck?: number; running: number; cap: number | null; at?: string; split?: ReviewWaitSplit };
 }
 
 /** REVIEW-WAIT-COUNT-MISMATCH (12-10 04:4x: stage-slots «리뷰 대기 39 · p50 ~2095분» while this loop held 13, all capped/settled —

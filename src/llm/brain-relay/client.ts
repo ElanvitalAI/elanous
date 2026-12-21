@@ -10,12 +10,17 @@
 // the caller never sees half a turn twice. A refusal (saturated · payer at cap · cooling down · off) falls back at once (no retry:
 // the relay already said why). Every call writes one `brain.relay` row (backend · outcome · ms · retried · fallback).
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import type { LLMMessage, LLMOpts, LLMProvider, LLMStreamEvent } from '../types.js';
 import { debug } from '../../debug/log.js';
 import { BRAIN_RELAY_PATH } from './server.js';
 import { relayUrlHere } from './serve-facts.js';
 import { parseHqRelayRef, REVIEW_RELAY_CAPSULE_PREFIX } from './policy.js';
+
+function gateway(url?: string): boolean {
+  return !!url && /^https:\/\/[^/?#]+\/v1\/spot\/brain$/.test(url);
+}
 
 export const HQ_RELAY_PROVIDER_NAME = 'acp:hq';
 
@@ -79,7 +84,7 @@ async function relayTurn(deps: Required<Pick<RelayClientDeps, 'fetch'>> & RelayC
   const timedOut = () => bound.signal.aborted && !opts.signal?.aborted;
   try {
   try {
-    res = await deps.fetch(new URL(BRAIN_RELAY_PATH, url), {
+    res = await deps.fetch(gateway(url) ? new URL(url) : new URL(BRAIN_RELAY_PATH, url), {
       method: 'POST', signal, redirect: 'error',
       headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
       body: JSON.stringify({ capsule, ...(conversation ? { conversation } : {}), backend, messages, options: { tools: opts.tools, toolChoice: opts.toolChoice, maxTokens: opts.maxTokens, temperature: opts.temperature, reasoningEffort: opts.reasoningEffort } }),
@@ -130,7 +135,10 @@ export function makeHqRelayProvider(backend: string, deps: RelayClientDeps = {})
   const now = deps.now ?? Date.now;
   const log = deps.log ?? ((event, data, level) => debug.log('brain.relay', event, data, { level }));
   const url = () => (deps.url ?? relayUrlHere)();
-  const token = () => (deps.token ?? (() => {
+  const token = (endpoint: string | undefined) => (deps.token ?? (() => {
+    if (gateway(endpoint)) {
+      try { return readFileSync('/run/elanous/brain-token', 'utf8').trim(); } catch { return undefined; }
+    }
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const { keyFromCacheOrEnv } = require('../../config.js') as typeof import('../../config.js');
     return keyFromCacheOrEnv('ELANOUS_BRAIN_RELAY_TOKEN');
@@ -147,7 +155,7 @@ export function makeHqRelayProvider(backend: string, deps: RelayClientDeps = {})
     const capsule = capsuleBase();
     const pinned = capsule.startsWith(REVIEW_RELAY_CAPSULE_PREFIX);
     const conversation = opts.sessionId ? short(opts.sessionId) : null;
-    const u = url(); const t = token();
+    const u = url(); const t = token(u);
     let failure: RelayFailure | null = null;
     let retried = false;
     if (!u || !t) failure = new RelayFailure('not-configured', false, 0, !u ? 'ELANOUS_BRAIN_RELAY_URL is not set' : 'no brain-relay token (eln secret lease brain-relay)');
@@ -182,7 +190,7 @@ export function makeHqRelayProvider(backend: string, deps: RelayClientDeps = {})
         }
       }
     }
-    if (pinned && failure) {
+    if ((pinned || gateway(u)) && failure) {
       log('retry-wait', { backend, capsule, code: failure.code, retried, ms: now() - started }, 'warn');
       throw failure;
     }
@@ -198,7 +206,7 @@ export function makeHqRelayProvider(backend: string, deps: RelayClientDeps = {})
   return {
     name: HQ_RELAY_PROVIDER_NAME,
     defaultModel: `hq:${backend}`,
-    available: () => !!url() && !!token(),
+    available: () => !!url() && !!token(url()),
     streamChat,
     async *chat(messages, opts) { for await (const e of streamChat(messages, opts)) if (e.type === 'text') yield e.delta; },
   };
@@ -209,6 +217,7 @@ export function makeHqRelayProvider(backend: string, deps: RelayClientDeps = {})
  *  conversation's sessionId. Returns how many parked turns HQ ended · null = not sent (no relay configured · unreachable). */
 export async function closeHqRelaySession(deps: RelayClientDeps = {}, sessionId?: string): Promise<number | null> {
   const u = (deps.url ?? relayUrlHere)();
+  if (gateway(u)) return null;
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const t = (deps.token ?? (() => (require('../../config.js') as typeof import('../../config.js')).keyFromCacheOrEnv('ELANOUS_BRAIN_RELAY_TOKEN')))();
   if (!u || !t) return null;

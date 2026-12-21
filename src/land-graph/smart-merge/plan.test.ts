@@ -34,7 +34,7 @@ test('known patterns: lockfile · generated · registry (JSON) · else null', ()
   expect(knownKind('src/kit/elan-organ/tick.ts', p)).toBeNull();
 });
 
-test('ARG: a file over the conflict threshold serializes · a low LLM success rate skips the LLM', () => {
+test('ARG: a file over the conflict threshold serializes · a low LLM success rate is observable', () => {
   const now = Date.parse('2026-12-04T00:00:00Z');
   const row = (over: Partial<LedgerRow>): LedgerRow => ({ at: now - 3600_000, pr: 1, outcome: 'merged', conflictFiles: [], resolutions: [], resolver: policy.llm.resolver, ...over });
   const rows = [
@@ -45,13 +45,13 @@ test('ARG: a file over the conflict threshold serializes · a low LLM success ra
   ];
   const plan = adaptPlan(rows, policy, ['src/hot.ts', 'src/old.ts', 'src/cold.ts'], now);
   expect(plan.serialize).toEqual(['src/hot.ts']);
-  expect(plan.skipLlm).toBe(true);
+  expect(plan.lowLlmSuccess).toBe(true);
   expect(plan.knownToLlm).toBe(false);
   expect(plan.fired).toEqual(['hot-file-serialize', 'llm-low-success']);
   expect(adaptPlan([], policy, ['src/hot.ts'], now).fired).toEqual([]);
-  // another resolver version's failures never gate this resolver (12-04: old-resolver cards kept ARG skip-llm on)
+  // another resolver version's failures never gate this resolver (12-04: old-resolver cards kept ARG observe-llm on)
   const old = rows.map((r) => ({ ...r, resolver: `${policy.llm.resolver}-old` }));
-  expect(adaptPlan(old, policy, ['src/hot.ts'], now).skipLlm).toBe(false);
+  expect(adaptPlan(old, policy, ['src/hot.ts'], now).lowLlmSuccess).toBe(false);
   expect(adaptPlan(old, policy, ['src/hot.ts'], now).serialize).toEqual(['src/hot.ts']);
 });
 
@@ -71,14 +71,14 @@ test('SMART-MERGE-SKIP-LLM-LATCH: per-run unit (12-07 9/33 files vs 7/17 runs) �
   expect([files.filter((x) => x.ok).length, files.length]).toEqual([9, 33]);
   const p = adaptPlan(today, policy, [], now);
   expect(p.facts.successRate.llm!.rate! < 0.3).toBe(true); // the file unit would have latched
-  expect([p.skipLlm, p.fired, p.probes]).toEqual([false, [], []]); // 7/17 runs = 0.41 ≥ 0.3
+  expect([p.lowLlmSuccess, p.fired, p.probes]).toEqual([false, [], []]); // 7/17 runs = 0.41 ≥ 0.3
   // a real low run rate: held while the last try is fresh · a probe once it is probe_every_min old · a green probe releases it
   const low = Array.from({ length: 6 }, (_, i) => row(10 + i, 'card', [false]));
-  expect(adaptPlan(low, policy, [], now)).toMatchObject({ skipLlm: true, fired: ['llm-low-success'], probes: [] });
+  expect(adaptPlan(low, policy, [], now)).toMatchObject({ lowLlmSuccess: true, fired: ['llm-low-success'], probes: [] });
   const stale = low.map((r) => ({ ...r, at: r.at - 30 * 60_000 }));
-  expect(adaptPlan(stale, policy, [], now)).toMatchObject({ skipLlm: false, fired: [], probes: ['llm-low-success'] });
+  expect(adaptPlan(stale, policy, [], now)).toMatchObject({ lowLlmSuccess: false, fired: [], probes: ['llm-low-success'] });
   const afterProbes = [...stale, ...Array.from({ length: 3 }, (_, i) => row(1 + i, 'merged', [true]))];
-  expect(adaptPlan(afterProbes, policy, [], now)).toMatchObject({ skipLlm: false, fired: [], probes: [] }); // 3/9 = 0.33 ≥ 0.3
+  expect(adaptPlan(afterProbes, policy, [], now)).toMatchObject({ lowLlmSuccess: false, fired: [], probes: [] }); // 3/9 = 0.33 ≥ 0.3
 });
 
 test('policy fails closed on a missing number', () => {

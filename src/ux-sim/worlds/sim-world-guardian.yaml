@@ -3,6 +3,7 @@
 schema: 1
 world: guardian
 scenarios:
+  - { id: GOAL-SPOT-NEXUS-HQ-PORT-TAG-PATH-ALLOW-PROOF, module: src/ux-sim/sim-world/guardian/spot-nexus-access.ts }
   - id: input-flood-no-self-feedback
     module: src/ux-sim/sim-world/guardian/scenarios.ts
   - { id: GRD-PATROL-ZOMBIE, module: src/ux-sim/sim-world/guardian/scenarios.ts }

@@ -11,7 +11,8 @@ import type { SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome
 
 const NOW = new Date('2026-12-16T11:08:08Z');
 const fail = (reason: string, diff: unknown): SimWorldScenarioOutcome => ({ ok: false, reason, diff: typeof diff === 'string' ? diff : JSON.stringify(diff) });
-const OWNERS = { ready: 'BRD', claim: 'DSP', impl: 'RUN-DOCTOR', pr: null, review: 'REVIEW-LOOP', pregate: 'GATE-DESK', judge: 'JUDGE-BUTLER', land: 'TRAIN-MANAGER' } as const;
+const OWNERS = { ready: 'BRD', claim: 'DSP', fleet: 'FLEET-LEAD', impl: 'RUN-DOCTOR', pr: null, inventory: 'PR-LEAD', review: 'REVIEW-LOOP', pregate: 'GATE-DESK',
+  judge: 'JUDGE-BUTLER', land: 'TRAIN-MANAGER', rail: 'TC', capacity: 'GUARDIAN' } as const;   // COUNCIL-STAGES-FLEET-RAIL-CAPACITY (12-21)
 
 function mulberry(seed: number) { let a = seed >>> 0; return () => { a = (a + 0x6d2b79f5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
 function shuffle<T>(xs: T[], rnd: () => number): T[] { const a = [...xs]; for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); [a[i], a[j]] = [a[j]!, a[i]!]; } return a; }
@@ -42,7 +43,7 @@ async function scene(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutc
   // C1 — the static map (policies only): every stage, its owner (rnr A), its doors; PR is the hole
   const stat = buildTerrain(loadTerrainInputs(REPO, null), NOW);
   const ids = stat.stages.map(s => s.id);
-  if (ids.join(',') !== 'ready,claim,impl,pr,review,pregate,judge,land') return fail('stages must be the council order', ids);
+  if (ids.join(',') !== 'ready,claim,fleet,impl,pr,inventory,review,pregate,judge,land,rail,capacity') return fail('stages must be the council order', ids);
   for (const s of stat.stages) if (s.owner !== OWNERS[s.id as keyof typeof OWNERS]) return fail(`owner of ${s.id} must be the rnr A`, { stage: s.id, owner: s.owner });
   for (const s of stat.stages.filter(x => x.id !== 'pr')) {
     if (!s.doors.length) return fail(`${s.id} must have a door (rnr action_rights)`, s);

@@ -1,9 +1,10 @@
+import { admittedWorkers } from '../../ux-sim/sim-world/fleet/admitted-workers.js';
 import { expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { capacityAskOf, goalsWanted } from './index.js';
-import { batchHostFromFact, hostBatchCapacity, loadFleetConductorPolicy, nodePlace, nodeRead, type ConductorDeps, type ConductorPorts } from './graph-nodes.js';
+import { batchHostFromFact, hostBatchCapacity, hostBatchRoom, loadFleetConductorPolicy, nodePlace, nodeRead, readLedger, type ConductorDeps, type ConductorPorts } from './graph-nodes.js';
 import { batchSlots, loadFleetBatchPolicy, type BatchHost } from '../../worker/fleet-batch.js';
 import { parse as parseYaml } from 'yaml';
 
@@ -29,12 +30,22 @@ test('goalsWanted uses the sum of three hosts\' batch slots minus queued goals',
 
 test('read records per-host slots and the unmeasured reason; placement uses each host capacity', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'room-slots-'));
+  const previousLedger = process.env.RESOURCE_FACTS_LEDGER;
   try {
+    // A live cap on big would move missing ahead of it. Exercise that ranking on a separate snapshot.
+    const capped = join(dir, 'capped.jsonl');
+    writeFileSync(capped, JSON.stringify({ event: 'slot-capacity-policy', at: '2026-12-18T05:00:00.000Z',
+      writer: 'RES', policy: { kind: 'host', host: 'big', capacity: 1 } }) + '\n'); // 출처: #49007 one-slot reproduction ledger
+    process.env.RESOURCE_FACTS_LEDGER = capped;
+    const rank = admittedWorkers(['big', 'missing']);
+    expect(rank('ta-launch', { key: 'capped', candidates: [{ host: 'big' }, { host: 'missing' }] })).toEqual(['missing', 'big']);
+
+    // The conductor fixture has no slot leases or caps.
+    process.env.RESOURCE_FACTS_LEDGER = join(dir, 'resources.jsonl');
     const launched: Array<[string, number]> = [];
     const ports = {
-      hosts: () => ['big', 'spot', 'small', 'missing'],
+      hosts: admittedWorkers(['big', 'spot', 'small', 'missing'], { small: 7 / 8 }),
       batchHost: (h: string) => hosts[h] ?? null,
-      loadPerCpu: (h: string) => hosts[h] ? hosts[h]!.load1! / hosts[h]!.cpus : null,
       preemptible: (h: string) => h === 'spot',
       throughput: () => ({ lands: null, target: null }), boards: () => [],
       accountPin: () => ({ account: null, why: 'test' }),
@@ -47,16 +58,22 @@ test('read records per-host slots and the unmeasured reason; placement uses each
     const capacity = JSON.parse(readFileSync(join(dir, 'candidates.json'), 'utf8')).capacity;
     expect(capacity.room).toBe(30); // The small host has one slot but load 7/8 exceeds the gate limit.
     expect(capacity.hosts).toEqual([
-      { host: 'big', slots: 18, limitedBy: 'cpu', batches: { cap: 5, placed: 0, left: 5 } }, { host: 'spot', slots: 9, limitedBy: 'cpu', batches: { cap: 3, placed: 0, left: 3 } },
-      { host: 'small', slots: 1, limitedBy: 'cpu', excluded: 'hot', batches: { cap: 1, placed: 0, left: 1 } },
+      { host: 'big', slots: 18, limitedBy: 'cpu', batches: { cap: 5, placed: 0, left: 5 } }, { host: 'spot', slots: 9, limitedBy: 'cpu', batches: { cap: 5, placed: 0, left: 5 } }, // SPOT-HAND-FLEET-BODY: 128 GiB ÷ fleet-goal spot_gib_per_batch outgrows ⌊18 ÷ 6⌋ · batches_max bounds it
+      { host: 'small', slots: 1, limitedBy: 'cpu', excluded: 'placement refused', batches: { cap: 1, placed: 0, left: 1 } },
       { host: 'missing', slots: 6, limitedBy: 'unmeasured', reason: 'host RAM, CPU or load unavailable', batches: { cap: 1, placed: 0, left: 1 } },
     ]);
     writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ goals: Object.fromEntries(Array.from({ length: 34 }, (_, i) => [`G-${i}`, goal(i, 'verified')])), batches: {}, pregates: {} }));
     nodePlace(d);
     expect(launched).toEqual([['spot', 9], ['big', 18], ['missing', 6]]);
+    // Nine goals consume one of the five RAM-backed spot batches.
+    expect(hostBatchRoom(d, readLedger(d), 'spot')).toEqual({ cap: 5, placed: 1, left: 4 });
     const broken = { ...d, ports: { ...ports, batchHost: () => { throw new Error('facts offline'); } } };
     expect(hostBatchCapacity(broken, 'broken')).toEqual({ host: 'broken', slots: 6, limitedBy: 'unmeasured', reason: 'facts offline' });
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally {
+    if (previousLedger === undefined) delete process.env.RESOURCE_FACTS_LEDGER;
+    else process.env.RESOURCE_FACTS_LEDGER = previousLedger;
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('a measured zero-slot host never launches a batch', () => {

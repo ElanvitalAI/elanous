@@ -394,12 +394,15 @@ if (import.meta.main) {
   }
 }
 
-interface ObserveIo {
+export interface ObserveIo {
+  output?: import('../stage-capacity/output.js').OutputIo;
   greenOutsideQueue?: (signal: AbortSignal) => Promise<number>;
   idle?: typeof observeIdleKpi;
   jobKindZeroSuccess?: (root: string) => Promise<ProbeValue['job_kind_zero_success']>;
   env?: NodeJS.ProcessEnv;
   clock?: () => number;
+  /** false = measure only (TC stage meter): no doctor prescription follow-up under the doctor's state lock */
+  followUps?: boolean;
 }
 
 export async function observe(root: string, now: number, config: Config, io: ObserveIo = {}): Promise<Facts> {
@@ -556,6 +559,12 @@ export async function observe(root: string, now: number, config: Config, io: Obs
     join(root, 'loop-agents', 'review-loop', 'review-loop.json'))?.kpi;
   const waiting = probe('review_waiting', queue?.waiting ?? null, () => reviewWaitingOf(root, now, queue?.waiting ?? null, policy.max_fact_age_min));
   const testRunMaxAge = policy.checks.test_run_oldest_wait?.signal?.all[0]?.measure.freshness?.max_age_min ?? policy.max_fact_age_min;
+  const streaks = probe('capacity_refusals', null, () => {
+    const desk = require('../gate-desk/live.js') as typeof import('../gate-desk/live.js');
+    const { parseCapLedger } = require('../gate-desk/capacity.js') as typeof import('../gate-desk/capacity.js');
+    const path = desk.capacityLedgerPath(root);
+    return desk.activeRefusals(existsSync(path) ? parseCapLedger(readFileSync(path, 'utf8')) : [], now);
+  });
   const capacity = probe('capacity_desk', null, () => readJson<ScaleTickReport>(join(deskRoot(root), 'last-scale.json')));
   const pregateLane = fresh(capacity?.at) ? capacity?.lanes?.find(row => row.lane === 'pregate') : undefined;
   const testRun = probe('test_run', unmeasuredTestRun, () => testRunFacts(root, now, testRunMaxAge, capacity));
@@ -593,13 +602,17 @@ export async function observe(root: string, now: number, config: Config, io: Obs
       greens_per_hour: tp?.greens ?? judgeKpi.greens, judge_queue_median_wait: judgeKpi.queueWaitMin, lands_per_hour: tp?.lands ?? landStage.landed_per_hour,
       'target:greens_per_hour': targets.greensPerHour, 'target:lands_per_hour': landTarget,
       ...refusalMetrics,
+      consecutive_capacity_refusals: streaks ? streaks[0]?.refused ?? 0 : null,
+      infra_red_ratio: refusals?.length ? (counts.infra ?? 0) / refusals.length : null,
       host_load_per_cpu: hosts.length ? Math.max(...hosts.map(host => host.ratio)) : null,
       ...landStage, green_outside_queue: greenOutsideQueue,
     },
   };
+  if (streaks?.length) facts.refusalPurpose = streaks[0]!.purpose;
   // PIPELINE-STAGE-CAPACITY-OWNER (대표 12-18 13:0x): the stage throughput table (kit/stage-capacity · TC flow owner) — targets back-solved
   // from the land target by measured conversion rates · written as the desired row every tick · its front red drives decide()
   const stageTable = probe<StageTable | null>('stage_capacity', null, () => stageCapacityTick(root, now, targets.landsPerHour, {
+    output: io.output,
     idleWithWork: facts.metrics.idle_with_work ?? null, idleWithWorkSeats: idle?.idleWithWork.map(h => h.seat) ?? [],
     pregateWaiting: facts.metrics.pregate_waiting ?? null, pregateRoom: facts.metrics.pregate_desk_room ?? null,
     landsPerHour: facts.metrics.lands_per_hour ?? null, trainQueue: landQueueDepth,
@@ -608,10 +621,13 @@ export async function observe(root: string, now: number, config: Config, io: Obs
   }));
   if (stageTable) {
     facts.capacity = stageTable;
+    facts.metrics.lands_per_hour = stageTable.stages.find(s => s.id === 'land')?.value ?? null;
+    const blocked = stageTable.aux.checks_unmeasured;
+    facts.metrics.gate_checks_front = typeof blocked === 'number' ? (stageTable.verdict.front === 'pregate' ? blocked : 0) : null;
     facts.metrics.pregate_overload = stageTable.stages.find(s => s.id === 'pregate')?.overload ?? null;
     for (const row of stageTable.stages) facts.metrics[stageThroughputMetric(row.id)] = row.value;
   }
-  const ineffective = probe<Facts['ineffective']>('prescription_follow_up', undefined, () => prescriptionFollowUps(root, facts, policy));
+  const ineffective = io.followUps === false ? undefined : probe<Facts['ineffective']>('prescription_follow_up', undefined, () => prescriptionFollowUps(root, facts, policy));
   return { ...facts, ...(ineffective ? { ineffective } : {}) };
 }
 

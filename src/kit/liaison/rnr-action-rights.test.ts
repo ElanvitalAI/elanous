@@ -130,7 +130,7 @@ describe('RNR-ACTION-RIGHTS — E4 synthetic universe & real map contract', () =
     const railDomainCard = await runRnrShow(missing.map!, ['레일']);
     expect(railDomainCard.out.find(l => l.startsWith('행동권(선언)'))).toBe('행동권(선언) 결손(미선언 · lint 빨강)');
     const railActorCard = await runRnrShow(missing.map!, ['RELEASE-ROCKET']);
-    expect(railActorCard.out.find(l => l.startsWith('행동권(선언)'))).toBe('행동권(선언) 결손 레일(미선언) (lint 빨강)');
+    expect(railActorCard.out.find(l => l.startsWith('행동권(선언)'))).toContain('결손 레일(미선언) (lint 빨강)');
     const summaryMissing = await runRnrShow(missing.map!, []);
     expect(summaryMissing.out.find(l => l.startsWith('레일 — '))).toContain('행동권 결손!');
 

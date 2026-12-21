@@ -96,7 +96,9 @@ export function runPathRequiredScenesCli(
         !(input === '--changed' || (input === '--changed-from' && args.length === 1))) {
       throw new Error('Usage: --list|--json --changed <paths...> | --changed-from <file>');
     }
-    const changed = input === '--changed' ? args : readFileSync(args[0]!, 'utf8').split(/\0|\r?\n/).filter(Boolean);
+    const raw = input === '--changed-from' ? readFileSync(args[0]!, 'utf8') : '';
+    // A Git path may contain newlines. Only split text lists on line breaks.
+    const changed = input === '--changed' ? args : raw.split(raw.includes('\0') ? '\0' : /\r?\n/).filter(Boolean);
     const root = realpathSync(repoRoot);
     const source = PATH_REQUIRED_SCENES_POLICY_PATH;
     const policy = parsePathRequiredScenesPolicy(readFileSync(join(root, source), 'utf8'));

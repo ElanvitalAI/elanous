@@ -22,7 +22,7 @@ import {
 import { constants as osConstants } from 'node:os';
 import { delimiter, isAbsolute, join, resolve } from 'node:path';
 import {
-  appendLedger, classifyGhCall, GH_DOOR_ENV, GOVERNOR_EXIT, governorWho, ledgerWho, liveGhGovernorDeps, observeGhCall, preflightGhCall,
+  appendLedger, classifyGhCall, GH_DOOR_ENV, GOVERNOR_EXIT, governorWho, ledgerWho, liveGhGovernorDeps, observeGhCall, checkGhLimits, reserveCallerRead,
   type GhCallClass, type GovernorDeps,
 } from '../gh-governor/index.js';
 import { landTrainStampDecision, landTrainStampLine } from '../gh-governor/land-train-stamp.js';
@@ -240,7 +240,7 @@ export async function runGhDoor(args: readonly string[], o: DoorOptions = {}): P
       return local.status;
     }
     if (gov) {
-      const pre = preflightGhCall(gov, c);
+      const pre = checkGhLimits(gov, c);
       if (!pre.allow) { io.err(Buffer.from(`${pre.message}\n`)); return GOVERNOR_EXIT; }
     }
     // MAIN-PROTECT-LAND-STAMP (kit/gh-governor/land-train-stamp.ts): a hand's stamp write never reaches GitHub · a train merge stamps first.
@@ -283,6 +283,8 @@ export async function runGhDoor(args: readonly string[], o: DoorOptions = {}): P
       }
       try {
         if (locked) { const e = fresh(); if (e) return serve(e); }
+        const admission = reserveCallerRead(gov, c);
+        if (!admission.allow) { io.err(Buffer.from(admission.message + '\n')); return GOVERNOR_EXIT; }
         spawned = true;
         const r = await runChild(real, args, childEnv, 'capture', io);
         safe(() => observeGhCall(gov, c, { exitCode: r.status, output: `${r.stderr.toString('utf8')}\n${r.stdout.length < 4096 ? r.stdout.toString('utf8') : ''}` }));
@@ -296,6 +298,10 @@ export async function runGhDoor(args: readonly string[], o: DoorOptions = {}): P
       } finally {
         if (locked) safe(() => unlinkSync(lock));
       }
+    }
+    if (gov) {
+      const admission = reserveCallerRead(gov, c);
+      if (!admission.allow) { io.err(Buffer.from(admission.message + '\n')); return GOVERNOR_EXIT; }
     }
     spawned = true;
     const r = await runChild(real, args, childEnv, 'tee-stderr', io);

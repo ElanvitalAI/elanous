@@ -14,3 +14,4 @@ tests:
   - src/self-implement/graph-engine-map.test.ts
   - src/self-implement/elanous-tui-spawn-identity.test.ts
   - apps/pwa/src/components/shell/sidebar-nav-items.test.ts
+  - apps/desktop/test/electron-builder-studio-mcp.test.ts

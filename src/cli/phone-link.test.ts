@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { androidDeliverySteps, buildPhoneConnectLink, endpointFromBaseUrl, pickPhoneBase } from './phone-link.js';
+import { androidDeliverySteps, buildPhoneConnectLink, buildPhoneRelayLink, endpointFromBaseUrl, pickPhoneBase, pickPhoneRoute, resolvePhoneRelayPairing } from './phone-link.js';
 
 describe('phone link', () => {
   test('reads host/port/tls from a REST base', () => {
@@ -35,5 +35,45 @@ describe('phone link', () => {
     expect(start).toContain(`'${link}'`);
     expect(start!.at(-1)).toBe('com.elanvitalai.elanous.android');
     expect(androidDeliverySteps(link, 31415, 'R5KL')[0]!.slice(0, 2)).toEqual(['-s', 'R5KL']);
+  });
+
+  // ── PHONE-RELAY-PASEO — tailnet 없이 폰이 릴레이(종단간 암호)로 붙는다 ──
+  const pairing = {
+    clientUrl: `wss://relay.example.test/client?serverId=${'ab'.repeat(32)}`,
+    serverId: 'ab'.repeat(32),
+    daemonPublicKey: 'q83vEjRWeJC7zt7xTHL1QOk7a4dIEqb8m8hXx9b0b2w=',
+  };
+  const urls = { loopback: 'http://127.0.0.1:31415/v1/', tailnet: 'https://mbp.example.ts.net:31415/v1/' };
+
+  test('relay link carries the /client URL, the pinned daemon key and the token — all encoded', () => {
+    const link = buildPhoneRelayLink(pairing, 'a+b/c=');
+    expect(link.startsWith('elanous://connect?')).toBe(true);
+    const q = new URL(link).searchParams;
+    expect(q.get('relay')).toBe(pairing.clientUrl);
+    expect(q.get('key')).toBe(pairing.daemonPublicKey);
+    expect(q.get('token')).toBe('a+b/c=');
+    expect(q.has('host')).toBe(false);
+  });
+
+  test('route: tailnet when there is one, else relay when paired, else loopback; --relay forces relay', () => {
+    expect(pickPhoneRoute(urls, pairing)).toMatchObject({ kind: 'tailnet', base: urls.tailnet });
+    expect(pickPhoneRoute({ loopback: urls.loopback }, pairing)).toEqual({ kind: 'relay', pairing });
+    expect(pickPhoneRoute({ loopback: urls.loopback }, undefined)).toEqual({ kind: 'loopback', base: urls.loopback });
+    expect(pickPhoneRoute(urls, pairing, { relay: true })).toEqual({ kind: 'relay', pairing });
+    expect(pickPhoneRoute(urls, pairing, { local: true })).toEqual({ kind: 'loopback', base: urls.loopback });
+    // --relay without a configured relay must not silently hand out a tailnet link.
+    expect(pickPhoneRoute(urls, undefined, { relay: true })).toEqual({ kind: 'none', reason: 'relay-not-configured' });
+  });
+
+  test('pairing comes from the nexus relay config and the host identity file (never invented)', async () => {
+    const identity = { serverId: pairing.serverId, daemonKeys: { publicKey: Buffer.from(pairing.daemonPublicKey, 'base64'), secretKey: new Uint8Array(32) } } as never;
+    let loadedFrom: string | undefined;
+    const loadIdentity = async (file?: string) => { loadedFrom = file; return identity; };
+    expect(await resolvePhoneRelayPairing({ config: { enabled: false, url: 'wss://relay.example.test' }, loadIdentity })).toBeUndefined();
+    expect(await resolvePhoneRelayPairing({ config: { enabled: true }, loadIdentity })).toBeUndefined();
+    const ok = await resolvePhoneRelayPairing({ config: { enabled: true, url: 'wss://relay.example.test', identityFile: '/abs/host-key.json' }, loadIdentity });
+    expect(ok).toEqual(pairing);
+    expect(loadedFrom).toBe('/abs/host-key.json');
+    await expect(resolvePhoneRelayPairing({ config: { enabled: true, url: 'ws://relay.example.test' }, loadIdentity })).rejects.toThrow('wss://');
   });
 });

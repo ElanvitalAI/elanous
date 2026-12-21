@@ -27,10 +27,13 @@ loop:
   trigger:
     condition:
       predicate:
-        kind: all
+        kind: any
         of:
-          - { kind: json-field, path: '{stateRoot}/els/update-all/wave.json', field: phase, equals: waiting }
-          - { kind: state-changed, parts: [{ file: '{stateRoot}/els/update-all/wave.json' }] }
+          - { kind: json-field, path: '{stateRoot}/els/update-all/pending.json', field: pending, equals: 'yes' }
+          - kind: all
+            of:
+              - { kind: json-field, path: '{stateRoot}/els/update-all/wave.json', field: phase, equals: waiting }
+              - { kind: state-changed, parts: [{ file: '{stateRoot}/els/update-all/wave.json' }] }
       cooldown_min: 2
   goal:
     kind: file-mtime

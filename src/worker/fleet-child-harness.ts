@@ -373,7 +373,7 @@ export function createChildHarnessFleetDriver(host: ChildHarnessHost = realChild
         if ('refused' in t) throw new Error(t.refused);
         if (bundled) {
           if (host.git(repo, ['rev-parse', '--verify', `refs/heads/${t.target.branch}`]).trim() !== bundled) throw new Error('HQ bundle head mismatch');
-        } else host.git(repo, ['fetch', '-q', repairPolicy.remote, `+refs/heads/${t.target.branch}:refs/remotes/${repairPolicy.remote}/${t.target.branch}`]);
+        } else host.git(repo, ['fetch', '-q', repairPolicy.remote, '+refs/heads/main:refs/remotes/origin/main', `+refs/heads/${t.target.branch}:refs/remotes/${repairPolicy.remote}/${t.target.branch}`]);
         repair = t.target;
         if (params.recovery !== undefined && repairPolicy.recovery === 'partial-red') {
           const source = parseRepairRecovery(params.recovery);
@@ -410,7 +410,7 @@ export function createChildHarnessFleetDriver(host: ChildHarnessHost = realChild
         template = withContractEln(body, workGraph
           ? fillWorkGraphArgv(argv, isAbsolute(workGraph) ? workGraph : join(codeRoot, workGraph),
             ((all) => (verbUnit ? verbUnitInput(all, verbUnit.inputs) : all))(
-              workGraphInput(goalText, { workdir: worktree, artifacts: body.body!.artifactsDir, goalFile: goalPath, handoffIn, handoffRef: parseHandoffReference(params.handoffRef) })))
+              workGraphInput(goalText, { workdir: worktree, artifacts: body.body!.artifactsDir, goalFile: goalPath, handoffIn, handoffRef: parseHandoffReference(params.handoffRef), context: params.context, prior: params.prior })))
           : fillGraphRuntimeArgv(argv, goalPath));
         // the launch stamp: the child's run ledger names the fleet-batch door and this capsule (run-origin row)
         env = { ...body.env, ...(repair ? { ELANOUS_REPAIR_PR: String(repair.pr) } : {}),
@@ -451,14 +451,22 @@ export function createChildHarnessFleetDriver(host: ChildHarnessHost = realChild
           template[index + 1] = params.base;
         }
       }
-      if (repair) template = fillRepairRuntimeArgv(template, repair);
       // the base is the caller's (a cell's head) · a repair's is the PR head · git's own default is the repo's HEAD
       const baseSha = repo ? host.git(repo, ['rev-parse', '--verify', `${repair ? repair.head : baseRef}^{commit}`]).trim() : '';
-      if (repo) host.git(repo, ['worktree', 'add', '--detach', '-q', worktree, recovered ?? baseSha]);
+      const parked = !repair && /^park\/[A-Za-z0-9._-]+\/[a-f0-9]{12}$/.test(baseRef);
+      const main = repo && repair ? host.git(repo, ['rev-parse', '--verify', 'origin/main']).trim() : null;
+      if (repo) host.git(repo, ['worktree', 'add', ...(parked ? [] : ['--detach']), '-q', worktree, parked ? baseRef : main ?? baseSha]);
       let pushDir: string | undefined;
       if (repo) {
-        try { pushDir = installCapsulePush(worktree, join(body.salvageRoot!, id)); }
-        catch (error) {
+        try {
+          if (repair) {
+            host.git(worktree, ['-c', 'user.name=elanous-capsule', '-c', 'user.email=capsule@elanous.invalid', 'merge', '-q', '--no-edit', recovered ?? repair.head]);
+            const merged = host.git(worktree, ['rev-parse', 'HEAD']).trim();
+            template = fillRepairRuntimeArgv(template, { ...repair, branch: bundled && merged === repair.head ? repair.branch : merged });
+          }
+          pushDir = installCapsulePush(worktree, join(body.salvageRoot!, id));
+          if (pushDir && repair) writeFileSync(join(pushDir, 'repair-head'), repair.head);
+        } catch (error) {
           host.git(repo, ['worktree', 'remove', '--force', worktree]);
           throw error;
         }
@@ -491,7 +499,11 @@ export function createChildHarnessFleetDriver(host: ChildHarnessHost = realChild
           const goalIdCk = typeof params.goalId === 'string' && params.goalId.trim() ? params.goalId.trim() : `capsule-${id}`;
           const snap = liveCapsuleSnapshot({ goalId: goalIdCk, baseSha, refPrefix: policyCk.capsule.refPrefix,
             checkout: () => salvageCheckout(worktree, capsuleCheckouts(worktree, (cwd, args) => host.git(cwd, args)), baseSha, 'origin', (cwd, args) => host.git(cwd, args)) });
-          const loop = startCapsuleCheckpointer({ policy: policyCk.capsule, snapshot: snap.snapshot,
+          const loop = startCapsuleCheckpointer({ policy: policyCk.capsule, snapshot: (reason, force) => {
+            const saved = snap.snapshot(reason, force);
+            if (force && saved.head) void this.stop(id, 'infra_interrupted').catch(error => emit({ kind: 'output', stream: 'stderr', text: String(error) }));
+            return saved;
+          },
             poll: options.interruptionPoll ?? (() => pollInterruption(policyCk.capsule.interruption)),
             emit: (line) => emit({ kind: 'output', stream: 'stdout', text: `child harness ${line}\n` }) });
           checkpointer = { stop: () => { loop.stop(); snap.dispose(); } };
@@ -764,6 +776,7 @@ export function createChildHarnessFleetDriver(host: ChildHarnessHost = realChild
         // A failed parent push (repair/salvage) also carries the diagnostics after the child exits.
         const feedback = pushFeedback(pushDir)?.message;
         if (feedback) {
+          if (repair && feedback.startsWith('repair-diff-refused')) return { ...end, state: 'blocked' as const, reason: feedback, reply: feedback };
           emit({ kind: 'output', stream: 'stderr', text: feedback + '\n' });
           return { ...end, state: 'blocked' as const, reason: repair ? `${end.reason} · ${feedback}` : feedback };
         }

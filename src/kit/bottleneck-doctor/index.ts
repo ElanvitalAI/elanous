@@ -134,6 +134,7 @@ export interface Facts {
   throughputAt: string | null;
   /** PIPELINE-STAGE-CAPACITY-OWNER: this tick's stage throughput table (absent = not measured this tick) */
   capacity?: StageTable;
+  refusalPurpose?: string;
 }
 export interface Candidate {
   stage: string;
@@ -276,6 +277,19 @@ export function decide(facts: Facts, policy: DoctorPolicy, risk: RiskPolicy, tar
   // Simultaneous stops use the receiver order declared in the policy.
   const stalled = measuredRed.find(check => check.metric.startsWith(ORGAN_STALL_PREFIX));
   if (stalled) return reasoned([stalled], !stalled.owner);
+  // The ledger already applied the policy window and threshold. Keep one cause across stage changes.
+  const count = metrics.consecutive_capacity_refusals;
+  if (facts.refusalPurpose && count) {
+    const ratio = metrics.infra_red_ratio;
+    const broken = ratio != null && ratio >= 1 - ratio;
+    const owner = owners['자원-부하'] ?? null;
+    return { ignite: !owner, candidates: [{
+      stage: 'resources', owner, metric: 'consecutive_capacity_refusals', bound: 0, below: false,
+      cause_key: 'consecutive-capacity-refusals', score: count,
+      action: broken ? 'Repair failing infrastructure before adding hosts.' : 'Check the guardian catalog and spot supply.',
+      cause_reason: `${facts.refusalPurpose} · ${count} consecutive capacity refusals · infra-RED ratio ${ratio ?? 'unknown'}`,
+    }] };
+  }
   const land = policy.land_stage;
   const protectedStage = red.some(check => (land?.preempt_after ?? []).includes(check.stage));
   // PIPELINE-STAGE-CAPACITY-OWNER (대표 12-18 13:0x): lands short → the front-most stage whose throughput is below its back-solved target
@@ -327,12 +341,14 @@ export function decide(facts: Facts, policy: DoctorPolicy, risk: RiskPolicy, tar
 /** The capacity table's front red as a doctor candidate (owner = the stage's liaison-map A · verify = its throughput ≥ target). */
 export function capacityCandidate(facts: Facts): Candidate | null {
   const t = facts.capacity;
-  if (!t || t.verdict.state !== 'front' || !t.verdict.front) return null;
-  const row = t.stages.find(s => s.id === t.verdict.front);
+  if (!t) return null;
+  const verdict = t.throughputVerdict ?? t.verdict;
+  if (verdict.state !== 'front' || !verdict.front) return null;
+  const row = t.stages.find(s => s.id === verdict.front);
   if (row?.overload) return { stage: row.doctorStage, owner: row.owner, action: `Request room via ${row.lever}`,
     cause_key: 'stage-capacity:pregate', metric: 'pregate_overload', bound: 0, below: false, score: 1, cause_reason: row.why };
-  if (!row || row.value === null) return null;
-  const chain = t.stages.map(s => `${s.id} ${s.value ?? '?'}/${s.target}${s.red ? '🔴' : ''}`).join(' → ');
+  if (!row || row.value === null || row.target === null) return null;
+  const chain = t.stages.map(s => `${s.id} ${s.value ?? '?'}/${s.target ?? '?'}${s.red ? '🔴' : ''}`).join(' → ');
   return { stage: row.doctorStage, owner: row.owner || null, action: row.action, cause_key: `stage-capacity:${row.id}`, metric: stageThroughputMetric(row.id),
     bound: row.target, below: true, score: 1,
     cause_reason: `가장 앞 빨강 = ${row.id}(${row.why}) · 단계 표 ${chain} · 전환율 ${Object.entries(t.rates).map(([k, r]) => `${k}=${r.value}${r.source === 'default' ? '(기본)' : ''}`).join(' ')}` };

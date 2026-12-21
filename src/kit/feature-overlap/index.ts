@@ -36,6 +36,7 @@ export interface OverlapPolicy {
   readonly kindWeight: Readonly<Record<EdgeKind, number>>;
   readonly levelMin: Readonly<Record<Level, number>>;
   readonly noticeSeverity: string; readonly clashSeverity: string; readonly noticeClockMin: number;
+  readonly strongFilePrs?: number;
   readonly maxNodes: number; readonly mergeTreePairsMax: number; readonly symbolHeadsMax: number; readonly fetchHeadsMax: number; readonly gitTimeoutMs: number;
   /** FED-SNAPSHOT-SINGLE-FLIGHT — one live map per process ⊕ state root is shared this long (0 / absent = no sharing). */
   readonly shareTtlMs?: number;
@@ -62,6 +63,7 @@ export function parseOverlapPolicy(text: string): OverlapPolicy {
     kindWeight: table(y.kind_weight, EDGE_KINDS, 'kind_weight'),
     levelMin: table(y.level_min, ['weak', 'medium', 'strong'] as const, 'level_min'),
     noticeSeverity: word(y.notice_severity, 'notice_severity'), clashSeverity: word(y.clash_severity, 'clash_severity'), noticeClockMin: pos(y.notice_clock_min, 'notice_clock_min'),
+    ...(y.strong_file_prs === undefined ? {} : { strongFilePrs: Math.max(2, Math.floor(pos(y.strong_file_prs, 'strong_file_prs'))) }),
     maxNodes: pos(y.max_nodes, 'max_nodes'), mergeTreePairsMax: pos(y.merge_tree_pairs_max, 'merge_tree_pairs_max'), symbolHeadsMax: pos(y.symbol_heads_max, 'symbol_heads_max'),
     fetchHeadsMax: pos(y.fetch_heads_max, 'fetch_heads_max'), gitTimeoutMs: pos(y.git_timeout_ms, 'git_timeout_ms'),
     ...(typeof y.share_ttl_ms === 'number' && Number.isFinite(y.share_ttl_ms) && y.share_ttl_ms > 0 ? { shareTtlMs: y.share_ttl_ms } : {}),
@@ -163,7 +165,7 @@ export interface OverlapMap {
   readonly at: string;
   readonly nodes: ReadonlyArray<FeatureNode & { readonly live: PinVerdict }>;
   readonly edges: readonly OverlapEdge[];
-  /** nodes whose liveness fell below the kind's threshold → «abandon» (the node's own door) · their edges are dropped */
+  /** Inactive work goes to triage. Confirmed open PRs still participate in file overlap. */
   readonly suspects: ReadonlyArray<{ readonly node: FeatureNode; readonly live: PinVerdict }>;
   /** nodes removed by an end ritual (tab closed · released · green · landed) */
   readonly ended: ReadonlyArray<{ readonly id: string; readonly basis: string }>;
@@ -187,9 +189,16 @@ export function landingOrder(x: FeatureNode, y: FeatureNode): number[] {
  */
 export function buildOverlapMap(input: readonly FeatureNode[], policy: OverlapPolicy, liveness: LivenessPolicy, nowMs: number,
   conflicts: (a: FeatureNode, b: FeatureNode) => readonly string[] | null = () => null): OverlapMap {
-  const nodes = mergeNodes(input).slice(0, policy.maxNodes);
+  // Bound speculative claims only. Confirmed inventory must never disappear behind the claim cap.
+  let claims = 0;
+  const nodes = mergeNodes(input).filter(n => n.pr !== undefined || n.stage === 'wip' || ++claims <= policy.maxNodes);
   const kept: Array<FeatureNode & { live: PinVerdict }> = []; const suspects: Array<{ node: FeatureNode; live: PinVerdict }> = []; const ended: Array<{ id: string; basis: string }> = [];
   for (const n of nodes) {
+    // An open head proves file ownership, not recent author activity. Keep the idle triage signal independent.
+    if (n.pr !== undefined && n.evidence.some(e => e.source === 'open-snapshot')) {
+      const activity = judgePin({ ...n, evidence: n.evidence.filter(e => e.source !== 'open-snapshot') }, nodeSpec, liveness, nowMs);
+      if (activity.state === 'suspect') suspects.push({ node: n, live: activity });
+    }
     const live = judgePin(n, nodeSpec, liveness, nowMs);
     if (live.state === 'ended') ended.push({ id: n.id, basis: live.basis });
     else if (live.state === 'suspect') suspects.push({ node: n, live });
@@ -197,6 +206,8 @@ export function buildOverlapMap(input: readonly FeatureNode[], policy: OverlapPo
   }
   kept.sort((x, y) => (x.id < y.id ? -1 : x.id > y.id ? 1 : 0));
   const edges: OverlapEdge[] = [];
+  const touches = new Map<string, number>();
+  for (const n of kept) if (n.pr !== undefined) for (const f of new Set(n.files)) touches.set(f, (touches.get(f) ?? 0) + 1);
   let mergeTrees = 0;
   for (let i = 0; i < kept.length; i++) for (let j = i + 1; j < kept.length; j++) {
     const a = kept[i]!; const b = kept[j]!;
@@ -212,16 +223,18 @@ export function buildOverlapMap(input: readonly FeatureNode[], policy: OverlapPo
     const kind: EdgeKind | null = conflict && conflict.length ? 'conflict' : symbols.length ? 'symbol' : files.length ? 'file' : concepts.length ? 'concept' : null;
     if (!kind) continue;
     const weight = policy.stageWeight[a.stage] * policy.stageWeight[b.stage] * policy.kindWeight[kind] * a.live.weight * b.live.weight;
-    const level: Level | null = kind === 'conflict' && weight >= policy.levelMin.strong ? 'strong' : weight >= policy.levelMin.medium ? 'medium' : weight >= policy.levelMin.weak ? 'weak' : null;
+    const pressure = a.pr !== undefined && b.pr !== undefined && files.find(f => (touches.get(f) ?? 0) >= (policy.strongFilePrs ?? Infinity));
+    const serialize = kind === 'conflict' && weight >= policy.levelMin.strong;
+    const level: Level | null = serialize || pressure ? 'strong' : weight >= policy.levelMin.medium ? 'medium' : weight >= policy.levelMin.weak ? 'weak' : null;
     if (!level) continue;
     const clash = !!(a.cell && b.cell && a.cell !== b.cell && a.doneWhen && b.doneWhen && decisions(concepts).length && (symbols.length || (conflict?.length ?? 0) > 0));
-    const next: NextAction = clash ? 'clash-card' : level === 'strong' ? 'serialize' : level === 'medium' ? 'record-only' : 'bundle-at-claim';
-    const order = level === 'strong' ? landingOrder(a, b) : undefined;
-    const basis = [conflict?.length ? `merge-tree conflict ${conflict.slice(0, 3).join(',')}` : '', symbols.length ? `symbols ${symbols.slice(0, 3).join(',')}` : '',
+    const next: NextAction = clash ? 'clash-card' : serialize ? 'serialize' : level !== 'weak' ? 'record-only' : 'bundle-at-claim';
+    const order = serialize ? landingOrder(a, b) : undefined;
+    const basis = [pressure ? `${touches.get(pressure)} open PRs on ${pressure}` : '', conflict?.length ? `merge-tree conflict ${conflict.slice(0, 3).join(',')}` : '', symbols.length ? `symbols ${symbols.slice(0, 3).join(',')}` : '',
       files.length ? `files ${files.slice(0, 3).join(',')}${files.length > 3 ? ` +${files.length - 3}` : ''}` : '', concepts.length ? `concepts ${concepts.slice(0, 3).join(',')}` : ''].filter(Boolean).join(' · ');
     edges.push({ a: a.id, b: b.id, kind, level, weight, files, symbols, concepts, conflict, clash, next, ...(order ? { order } : {}), basis });
   }
-  edges.sort((x, y) => y.weight - x.weight || (pairKey(x.a, x.b) < pairKey(y.a, y.b) ? -1 : 1));
+  edges.sort((x, y) => Number(y.level === 'strong') - Number(x.level === 'strong') || y.weight - x.weight || (pairKey(x.a, x.b) < pairKey(y.a, y.b) ? -1 : 1));
   return { at: new Date(nowMs).toISOString(), nodes: kept, edges, suspects, ended };
 }
 

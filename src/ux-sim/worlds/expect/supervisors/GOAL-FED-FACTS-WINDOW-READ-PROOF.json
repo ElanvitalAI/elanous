@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FED-FACTS-WINDOW-READ-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-20 FED-FACTS-WINDOW-READ",
+      "reason": "readFacts(since) reads the UTC day segment and reverse-tails the legacy prefix: an expired multi-megabyte prefix is not slurped, a hand idle 10 minutes before the window still counts, a duplicate land ref counts once, and the read stays under half the file and under 1s. The full-slurp mutation exceeds that byte budget — seeds 1..2."
+    }
+  }
+}

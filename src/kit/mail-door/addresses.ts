@@ -10,6 +10,7 @@
 // 세 얼굴: 관측 = `forwarded-from:<address>` ref on the stored row ⊕ the refusal text the sender sees · 판단 근거 = the
 // address row (built-in ⊕ `<state>/msg/mail-addresses.yaml`) · 수복과 인계 = the guide names the answering party; a revived
 // seat is one override row (`answer: seat`).
+import { organId } from '../../loop-agent/organ-id.js';
 import { readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
@@ -45,7 +46,7 @@ export class DeadAddressError extends Error {
   }
 }
 
-const addr = (v: unknown): string => (typeof v === 'string' ? v.trim().toUpperCase() : '');
+const addr = (v: unknown): string => (typeof v === 'string' ? organId(v) : '');
 const obj = (v: unknown): Record<string, unknown> => (v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : {});
 
 /** Parse the table (merged object). Malformed rows are dropped (fail toward «deliver as addressed»). Pure. */

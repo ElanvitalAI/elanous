@@ -21,7 +21,8 @@ sites:
   - { file: src/graph-runner/allocator-midrun-rebind.ts, fn: rebindMidrunLease, chooses: mid-run rebind route }
   - { file: src/task-orchestrator/surfaces/pod-account-broker.ts, fn: planPodProvider, chooses: pod provider codex / grok }
   - { file: src/seat/model-by-difficulty.ts, fn: pickHandModel, chooses: hand model per tier }
-  - { file: src/kit/hand-spawn/converge-tick.ts, fn: runHandConvergeTick, chooses: hand-spawn model weights }
+  # #48711 moved the hand-spawn model choice out of converge-tick into supply.ts planHandSupply — its live facts read the curve here
+  - { file: src/kit/hand-spawn/supply.ts, fn: liveFacts, chooses: hand-spawn model weights (planHandSupply · payer curve via livePacing) }
   - { file: src/kit/llm-allocation/index.ts, fn: classifyClaudeAccount, chooses: claude hand / review account }
   - { file: src/self-dev/review-provider-fallback.ts, fn: subscriptionReviewerAvailability, chooses: claude ACP reviewer }
   - { file: src/kit/llm-supply/index.ts, fn: splitByPace, chooses: member shares (review split · supply) }

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "browser/BROWSER-DEFAULT-TOOL-CHAT-AUTOOPEN": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "A requested page opens alongside chat with one progress line, one finished card and no raw browser calls. CLI and MCP reach the same verb."
+    }
+  }
+}

@@ -12,8 +12,7 @@
 // 세 얼굴: 관측 = the follow-up turn's text names each subagent (id · state) ⊕ the timed-out ones · 판단 근거 = the registry's task
 //          states ⊕ the policy block · 수복과 인계 = a subagent past the wait is named «still running» in the follow-up turn (the
 //          child reports it, never silently dropped).
-import { existsSync, readFileSync } from 'node:fs';
-import { parse as parseYaml } from 'yaml';
+import { readCapsulePolicyBlock } from './capsule-policy-block.js';
 
 export interface BackgroundTaskView {
   readonly id: string;
@@ -59,9 +58,7 @@ export function parseBackgroundWaitPolicy(raw: unknown): { policy: BackgroundWai
 }
 
 export function loadBackgroundWaitPolicy(path: string): BackgroundWaitPolicy {
-  if (!existsSync(path)) throw new Error(`worker-fleet policy missing: ${path}`);
-  const doc = parseYaml(readFileSync(path, 'utf8')) as { drivers?: Record<string, { background_wait?: unknown } | undefined> } | null;
-  const parsed = parseBackgroundWaitPolicy(doc?.drivers?.['child-harness']?.background_wait);
+  const parsed = parseBackgroundWaitPolicy(readCapsulePolicyBlock(path, 'background_wait'));
   if (!parsed.policy) throw new Error(parsed.errors.join('; '));
   return parsed.policy;
 }

@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: COORD-REQUEST-TO-CELLS
+    module: src/ux-sim/sim-world/ops/coord-request-to-cells.ts

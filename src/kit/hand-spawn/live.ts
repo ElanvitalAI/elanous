@@ -25,6 +25,7 @@ export interface LintRow { readonly level: string; readonly message: string }
 export interface WorkRow { readonly ts: string; readonly seat: string; readonly cell: string; readonly event: string }
 
 export interface SpawnDeps {
+  handRelay?(host: string): { url: string | null; backend: string | null; why: string };
   readonly healthRoot?: string;
   /** argv → result (ssh · els). stdin optional. */
   run(argv: readonly string[], stdin?: string, timeoutMs?: number): RunResult;
@@ -33,6 +34,7 @@ export interface SpawnDeps {
   log(line: string): void;
   /** The installed els (absolute). */
   readonly elsBin: string;
+  elsTarget(host: string): boolean;
   /** The installed eln (absolute) — `eln secret supply` runs on HQ. */
   readonly elnBin: string;
   /** Optional external policy and inventory readers for an isolated host probe. */
@@ -71,6 +73,7 @@ export interface SpawnDeps {
 }
 
 export interface SpawnOptions {
+  readonly spot?: boolean;
   readonly host: string;
   readonly model: string;
   readonly account?: string;
@@ -301,10 +304,6 @@ export function takenSeats(rows: ReturnType<SpawnDeps['registry']['rows']>, fede
   return taken;
 }
 
-export function federationHosts(federationText: string | null): Set<string> {
-  try { return new Set(Object.keys((parse(federationText ?? '') as { hosts?: Record<string, unknown> } | null)?.hosts ?? {})); } catch { return new Set(); }
-}
-
 /** `eln hand spawn` — one remote hand, checked, opened, registered and claiming. */
 export async function spawnHand(opts: SpawnOptions, policy: HandSpawnPolicy, hands: HandsModels, deps: SpawnDeps, wrapperOf: (seat: string, platform: 'darwin' | 'linux') => string,
   ensureOf: (seat: string, hqRoot: string) => string): Promise<SpawnResult> {
@@ -332,6 +331,17 @@ async function attempt(opts: SpawnOptions, policy: HandSpawnPolicy, hands: Hands
     const r = e instanceof Error ? e.message : String(e);
     return { ...base, outcome: 'refused', refusals: [r], notes, steps, line: `refused · ${r}` };
   }
+  if (opts.spot) {
+    const pin = deps.handRelay?.(opts.host);
+    if (plan.runtime !== 'eln' || !pin?.url || !pin.backend) {
+      const why = plan.runtime !== 'eln' ? 'Spot hands require the eln runtime' : pin?.why ?? 'Hand relay unavailable';
+      return { ...base, outcome: 'refused', refusals: [why], notes, steps, line: 'refused · ' + why };
+    }
+    const { HQ_RELAY_REF_PREFIX } = await import('../../llm/brain-relay/policy.js');
+    plan = { ...plan, provider: 'auto', modelId: HQ_RELAY_REF_PREFIX + pin.backend };
+    opts = { ...opts, account: undefined };
+    step('HQ hand relay · ' + plan.modelId);
+  }
   const rows = deps.registry.rows();
   const fedText = deps.federation.read();
   const taken = takenSeats(rows, fedText);
@@ -352,7 +362,7 @@ async function attempt(opts: SpawnOptions, policy: HandSpawnPolicy, hands: Hands
   if (!panes) return { ...base, outcome: 'refused', refusals: ['live els panes unavailable'], notes, steps, line: 'refused · live els panes unavailable' };
   // ② preflight — refuse with one line each, nothing opened
   const verdict: PreflightVerdict = preflight({
-    seat, host: opts.host, plan, accounts, hostDeclared: federationHosts(fedText).has(opts.host), taken,
+    seat, host: opts.host, plan, accounts, hostDeclared: deps.elsTarget(opts.host), taken,
     facts, ...(facts ? {} : { probeError: short(probe.stderr || probe.stdout || `exit ${probe.status}`, 100) }), hands: onHost,
     ...((): { relayHost?: { why: string } } => {
       // SPOT-ONBOARD-ONE-DEFINITION: one onboarding definition (src/kit/onboard-done) · unreadable = permanent (today's checks)
@@ -666,6 +676,7 @@ export async function liveSpawnDeps(opts: { hq?: string; log?: (line: string) =>
   const { installedBin } = await import('../../instance/cli-bin.js');
   const stateRoot = resolveSeatStateRoot();
   const registryFile = seatRegistryPath(stateRoot);
+  const { federation } = await import('../../els/federation-client.js');
   const wc = await import('../../els/workspace-config.js');
   const { homedir } = await import('node:os');
   const fedFile = (): string | undefined => { try { return wc.findWorkspaceFile(process.cwd(), homedir()); } catch { return undefined; } };
@@ -677,6 +688,11 @@ export async function liveSpawnDeps(opts: { hq?: string; log?: (line: string) =>
     now: () => Date.now(),
     log: opts.log ?? ((line) => process.stderr.write(`${line}\n`)),
     elsBin: installedBin('els'),
+    handRelay: host => {
+      const { liveRelayPinFacts } = require('../../llm/brain-relay/serve-facts.js') as typeof import('../../llm/brain-relay/serve-facts.js');
+      return liveRelayPinFacts({ kind: 'hand-mission', host, onHq: false });
+    },
+    elsTarget: host => federation().newTarget(host) !== undefined,
     elnBin: installedBin('eln'),
     hqSsh: () => {
       if (opts.hq) return opts.hq;
@@ -696,7 +712,7 @@ export async function liveSpawnDeps(opts: { hq?: string; log?: (line: string) =>
         const unlock = acquireLockSync(`${p}.lock`, { breakDeadHolder: false, staleMs: 5 * 60_000 });
         try { const tmp = `${p}.tmp-${process.pid}`; writeFileSync(tmp, text); renameSync(tmp, p); } finally { unlock(); }
       },
-      lint: async () => (await import('../../cli/federation-cli.js')).federationLintLive(),
+      lint: async () => (await import('../../cli/federation-cli.js')).federationLintLive(undefined, true),
     },
     panes: async () => {
       const rows = await (await import('../../els/federation-client.js')).federationPaneRows();

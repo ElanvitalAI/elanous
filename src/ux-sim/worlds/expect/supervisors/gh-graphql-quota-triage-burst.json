@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-GH-GRAPHQL-QUOTA-TRIAGE-BURST-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-19 GH-GRAPHQL-QUOTA-TRIAGE-BURST",
+      "reason": "Three refreshes pass and two refusals serve the previous snapshot across process restarts."
+    }
+  }
+}

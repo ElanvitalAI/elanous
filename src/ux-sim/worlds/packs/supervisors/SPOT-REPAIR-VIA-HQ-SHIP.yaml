@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: SPOT-REPAIR-VIA-HQ-SHIP, module: src/ux-sim/sim-world/supervisors/SPOT-REPAIR-VIA-HQ-SHIP.ts }

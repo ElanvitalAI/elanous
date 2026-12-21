@@ -28,7 +28,7 @@ capsule:
     token_url: http://169.254.169.254/latest/api/token
     token_ttl_s: 60
     action_url: http://169.254.169.254/latest/meta-data/spot/instance-action
-    poll_s: 5
+    poll_s: 1
     timeout_ms: 1000
 
 hq:
@@ -52,3 +52,8 @@ hq:
     HQ saved its work and placed it in this repository as commit {head} (ref {ref}). Start there: `git merge --ff-only {head}`
     (or `git cherry-pick {base}..{head}` when it does not fast-forward), read `git log --oneline -5` and the diff, then continue
     the goal below from that state instead of starting over.
+
+bundles:
+  implement: [fleet-goal, mission]
+  gate: [pregate, test-shard]
+  review: [review, judge]

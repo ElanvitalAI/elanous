@@ -29,6 +29,7 @@ export interface RepairAttempt {
   /** Where it ran (the envelope's host prefix, else the plan's placement) · null = nowhere. */
   readonly host: string | null;
   readonly detail: string;
+  readonly roomRefused?: boolean;
   readonly stranded?: StrandedRepair;
   /** TRAIN-MANAGER-REVIEW-FAIL-REPAIR-LEVER ③: the hosts whose worker lease expired under this launch (the batch door's «<host> lease
    *  expired» notes) — a relaunch avoids them while another ledger host has room. */
@@ -48,7 +49,7 @@ export function stampOf(batch: string): string | null {
   return m ? `${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:${m[6]}Z` : null;
 }
 
-interface BatchDoc { readonly plan?: { readonly placement?: { readonly mode?: string; readonly host?: string; readonly reason?: string } }; readonly envelopes: readonly { readonly state?: unknown; readonly summary?: unknown }[] }
+interface BatchDoc { readonly plan?: { readonly placement?: { readonly mode?: string; readonly host?: string; readonly reason?: string } }; readonly envelopes: readonly { readonly state?: unknown; readonly summary?: unknown; readonly repairHost?: unknown; readonly refusal?: unknown }[] }
 
 /** The batch door's final JSON in a batch.log (`--json`: pretty-printed plan ⊕ envelopes · or one line `{"envelopes":[…]}` when every
  *  goal was refused at launch) — the last parseable top-level object with an `envelopes` list · null = none yet. */
@@ -83,11 +84,15 @@ export function repairAttemptOf(batch: string, text: string): RepairAttempt {
   if (!doc || !env) return { batch, at, kind: 'running', host: null, detail: 'no batch result yet' };
   const placement = doc.plan?.placement;
   const summary = typeof env.summary === 'string' ? env.summary : '';
-  const host = HOST.exec(summary)?.[1] ?? (placement && placement.mode !== 'refused' && typeof placement.host === 'string' ? placement.host : null);
+  const host = typeof env.repairHost === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u.test(env.repairHost)
+    ? env.repairHost : HOST.exec(summary)?.[1] ?? (placement && placement.mode !== 'refused' && typeof placement.host === 'string' ? placement.host : null);
   const detail = summary.replace(/\s+/gu, ' ').slice(0, 300);
   const state = typeof env.state === 'string' ? env.state : '';
   // nothing ran: a placement wait / refusal · a refused spawn (e.g. a PR the host cannot read) · a lost claim · a dry «placed»
-  if (state === 'refused' || state === 'placed' || state === 'planned') return { batch, at, kind: 'refused', host, detail };
+  if (state === 'refused' || state === 'placed' || state === 'planned') {
+    const roomRefused = env.refusal === 'slot-timeout' || env.refusal === 'no-slot' || summary.includes('waiting for room');
+    return { batch, at, kind: 'refused', host, detail, ...(roomRefused ? { roomRefused } : {}) };
+  }
   const s = STRANDED.exec(summary);
   if (s) return { batch, at, kind: 'stranded', host, detail, stranded: { host: s[4] ?? host, branch: s[1]!, commit: s[2]!, gate: GATE.exec(summary.slice(s.index))?.[1]?.trim() || 'unknown' } };
   // ③ the batch door's remote dispatch lost every worker it tried («<host> lease expired: … · no reachable census host remains»)

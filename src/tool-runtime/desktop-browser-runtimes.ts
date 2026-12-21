@@ -1,3 +1,4 @@
+import { vaultEvent, type VaultEventSink } from '../nexus/config/secrets/vault/events.js';
 // DESKTOP-BROWSER-AGENT-TOOLS (대표 12-03 20:4x) — daemon tools that drive the browser pane of the Elanous desktop app.
 // Each desktop app publishes a loopback bridge (apps/desktop/src/browser-bridge.ts): a per-instance discovery file holds
 // {port, token, pid}. Each tool is one authenticated POST to 127.0.0.1:<port>/v1/browser/<action>; the app runs the action
@@ -6,6 +7,7 @@
 // judge = the result's `ok`/`code` (not-found · refused · bad-request · desktop-not-running) · repair/hand-off = a refused
 // password field or a closed app returns a sentence telling the agent to ask the person.
 
+import { pageResult } from '../browser-shared/page-trust.js';
 import { randomUUID } from 'node:crypto';
 import { ENV_EVENT_PANE } from '../agent-events/protocol.js';
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
@@ -15,7 +17,7 @@ import policyPack from '../../graphs/policies/desktop-browser-policy.js';
 import type { LLMToolSpec } from '../llm/tool-spec.js';
 import { nativeFilePath, platformPaths } from '../platform/win-path.js';
 import type { ToolRunResult, ToolRuntime } from './types.js';
-import { DESKTOP_BROWSER_TOOL_NAMES, type DesktopBrowserToolName } from './desktop-browser-catalog.js';
+import { DESKTOP_BROWSER_TOOL_NAMES, type DesktopBrowserToolName as CatalogToolName } from './desktop-browser-catalog.js';
 
 export { DESKTOP_BROWSER_TOOL_NAMES, DESKTOP_BROWSER_MCP_CATALOG_ENTRIES } from './desktop-browser-catalog.js';
 
@@ -62,6 +64,7 @@ export function isDesktopBridgePidAlive(
 export interface DesktopBrowserDeps {
   home: () => string;
   fetchImpl: (url: string, init: RequestInit) => Promise<Response>;
+  audit: VaultEventSink;
   screenshotDir: () => string;
   pdfOutputDir: () => string;
   now: () => Date;
@@ -77,6 +80,10 @@ export interface DesktopBrowserDeps {
 const defaultDeps: DesktopBrowserDeps = {
   home: () => resolveDesktopBrowserHome(deps.platform, deps.env, homedir),
   fetchImpl: (url, init) => fetch(url, init),
+  audit: event => {
+    const { getDefaultLogStore } = require('../mss/logging/log-store.js') as typeof import('../mss/logging/log-store.js');
+    getDefaultLogStore()?.insertBatch([{ rec: { ...event, data: { ...event.data } }, surface: 'desktop' }]);
+  },
   screenshotDir: () => join(tmpdir(), 'elanous-desktop-browser'),
   pdfOutputDir: () => join(process.cwd(), 'outputs'),
   now: () => new Date(),
@@ -147,7 +154,9 @@ function readBridges(): Candidate[] {
   });
 }
 
-const ACTION: Record<DesktopBrowserToolName, string> = {
+// Recipes can address the vault bridge before capture_secret is in the local tool catalog.
+// The catalog's own mapping takes precedence when installed.
+const ACTION = Object.assign({ desktop_browser_device_auth: 'deviceauth', desktop_browser_capture_secret: 'capture' }, {
   desktop_browser_open: 'open',
   desktop_browser_state: 'state',
   desktop_browser_snapshot: 'snapshot',
@@ -165,17 +174,20 @@ const ACTION: Record<DesktopBrowserToolName, string> = {
   desktop_browser_handoff: 'handoff',
   desktop_browser_takeover: 'takeover',
   desktop_browser_fill_credential: 'fill',
+  desktop_browser_capture_secret: 'capture',
   desktop_browser_import_session: 'import',
   desktop_browser_fill_otp: 'otp',
   desktop_browser_oauth: 'oauth',
-};
+} satisfies Record<Exclude<CatalogToolName, 'desktop_browser_credential_recipe'>, string>);
+type DesktopBrowserToolName = keyof typeof ACTION;
 
 /** One bridge round trip. Never throws: failures come back as {ok:false, code, error, output}. */
 /** Only a desktop pane's own PTY id (`split-…`) names a driver; any other pane id (els, a seat) is not a desktop cell. */
 const withDriverPane = (args: Record<string, unknown>, pane: string | undefined): Record<string, unknown> =>
   typeof pane === 'string' && /^split-[\w.-]{1,120}$/.test(pane) && args.driverPane === undefined ? { ...args, driverPane: pane } : args;
 
-export async function callDesktopBrowser(name: DesktopBrowserToolName, args: Record<string, unknown>): Promise<Record<string, unknown>> {
+// The renewal graph can talk to a capture-capable desktop before the tool catalog is upgraded.
+export async function callDesktopBrowser(name: DesktopBrowserToolName | 'desktop_browser_capture_secret', args: Record<string, unknown>): Promise<Record<string, unknown>> {
   const candidates = readBridges();
   const instance = args.instance;
   if (instance !== undefined && typeof instance !== 'string') return { ok: false, code: 'bad-request', output: 'instance must be a discovery file name' };
@@ -185,19 +197,32 @@ export async function callDesktopBrowser(name: DesktopBrowserToolName, args: Rec
     const output = `Select a desktop instance using the instance argument. Available: ${candidates.map((c) => c.id).join(', ') || 'none'}.`;
     return { ok: false, code: instance === undefined ? 'desktop-ambiguous' : 'desktop-instance-not-found', instances: candidates.map((c) => c.id), error: output, output };
   }
-  const bridge = selected.bridge;
   const { instance: _instance, ...actionArgs } = args;
+  return sendBrowserAction(selected.bridge, name, actionArgs);
+}
+
+// Keep the authenticated endpoint negotiated by state, even if discovery is replaced mid-recipe.
+export function bindRecipeBridge(instance?: string) {
+  const candidates = readBridges();
+  const selected = instance === undefined ? (candidates.length === 1 ? candidates[0] : undefined)
+    : candidates.find(c => c.id === instance);
+  if (!selected) throw new Error('Desktop instance unavailable or ambiguous');
+  return (name: DesktopBrowserToolName, args: Record<string, unknown>) => sendBrowserAction(selected.bridge, name, args);
+}
+
+async function sendBrowserAction(bridge: BridgeFile, name: DesktopBrowserToolName, actionArgs: Record<string, unknown>): Promise<Record<string, unknown>> {
   // An import waits for the person (consent + the macOS keychain question): its own, longer wait.
   const policy = agentPolicy();
   // So does a verification code (the consent question + waiting for the text to arrive).
   const requestTimeoutMs = name === 'desktop_browser_import_session' ? policy.importTimeoutMs
     : name === 'desktop_browser_fill_otp' ? policy.otpTimeoutMs
+    : name === 'desktop_browser_device_auth' ? 2 * (await import('../auth/device.js')).deviceTimeout() + policy.requestTimeoutMs
     : name === 'desktop_browser_oauth' ? policy.oauthTimeoutMs
     : policy.requestTimeoutMs;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), requestTimeoutMs);
   try {
-    const res = await deps.fetchImpl(`http://127.0.0.1:${bridge.port}/v1/browser/${ACTION[name]}`, {
+    const res = await deps.fetchImpl(`http://127.0.0.1:${bridge.port}/v1/browser/${name === 'desktop_browser_capture_secret' ? 'capture' : ACTION[name]}`, {
       method: 'POST',
       headers: { authorization: `Bearer ${bridge.token}`, 'content-type': 'application/json' },
       // DESKTOP-BROWSER-AS-CELL — an agent in a desktop pane names its pane, so the page pins that cell beside the browser.
@@ -205,9 +230,21 @@ export async function callDesktopBrowser(name: DesktopBrowserToolName, args: Rec
       signal: controller.signal,
     });
     const body = await res.json().catch(() => ({ ok: false, code: 'bad-response', error: `HTTP ${res.status}` })) as Record<string, unknown>;
+    // Electron cannot load the Bun log store. Consume the receipt here before returning to any caller.
+    if (name === 'desktop_browser_capture_secret' || name === 'desktop_browser_fill_credential') {
+      const { fingerprint, site, secretRef, actorSession } = body;
+      delete body.fingerprint;
+      if (body.ok === true && typeof fingerprint === 'string' && /^[0-9a-f]{8}$/.test(fingerprint) &&
+          typeof site === 'string' && typeof secretRef === 'string') {
+        deps.audit(vaultEvent(name === 'desktop_browser_capture_secret' ? 'browser.capture' : 'browser.fill', {
+          itemId: secretRef, site, fingerprint, actor: typeof actorSession === 'string' ? actorSession : undefined,
+        }, deps.now()));
+      }
+    }
     if (body.ok !== true && typeof body.output !== 'string') {
       body.output = `${name} failed (${String(body.code ?? res.status)}): ${String(body.error ?? 'unknown error')}`;
     }
+    if (body.ok === true && (name === 'desktop_browser_snapshot' || name === 'desktop_browser_evaluate')) return pageResult(body);
     return body;
   } catch (err) {
     const aborted = err instanceof Error && err.name === 'AbortError';
@@ -239,20 +276,17 @@ export function signInSentence(signIn: unknown): string {
 
 /** ELANOUS-BROWSER-OTP-AUTOFILL — a verification-code page the app can fill from Messages. */
 export function otpSentence(otpCode: unknown): string {
-  const o = otpCode as { fromMessages?: unknown; fromRelay?: unknown; host?: unknown } | null | undefined;
+  const o = otpCode as { secretRef?: unknown; fromMessages?: unknown; fromRelay?: unknown; host?: unknown } | null | undefined;
+  if (typeof o?.secretRef === 'string') return `\nVerification code page (${String(o.host)}): call desktop_browser_fill_otp with secretRef ${o.secretRef} and submit: true. Never ask for the code in chat.`;
   if (!o || (o.fromMessages !== true && o.fromRelay !== true)) return '';
   return `\nVerification code page (${String(o.host)}): call desktop_browser_fill_otp (submit: true). The app fills the code ${o.fromRelay ? 'from the member relay' : 'texted to the person from Messages'}; you never see it. Do not ask for the code in chat.`;
 }
 
-function summarize(name: DesktopBrowserToolName, body: Record<string, unknown>): string {
+function summarize(name: CatalogToolName, body: Record<string, unknown>): string {
   const where = typeof body.url === 'string' ? ` · ${body.url}${body.title ? ` «${String(body.title)}»` : ''}` : '';
   const confirmation = body.confirmation as { text?: unknown } | undefined;
   if (typeof confirmation?.text === 'string') return confirmation.text;
   switch (name) {
-    case 'desktop_browser_snapshot':
-      return `${String(body.snapshot ?? '')}${body.truncated ? '\n… (snapshot truncated)' : ''}\n(page${where})`;
-    case 'desktop_browser_evaluate':
-      return `${String(body.value)}${body.truncated ? ' … (truncated)' : ''}`;
     case 'desktop_browser_scroll':
       return `scrolled to ${String(body.scrolled)}${where}`;
     case 'desktop_browser_press_key': return `pressed ${String(body.key)}${where}`;
@@ -269,7 +303,9 @@ function summarize(name: DesktopBrowserToolName, body: Record<string, unknown>):
       return `handed the agent tab to the person${where}`;
     case 'desktop_browser_takeover':
       return `took the agent tab back${where} — take a new snapshot before acting`;
+    case 'desktop_browser_capture_secret': return `Captured into ${String(body.secretRef)}`;
     case 'desktop_browser_fill_credential': {
+      if (body.secretRef) return `Filled from ${String(body.secretRef)}`;
       const fields = Array.isArray(body.fields) ? body.fields.join(' and ') : 'fields';
       return `filled the saved ${fields} for ${String(body.host)}${body.submitted ? ' and submitted the form' : ''}${where}`;
     }
@@ -286,7 +322,8 @@ function summarize(name: DesktopBrowserToolName, body: Record<string, unknown>):
     case 'desktop_browser_fill_otp':
       return `filled the verification code (${String(body.digits)} digits · from ${String(body.source ?? 'Messages')}) for ${String(body.host)}${body.submitted ? ' and submitted the form' : ''}${where}`;
     case 'desktop_browser_oauth':
-      return body.kind === 'callback' ? `approved — the browser reached the callback ${String(body.url)}`
+      return body.kind === 'callback' ? 'Approval received'
+        : body.kind === 'delivered' ? 'Callback delivered to the remote CLI; verify its sign-in status.'
         : `${String(body.kind)}: ${String(body.detail)}${body.continue ? ` — ${String(body.continue)}` : ''}`;
     case 'desktop_browser_state': {
       const h = body.handoff as { mode?: unknown } | undefined;
@@ -297,9 +334,19 @@ function summarize(name: DesktopBrowserToolName, body: Record<string, unknown>):
   }
 }
 
-async function run(name: DesktopBrowserToolName, args: Record<string, unknown>): Promise<ToolRunResult> {
+async function run(name: CatalogToolName, args: Record<string, unknown>): Promise<ToolRunResult> {
+  if (name === 'desktop_browser_credential_recipe') {
+    const { runCredentialRecipe } = await import('./credential-recipe.js');
+    const result = await runCredentialRecipe(args);
+    return { ...result, output: JSON.stringify(result) };
+  }
   const body = await callDesktopBrowser(name, args);
-  if (body.ok !== true) return body;
+  // Only the internal login relay consumes callback URLs. Agent tools get a status.
+  if (name === 'desktop_browser_oauth') {
+    const kind = body.kind === 'callback' ? 'callback' : 'human';
+    return { ok: body.ok === true, kind, output: kind === 'callback' ? 'Approval received' : 'Check the Elanous browser' };
+  }
+  if (body.ok !== true || name === 'desktop_browser_snapshot' || name === 'desktop_browser_evaluate') return body;
   if (name === 'desktop_browser_print_pdf') {
     if (typeof body.dataB64 !== 'string') return { ok: false, code: 'bad-response', output: 'The browser returned no PDF.' };
     const bytes = Buffer.from(body.dataB64, 'base64');
@@ -325,9 +372,17 @@ async function run(name: DesktopBrowserToolName, args: Record<string, unknown>):
   return { ...body, output: summarize(name, body) + handoffSentence(body.handoff) + signInSentence(body.signIn) + otpSentence(body.otpCode) };
 }
 
-const obj = (properties: Record<string, unknown>, required: string[] = []) => ({ type: 'object', properties: { ...properties, instance: { type: 'string', description: 'Desktop discovery file name. Required when multiple desktop instances are running; use the names returned by desktop-ambiguous.' } }, required });
+const obj = (properties: Record<string, unknown>, required: string[] = []) => ({ type: 'object', properties: { ...properties,
+  runId: { type: 'string', description: 'Browser run ID, paired with actorId for step receipts.' },
+  actorId: { type: 'string', description: 'Browser actor ID for the run.' },
+  instance: { type: 'string', description: 'Desktop discovery file name. Required when multiple desktop instances are running; use the names returned by desktop-ambiguous.' } }, required });
 
-const SPECS: Record<DesktopBrowserToolName, LLMToolSpec> = {
+const SPECS: Record<CatalogToolName, LLMToolSpec> = {
+  desktop_browser_credential_recipe: {
+    name: 'desktop_browser_credential_recipe',
+    description: 'Run a user-approved recipe from recipes/credentials/<name>.yaml in the Elanous config directory. Uses desktop vault handles, waits for human handoffs and returns only captured handles. Never supply values.',
+    parameters: obj({ name: { type: 'string', description: 'Recipe name without a path or extension' } }, ['name']),
+  },
   desktop_browser_open: {
     name: 'desktop_browser_open',
     description: "Open a URL in the agent's own tab of the Elanous desktop app browser (their own tab is never touched). The side browser stays closed while the agent works (the chat's browser widget shows the work) unless show is true. http/https only. Returns the final url and title. A sign-in, CAPTCHA or 2FA page hands the tab to the person — the result then says STOP.",
@@ -394,13 +449,20 @@ const SPECS: Record<DesktopBrowserToolName, LLMToolSpec> = {
   desktop_browser_takeover: {
     name: 'desktop_browser_takeover',
     description: "Take the agent's browser tab back after the person pressed Done. Refused (handed-off) while it is still their turn. Take a new snapshot afterwards — the page may have changed.",
-    parameters: obj({}),
+    parameters: obj({ handoffId: { type: 'string', description: 'Resume only this returned handoff.' } }),
+  },
+  desktop_browser_capture_secret: {
+    name: 'desktop_browser_capture_secret',
+    description: 'Store a policy-approved page field directly in the vault. Returns only its handle.',
+    parameters: obj({ secretRef: { type: 'string' }, selector: { type: 'string' } }, ['secretRef', 'selector']),
   },
   desktop_browser_fill_credential: {
     name: 'desktop_browser_fill_credential',
     description: "Sign in on the agent's browser tab with the person's saved sign-in for this site (from `eln secret`). The desktop app asks the person once per site, fills the username and password itself and returns only «filled» — you never receive the values. https only (http on localhost). If nothing is saved or the person says no, the tab is handed to them.",
     parameters: obj({
       submit: { type: 'boolean', description: 'Submit the sign-in form after filling (default false)' },
+      secretRef: { type: 'string', description: 'Named vault handle for a policy-approved password field. Requires selector.' },
+      selector: { type: 'string', description: 'Exact approved CSS selector for secretRef.' },
       usernameSelector: { type: 'string', description: 'CSS selector of the username field when it is not the field before the password' },
       passwordSelector: { type: 'string', description: 'CSS selector of the password field when there are several' },
     }),
@@ -417,15 +479,17 @@ const SPECS: Record<DesktopBrowserToolName, LLMToolSpec> = {
   },
   desktop_browser_fill_otp: {
     name: 'desktop_browser_fill_otp',
-    description: "Fill the verification code (2FA / SMS code) field on the agent's tab with the code texted to the person — the desktop app reads it from Messages on this Mac (texts from the last few minutes; it waits up to a minute for one to arrive) and fills it itself. You never see the code: the result says only how many digits were filled. Codes bound to another site («@other.com #123456») are never used. If no code arrives, or the person has not allowed it, the tab is handed to the person. Never ask for the code in chat.",
+    description: "Fill the site's verification field using its saved authenticator, SMS, then mail. If unavailable, the person takes over. Never ask for a seed or code in chat.",
     parameters: obj({
+      secretRef: { type: 'string', description: 'Optional site-bound authenticator handle from otpCode. Never pass a seed or code.' },
       submit: { type: 'boolean', description: "Submit the code field's form after filling (default false)" },
     }),
   },
   desktop_browser_oauth: {
     name: 'desktop_browser_oauth',
-    description: "Approve one OAuth sign-in in the person's Elanous desktop browser, in a hidden tab (their own sign-ins · never typed passwords): opens url, picks account on an account chooser, presses the first of approveButtons on consent pages, and stops when the browser is sent to a callbackHosts URL — that callback URL is returned (the navigation itself is cancelled) so the caller can replay it where the sign-in listens. A password / 2-step / unknown page returns kind=human (the page waits in the person's tabs); several matching accounts return kind=ambiguous.",
+    description: "Approve one OAuth sign-in in the person's Elanous desktop browser, in a hidden tab (their own sign-ins · never typed passwords): opens url, picks account on an account chooser, presses the first of approveButtons on consent pages, and stops when the browser is sent to a callbackHosts URL — only the approval status is returned. A password / 2-step / unknown page returns kind=human (the page waits in the person's tabs); several matching accounts return kind=ambiguous.",
     parameters: obj({
+      remoteHost: { type: 'string', description: 'Remote CLI host alias from world facts. Tunnels the callback inside the desktop; returns delivered/failed/timeout/human, never the callback URL. Verify CLI sign-in on that host after delivery.' },
       url: { type: 'string', description: 'The sign-in / consent URL (https)' },
       callbackHosts: { type: 'array', items: { type: 'string' }, description: 'Hosts of the callback, e.g. ["localhost","127.0.0.1"]' },
       account: { type: 'string', description: 'Account (email) to pick on an account chooser' },
@@ -442,6 +506,21 @@ const SPECS: Record<DesktopBrowserToolName, LLMToolSpec> = {
     parameters: obj({}),
   },
 };
+
+// Both CLI and MCP start from this catalog. Fail before either can publish a misbound verb.
+export function validateBrowserSpecs(specs: Readonly<Record<string, LLMToolSpec>>) {
+  for (const name of DESKTOP_BROWSER_TOOL_NAMES) {
+    const spec = specs[name];
+    const schema = spec?.parameters;
+    const properties = schema?.properties;
+    if (spec?.name !== name || schema?.type !== 'object' || !properties || typeof properties !== 'object'
+      || !Array.isArray(schema.required) || schema.required.some(key => !Object.hasOwn(properties, key))) {
+      throw new Error(`Browser schema mismatch for ${name}`);
+    }
+  }
+  if (Object.keys(specs).length !== DESKTOP_BROWSER_TOOL_NAMES.length) throw new Error('Unexpected browser schema');
+}
+validateBrowserSpecs(SPECS);
 
 export const DESKTOP_BROWSER_RUNTIMES: ToolRuntime[] = DESKTOP_BROWSER_TOOL_NAMES.map((name) => ({
   id: name,

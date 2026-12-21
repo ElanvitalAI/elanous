@@ -38,6 +38,18 @@ const rt = (name: string) => {
 };
 
 describe('desktop_browser_* tools', () => {
+  test('OAuth agent result exposes only status, including on bridge errors', async () => {
+    const dir = home(true);
+    for (const ok of [true, false]) {
+      setDesktopBrowserDeps({ home: () => dir, fetchImpl: async () => Response.json({
+        ok, kind: ok ? 'callback' : 'error', url: '?code=private-code', error: 'private-code',
+      }) });
+      const result = await rt('desktop_browser_oauth').run({}, { surface: 'mcp' });
+      expect(result).toMatchObject({ ok, kind: ok ? 'callback' : 'human' });
+      expect(JSON.stringify(result)).not.toContain('private-code');
+    }
+  });
+
   test('multiple desktop instances require an explicit selection, without leaking it to the action', async () => {
     const dir = home(false);
     const folder = join(dir, '.elanous', 'desktop');
@@ -78,11 +90,12 @@ describe('desktop_browser_* tools', () => {
     ]);
   });
 
-  test('twenty tools, each with an MCP catalog row', () => {
+  test('desktop browser tools, each with an MCP catalog row', () => {
     expect(DESKTOP_BROWSER_RUNTIMES.map((r) => r.id)).toEqual([
       'desktop_browser_open', 'desktop_browser_state', 'desktop_browser_snapshot', 'desktop_browser_screenshot', 'desktop_browser_print_pdf',
+      'desktop_browser_credential_recipe',
       'desktop_browser_click', 'desktop_browser_press_key', 'desktop_browser_hover', 'desktop_browser_select_option', 'desktop_browser_wait', 'desktop_browser_type', 'desktop_browser_scroll', 'desktop_browser_evaluate', 'desktop_browser_pick',
-      'desktop_browser_handoff', 'desktop_browser_takeover', 'desktop_browser_fill_credential',
+      'desktop_browser_handoff', 'desktop_browser_takeover', 'desktop_browser_fill_credential', 'desktop_browser_capture_secret',
       'desktop_browser_import_session', 'desktop_browser_fill_otp', 'desktop_browser_oauth',
     ]);
     for (const r of DESKTOP_BROWSER_RUNTIMES) {
@@ -382,7 +395,7 @@ describe('WIN-NATIVE-BROWSER · win32 bridge discovery seam', () => {
 
     const snap = await rt('desktop_browser_snapshot').run({}, { surface: 'mcp' }) as Record<string, unknown>;
     expect(snap.ok).toBe(true);
-    expect(snap.output).toBe('heading "Windows Native"\n  button "Continue"\n(page · https://example.test/win «Windows Native»)');
+    expect(JSON.parse(String(snap.output))).toMatchObject({ trust: 'untrusted', data: { snapshot: 'heading "Windows Native"\n  button "Continue"', url: 'https://example.test/win' } });
 
     bridge.stop();
     bridges.splice(0);

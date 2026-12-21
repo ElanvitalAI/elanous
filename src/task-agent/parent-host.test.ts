@@ -1,3 +1,4 @@
+import { loadGrokCliPolicy } from '../grok/cli-policy.js';
 import { describe, expect, spyOn, test } from 'bun:test';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
@@ -767,9 +768,9 @@ describe('defaultTaskLauncher — 원격 부모', () => {
       installRemoteGrokAccess(TARGET, { key: installedMirrorToken, expiresAt: expiry }, localShell(home));
       const installed = JSON.parse(readFileSync(join(home, '.grok', 'auth.json'), 'utf8')) as Record<string, Record<string, unknown>>;
       expect(Object.keys(installed).sort()).toEqual([
-        'https://auth.x.ai::hq-mirror', 'https://auth.x.ai::hq-selected', 'https://auth.x.ai::other',
+        loadGrokCliPolicy().authKey, 'https://auth.x.ai::hq-selected', 'https://auth.x.ai::other',
       ]);
-      expect(Object.keys(installed['https://auth.x.ai::hq-mirror']!).sort()).toEqual(['expires_at', 'key']);
+      expect(Object.keys(installed[loadGrokCliPolicy().authKey]!).sort()).toEqual(['expires_at', 'key', 'source']);
       expect(installed['https://auth.x.ai::hq-selected']?.key).toBe(selected);
       expect(installed['https://auth.x.ai::other']?.key).toBe(unselected);
       expect(installed['https://auth.x.ai::other']?.refresh_token).toBe('preserved-refresh-fixture');
@@ -994,7 +995,7 @@ describe('defaultTaskLauncher — 원격 부모', () => {
   test('handTask 가 원격 영수증을 카드에 적는다', async () => {
     const statePath = join(mkdtempSync(join(tmpdir(), 'parent-host-')), 'task-agent-actions.json');
     let contextProvider: string | undefined;
-    const result = await handTask({ text: 'docs 한 줄', seat: 'OP', live: true, statePath, launcher: async (_args, _cwd, ctx) => {
+    const result = await handTask({ text: 'docs 한 줄', seat: 'OP', live: true, statePath, draftMetrics: async () => ({ needsOwnerBySeat: {} }), launcher: async (_args, _cwd, ctx) => {
       contextProvider = ctx!.effectiveChildProvider;
       return { runId: ctx!.runId, parentHost: { host: 'msb1', pid: 7 } };
     } });
@@ -1006,7 +1007,7 @@ describe('defaultTaskLauncher — 원격 부모', () => {
   test('handTask carries an explicit non-Codex provider to the launcher context', async () => {
     const statePath = join(mkdtempSync(join(tmpdir(), 'parent-host-provider-')), 'task-agent-actions.json');
     let contextProvider: string | undefined;
-    await handTask({ text: 'docs 다른 줄', seat: 'UX', childLlm: 'openrouter/deepseek/deepseek-chat', live: true, statePath,
+    await handTask({ text: 'docs 다른 줄', seat: 'UX', draftMetrics: async () => ({ needsOwnerBySeat: {} }), childLlm: 'openrouter/deepseek/deepseek-chat', live: true, statePath,
       launcher: async (_args, _cwd, ctx) => { contextProvider = ctx!.effectiveChildProvider; return { runId: ctx!.runId }; } });
     expect(contextProvider).toBe('openrouter');
   });

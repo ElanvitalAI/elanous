@@ -124,7 +124,7 @@ describe('smoke runner', () => {
     const dir = mkdtempSync(join(tmpdir(), 'rail-smoke-'));
     const hang = join(dir, 'hang.mjs'); writeFileSync(hang, 'setTimeout(() => {}, 120000);\n');
     // Real runtime, a script that never ends, a 1.5 s bound (cold-Pod boot room · the production bound is 60 s).
-    const r = runSmokesWith(hang, process.execPath, 1500);
+    const r = runSmokesWith(hang, 1500);
     expect(r.every(x => !x.ok && x.detail.startsWith('exit timeout'))).toBe(true);
   }, 30_000);
 });

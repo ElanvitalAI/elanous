@@ -283,7 +283,7 @@ memo:
   skip_condition_fires: false
   ignore_fields: [at, runId, window, durationMs, ageMs, startedAt, endedAt, pid]
   # Bypasses include event predicates, manual fires, retries, explicit wake signals, and graph mtime or pinned path changes.
-  exempt: ['cron-loop-guardian-deadman*', 'hq-unhealthy*', 'rail', 'rail-on-condition', 'rail-watch', 'rail-canary-agent', '*release*cut*', 'cut-*', 'outcome-cut-*', 'silence-watch-agent', 'watchers-check-agent']
+  exempt: ['director-catch-watch', 'cron-loop-guardian-deadman*', 'hq-unhealthy*', 'rail', 'rail-on-condition', 'rail-watch', 'rail-canary-agent', '*release*cut*', 'cut-*', 'outcome-cut-*', 'silence-watch-agent', 'watchers-check-agent']
 # LAND-TICK-FAIL-REASON-VISIBLE: a failed tick says why in ONE line — exit code ⊕ the child's last stderr line, secrets masked.
 # The cap holds for the recipe result line (scripts/graph-cmd-outcome.ts → graph run reason → launch error) and for the
 # `· why:` of the repeated-failure alarm card (memoAlarm). Readers: src/graph-runner/failure-reason.ts parseFailureWhyMax.

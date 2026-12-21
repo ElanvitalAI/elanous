@@ -60,6 +60,7 @@ const FLAGS_BY_SUB: Record<string, readonly string[]> = {
   plan: ['--json', '--config', '--machine', '--surface', '--assume-missing',
          '--need', '--from', '--to', '--prefer', '--provider-order', '--verify-hosts', '--overlay', '--told'],
   recipes: ['--json', '--strict'],
+  'onboarding-set': ['--state', '--out'],
   'onboarding-video-w11': ['--capture', '--raw', '--state'],
   walk: ['--graph', '--state', '--told', '--out', '--json'],
   spine: [],
@@ -1515,7 +1516,23 @@ async function walk(): Promise<number> {
   return exitCodeOf(r.terminal);
 }
 
-if (sub === 'onboarding-video-w11') {
+if (sub === 'onboarding-set') {
+  if (!opt('state') || !opt('out')) throw Error('Supply a recorded manifest and private output directory.');
+  const { openRecipeStore } = await import('../src/graph-runner/capability-providers/computer-use-recipe.js');
+  const { winStore } = await import('../src/land-graph/win-real-machine.js');
+  const { landReceiptIdentity } = await import('../src/cli/land-graph-cli.js');
+  const { recordOnboardingSet } = await import('../src/video-pipeline/onboarding-recording.js');
+  // A private export of UIA views and RGBA byte arrays. Secure desktop events have no pixels.
+  const { runId, app, storeDir, pr, head, host, takes } = JSON.parse(readFileSync(opt('state'), 'utf8'),
+    (key, value) => key === 'pixels' && Array.isArray(value) ? Uint8Array.from(value) : value);
+  const dir = opt('out');
+  const receipts = winStore(dir, sha => landReceiptIdentity(dir, process.cwd()).patchId(sha));
+  const links = await recordOnboardingSet({ runId, app, dir, storeDir, store: await openRecipeStore(storeDir),
+    machine: { pr, head, host, receipts }, takes });
+  writeFileSync(join(dir, runId, 'links.json'), JSON.stringify(Object.fromEntries(links)), { mode: 0o600, flag: 'wx' });
+  console.log('Private onboarding set ready.');
+}
+else if (sub === 'onboarding-video-w11') {
   try {
     const raw = opt('raw') || process.env.ELANOUS_ONBOARDING_VIDEO_RAW;
     const observation = opt('state') || process.env.ELANOUS_ONBOARDING_VIDEO_OBSERVATION;
@@ -1542,6 +1559,7 @@ else if (sub === 'walk') process.exit(await walk());
 else if (sub === 'spine') spine();
 else {
   console.error('사용: bun scripts/video-pipeline.ts <probe|plan|walk|recipes|spine|config|drift> [옵션]');
+  console.error('  onboarding-set --state <recorded manifest.json> --out <private directory>');
   console.error('  onboarding-video-w11 --raw <mp4> (--capture | --state <observation.json>)');
   console.error('  drift                            선언(YAML) ↔ 뼈대(spine.ts) 대조');
   console.error('  walk   --graph <id> [--state f.json] [--told k=v,…]   영상 선언을 레시피로 끝까지 걷는다');

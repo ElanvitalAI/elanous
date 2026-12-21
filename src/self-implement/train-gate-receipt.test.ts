@@ -206,7 +206,7 @@ test('remote train gate wrapper runs the receipt CLI marker writer and harvests 
       },
     };
     const gate = await runTrainGateOnHost({ repo: cwd, commit: head, baseSha: base, changedFiles: ['src/a.test.ts'],
-      settings: { ...GATE_REMOTE_DEFAULTS, host: 'msb1', slotWaitSeconds: 0 } }, runner, { observe: () => {} });
+      settings: { ...GATE_REMOTE_DEFAULTS, candidates: () => ['msb1'], host: 'msb1', slotWaitSeconds: 0 } }, runner, { observe: () => {} });
     expect(gate).toMatchObject({ outcome: 'pass', rc: 0, host: 'msb1' });
     expect(Object.values(loadGateReceipts(cutRegistry))).toEqual(expect.arrayContaining([
       expect.objectContaining({ headCommit: head, verdict: 'passed' }),

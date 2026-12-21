@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-UPDATE-PUSH-HINT": {
+      "expect": "green",
+      "reason": "Hourly and recovery checks share debounce with authenticated hello hints. Grant versions distinguishes two seats.",
+      "greenSince": "2026-12-20"
+    }
+  }
+}

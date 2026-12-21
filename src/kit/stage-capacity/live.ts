@@ -5,12 +5,14 @@
 // A tail that does not reach back over a window is «unmeasured» for that window (null), never a short count.
 // Output: <stateRoot>/stage-capacity/desired.jsonl (one row per tick) ⊕ latest.json (the row ⊕ the `met` map the Rx verify probes read).
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { stageMeterLogPath } from '../stage-meter/paths.js';
 import { join, resolve } from 'node:path';
 import { fedStatePath, type Fact } from '../../fed-state/ledger.js';
 import { agentHome } from '../../loop-agent/memory.js';
 import { handWorkEvents } from '../../fed-state/work-event.js';
 import { withOpsValues } from '../ops-values/reader.js';
 import { projectRail, readRailRows, loadRailPolicy } from '../stage-ledger/rail.js';
+import { createdPrs, mainLands, type OutputIo } from './output.js';
 import { parse } from 'yaml';
 import { foldStageTable, metMap, parseStageCapacityPolicy, type StageCapacityPolicy, type StageReadings, type StageTable } from './index.js';
 
@@ -58,12 +60,33 @@ const atOf = (r: Record<string, unknown>) => Date.parse(String(r.at ?? ''));
 
 /** What the doctor already measured this tick (handed in · null = unmeasured). */
 export interface DoctorBase {
+  readonly output?: OutputIo;
   readonly idleWithWork: number | null; readonly idleWithWorkSeats?: readonly string[];
   readonly pregateWaiting: number | null; readonly pregateRoom: number | null;
   readonly landsPerHour: number | null; readonly trainQueue?: number | null;
   /** the doctor's review waiting readings (review_waiting · review_train_waiting) — the larger joins the ledger's own pending count */
   readonly reviewWaiting?: readonly (number | null)[];
   readonly refusalTop?: readonly { cls: string; n: number }[];
+}
+
+// Shared by the capacity council and the train tick. A stale or future observation
+// must not turn an expired stage table into fresh evidence.
+export function meterBase(root: string, nowMs: number, maxAgeMin: number): DoctorBase {
+  const empty = { idleWithWork: null, pregateWaiting: null, pregateRoom: null, landsPerHour: null };
+  try {
+    const last = tailSince(stageMeterLogPath(root), 262_144, 0)?.rows.at(-1); // not-policy: last row fits in 256 KB
+    if (!last) return empty;
+    const age = nowMs - atOf(last);
+    if (!(age >= 0 && age <= maxAgeMin * MIN)) return empty;
+    const m = last.metrics as Record<string, unknown> | undefined;
+    const metric = (key: string) => {
+      const value = m?.[key];
+      return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
+    };
+    return { idleWithWork: metric('idle_with_work'), pregateWaiting: metric('pregate_waiting'),
+      pregateRoom: metric('pregate_desk_room'), landsPerHour: metric('lands_per_hour'), trainQueue: metric('land_queue_depth'),
+      reviewWaiting: ['review_waiting', 'review_train_waiting', 'review_held_prs'].map(metric) };
+  } catch { return empty; }
 }
 
 export function deskReadings(stateRoot: string, nowMs: number, p: StageCapacityPolicy) {
@@ -98,12 +121,13 @@ export function deskReadings(stateRoot: string, nowMs: number, p: StageCapacityP
 export function reviewReadings(stateRoot: string, nowMs: number, p: StageCapacityPolicy) {
   const since = nowMs - Math.max(p.rates.windowH * HOUR, p.reviewers.assignedWindowMin * MIN);
   const t = tailSince(join(stateRoot, 'stage-ledger', 'review.jsonl'), p.sources.reviewTailBytes, since);
-  const none = { requestsPerHour: null, resultsPerHour: null, results: null, passed: null, reviewers: null, waiting: null, oldestMin: null,
+  const none = { requestsPerHour: null, resultsPerHour: null, results: null, passed: null, rework: null, reviewers: null, waiting: null, oldestMin: null,
     pending: null as Map<string, number> | null, queued: null as Map<string, number> | null, requested: null as Set<string> | null };
   if (!t) return none;
   const hourOk = t.covers || t.rows.some(r => atOf(r) <= nowMs - HOUR);
   const pass = new Set(p.sources.passVerdicts);
-  let qH = 0, rsH = 0, rsW = 0, okW = 0;
+  let qH = 0, rsH = 0, rsW = 0, okW = 0, rework = 0;
+  let dispositionsKnown = true;
   const reviewers = new Map<string, { assigned: number; lastResultAt: number | null; openSince: number | null }>();
   const pending = new Map<string, number>(); // subject (pr@head) → first request (ms) with no result after it
   const queued = new Map<string, number>();  // … and not assigned / running either (nobody picked it up)
@@ -124,21 +148,30 @@ export function reviewReadings(stateRoot: string, nowMs: number, p: StageCapacit
     }
     if (state === 'result' && meta.reviewed !== false) {
       if (hour) rsH++;
-      if (inWindow) { rsW++; if (pass.has(String(meta.verdict ?? ''))) okW++; }
+      if (inWindow) {
+        rsW++;
+        if (pass.has(String(meta.verdict ?? ''))) okW++;
+        else if (meta.disposition === 'author-card') rework++;
+        else if (meta.disposition !== 'clear') dispositionsKnown = false;
+      }
       // a result answers every assignment of that reviewer before it (r1n Ⓒ②: the open clock restarts at the next assignment)
       if (who) { const x = reviewers.get(who) ?? { assigned: 0, lastResultAt: null, openSince: null }; x.lastResultAt = Math.max(x.lastResultAt ?? 0, at); x.openSince = null; reviewers.set(who, x); }
     }
   }
   return { requestsPerHour: hourOk ? qH : null, resultsPerHour: hourOk ? rsH : null, results: t.covers ? rsW : null, passed: t.covers ? okW : null,
+    rework: t.covers && dispositionsKnown ? rework : null,
     reviewers: [...reviewers].map(([reviewer, x]) => ({ reviewer, ...x })),
     waiting: t.covers ? pending.size : null, oldestMin: t.covers ? (pending.size ? Math.round((nowMs - Math.min(...pending.values())) / MIN) : 0) : null,
     pending: t.covers ? pending : null, queued: t.covers ? queued : null, requested: t.covers ? requested : null };
 }
 
-export function trainReadings(stateRoot: string, nowMs: number, p: StageCapacityPolicy) {
+export function trainReadings(stateRoot: string, nowMs: number, p: StageCapacityPolicy, output?: OutputIo) {
+  const merges = new Map<number, string>();
+  const main = () => output ? mainLands(output, nowMs - HOUR, nowMs, p.sources.outputTimeoutMs, merges) : null;
   const t = tailSince(join(stateRoot, 'land-graph', 'train.jsonl'), p.sources.trainTailBytes, nowMs - p.rates.windowH * HOUR);
   const none = { running: null, waits: [] as number[], takenPerHour: null, landedPerHour: null, taken: null, landed: null, asks: null as Map<string, number> | null };
-  if (!t) return none;
+  if (!t) return { ...none, main: main(), checks: null };
+  const checks = { total: 0, unmeasured: 0 };
   const hourOk = t.covers || t.rows.some(r => atOf(r) <= nowMs - HOUR);
   const waits: number[] = []; // observed green intake to take, for cars loaded in the last hour
   const active = new Set<number>();
@@ -150,6 +183,13 @@ export function trainReadings(stateRoot: string, nowMs: number, p: StageCapacity
     const at = atOf(r);
     if (!Number.isFinite(at) || at > nowMs || at < nowMs - p.rates.windowH * HOUR) continue;
     const hour = at >= nowMs - HOUR;
+    if (hour && !r.synthetic && r.event === 'train.check' && ['green', 'red', 'unmeasured'].includes(String(r.verdict))) {
+      checks.total++;
+      if (r.verdict === 'unmeasured') checks.unmeasured++;
+    }
+    const landed = r.event === 'train.landed' || (r.event === 'individual.landed' && r.lane === 'individual');
+    if (hour && !r.synthetic && landed && typeof r.pr === 'number' && !merges.get(r.pr))
+      merges.set(r.pr, typeof r.mergeSha === 'string' ? r.mergeSha : '');
     if (r.event === 'train.green-intake' && typeof r.pr === 'number' && !intake.has(r.pr)) intake.set(r.pr, at);
     if (r.event === 'train.take' && Array.isArray(r.prs)) for (const pr of r.prs) if (typeof pr === 'number') {
       const queued = intake.get(pr);
@@ -157,14 +197,14 @@ export function trainReadings(stateRoot: string, nowMs: number, p: StageCapacity
       intake.delete(pr); active.add(pr); takeW.add(pr); if (hour) takeH.add(pr);
     }
     if (r.event === 'train.serve-done' && Array.isArray(r.cars)) for (const car of r.cars) active.delete(Number(car));
-    if (r.event === 'train.landed' && typeof r.pr === 'number') active.delete(r.pr);
-    if (r.event === 'train.landed' && typeof r.pr === 'number' && !r.synthetic) { landW.add(r.pr); if (hour) landH.add(r.pr); }
+    if (landed && typeof r.pr === 'number') active.delete(r.pr);
+    if (landed && typeof r.pr === 'number' && !r.synthetic) { landW.add(r.pr); if (hour) landH.add(r.pr); }
     if (r.event === 'train.review-ask-ahead' && typeof r.pr === 'number' && typeof r.head === 'string' && (r.state === 'queued' || r.state === 'asked')) {
       const k = `${r.pr}@${r.head}`; if (!asks.has(k)) asks.set(k, at);
     }
-    if (r.event === 'train.landed' && typeof r.pr === 'number') for (const k of [...asks.keys()]) if (k.startsWith(`${r.pr}@`)) asks.delete(k);
+    if (landed && typeof r.pr === 'number') for (const k of [...asks.keys()]) if (k.startsWith(`${r.pr}@`)) asks.delete(k);
   }
-  return { running: t.covers ? active.size : null, waits, takenPerHour: hourOk ? takeH.size : null, landedPerHour: hourOk ? landH.size : null, taken: t.covers ? takeW.size : null, landed: t.covers ? landW.size : null,
+  return { main: main(), checks: hourOk ? checks : null, running: t.covers ? active.size : null, waits, takenPerHour: hourOk ? takeH.size : null, landedPerHour: hourOk ? landH.size : null, taken: t.covers ? takeW.size : null, landed: t.covers ? landW.size : null,
     asks: t.covers ? asks : null };
 }
 
@@ -259,7 +299,7 @@ const maxOf = (xs: readonly (number | null | undefined)[]): number | null => {
 };
 
 export function gatherReadings(stateRoot: string, nowMs: number, p: StageCapacityPolicy, base: DoctorBase): StageReadings {
-  const desk = deskReadings(stateRoot, nowMs, p); const rv = reviewReadings(stateRoot, nowMs, p); const tr = trainReadings(stateRoot, nowMs, p);
+  const desk = deskReadings(stateRoot, nowMs, p); const rv = reviewReadings(stateRoot, nowMs, p); const tr = trainReadings(stateRoot, nowMs, p, base.output);
   const tail = handTail(stateRoot, nowMs, p);
   const hands = handReadings(stateRoot, nowMs, p, tail);
   const output = handOutput(tail, nowMs, p);
@@ -295,7 +335,7 @@ export function gatherReadings(stateRoot: string, nowMs: number, p: StageCapacit
   const impl = sample('impl');
   const land = { ...sample('land'), running: tr.running, waits: tr.waits };
   const review = sample('review');
-  const jq = Array.isArray(judge?.queue) ? judge.queue : null;
+  const evidence = (require('../stage-slots/judge-evidence.js') as typeof import('../stage-slots/judge-evidence.js')).judgeEvidenceDemand(stateRoot, nowMs);
   return {
     handOutput: output,
     flow: {
@@ -305,21 +345,23 @@ export function gatherReadings(stateRoot: string, nowMs: number, p: StageCapacit
       review: { ...review, running: review.running ?? (rv.pending && rv.queued ? rv.pending.size - rv.queued.size : null),
         waits: review.waits ?? [...(rv.queued?.values() ?? [])].map(t => (nowMs - t) / MIN) },
       pregate: { running: n(lane?.running), waits: desk.waits },
-      judge: { queue: jq?.length, waits: jq?.map((x: { since: string }) => (nowMs - Date.parse(x.since)) / MIN),
-        room: cap('judge'), throughput: n(judge?.kpi?.greensLastHour), median: n(judge?.kpi?.judgeQueueMedianWaitMin),
+      judge: { queue: evidence?.queueDepth, waits: evidence?.waitMinutes,
+        room: evidence?.cap, throughput: n(judge?.kpi?.greensLastHour), median: evidence?.waitP50Min,
         hourlyTarget: (require('../stage-slots/live.js') as typeof import('../stage-slots/live.js')).liveThroughputTargets().greensPerHour },
       train: land, land, 'rail-install': rail,
     },
     claimable: hands.claimable, handsWorking: hands.handsWorking, handsLive: hands.handsLive,
     idleWithWork: base.idleWithWork ?? hands.idleWithWork, ...(base.idleWithWorkSeats ? { idleWithWorkSeats: base.idleWithWorkSeats } : {}),
-    submitsPerHour: desk.submitsPerHour, pregateGreensPerHour: desk.greensPerHour, pregateRedsPerHour: desk.redsPerHour,
+    checks: tr.checks,
+    submitsPerHour: base.output ? createdPrs(base.output, nowMs - HOUR, nowMs, p.sources.outputTimeoutMs) : desk.submitsPerHour,
+    pregateGreensPerHour: desk.greensPerHour, pregateRedsPerHour: desk.redsPerHour,
     pregateWaiting: n(lane?.queued) ?? base.pregateWaiting, pregateRoom: n(lane?.room) ?? base.pregateRoom,
     reviewRequestsPerHour: rv.requestsPerHour, reviewResultsPerHour: rv.resultsPerHour,
     trainTakenPerHour: tr.takenPerHour, trainQueue: base.trainQueue ?? land.queue,
-    landsPerHour: base.landsPerHour ?? tr.landedPerHour,
+    landsPerHour: tr.main ?? base.landsPerHour ?? tr.landedPerHour,
     ...reviewQueue(rv, tr, nowMs, base),
     pregateOldestMin: desk.oldestMin, ...(base.refusalTop ? { refusalTop: base.refusalTop } : {}),
-    window: { taken: tr.taken, landed: tr.landed, reviewResults: rv.results, reviewPassed: rv.passed, pregateDone: desk.done, pregateGreen: desk.green,
+    window: { taken: tr.taken, landed: tr.landed, reviewResults: rv.results, reviewPassed: rv.passed, reviewRework: rv.rework, pregateDone: desk.done, pregateGreen: desk.green,
       submits: desk.submits, handsWorkingMean: meanWorkingHands(stateRoot, nowMs, p, hands.handsWorking) },
     reviewers: rv.reviewers,
   };
@@ -359,24 +401,30 @@ export function stageCapacityTick(stateRoot: string, nowMs: number, landTarget: 
   return table;
 }
 
-/** The self-breach door's flow read for an organ (kit/elan-organ/self-breach-act) · null = no fresh table or no such KPI. */
+/** The self-breach door's flow read for an organ (kit/elan-organ/self-breach-act) · null = no fresh evidence or no such KPI. */
 export function stageFlowRead(stateRoot: string, actor: string, kpi: string, now: Date, maxAgeMin = 30): { kpi: string; dir: 'at_least' | 'at_most'; value: number | null; target: number; held?: string } | null {
   const t = readLatestTable(stateRoot, now.getTime(), maxAgeMin); // not-policy: a table older than six doctor ticks is not a reading
-  if (!t) return null;
   const { organFlow } = require('./index.js') as typeof import('./index.js');
-  // OP can change the target between doctor ticks. Queue thresholds and suppression
-  // depend on that target too. Rejudge the same sample without refreshing its age.
-  if (t.readings && kpi === 'train_throughput' && process.env.ELANOUS_PHASE_OFF !== '1') {
-    const { liveActive } = require('../op-phase/live.js') as typeof import('../op-phase/live.js');
-    let landsPerHour: number;
-    try {
-      const { active, rows } = liveActive(stateRoot, now.getTime(), { write: false });
-      if (!rows.length) return organFlow(t, actor, kpi);
-      landsPerHour = active.targets.landsPerHour;
-    } catch { return organFlow(t, actor, kpi); }
-    if (landsPerHour !== t.landTarget) {
-      return organFlow(foldStageTable(t.readings, landsPerHour, loadStageCapacity(), Date.parse(t.at)), actor, kpi);
-    }
-  }
-  return organFlow(t, actor, kpi);
+  const saved = () => t ? organFlow(t, actor, kpi) : null;
+  if (kpi !== 'train_throughput' || process.env.ELANOUS_PHASE_OFF === '1') return saved();
+
+  // OP can change the target between ticks. Rejudge pressure and suppression
+  // together, without refreshing the sample or writing a new stage table.
+  const { liveActive } = require('../op-phase/live.js') as typeof import('../op-phase/live.js');
+  let landsPerHour: number;
+  try {
+    const { active, rows } = liveActive(stateRoot, now.getTime(), { write: false });
+    if (t && !rows.length) return saved();
+    landsPerHour = active.targets.landsPerHour;
+  } catch { return saved(); }
+  if (t && (!t.readings || landsPerHour === t.landTarget)) return saved();
+  const policy = loadStageCapacity(undefined, undefined, stateRoot);
+  if (t?.readings) return organFlow(foldStageTable(t.readings, landsPerHour, policy, Date.parse(t.at)), actor, kpi);
+
+  // The liaison fallback measures lands_per_hour, which cannot satisfy the
+  // train rule. Recover only from a fresh rate and queue in the same meter row.
+  const base = meterBase(stateRoot, now.getTime(), Math.min(maxAgeMin, policy.sources.maxSnapshotAgeMin));
+  if (base.landsPerHour === null || base.trainQueue == null) return null;
+  const readings = gatherReadings(stateRoot, now.getTime(), policy, base);
+  return organFlow(foldStageTable(readings, landsPerHour, policy, now.getTime()), actor, kpi);
 }

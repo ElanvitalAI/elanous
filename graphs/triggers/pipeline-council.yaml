@@ -1,6 +1,6 @@
 # PIPELINE COUNCIL · 파이프라인 회의 (COS-PIPELINE-COUNCIL · 0.4.12 P0 · 대표 12-10 21:1x 승인) — COS chairs one meeting an hour.
 # S: 12-10 the whole-pipeline check (stage table · front red · owner · verify) was done by a Claude OP subagent by hand.
-# A: gather (stage table: doctor observation ⊕ fed kpi ⊕ job capacity ⊕ train ledger ⊕ judge door ⊕ HQ receipts — sources and signals in
+# A: gather → board (board@1 whole read · re-read on a contradiction · CORE4-COUNCIL-WHOLE-BOARD) → (stage table: doctor observation ⊕ fed kpi ⊕ job capacity ⊕ train ledger ⊕ judge door ⊕ HQ receipts — sources and signals in
 #    graphs/policies/pipeline-council.yaml) → review (last meeting's Rx re-measured: verified · hold · step up owner → COS → OP)
 #    → ladder (autopsy@1 for an Rx that climbed the whole ladder · one OP first-class card) → route (no red · one cause · a tie)
 #    → cause (LLM decision only on a tie — the second red signal of the same stage or the first · failure = the first) → prescribe
@@ -33,6 +33,21 @@ entry_node: gather
 terminal_nodes: [done, failed]
 nodes:
   - { node_id: gather, kind: observe, recipe: 'cmd:pipeline-council-node', input: { operation: gather }, max_visits: 1 }
+  # CORE4-COUNCIL-WHOLE-BOARD (대표 12-17 03:1x): the whole board (board@1) is read before any judgement · a judgement contradiction
+  # (refused-while-idle · organs-disagree · per-host-slot-cap · ledger-split · rx-owner-no-body) → the board is read whole AGAIN and only
+  # what both reads saw is a judgement input · the board id rides every Rx row and the minutes · core4 = the four organs' shares.
+  - { node_id: board, kind: observe, recipe: 'cmd:pipeline-council-node', input: { operation: board }, max_visits: 1 }
+  - node_id: board-gate
+    kind: decision
+    recipe: none
+    max_visits: 1
+    decision:
+      mode: rule
+      choices: [recheck, review]
+      rules:
+        - { when: 'board_judgement >= 1', choice: recheck, rationale: 'the board names a contradiction — re-read the whole board before judging (판 전체 재확인)' }
+      default_choice: review
+  - { node_id: board-recheck, kind: observe, recipe: 'cmd:pipeline-council-node', input: { operation: board-recheck }, max_visits: 1 }
   - { node_id: review, kind: judge, recipe: 'cmd:pipeline-council-node', input: { operation: review }, max_visits: 1 }
   - node_id: ladder
     kind: decision
@@ -88,20 +103,25 @@ nodes:
         - { when: 'capacity_bound == true', choice: capacity, rationale: 'the prescribed stage is cap-bound — COS decides the stage cap, GUARDIAN executes' }
       default_choice: minutes
   - { node_id: capacity, kind: agent, recipe: 'cmd:pipeline-council-node', input: { operation: capacity }, max_visits: 1 }
+  - { node_id: core4, kind: agent, recipe: 'cmd:pipeline-council-node', input: { operation: core4 }, max_visits: 1 }
   - { node_id: minutes, kind: gate, recipe: 'cmd:pipeline-council-node', input: { operation: minutes }, max_visits: 1 }
   - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
   - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
 edges:
-  - { from: gather, on: outcome, map: { ok: review, fail: failed, error: failed } }
+  - { from: gather, on: outcome, map: { ok: board, fail: failed, error: failed } }
+  - { from: board, on: outcome, map: { ok: board-gate, fail: review, error: review } }   # a board that cannot be read never stops the meeting
+  - { from: board-gate, on: outcome, map: { recheck: board-recheck, review: review, failed: review, hitl: review } }
+  - { from: board-recheck, on: outcome, map: { ok: review, fail: review, error: review } }
   - { from: review, on: outcome, map: { ok: ladder, fail: failed, error: failed } }
   - { from: ladder, on: outcome, map: { autopsy: autopsy, card: card, route: route, failed: route, hitl: card } }
   - from: autopsy
     on: outcome
     map: { recover: card, re-author: card, split: card, land-repair: card, needs-human: card, no-action: card }
   - { from: card, on: outcome, map: { ok: route, error: route } }
-  - { from: route, on: outcome, map: { clear: minutes, cause: cause, prescribe: prescribe, failed: prescribe, hitl: prescribe } }
+  - { from: route, on: outcome, map: { clear: core4, cause: cause, prescribe: prescribe, failed: prescribe, hitl: prescribe } }
   - { from: cause, on: outcome, map: { front: prescribe, alternate: prescribe, failed: prescribe, hitl: prescribe, fail: prescribe } }
   - { from: prescribe, on: outcome, map: { ok: cap, fail: failed, error: failed } }
-  - { from: cap, on: outcome, map: { capacity: capacity, minutes: minutes, failed: minutes, hitl: minutes } }
-  - { from: capacity, on: outcome, map: { ok: minutes, error: minutes } }
+  - { from: cap, on: outcome, map: { capacity: capacity, minutes: core4, failed: core4, hitl: core4 } }
+  - { from: capacity, on: outcome, map: { ok: core4, error: core4 } }
+  - { from: core4, on: outcome, map: { ok: minutes, fail: minutes, error: minutes } }
   - { from: minutes, on: outcome, map: { ok: done, fail: failed, error: failed } }

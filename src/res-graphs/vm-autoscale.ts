@@ -1,3 +1,4 @@
+import { costOrder, type CostOrder } from '../kit/flow-council/cost-order.js';
 /**
  * GUARDIAN-VM-AUTOSCALE-ONOFF (0.4.5 P0 · 대표 12-03 23:48 «노는 VM 끄고 부하 늘면 더 켜라») — node bodies of the
  * `guardian-vm-autoscale` graph (graphs/triggers/guardian-vm-autoscale.yaml). Every number: graphs/policies/guardian-vm-autoscale.yaml.
@@ -27,6 +28,7 @@ import type { JevQuestion } from '../decide/jev.js';
 import type { JevDecideDeps } from '../kit/jev-decide/index.js';
 import { seatStateRoot } from '../seat/seat-identity.js';
 import { loadLeases, resRoot, type Lease } from './burst.js';
+import { resolveVmCap } from '../kit/ops-values/reader.js';
 import { kstDay, LIVE_STATES, loadVmRosterPolicy, type VmRow } from './vm-roster.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -72,7 +74,7 @@ const strOf = (o: Rec, k: string, where: string): string => {
 };
 
 /** Strict loader — a missing or malformed field throws (the graph fails; it never acts on guessed numbers). */
-export function parseVmAutoscalePolicy(text: string): VmAutoscalePolicy {
+export function parseVmAutoscalePolicy(text: string, stateRoot?: string): VmAutoscalePolicy {
   const d = recOf(parseYaml(text), 'root');
   if (d.schema !== 1) throw new Error('guardian-vm-autoscale policy: schema must be 1');
   const idle = recOf(d.idle, 'idle'); const pr = recOf(d.pressure, 'pressure'); const b = recOf(d.budget, 'budget');
@@ -87,13 +89,13 @@ export function parseVmAutoscalePolicy(text: string): VmAutoscalePolicy {
     refusedHoldMin: numOf(d, 'refused_hold_min', 'root', true),
     systemStartSources: listOf(recOf(d.ownership, 'ownership').system_start_sources, 'ownership.system_start_sources'),
     maxFactAgeMin: numOf(d, 'max_fact_age_min', 'root', true),
-    budget: { monthlyKrw: numOf(b, 'monthly_krw', 'budget', true), krwPerUsd: numOf(b, 'krw_per_usd', 'budget', true), startHorizonH: numOf(b, 'start_horizon_h', 'budget') },
+    budget: { monthlyKrw: numOf({ ...b, monthly_krw: resolveVmCap(b.monthly_krw, stateRoot) }, 'monthly_krw', 'budget', true), krwPerUsd: numOf(b, 'krw_per_usd', 'budget', true), startHorizonH: numOf(b, 'start_horizon_h', 'budget') },
     decide: { jevSite: strOf(de, 'jev_site', 'decide'), ruleFallback: de.rule_fallback },
     protect: listOf(d.protect, 'protect'),
     incident: { owner: strOf(inc, 'owner', 'incident'), coordinator: strOf(inc, 'coordinator', 'incident'), severity: strOf(inc, 'severity', 'incident') },
   };
 }
-export function loadVmAutoscalePolicy(path = vmAutoscalePolicyPath()): VmAutoscalePolicy { return parseVmAutoscalePolicy(readFileSync(path, 'utf8')); }
+export function loadVmAutoscalePolicy(path = vmAutoscalePolicyPath(), stateRoot?: string): VmAutoscalePolicy { return parseVmAutoscalePolicy(readFileSync(path, 'utf8'), stateRoot); }
 
 // ── facts ───────────────────────────────────────────────────────────────────────────────────────────────────────────
 export interface HostLoad {
@@ -189,7 +191,7 @@ function activeLease(leases: readonly Lease[], host: string, now: Date): Lease |
 }
 
 /** Candidates ⊕ guards. Mutates `clock` (idle clocks · pressure clock). Pure apart from the two ports. */
-export function guardAutoscale(facts: AutoscaleFacts, clock: ClockState, pol: VmAutoscalePolicy, now: Date, ports: GuardPorts): { candidates: Candidate[]; pressure: { on: boolean; sustained: boolean; why: string } } {
+export function guardAutoscale(facts: AutoscaleFacts, clock: ClockState, pol: VmAutoscalePolicy, now: Date, ports: GuardPorts, order?: CostOrder): { candidates: Candidate[]; pressure: { on: boolean; sustained: boolean; why: string } } {
   const out: Candidate[] = [];
   const protectedHost = (v: Pick<VmRow, 'host' | 'name' | 'protect'>) => v.protect || pol.protect.includes(v.host) || pol.protect.includes(v.name);
   const hqHosts = new Set(facts.hosts.filter(h => h.hq).map(h => h.host));
@@ -215,7 +217,7 @@ export function guardAutoscale(facts: AutoscaleFacts, clock: ClockState, pol: Vm
     if (!idleNow) { delete clock.idleSince[v.host]; continue; }
     const first = parseTs(clock.idleSince[v.host]) ?? now; clock.idleSince[v.host] = first.toISOString();
     const idleMin = Math.round(minutesBetween(now, first));
-    const due = idleMin >= pol.idle.idleMin;
+    const due = idleMin >= pol.idle.idleMin || !!order?.drain.includes(v.host);
     const c: Candidate = { host: v.host, action: 'stop', due, idleMin, hourlyUsd: v.hourlyUsd, allowed: false,
       why: `load/cpu ${Math.round(lpc * 100)}% < ${Math.round(pol.idle.loadPerCpuMax * 100)}% · idle ${idleMin}/${pol.idle.idleMin}분` };
     const lease = activeLease(facts.leases, v.host, now);
@@ -250,6 +252,7 @@ export function guardAutoscale(facts: AutoscaleFacts, clock: ClockState, pol: Vm
         why: `${p.why} · ${Math.round(sustainedFor)}/${pol.pressure.sustainMin}분` };
       const cost = rate === null ? null : facts.monthSpendUsd + rate * pol.budget.startHorizonH;
       let deny: string | null = pol.protect.includes(host) ? 'protect'
+        : order?.pregate.length ? 'Idle paid gate capacity'
         : !sustained ? 'pressure not sustained'
         : rate === null ? 'rate unknown (cloud-rates.tsv) — budget cannot be checked'
         : cost! > budgetUsd ? `budget: $${cost!.toFixed(0)} > $${budgetUsd.toFixed(0)} (월 ${pol.budget.monthlyKrw}원)`
@@ -362,12 +365,17 @@ export function hostRate(mapStdout: string, ratesTsv: string, host: string): num
 }
 
 /** Month-to-date VM spend from the vm-roster cost samples (each sample covers `sampleMin`). */
-export function monthSpendUsd(samplesJsonl: string, sampleMin: number, now: Date): number {
+export function monthSpendUsd(samplesJsonl: string, sampleMin: number, now: Date, accountedHosts?: ReadonlySet<string>): number {
   const month = kstDay(now).slice(0, 7);
   let usd = 0;
   for (const l of samplesJsonl.split('\n')) {
     if (!l.trim()) continue;
-    try { const s = JSON.parse(l) as { ts: string; hourlyUsd: number }; if (kstDay(new Date(s.ts)).slice(0, 7) === month) usd += (s.hourlyUsd || 0) * sampleMin / 60; } catch { /* skip a torn line */ }
+    try {
+      const s = JSON.parse(l) as { ts: string; hourlyUsd: number; guardianHost?: string };
+      // Guardian adds exact fleet lifetimes separately. Autoscale needs all samples.
+      if (s.guardianHost && accountedHosts?.has(s.guardianHost)) continue;
+      if (kstDay(new Date(s.ts)).slice(0, 7) === month) usd += (s.hourlyUsd || 0) * sampleMin / 60;
+    } catch { /* skip a torn line */ }
   }
   return usd;
 }
@@ -417,7 +425,7 @@ export function nodeGuard(d: AutoscaleDeps): Out {
     stopGuard: (host) => { const r = d.actuate('stop-guard', host, 'vm-autoscale'); return { ok: r.status === 0, line: (r.stdout || r.stderr).trim().split('\n').at(-1) ?? `exit ${r.status}` }; },
     cloudState: (host) => { const r = d.actuate('state', host, 'vm-autoscale'); return r.status === 0 ? parseCloudState(r.stdout) : null; },
   };
-  const { candidates, pressure } = guardAutoscale(facts, clock, d.policy, d.now, ports);
+  const { candidates, pressure } = guardAutoscale(facts, clock, d.policy, d.now, ports, costOrder(d.stateRoot,d.now));
   writeJson(join(dirOf(d), 'clock.json'), clock);
   writeJson(join(dirOf(d), 'candidates.json'), { ts: d.now.toISOString(), candidates, pressure });
   for (const c of candidates) if (c.due && c.deny) event(d, { kind: 'guard-deny', host: c.host, action: c.action, deny: c.deny, why: c.why });
@@ -446,6 +454,8 @@ export function nodeAct(d: AutoscaleDeps): Out {
   if (!dec || dec.choice === 'keep' || !dec.host) return { outcome: 'fail', why: 'no stop/start decision on file' };
   if (minutesBetween(d.now, new Date(dec.ts)) > d.policy.maxFactAgeMin) return { outcome: 'fail', why: `decision stale (${dec.ts}) — not acting on an old verdict` };
   if (d.policy.protect.includes(dec.host)) return { outcome: 'fail', why: `${dec.host} protected (refused at act too)` };
+  if (dec.choice === 'start' && costOrder(d.stateRoot,d.now)?.pregate.length)
+    return { outcome:'fail', why:'Idle paid gate capacity' };
   const would = { action: dec.choice, host: dec.host, confidence: dec.confidence, decidedBy: dec.decidedBy, why: dec.why };
   // Live by default (대표 11-25 · 12-04 01:30 «그림자 모드 만들지 말라»): safety = the guards ⊕ the budget ⊕ cloud-vm.sh's own refusals
   // ⊕ a one-line revert PR — not a mode switch.
@@ -495,7 +505,7 @@ export function liveDeps(ctx: NodeContext): AutoscaleDeps {
   const { effectiveInstanceRoot } = require('../instance/resolve.js') as typeof import('../instance/resolve.js');
   const stateRoot = ctx.input?.vars?.stateRoot ?? process.env.ELANOUS_STATE_DIR ?? effectiveInstanceRoot();
   const root = resRoot(seatState);
-  const policy = loadVmAutoscalePolicy();
+  const policy = loadVmAutoscalePolicy(undefined, stateRoot);
   const timeouts: Record<string, number> = { start: 900_000, stop: 900_000, state: 120_000, map: 10_000, 'stop-guard': 30_000 }; // 출처: cloud-vm.sh waits ≤ 600–900 s per start/stop
   return {
     now: new Date(), root, seatState, stateRoot, policy,

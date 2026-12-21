@@ -112,6 +112,7 @@ export interface ReviewerBlockRule {
 /** JUD-KINGDOM-LOOP-TAKEOVER (대표 12-01 07:1x): «구현 손과 다른 모델이 판정» — review-mix.yaml `independence`. */
 export interface Independence {
   readonly rule: 'author-runtime-differs';
+  readonly brainFamily?: Readonly<Record<string, string>>;
   readonly reviewerFamily: Readonly<Record<Reviewer, string>>;
   readonly authorSignals: readonly { readonly family: string; readonly in: 'branch' | 'commits'; readonly re: RegExp }[];
   readonly unknownAuthor: 'mix';
@@ -312,6 +313,11 @@ function parseIndependence(raw: unknown, bad: (path: string) => never): Independ
     const f = rf[r];
     reviewerFamily[r] = typeof f === 'string' && f.trim() ? f.trim().toLowerCase() : bad(`independence.reviewer_family.${r}`);
   }
+  const brainFamily: Record<string, string> = Object.create(null);
+  for (const [key, family] of Object.entries(v.brain_family === undefined ? {} : isObj(v.brain_family) ? v.brain_family : bad('independence.brain_family'))) {
+    if (!key.trim() || typeof family !== 'string' || !Object.values(reviewerFamily).includes(family)) return bad('independence.brain_family.' + key);
+    brainFamily[key.trim().toLowerCase()] = family;
+  }
   const sig = Array.isArray(v.author_signals) && v.author_signals.length ? v.author_signals : bad('independence.author_signals');
   const authorSignals = sig.map((x, i) => {
     const row = isObj(x) ? x : bad(`independence.author_signals[${i}]`);
@@ -323,7 +329,7 @@ function parseIndependence(raw: unknown, bad: (path: string) => never): Independ
     return { family, in: where, re };
   });
   if (v.unknown_author !== 'mix') bad('independence.unknown_author');
-  return { rule: 'author-runtime-differs', reviewerFamily, authorSignals, unknownAuthor: 'mix' };
+  return { rule: 'author-runtime-differs', reviewerFamily, brainFamily, authorSignals, unknownAuthor: 'mix' };
 }
 
 /** Pure: the author's model families from the PR's head branch name and its commit messages (each signal reads only its own source ·

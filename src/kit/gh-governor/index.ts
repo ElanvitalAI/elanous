@@ -27,6 +27,7 @@ export interface GhGovernorPolicy {
   };
   readonly cooldown: { readonly defaultSec: number; readonly maxSec: number; readonly escalateFactor: number; readonly escalateWindowSec: number };
   readonly budget: {
+    readonly graphqlPerCallerPerHour?: Readonly<Record<string, number>>;
     readonly graphqlPerSeatPerHour: number; readonly overrides: Readonly<Record<string, number>>;
     /** GH-BUDGET-PER-ACTOR: the inner cap — one actor (governorActor) of a seat, per rolling hour. */
     readonly graphqlPerActorPerHour: number; readonly actorOverrides: Readonly<Record<string, number>>;
@@ -66,6 +67,13 @@ export function parseGhGovernorPolicy(text: string): GhGovernorPolicy {
     if (typeof n !== 'number' || !Number.isFinite(n) || n < min) throw new Error(`gh-governor policy: invalid ${sec}.${key}`);
     return n;
   };
+  const callers: Record<string, number> = Object.create(null);
+  const globalCap = () => num('budget', 'graphql_global_per_hour', 0);
+  for (const [tag, value] of Object.entries(v?.budget?.graphql_per_caller_per_hour ?? {})) {
+    if (!/^[a-z0-9_-]+$/.test(tag)) continue;
+    callers[tag] = typeof value === 'number' && Number.isFinite(value)
+      ? Math.floor(Math.max(0, Math.min(globalCap(), value))) : 0;
+  }
   const rawOverrides = v?.budget?.overrides;
   const overrides: Record<string, number> = {};
   if (rawOverrides && typeof rawOverrides === 'object') {
@@ -147,7 +155,7 @@ export function parseGhGovernorPolicy(text: string): GhGovernorPolicy {
     budget: {
       graphqlPerSeatPerHour: num('budget', 'graphql_per_seat_per_hour', 0), overrides,
       graphqlPerActorPerHour: num('budget', 'graphql_per_actor_per_hour', 0), actorOverrides,
-      graphqlGlobalPerHour: num('budget', 'graphql_global_per_hour', 0),
+      graphqlGlobalPerHour: globalCap(), graphqlPerCallerPerHour: callers,
       ...(v?.budget?.land_lane_reserve_per_hour !== undefined ? { landLaneReservePerHour: num('budget', 'land_lane_reserve_per_hour', 0) } : {}),
       ...(v?.budget?.lane_borrow_keep_per_hour !== undefined ? { laneBorrowKeepPerHour: num('budget', 'lane_borrow_keep_per_hour', 0) } : {}),
     },
@@ -236,6 +244,8 @@ export function detectRateLimit(output: string): RateLimitHit | null {
 // ── State: cooldown file · ledger ───────────────────────────────────────────────────────────────────────────────────
 
 export interface GovernorDeps {
+  readonly requireLedger?: boolean;
+  readonly caller?: string;
   readonly stateRoot: string;
   readonly now: () => number;
   /** The caller's seat — the outer ceiling (GH-BUDGET-GOVERNOR). */
@@ -320,14 +330,18 @@ export type LedgerOutcome = 'ok' | 'fail' | 'rate-limited' | 'cooldown' | 'budge
 /** s = seat (outer ceiling) · a = actor (budget key · GH-BUDGET-PER-ACTOR · rows before it carry none = the seat) · ln = the
  *  reserved lane the actor belongs to (its rows never count against the seat). */
 export interface LedgerRow {
+  readonly caller?: string;
+  readonly event?: 'gh-budget-refused';
   readonly t: number; readonly s: string; readonly a?: string; readonly ln?: string;
   readonly k: GhCallKind; readonly w: 0 | 1; readonly l: string; readonly o: LedgerOutcome;
 }
 
-export function appendLedger(d: Pick<GovernorDeps, 'stateRoot' | 'now'>, row: Omit<LedgerRow, 't'>): void {
+export function appendLedger(d: Pick<GovernorDeps, 'stateRoot' | 'now' | 'requireLedger'>, row: Omit<LedgerRow, 't'>): void {
   const t = d.now();
   const p = ledgerPath(d.stateRoot, t);
-  try { mkdirSync(join(p, '..'), { recursive: true }); appendFileSync(p, `${JSON.stringify({ t, ...row })}\n`); } catch { /* the ledger must never fail a call */ }
+  try { mkdirSync(join(p, '..'), { recursive: true }); appendFileSync(p, `${JSON.stringify({ t, ...row })}\n`); } catch (e) {
+    if (d.requireLedger) throw new Error(`governor ledger write failed: ${e}`);
+  }
 }
 
 export function readLedgerWindow(stateRoot: string, fromMs: number, toMs: number): LedgerRow[] {
@@ -418,6 +432,9 @@ export function isActorKey(v: string): boolean {
 export const seatActor = (seat: string): string => seat === 'unattributed' ? 'unattributed' : `seat:${seat}`;
 /** The actor key the graph runner stamps on every cmd child of one run: the graph id is the lane handle, the run id the actor. */
 export const graphRunActor = (graphId: string, runId: string): string => `graph:${graphId}/${runId}`;
+/** GRAPH-LAUNCHER-ACTOR: the runner keeps the launcher's own actor here before it stamps graphRunActor, so node rights
+ *  (kit/ops-work step) still see who launched the run (land-train · OP …) — the gh budget keeps the run actor. */
+export const GRAPH_LAUNCHER_ENV = 'ELANOUS_GRAPH_LAUNCHER';
 
 /** The budget key of this process: ELANOUS_ACTOR (a launcher named it) → the innermost non-seat identity link (loop agent ·
  *  graph run · capsule · TA card) → the els pane (the worker registry's pane id) → the seat → unattributed. Pure over (env, cwd). */
@@ -447,9 +464,13 @@ export function governorWho(d: GovernorDeps): GovernorWho {
   return { seat: d.seat, actor, lane: laneOf(d.policy, actor) };
 }
 /** The who-fields of one ledger row. */
-export function ledgerWho(d: GovernorDeps): Pick<LedgerRow, 's' | 'a' | 'ln'> {
+function callerTag(d: GovernorDeps): string | undefined {
+  return d.caller ?? /^graph:([^/]+)/.exec(d.actor ?? '')?.[1];
+}
+export function ledgerWho(d: GovernorDeps): Pick<LedgerRow, 's' | 'a' | 'ln' | 'caller'> {
   const w = governorWho(d);
-  return { s: w.seat, a: w.actor, ...(w.lane ? { ln: w.lane.name } : {}) };
+  const caller = callerTag(d);
+  return { s: w.seat, a: w.actor, ...(caller ? { caller } : {}), ...(w.lane ? { ln: w.lane.name } : {}) };
 }
 
 /** The budget key of this process: its seat (ELANOUS_TRACK · ELANOUS_SEAT · cwd seats/<X> · COORD_ID), else the principal. */
@@ -488,9 +509,43 @@ export type Preflight = { readonly allow: true } | { readonly allow: false; read
 
 const clock = (ms: number): string => new Date(ms).toISOString().slice(11, 19) + 'Z';
 
+// Reserve before spawn under a short cross-process lock. Completion rows alone miss simultaneous
+// starts and children that exit before observation. A reservation ages out even after a crash.
+export function reserveCallerRead(d: GovernorDeps, c: GhCallClass): Preflight {
+  const caller = callerTag(d);
+  const caps = d.policy.budget.graphqlPerCallerPerHour;
+  if (!caller || !caps || !Object.hasOwn(caps, caller) || c.kind !== 'graphql' || c.write) return { allow: true };
+  const cap = caps[caller]!;
+  const file = join(governorHome(d.stateRoot), 'callers', encodeURIComponent(caller) + '.json');
+  let reason: string;
+  try {
+    mkdirSync(join(file, '..'), { recursive: true });
+    const used = withFileLockSync(file + '.lock', () => {
+      const now = d.now();
+      const starts: number[] = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : [];
+      const active = starts.filter(t => t > now - 3_600_000);
+      if (active.length >= cap) return active.length;
+      writeJsonAtomic(file, [...active, now]);
+      return null;
+    });
+    if (used === null) return { allow: true };
+    reason = `GraphQL budget ${used}/${cap} per hour`;
+  } catch {
+    reason = 'caller budget unavailable';
+  }
+  appendLedger(d, { ...ledgerWho(d), caller, event: 'gh-budget-refused', k: c.kind, w: 0, l: c.label, o: 'budget' });
+  return { allow: false, outcome: 'budget', message: `[gh-governor] REFUSED ${c.label} · ${caller} ${reason} · use the shared open PR snapshot` };
+}
+
 /** Before one gh call: cooldown (every caller, read or write) → budget (reads only: the reserved lane, else the actor cap
  *  then the seat ceiling). Writes the ledger row of a refusal. */
 export function preflightGhCall(d: GovernorDeps, c: GhCallClass): Preflight {
+  const gate = checkGhLimits(d, c);
+  return gate.allow ? reserveCallerRead(d, c) : gate;
+}
+
+/** Proxy cache hits pay no caller budget. The proxy reserves only at a cache miss. */
+export function checkGhLimits(d: GovernorDeps, c: GhCallClass): Preflight {
   if (c.kind === 'meta') return { allow: true };
   const cool = activeCooldown(d);
   if (cool) {

@@ -156,7 +156,16 @@ export function openedHands(facts: readonly Fact[]): OpenedHand[] {
 /** Seats quarantined now: a first-turn-failed row within quarantine_h. */
 export function quarantinedSeats(facts: readonly Fact[], nowMs: number, policy: Pick<HandPoolScalePolicy, 'quarantineH'>): Set<string> {
   const since = nowMs - policy.quarantineH * 60 * MIN;
-  return new Set(facts.filter((f) => f.type === 'hand' && (f.state === 'first-turn-failed' || f.state === 'quarantined') && f.seat && tsOf(f) >= since).map((f) => up(f.seat)));
+  const held = new Set<string>(), tabs = new Set<string>();
+  for (const f of facts) {
+    if (f.type !== 'hand' || !f.seat || !(tsOf(f) >= since)) continue;
+    const seat = up(f.seat);
+    if (f.kind === 'hand-tab' && f.source === 'GUARDIAN') {
+      if (f.state === 'ready') tabs.delete(seat);
+      if (f.state === 'quarantined') tabs.add(seat);
+    } else if (f.state === 'first-turn-failed' || f.state === 'quarantined') held.add(seat);
+  }
+  return new Set([...held, ...tabs]);
 }
 
 /** The ritual's latest `released` row per seat (kit/hand-release writes it · this kit only reads it). */

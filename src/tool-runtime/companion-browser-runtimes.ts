@@ -4,6 +4,7 @@
 // judge = ok/code (not-paired · not-shared · refused · timeout · hub-not-running) · repair/hand-off = the sentence tells the
 // agent what the person must do (start the hub, pair, share the tab, or take the step themselves).
 
+import { pageResult } from '../browser-shared/page-trust.js';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -68,6 +69,7 @@ export async function callCompanion(name: CompanionBrowserToolName, args: Record
     });
     const body = await res.json().catch(() => ({ ok: false, code: 'bad-response', error: `HTTP ${res.status}` })) as Record<string, unknown>;
     if (body.ok !== true && typeof body.output !== 'string') body.output = `${name} failed (${String(body.code ?? res.status)}): ${String(body.error ?? 'unknown error')}`;
+    if (body.ok === true && (name === 'companion_browser_snapshot')) return pageResult(body);
     return body;
   } catch (err) {
     const aborted = err instanceof Error && err.name === 'AbortError';
@@ -90,7 +92,6 @@ function summarize(name: CompanionBrowserToolName, b: Record<string, unknown>): 
       if (tabs.length === 0) return 'no tab is shared yet — ask the person to press «Share this tab» in the Elanous side panel';
       return `shared tabs:\n${tabs.map((t) => `- ${t.id}${t.active ? ' (active)' : ''} ${t.url} «${t.title}»`).join('\n')}${typeof b.unsharedTabs === 'number' ? `\n(${b.unsharedTabs} other tabs are not shared and cannot be touched)` : ''}`;
     }
-    case 'companion_browser_snapshot': return `${String(b.snapshot ?? '')}${b.truncated ? '\n… (snapshot truncated)' : ''}\n(page${where})`;
     case 'companion_browser_scroll': return `scrolled to ${String(b.scrolled)}${where}`;
     case 'companion_browser_click': return `clicked ${String(b.clicked)}${where}`;
     case 'companion_browser_type': return `typed ${String(b.typed)} chars into ${String(b.into)}${b.submitted ? ' and pressed Enter' : ''}${where}`;
@@ -105,7 +106,7 @@ function summarize(name: CompanionBrowserToolName, b: Record<string, unknown>): 
 
 async function run(name: CompanionBrowserToolName, args: Record<string, unknown>): Promise<ToolRunResult> {
   const body = await callCompanion(name, args);
-  if (body.ok !== true) return body;
+  if (body.ok !== true || name === 'companion_browser_snapshot') return body;
   if (name === 'companion_browser_screenshot' && typeof body.dataB64 === 'string') {
     const dir = deps.screenshotDir();
     mkdirSync(dir, { recursive: true });

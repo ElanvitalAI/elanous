@@ -1,6 +1,6 @@
 // RES-POLICY-GUARDIAN — expectations are independent literals (rule 11): host names, thresholds, rule ids and
 // percentages are written out here, never derived from DEFAULT_RES_POLICY or the product's formatters.
-import { describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -9,18 +9,46 @@ import { evaluatePatrol, EMPTY_PATROL_STATE, patrolCard, type PatrolHost, type P
 import { shadowReport, type ShadowRow } from './shadow.js';
 import { buildResCapsuleBrief } from './capsule.js';
 import { credentialsFromUsageJson, localBunUsage, parseDarwinMemory, parseLinuxMemory, pregateInflight, patrolVms, runResPatrol, type PatrolRunDeps } from './patrol-run.js';
-import { parseResourceLedgerEvents, readResourceLedger, recordResDecision } from '../resource-ledger/resource-ledger.js';
+import { parseResourceLedgerEvents, readResourceLedger, recordResDecision, recordWorldEvents } from '../resource-ledger/resource-ledger.js';
 import { parseBunUsage } from '../resource-ledger/host-readiness-collector.js';
 import type { ChainPlan } from '../tui/restart-chain.js';
 import { readFileSync } from 'node:fs';
 import { parse as parseYaml } from 'yaml';
 import { parseGraphTemplateYaml } from '../self-implement/graph-yaml.js';
 import { buildUserConfig, saveUserConfig } from '../user-config.js';
+import { resetResourceFactsCache } from '../kit/resource-facts/facts.js';
+import { liveHostSpreadPolicy } from '../kit/resource-facts/host-spread.js';
 
-const policy = resolveResPolicy(undefined);
 // Keep the forbidden-host branch independent of which deployment has an HQ host.
 const forbiddenHost = 'fixture-hq';
-const policyWithHq = { ...policy, forbiddenTestHosts: [forbiddenHost] };
+
+// The fallback census alone does not admit workers. Give every resolver, including patrol,
+// the same measured hosts without reading the deployment's ledger or policy.
+let policy: ReturnType<typeof resolveResPolicy>;
+let policyWithHq: typeof policy;
+let registry: string;
+const savedLedger = process.env.RESOURCE_FACTS_LEDGER;
+const savedPolicy = process.env.RESOURCE_FACTS_POLICY;
+beforeAll(() => {
+  registry = mkdtempSync(join(tmpdir(), 'res-policy-'));
+  process.env.RESOURCE_FACTS_LEDGER = join(registry, 'events.jsonl');
+  process.env.RESOURCE_FACTS_POLICY = join(registry, 'policy.json');
+  for (const host of ['minim5', 'msb1', 'minih']) {
+    recordWorldEvents([{ event: 'world-actor', at: new Date().toISOString(), by: 'loop:guardian',
+      actor: { id: `host:${host}`, kind: 'host', mode: 'owner', registered: true, host, owner: 'RES',
+        meta: { health: 'healthy', diskFreeMb: liveHostSpreadPolicy().minDiskFreeMb } } }], process.env.RESOURCE_FACTS_LEDGER);
+  }
+  resetResourceFactsCache();
+  policy = resolveResPolicy(undefined);
+  policyWithHq = { ...policy, forbiddenTestHosts: [forbiddenHost] };
+});
+afterAll(() => {
+  if (savedLedger === undefined) delete process.env.RESOURCE_FACTS_LEDGER; else process.env.RESOURCE_FACTS_LEDGER = savedLedger;
+  if (savedPolicy === undefined) delete process.env.RESOURCE_FACTS_POLICY; else process.env.RESOURCE_FACTS_POLICY = savedPolicy;
+  resetResourceFactsCache();
+  rmSync(registry, { recursive: true, force: true });
+});
+
 const T0 = new Date('2026-11-25T10:00:00.000Z');
 const at = (minutes: number) => new Date(T0.getTime() + minutes * 60_000);
 

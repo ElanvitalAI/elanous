@@ -29,7 +29,7 @@ import type { SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome
 const REPO = resolve(import.meta.dir, '../../../..');
 const fail = (reason: string, diff: unknown): SimWorldScenarioOutcome => ({ ok: false, reason, diff: typeof diff === 'string' ? diff : JSON.stringify(diff) });
 const BIN = join(REPO, 'bin', 'elanous.mjs');
-const WS = [{ id: 'wop', name: 'OP' }, { id: 'wsup', name: 'SUP' }, { id: 'wtc', name: 'TC' }];
+const WS = [{ id: 'wop', name: 'OP' }, { id: 'wsup', name: 'SUP' }, { id: 'wtc', name: 'TC' }, { id: 'wgrd', name: 'GRD' }]; // GRD = the loop list tabs' space (GRD-SPACE-ORG-RENAME)
 // the 12-09 14:30 record (independent literals — the HQ file read 12-19 07:5x)
 const RECORD: LoopViewTabDecl[] = [
   { agent: 'bottleneck-doctor', ws: 'OP' }, { agent: 'brd', ws: 'OP' }, { agent: 'dsp', ws: 'OP' },

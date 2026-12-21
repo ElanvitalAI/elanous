@@ -44,6 +44,11 @@ export class GrantStore {
     this.db = new Database(path, { create: true });
     this.db.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;');
     this.db.exec(`
+      CREATE TABLE IF NOT EXISTS spot_brain_holds(seat TEXT, at INTEGER, tokens INTEGER, active_until INTEGER);
+      CREATE TABLE IF NOT EXISTS spot_brain_children(job TEXT PRIMARY KEY, lease TEXT, hash TEXT UNIQUE, parent TEXT);
+      CREATE TABLE IF NOT EXISTS spot_nonces(hash TEXT PRIMARY KEY, expires INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS expected_cells(instance TEXT PRIMARY KEY, launch TEXT NOT NULL, created INTEGER NOT NULL,
+        lease INTEGER NOT NULL, token_sha256 TEXT UNIQUE, document TEXT, expires INTEGER, heartbeat INTEGER, notice TEXT, load REAL);
       CREATE TABLE IF NOT EXISTS compute_grants (
         id TEXT PRIMARY KEY, label TEXT NOT NULL, provider TEXT NOT NULL, secret_ref TEXT NOT NULL,
         budget_micros INTEGER NOT NULL, per_seat_micros INTEGER NOT NULL, expires_at TEXT NOT NULL, allow_json TEXT NOT NULL,

@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-STAGE-SLOTS-PHASE2-STAGES-PROOF": {
+      "expect": "green",
+      "reason": "Each independent queue changes one cap and reports the sampled median.",
+      "greenSince": "pending: contract target, not a prior green"
+    },
+    "supervisors/GOAL-HETERO-M4-STAGE-P50-TABLE-PROOF": {
+      "expect": "green",
+      "reason": "Review then land grow alone. Each resize has one run row and a matching table entry.",
+      "greenSince": "pending: contract target, not a prior green"
+    }
+  }
+}

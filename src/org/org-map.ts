@@ -1,3 +1,4 @@
+import { organId, organLabel } from '../loop-agent/organ-id.js';
 // Org as config — one declarative map of seats (roles), spaces (leader · advisor · steward) and DUTIES → seat.
 // Source: the `org:` section of the workspace declaration (federation.yaml), merged over DEFAULT_ORG, which
 // reproduces today's hard-wired organization exactly. Every consumer asks `orgDuty(name)` instead of a literal.
@@ -20,7 +21,7 @@ const EXEC: readonly OrgRole[] = ['coo', 'cto', 'cmo', 'cxo', 'leader'];
 export const LOOP_AGENT_ROLES: readonly OrgRole[] = ['steward'];
 /** True when the seat reads mail in a conversation (unknown seats count as conversational). */
 export const isConversationalSeat = (org: { seats: Readonly<Record<string, { role: OrgRole }>> }, seat: string): boolean =>
-  !LOOP_AGENT_ROLES.includes(org.seats[seat.trim().toUpperCase()]?.role as OrgRole);
+  !LOOP_AGENT_ROLES.includes(org.seats[organId(seat)]?.role as OrgRole);
 
 /** duty → roles allowed to hold it. */
 export const DUTY_ROLES: Readonly<Record<string, readonly OrgRole[]>> = {
@@ -89,7 +90,7 @@ export const DEFAULT_ORG: OrgMap = {
   },
 };
 
-const up = (s: string) => s.trim().toUpperCase();
+const up = organId;
 const rec = (x: unknown): x is Record<string, unknown> => typeof x === 'object' && x !== null && !Array.isArray(x);
 
 /** Pure: merge a raw `org:` section over the defaults. `null` removes a seat/space. Unknown roles/duties → errors. */
@@ -272,7 +273,7 @@ export function appendOrgAudit(stateRoot: string, row: Record<string, unknown>):
 export function orgTreeLines(org: OrgMap): string[] {
   const hq = org.duties['escalation-parent'] ?? 'OP';
   const dutiesOf = (s: string) => Object.entries(org.duties).filter(([, v]) => v === s).map(([k]) => k);
-  const tag = (s: string) => `${s} (${org.seats[s]?.role ?? '?'})${dutiesOf(s).length ? ` — ${dutiesOf(s).join(', ')}` : ''}`;
+  const tag = (s: string) => `${organLabel(s)} (${org.seats[s]?.role ?? '?'})${dutiesOf(s).length ? ` — ${dutiesOf(s).join(', ')}` : ''}`;
   const lines = ['CEO', `└─ ${tag(hq)}  [hq]`];
   const entries = Object.entries(org.spaces).filter(([, sp]) => sp.leader !== hq);
   entries.forEach(([name, sp], i) => {
@@ -284,7 +285,7 @@ export function orgTreeLines(org: OrgMap): string[] {
 }
 
 export function orgStatusRow(org: OrgMap): string {
-  const moved = Object.entries(org.duties).filter(([k, v]) => DEFAULT_ORG.duties[k] !== v).map(([k, v]) => `${k}→${v}`);
+  const moved = Object.entries(org.duties).filter(([k, v]) => DEFAULT_ORG.duties[k] !== v).map(([k, v]) => `${k}→${organLabel(v)}`);
   const errs = validateOrg(org);
   return `org · ${Object.keys(org.seats).length} seats · ${Object.keys(org.spaces).length} spaces · ${Object.keys(org.duties).length} duties · ${moved.length ? `moved ${moved.join(' ')}` : 'default'}${errs.length ? ` · ⚠ ${errs.length} invalid` : ''}`;
 }

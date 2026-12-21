@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-REVIEW-FIX-48926-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21 GOAL-REVIEW-FIX-48926-PROOF",
+      "reason": "Empty placement prevents dispatch but permits replay of completed receipts."
+    }
+  }
+}

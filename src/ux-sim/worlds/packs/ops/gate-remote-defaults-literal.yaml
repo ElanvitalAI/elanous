@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: GATE-REMOTE-DEFAULTS-LITERAL
+    module: src/ux-sim/sim-world/ops/gate-remote-defaults-literal.ts

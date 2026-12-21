@@ -48,6 +48,8 @@ export interface RailWatchState {
   carded: string[];
   /** RAIL-WATCH-ROLLBACK prescription rows (newest last · kept 50). */
   rx?: RollbackRx[];
+  retryAfter?: string;
+  retryReason?: string;
 }
 
 export interface RollbackRx {
@@ -67,6 +69,7 @@ export interface RailWatchRollbackPolicy {
   railSourcePattern: string;
   /** The next tick must verify within this many minutes (the Rx row's verify_by). */
   verifyMin: number;
+  timeoutBackoffMin?: number;
 }
 
 export interface RailWatchDeps {
@@ -75,6 +78,8 @@ export interface RailWatchDeps {
   /** Commit the rail installed (install.json `commit`); null = unreadable. */
   installedSha(): string | null;
   runSmokes(): SmokeResult[];
+  runPreviousSmokes?(ids: readonly string[]): SmokeResult[];
+  railBusy?(): boolean;
   /** Squash-merged PRs on main in (from, to] — the suspects of a regression between two rails. */
   landedBetween(from: string, to: string): Suspect[] | null;
   post(to: string, body: string): void;
@@ -89,12 +94,13 @@ export interface RailWatchDeps {
 }
 
 export interface RailWatchResult {
-  status: 'unknown-sha' | 'same-rail' | 'baseline' | 'ok' | 'known-break' | 'regressed' | 'flake' | 'rolled-back' | 'rollback-verified' | 'false-rollback';
+  status: 'rail-busy' | 'inconclusive' | 'unknown-sha' | 'same-rail' | 'baseline' | 'ok' | 'known-break' | 'regressed' | 'flake' | 'rolled-back' | 'rollback-verified' | 'false-rollback';
   sha: string | null; prev: string | null;
   smoke?: SmokeResult[]; regressed?: string[]; suspects?: Suspect[]; carded?: boolean;
   /** Why no rollback was taken on a regression (manual install · once per sha · daily cap · cooldown · door refused). */
   rollbackSkipped?: string;
   rx?: RollbackRx;
+  reason?: string;
 }
 
 const statePath = (root: string) => join(root, 'land-graph', 'rail-watch.json');
@@ -104,6 +110,7 @@ export function readRailWatch(root: string): RailWatchState {
     const j = JSON.parse(readFileSync(statePath(root), 'utf8')) as Partial<RailWatchState>;
     return { sha: typeof j.sha === 'string' ? j.sha : null, at: typeof j.at === 'string' ? j.at : null,
       smoke: j.smoke && typeof j.smoke === 'object' ? j.smoke : {}, carded: Array.isArray(j.carded) ? j.carded.filter((x): x is string => typeof x === 'string') : [],
+      retryAfter: j.retryAfter, retryReason: j.retryReason,
       rx: Array.isArray(j.rx) ? j.rx.filter((r): r is RollbackRx => !!r && typeof r === 'object' && typeof (r as RollbackRx).sha === 'string') : [] };
   } catch { return { sha: null, at: null, smoke: {}, carded: [], rx: [] }; }
 }
@@ -159,10 +166,30 @@ export function tickRailWatch(d: RailWatchDeps): RailWatchResult {
   const at = d.now().toISOString();
   if (d.intake) tickIntakeCanary(d.intake, d.stateRoot, Date.parse(at), sha, (to, body) => d.post(to, body));
   if (!sha) return { status: 'unknown-sha', sha: null, prev: st.sha };
+  if (d.railBusy?.()) return { status: 'rail-busy', sha, prev: st.sha };
+  if (st.retryAfter && Date.parse(at) < Date.parse(st.retryAfter)) return { status: 'inconclusive', sha, prev: st.sha, reason: st.retryReason };
+  let timeoutReason = 'verification-timeout';
+  const inconclusive = (): RailWatchResult => {
+    writeRailWatch(d.stateRoot, { ...st, retryReason: timeoutReason, retryAfter: new Date(Date.parse(at) +
+      (d.rollbackPolicy?.timeoutBackoffMin ?? 0) * MIN_MS).toISOString() });
+    return { status: 'inconclusive', sha, prev: st.sha, reason: timeoutReason };
+  };
+  const timeout = (s: SmokeResult) => !s.ok && s.detail.startsWith('exit timeout');
+  const hostSlow = (results: SmokeResult[]): boolean => {
+    const ids = results.filter(timeout).map(s => s.id);
+    if (!ids.length) return false;
+    if (d.railBusy?.()) { timeoutReason = 'rail-busy'; return true; }
+    const previous = d.runPreviousSmokes?.(ids) ?? [];
+    timeoutReason = ids.every(id => previous.some(s => s.id === id && timeout(s))) ? 'host-load' : 'previous-control-not-passing';
+    // Missing/failed control is not evidence against the new build either.
+    return ids.some(id => !previous.some(s => s.id === id && s.ok));
+  };
   // RAIL-WATCH-ROLLBACK verify: an open Rx whose rollback target is the build installed now → re-run the smokes once.
   const open = (st.rx ?? []).find(r => r.status === 'open' && r.prev === sha);
   if (open) {
     const smoke = d.runSmokes();
+    if (d.railBusy?.() || smoke.some(s => s.detail === 'rail-busy')) return { status: 'rail-busy', sha, prev: st.sha };
+    if (smoke.some(timeout)) return inconclusive();
     const still = smoke.filter(x => open.smokes.includes(x.id) && !x.ok).map(x => x.id);
     const closed: RollbackRx = { ...open, status: still.length ? 'false-rollback' : 'verified', checkedAt: at };
     const rx = (st.rx ?? []).map(r => (r === open ? closed : r));
@@ -172,6 +199,8 @@ export function tickRailWatch(d: RailWatchDeps): RailWatchResult {
   }
   if (st.sha === sha) { writeRailWatch(d.stateRoot, { ...st, at }); return { status: 'same-rail', sha, prev: st.sha }; }
   const smoke = d.runSmokes();
+  if (d.railBusy?.() || smoke.some(s => s.detail === 'rail-busy')) return { status: 'rail-busy', sha, prev: st.sha };
+  if (hostSlow(smoke)) return inconclusive();
   // The rail may install again while the smokes run: results then belong to no single commit — re-run next tick.
   if (d.installedSha() !== sha) return { status: 'unknown-sha', sha, prev: st.sha };
   const now: Record<string, boolean> = Object.fromEntries(smoke.map(s => [s.id, s.ok]));
@@ -184,7 +213,10 @@ export function tickRailWatch(d: RailWatchDeps): RailWatchResult {
   const p = d.rollbackPolicy;
   if (p?.enabled && d.rollback) {
     for (let i = 0; i < p.confirmReads && failed.length; i++) {
+      if (d.railBusy?.()) return { status: 'rail-busy', sha, prev: st.sha };
       const again = d.runSmokes();
+      if (d.railBusy?.() || again.some(s => s.detail === 'rail-busy')) return { status: 'rail-busy', sha, prev: st.sha };
+      if (hostSlow(again)) return inconclusive();
       if (d.installedSha() !== sha) return { status: 'unknown-sha', sha, prev: st.sha };
       failed = failed.filter(f => again.some(a => a.id === f.id && !a.ok));
     }
@@ -194,18 +226,20 @@ export function tickRailWatch(d: RailWatchDeps): RailWatchResult {
   const suspects = d.landedBetween(st.sha, sha);
   let rolled: RollbackRx | null = null; let rollbackSkipped: string | undefined;
   if (p && d.rollback) {
+    if (d.railBusy?.()) return { status: 'rail-busy', sha, prev: st.sha };
+    if (d.installedSha() !== sha) return { status: 'unknown-sha', sha, prev: st.sha };
     const why = rollbackRefusal(p, st, sha, d.installSource?.() ?? null, d.now().getTime());
     if (why) rollbackSkipped = why;
     else {
       const r = d.rollback();
       if (!r.ok) rollbackSkipped = `rollback door refused: ${r.reason}`;
-      else rolled = { at, sha, prev: st.sha, smokes: failed.map(f => f.id), door: 'self-update --rollback (install.json previous)',
+      else rolled = { at, sha, prev: r.to ?? d.installedSha() ?? st.sha, smokes: failed.map(f => f.id), door: 'self-update --rollback (install.json previous)',
         undo: `self-update reinstall of ${sha.slice(0, 12)} (the rail's next install)`, verifyBy: new Date(d.now().getTime() + p.verifyMin * MIN_MS).toISOString(), status: 'open' };
     }
   }
   // One card per (commit · smoke set · recipient): a recipient that already got it is never posted again, a failed post
   // is retried next tick (the rail is not marked seen until every recipient has the card).
-  const body = regressionCard({ sha, prev: st.sha, failed, suspects, rolledBack: !!rolled, ...(rollbackSkipped ? { rollbackSkipped } : {}) });
+  const body = regressionCard({ sha, prev: rolled?.prev ?? st.sha, failed, suspects, rolledBack: !!rolled, ...(rollbackSkipped ? { rollbackSkipped } : {}) });
   const sent: string[] = []; let postFailed = false; let postError: unknown;
   for (const to of d.recipients) {
     const k = `${key}@${to}`;
@@ -219,7 +253,7 @@ export function tickRailWatch(d: RailWatchDeps): RailWatchResult {
     throw postError instanceof Error ? postError : new Error(`card post failed: ${String(postError)}`);
   }
   // Rolled back: the previous rail's build is installed again — keep its smoke record as the baseline; the next tick verifies.
-  if (rolled) { writeRailWatch(d.stateRoot, { sha: st.sha, at, smoke: st.smoke, carded, rx }); return { status: 'rolled-back', sha, prev: st.sha, smoke, regressed: failed.map(f => f.id), ...(suspects ? { suspects } : {}), carded: sent.length > 0, rx: rolled }; }
+  if (rolled) { writeRailWatch(d.stateRoot, { sha: rolled.prev, at, smoke: st.smoke, carded, rx }); return { status: 'rolled-back', sha, prev: st.sha, smoke, regressed: failed.map(f => f.id), ...(suspects ? { suspects } : {}), carded: sent.length > 0, rx: rolled }; }
   // The failing smokes stay recorded as failing: the next rail cards only what regresses again from a pass.
   writeRailWatch(d.stateRoot, { sha, at, smoke: now, carded, rx });
   return { status: 'regressed', sha, prev: st.sha, smoke, regressed: failed.map(f => f.id), ...(suspects ? { suspects } : {}), carded: sent.length > 0, ...(rollbackSkipped ? { rollbackSkipped } : {}) };

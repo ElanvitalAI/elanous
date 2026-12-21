@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/GUARDIAN-SPOT-DEMAND-FLEET-QUEUE": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "An idle pregate lane with 82 conductor repair rows and 3 red pregates (85 outstanding fleet repairs) still forecasts 85 impl demand and warms one proof spot."
+    },
+    "fleet/GUARDIAN-SPOT-DEMAND-FLEET-QUEUE-REPAIR-OFF": {
+      "expect": "red",
+      "reason": "Control: with the impl repair demand off the same backlog is not counted — this is the pre-fix behaviour the green scene guards against.",
+      "redReason": "repair backlog of 85 is invisible to the spot forecast — the plan is empty while the pregate queue is idle"
+    }
+  }
+}

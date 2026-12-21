@@ -1,0 +1,39 @@
+graph_id: supply-refill
+version: 1
+supervisors:
+  - { ref: 'loop:steward-mail@2', role: primary, scope: run, authority: [repair, hitl] }
+loop:
+  title: Supply roster refill
+  description: Restore the working board from ordered sources and check the next fleet report.
+  managed_by: trigger-registry
+  owner: BRD
+  trigger: { cron: '*/10 * * * *' }
+  goal: { kind: file-mtime, path: '{stateRoot}/supply-refill/verified.json' }
+  failure: { goal_deadline_min: 30, max_attempts: 1, backoff_sec: [60] }
+entry_node: measure
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: measure, kind: observe, recipe: 'cmd:roster-node', input: { operation: measure }, max_visits: 1 }
+  - node_id: below
+    kind: decision
+    recipe: none
+    max_visits: 1
+    decision:
+      mode: rule
+      choices: [refill, enough]
+      rules:
+        - { when: 'measure_need >= 1', choice: refill, rationale: 'Fleet admission below floor' }
+      default_choice: enough
+  - { node_id: collect, kind: observe, recipe: 'cmd:roster-node', input: { operation: collect }, max_visits: 1 }
+  - { node_id: author, kind: agent, recipe: 'cmd:roster-node', input: { operation: author }, max_visits: 1 }
+  - { node_id: lint, kind: gate, recipe: 'cmd:roster-node', input: { operation: lint }, max_visits: 1 }
+  - { node_id: add, kind: agent, recipe: 'cmd:roster-node', input: { operation: add }, max_visits: 1 }
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+edges:
+  - { from: measure, on: outcome, map: { ok: below, fail: failed, error: failed } }
+  - { from: below, on: outcome, map: { refill: collect, enough: done, failed: failed, hitl: failed } }
+  - { from: collect, on: outcome, map: { ok: author, fail: failed, error: failed } }
+  - { from: author, on: outcome, map: { ok: lint, fail: failed, error: failed } }
+  - { from: lint, on: outcome, map: { ok: add, fail: failed, error: failed } }
+  - { from: add, on: outcome, map: { ok: done, fail: failed, error: failed } }

@@ -3,7 +3,7 @@ rail-actor-missing:   # RAIL-ACTOR-LEDGER — an install/rollback/update request
   match: '^rail-actor-missing:'
   domain: ~                   # 운영 메타(설치 문 거절) — 손 표 그대로 · rail.yaml 과 한 목록
   owner: RELEASE-ROCKET
-  subscribers: [RAIL-CANARY, OP]
+  subscribers: [OP]
 els-update-all:       # UPDATE-ALL-GRAPH (대표 12-01 09:5x «REL 이 하게 해주세요») — every update-all incident has ONE repair owner:
   match: '^(els-update-all(-remote|-ghost-host|-deferred-degraded)?:|unidentified-tab-stale:)'   # 원격 호스트 실패 · 유령 호스트 · 보류(degraded) 호스트 · 로컬 els 주인 없음 · 대상 수 모름 · 대기 소진 · 식별 안 된 탭
   domain: ~                   # 운영 메타(레일 뒤 자리 이동) — src/els/update-all-incident.ts 가 주인을 여기서 읽는다(상수 0)

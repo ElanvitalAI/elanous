@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RELEASE-WIN-SIGN-HOST-ABSENT": {
+      "expect": "green",
+      "greenSince": "2026-12-21 RELEASE-WIN-SIGN-HOST-ABSENT",
+      "reason": "Empty host ledger and failed Mac build still publish the verified Windows cut. Failed setup releases the VM without signing."
+    }
+  }
+}

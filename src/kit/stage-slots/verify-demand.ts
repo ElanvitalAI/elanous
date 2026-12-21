@@ -1,3 +1,4 @@
+import { testJob } from '../gate-desk/cheap-check.js';
 // GUARDIAN-KNOB-NOEFFECT-FALSE-FREEZE — sample the queues for queue baselines and due cap rows.
 import { readFileSync } from 'node:fs';
 import { dispatchLaneRoom, type Job, type JobKinds, type RoomHost } from '../gate-desk/index.js';
@@ -40,7 +41,7 @@ export function stageVerification(source: () => VerificationSource, now: number)
       return { demand, hostRoom, capRoom: Math.max(0, cap - occupied) };
     }
     const kind = s.kinds.kinds.get('pregate-light')!;
-    const demand = s.jobs.filter(j => j.kind === kind.id && runnable(j)).length;
+    const demand = s.jobs.filter(j => testJob(j.kind) && runnable(j)).length;
     const room = dispatchLaneRoom(kind.lane, s.hosts, running, s.kinds, cap);
     return { demand, hostRoom: [...room.free.values()].reduce((a, b) => a + b, 0), capRoom: room.budget ?? null };
   };

@@ -211,11 +211,17 @@ async function runSeedTrial(
   if (end?.state !== seedDef.expectedState) {
     return `${seedDef.id}: expected state ${seedDef.expectedState}, got ${end?.state ?? 'null'} (${end?.reason ?? ''})`;
   }
-  if (seedDef.axis === 'TOOLCAP') {
-    const resumedSameSession = sessions.length === 2 && Boolean(sessions[1]?.includes('--session')) && Boolean(sessions[1]?.includes(sessionId));
-    if (end?.turns !== 2 || !resumedSameSession) {
-      return `${seedDef.id}: expected TOOLCAP to resume same session in 2 turns, got turns=${end?.turns}, sessions=${sessions.length}`;
-    }
+  // Fleet collection folds blocked and budget into failed. Check the original exit and each retry.
+  const resumed = sessions.slice(1).every(argv => {
+    const flag = argv.indexOf('--session');
+    return flag >= 0 && argv[flag + 1] === sessionId;
+  });
+  if (end.turns !== seedDef.replies.length || sessions.length !== end.turns || !resumed
+    || end.sessionId !== sessionId || !end.reply.includes(seedDef.replies.at(-1)!)) {
+    return `${seedDef.id}: expected ${seedDef.replies.length} same-session turns, got ${end.turns} (${end.reason})`;
+  }
+  if (seedDef.axis === 'DONE-NEEDS-ARTIFACT' && !end.reason.includes('done without artifact: no PR named')) {
+    return `${seedDef.id}: missing artifact verdict (${end.reason})`;
   }
   if (seedDef.expectedPushed) {
     const remoteRework = remoteTip ? git(remote, ['show', `${ref}:rework.txt`]) : '';
@@ -243,29 +249,29 @@ async function runSeedTrial(
   return null;
 }
 
-export const simWorldScenarios: readonly SimWorldScenario[] = [
-  {
-    id: 'CHILD-HARNESS-SALVAGE-PUSH',
-    title: 'Synthetic capsule exits cover push and handoff',
-    async run(ctx) {
-      const { seeds, draftBase } = loadSyntheticSeeds();
-      const coverageError = checkCoverage(seeds);
-      if (coverageError) {
-        return { ok: false, diff: coverageError, reason: coverageError };
-      }
-      const failures: string[] = [];
-      for (const [index, seedDef] of seeds.entries()) {
-        const failure = await runSeedTrial(ctx, seedDef, index, draftBase);
-        if (failure) failures.push(failure);
-      }
-      ctx.recorder.event('simkit.metric', {
-        tasks: seeds.length,
-        completed: seeds.length - failures.length,
-        hints: 0,
-      });
-      return failures.length === 0
-        ? { ok: true }
-        : { ok: false, diff: failures.join(' | '), reason: failures[0]! };
-    },
+export const salvagePushScene: SimWorldScenario = {
+  id: 'CHILD-HARNESS-SALVAGE-PUSH',
+  title: 'Synthetic capsule exits cover push and handoff',
+  async run(ctx) {
+    const { seeds, draftBase } = loadSyntheticSeeds();
+    const coverageError = checkCoverage(seeds);
+    if (coverageError) {
+      return { ok: false, diff: coverageError, reason: coverageError };
+    }
+    const failures: string[] = [];
+    for (const [index, seedDef] of seeds.entries()) {
+      const failure = await runSeedTrial(ctx, seedDef, index, draftBase);
+      if (failure) failures.push(failure);
+    }
+    ctx.recorder.event('simkit.metric', {
+      tasks: seeds.length,
+      completed: seeds.length - failures.length,
+      hints: 0,
+    });
+    return failures.length === 0
+      ? { ok: true }
+      : { ok: false, diff: failures.join(' | '), reason: failures[0]! };
   },
-];
+};
+
+export const simWorldScenarios: readonly SimWorldScenario[] = [salvagePushScene];

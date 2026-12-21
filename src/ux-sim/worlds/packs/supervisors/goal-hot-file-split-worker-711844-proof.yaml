@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-HOT-FILE-SPLIT-WORKER-711844-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-HOT-FILE-SPLIT-WORKER-711844-PROOF.ts

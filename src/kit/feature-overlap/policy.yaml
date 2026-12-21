@@ -28,7 +28,8 @@ kind_weight:
   conflict: 3
 
 # edge weight = stage_weight(a) × stage_weight(b) × kind_weight(kind) × liveness(a) × liveness(b) (kit/pin-liveness).
-# Level by weight (inclusive lower bounds). Below weak = no edge. strong also needs kind conflict (a real merge conflict).
+# Level by weight (inclusive lower bounds). Below weak = no edge. a confirmed conflict can serialize. Shared-file pressure only alerts.
+strong_file_prs: 3
 level_min:
   weak: 0.005
   medium: 0.2
@@ -95,3 +96,7 @@ hot_file_split:
   owner: TC
   priority: P2
   max_cells_per_tick: 2
+# HOT-FILE-SPLIT structure receipt (hot-split.ts splitStructureReceipt) — the proof a split cell's done criterion asks for:
+#   min_modules 2  «책임 단위 모듈 둘 이상»: one file left whole is not a split · the receipt also demands cycles 0
+split_receipt:
+  min_modules: 2

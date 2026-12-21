@@ -39,6 +39,6 @@ test('train queue publishes demand to the real allocator, including empty queue'
     const b = stageSlotsTick({ now, policy, signalRows: readStageSignals(path), prev: a.snapshot, hosts, ghShareLeft: 1 });
     const second = b.snapshot.stages.land as { queueDepth?: number; cap: number };
     expect(second.queueDepth).toBe(0);
-    expect(second.cap).toBe(land.floor);
+    expect(second.cap).toBe(first.cap);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

@@ -77,6 +77,20 @@ const declaredAs = (text: string, seat: string, space: string): { row: unknown; 
 export function federationWithHand(text: string, seat: string, decl: FederationHandDecl, space: string): string {
   const doc = parseDocument(text);
   if (doc.errors.length) throw new Error(`federation.yaml: ${doc.errors[0]!.message}`);
+  // Workspace validation requires a matching SSH declaration for the new remote seat.
+  // The probe already used this SSH name. Never replace a configured alias.
+  if (!doc.hasIn(['hosts', decl.host]) && !doc.hasIn(['seats', seat])) {
+    const lines = text.split('\n');
+    const hosts = blockOf(lines, 'hosts', 0);
+    if (hosts && hosts.end > hosts.start) {
+      const indent = indentOf(lines.slice(hosts.start + 1, hosts.end).find(isContent)!);
+      lines.splice(hosts.end, 0, ' '.repeat(indent) + JSON.stringify(decl.host) + ': { ssh: ' + JSON.stringify(decl.host) + ' }');
+      text = lines.join('\n');
+    } else {
+      doc.setIn(['hosts', decl.host], doc.createNode({ ssh: decl.host }));
+      text = String(doc);
+    }
+  }
   const viaText = textWithHand(text, seat, decl, space);
   if (viaText !== null) {
     try { const got = declaredAs(viaText, seat, space); if (got.row && got.listed && !parseDocument(viaText).errors.length) return viaText; } catch { /* fall back */ }

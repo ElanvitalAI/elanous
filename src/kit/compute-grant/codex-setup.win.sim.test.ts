@@ -185,3 +185,47 @@ describe('class code — Windows credential handling', () => {
     expect(parseWhoamiSid('error')).toBeNull();
   });
 });
+
+import { redeemCode } from './client.js';
+import { configureMeshySeat } from './codex-setup.js';
+import { newSeatToken, newShareCode, parseGrantPolicy } from './policy.js';
+import grantPolicy from '../../../graphs/policies/compute-grant.yaml';
+
+test('Meshy redeem writes only the URL and bearer variable, protects the token and restores both files', async () => {
+  const pc = windowsPc();
+  mkdirSync(pc.codex);
+  const config = '\uFEFF# personal\r\n[projects]\r\n# keep';
+  const env = 'USER_VAR=kept\r\n\r\n';
+  writeFileSync(pc.cfg(), config);
+  writeFileSync(pc.env(), env);
+  const relay = 'https://' + parseGrantPolicy(grantPolicy).relay.bind;
+  const token = newSeatToken(), code = newShareCode();
+  const secret = 'synthetic-provider-secret';
+  const redeem = (job: string) => redeemCode(code, { install: 'sim-device', name: 'sim', relay, meshyCodex: pc.deps,
+    seatsPath: join(pc.home, 'seats.json'), fetch: async () => Response.json({ token, seat: 'seat', grant: 'grant',
+      key: secret, badge: { from: 'Simulation', until: '2027-01-02', jobs: [job] } }) });
+  expect((await redeem('image-to-3d')).ok).toBe(true);
+  expect(readFileSync(pc.cfg(), 'utf8')).toBe(config);
+  for (const job of ['text-to-3d', 'image-to-3d-meshy']) expect((await redeem(job)).ok).toBe(true);
+  const text = readFileSync(pc.cfg(), 'utf8');
+  expect(text).not.toContain(token);
+  expect(text).not.toContain(secret);
+  expect((Bun.TOML.parse(text.slice(1)) as { mcp_servers: unknown }).mcp_servers).toEqual({
+    'elanous-meshy': { url: relay + '/mcp', bearer_token_env_var: 'ELANOUS_MESHY_SEAT' },
+  });
+  expect(readFileSync(pc.env(), 'utf8')).toContain('ELANOUS_MESHY_SEAT=' + token);
+  expect(pc.calls[0]?.bytesAtProtect).toBe(0);
+  expect(() => configureMeshySeat(pc.deps, { relay: relay + '/other', token: newSeatToken() })).toThrow('changing relays');
+  expect(readFileSync(pc.cfg(), 'utf8')).toBe(text);
+  expect(configureMeshySeat(pc.deps)).toBe(true);
+  expect(readFileSync(pc.cfg())).toEqual(Buffer.from(config));
+  expect(readFileSync(pc.env())).toEqual(Buffer.from(env));
+});
+
+test('Meshy ACL failure rolls back config and leaves no token', () => {
+  const pc = windowsPc({ protect: () => { throw new Error('ACL failed'); } });
+  const relay = 'https://' + parseGrantPolicy(grantPolicy).relay.bind;
+  expect(() => configureMeshySeat(pc.deps, { relay, token: newSeatToken() })).toThrow('ACL failed');
+  expect(existsSync(pc.cfg())).toBe(false);
+  expect(existsSync(pc.env())).toBe(false);
+});

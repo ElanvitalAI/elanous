@@ -97,6 +97,7 @@ import type { TrustedTlsEdge } from "./tls-edge.js";
 import { ensureAuthToken } from "../../auth/acp-token.js";
 import { listChecklist, type Checklist } from "../../release-loop/checklist.js";
 import { pushEvent, type NexusState } from "../state/state.js";
+import { spotAccess, type PeerWhois } from "./spot-access.js";
 import { DEFAULT_NEXUS_HTTP_PORT } from "../default-port.js";
 import { effectiveInstanceRoot } from "../../instance/resolve.js";
 import {
@@ -1974,6 +1975,8 @@ export function probeNexusHttpPort(
 export type NexusWsBridgeInit = Omit<WsBridgeOpts, "hostname" | "port">;
 
 export interface NexusHttpServerOpts {
+  peerWhois?: PeerWhois;
+  hqQueryHandler?: (req: Request) => Promise<Response>;
   /** Nexus-owned worker registry snapshot; never supplied by a TUI request. */
   workerRegistrySnapshot?: () => WorkerRegistrySnapshot;
   /** SUBAGENT-WORKING-UX: canonical Worker Registry projection shared across header, els, TUI, and desktop/PWA. */
@@ -2922,19 +2925,15 @@ export async function routeRequest(
   remoteElsCapabilities?: RemoteElsCapabilities,
 ): Promise<Response | undefined> {
   const inboundPath = new URL(req.url).pathname;
-  if (mainListenerRequiresTailnetIdentity(inboundPath) && !isVerifiedTailnetRequest(req)) {
+  const peer = (server as BunServerLike & {
+    requestIP?: (request: Request) => { address: string } | null;
+  }).requestIP?.(req)?.address;
+  const access = await spotAccess(req, peer, opts.peerWhois);
+  if (access === "deny" || (access !== "query" &&
+      mainListenerRequiresTailnetIdentity(inboundPath) && !isVerifiedTailnetRequest(req))) {
     return jsonResponse({ error: "forbidden" }, 403);
   }
-  // Register peer context before any HTTP handler reaches checkAuth. Missing
-  // requestIP is explicitly unknown so same-origin headers fail closed.
-  registerAuthPeerAddress(
-    req,
-    (
-      server as BunServerLike & {
-        requestIP?: (request: Request) => { address: string } | null;
-      }
-    ).requestIP?.(req)?.address,
-  );
+  registerAuthPeerAddress(req, peer);
   // HANDLE-BARE-HOST-WEBCCHAT-PROXY ⓐ (#39024 must ⓐ) — 위
   // wireRelayHostChannelMember 로 decideAuth 의 emt_ 신뢰채널 갈래에 회원 토큰
   // 검증기를 주입한다(라우팅 첫 checkAuth 전).
@@ -2946,6 +2945,9 @@ export async function routeRequest(
     const adminDecision = guardAdminNexusHostRequest(req, opts.metaApi);
     if (adminDecision) return adminDecision;
   }
+  // Keep direct tagged requests out of app-host, proxy and upgrade dispatch.
+  if (access === "query") return serveHqQuery(req, opts);
+  if (access === "remember") return serveElanRemote(req, true);
   // NEXUS-APP-HOST-S1 — app host is a separate hostname/origin from the PWA.
   // Handle it before owner API routing; an app-host request must never reach /v1.
   // 출처: #39009 — 릴레이에서 넘어온 bare `<handle>.elanous.app` 원점은 앱 호스트가
@@ -2965,6 +2967,18 @@ export async function routeRequest(
   const response = await routeShellRequest(req, opts, server, bridge, devProxyRef, bind,
     gridDataSource, loopEdgesDataSource, remoteElsCapabilities);
   return response && protectBrowserShellResponse(req, response);
+}
+
+async function serveHqQuery(req: Request, opts: NexusHttpServerOpts) {
+  const { handleHqQuery } = await import("../../kit/hq-query-gate/serve.js");
+  return (opts.hqQueryHandler ?? handleHqQuery)(req);
+}
+
+async function serveElanRemote(req: Request, rememberOnly: boolean) {
+  const { liveElanRemote } = await import("./elan-remote.js");
+  const { prodInstanceRoot } = await import("../../instance/resolve.js");
+  const root = effectiveInstanceRoot();
+  return liveElanRemote(req, root, root === prodInstanceRoot() ? "prod" : "test", rememberOnly);
 }
 
 async function routeShellRequest(
@@ -3605,7 +3619,7 @@ retry.addEventListener('click',async()=>{
 
   // Host heartbeats are accepted only over the protected machine transport and are bound to their expiring machine token.
   if (pathname === "/v1/resource-ledger/host-readiness") {
-    if (method !== "POST")
+    if (method !== "POST" && method !== "GET")
       return jsonResponse({ error: "method-not-allowed" }, 405);
     if (!isResourceLedgerTransportSecure(req, opts, server))
       return jsonResponse({ error: "secure-transport-required" }, 403);
@@ -4967,8 +4981,7 @@ retry.addEventListener('click',async()=>{
   }
 
   if (pathname === "/hq/q" || pathname === "/hq/q/stats") {
-    const { handleHqQuery } = await import("../../kit/hq-query-gate/serve.js");
-    return handleHqQuery(req);
+    return serveHqQuery(req, opts);
   }
   if (pathname === "/hq/mail/stream" || pathname === "/hq/mail/stream/stats") {
     const { liveHqMailStream } = await import("../../kit/remote-hand/hq-mail-stream.js");
@@ -5270,10 +5283,7 @@ retry.addEventListener('click',async()=>{
   }
 
   if (pathname === "/v1/elan/remote") {
-    const { liveElanRemote } = await import("./elan-remote.js");
-    const { prodInstanceRoot } = await import("../../instance/resolve.js");
-    const root = effectiveInstanceRoot();
-    return liveElanRemote(req, root, root === prodInstanceRoot() ? "prod" : "test");
+    return serveElanRemote(req, false);
   }
 
   if (pathname === "/v1/release/checklist") {

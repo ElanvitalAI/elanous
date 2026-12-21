@@ -154,8 +154,8 @@ describe('listed Elan pass (judge-butler path)', () => {
     tickFiles(w.home, at(31), 2, 0.02);
     const r1 = await pass(w, at(31));
     expect(r1?.picks).toEqual([]);
-    expect(r1?.incidents).toEqual(['elan-contradiction:judge-butler:acted-0']);
-    expect(w.posted).toEqual(['OP elan-contradiction:judge-butler:acted-0:2026-12-06']);
+    expect(r1?.incidents).toEqual(['elan-brain-blocked:judge-butler']);
+    expect(w.posted).toEqual(['OP elan-brain-blocked:judge-butler:2026-12-06']);
     expect(r1?.facts.some(f => f.includes('두뇌 막힘(brain-high 없음)'))).toBe(true);
     const st = JSON.parse(readFileSync(join(w.home, 'elan-state.json'), 'utf8')) as { marks: Record<string, string> };
     expect(st.marks['elan:since']).toBe(T0.toISOString());

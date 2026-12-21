@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/JUDGE-UP-NO-SCENE-0-4-22": {
+      "expect": "green",
+      "greenSince": "2026-12-21 JUDGE-UP-NO-SCENE-0-4-22",
+      "reason": "The checkout reader clears the false no-scene refusal for a passing receipt while an unreadable PR source still blocks signing."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/GOAL-RTCU-REVERSIBLE-COMPUTER-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Risky tasks run inside a snapshot of an experiment:allowed ledger VM first: a working run returns a result card with a receipt, a failing run is rolled back with a reason card, the real PC does not change, and applying to it waits for the user; an unreachable VM or failed rollback becomes needs-human, never a real-PC fallback."
+    }
+  }
+}

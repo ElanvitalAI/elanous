@@ -1,0 +1,9 @@
+# Copy to <config>/recipes/credentials/fake-issuance.yaml. The desktop must grant
+# the exact document, operation, handle and selector. Press Done after issuing.
+schema: recipe@1
+kind: web·credential
+steps:
+  - { verb: open, url: https://issuer.invalid/issue }
+  - { verb: fill, secretRef: 'site:issuer.invalid:password', selector: '#password' }
+  - { verb: handoff }
+  - { verb: capture, secretRef: 'site:issuer.invalid:API_KEY', selector: '#issued' }

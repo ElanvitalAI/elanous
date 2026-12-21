@@ -46,3 +46,7 @@ export function resolveHandRuntimeHandler({ runtime, verb }: HandRuntimeSelectio
   if (!handler) throw new Error(`Hand runtime "${runtime}" does not declare verb "${verb}"`);
   return handler;
 }
+
+export function handRuntimeNames(): string[] {
+  return [...(rows ??= loadRows()).keys()];
+}

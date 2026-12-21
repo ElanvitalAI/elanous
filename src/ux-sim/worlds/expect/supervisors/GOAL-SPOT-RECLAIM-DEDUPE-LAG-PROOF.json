@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SPOT-RECLAIM-DEDUPE-LAG-PROOF": {
+      "expect": "green",
+      "greenSince": "SPOT-RECLAIM-DEDUPE-LAG",
+      "reason": "Three identical probes inside one keepalive wake cloud confirmation. A success resets the streak."
+    }
+  }
+}

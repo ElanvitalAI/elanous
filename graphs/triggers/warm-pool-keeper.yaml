@@ -1,0 +1,23 @@
+graph_id: warm-pool-keeper
+version: 1
+supervisors:
+  - { ref: 'loop:heal@1', role: primary, scope: run, authority: [repair, hitl] }
+loop:
+  title: HEAL warm spot pool
+  root: 수호자
+  managed_by: trigger-registry
+  description: Reconcile GUARDIAN targets with fresh onboarding and capability evidence. The spot graph executes reservations under its budget and drain guards.
+  owner: HEAL
+  trigger: { cron: '*/5 * * * *' }
+  goal: { kind: file-mtime, path: '{seatState}/RES/graph-state/spot-workers/warm.json' }
+  failure: { goal_deadline_min: 10, max_attempts: 1, backoff_sec: [60] }
+  legacy: { kind: marker, path: '{seatState}/OP/tools/.graph-cutover/warm-pool-keeper' }
+  cutover_after: 0
+entry_node: reconcile
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: reconcile, kind: agent, recipe: 'cmd:res-spot-warm-keeper', max_visits: 1 }
+  - { node_id: done, kind: gate, max_visits: 1 }
+  - { node_id: failed, kind: gate, max_visits: 1 }
+edges:
+  - { from: reconcile, on: outcome, map: { ok: done, error: failed } }

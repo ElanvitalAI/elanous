@@ -8,6 +8,8 @@
 //   Another decider name must be injected (`deciders`) — unknown = failed (fail-closed). context.requiresApproval → needs-human.
 // make: context.kind (what is made: doc · code · card …) → an injected maker (`makers`) · unknown kind = failed (fail-closed) ·
 //   context.doneWhen (≥1) is required — a made thing without its check is never «done» (the maker's `checks` must cover it).
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import type { InProcessHandler, InProcessHandlerContext, InProcessHandlerResult } from './in-process-registry.js';
 
 type Obj = Record<string, unknown>;
@@ -86,7 +88,7 @@ export function createTaDecideHandler(deps: { readonly deciders?: Readonly<Recor
 }
 
 // ── make ─────────────────────────────────────────────────────────────────────────────────────────────────────────────
-export interface MakeRequest { readonly ask: string; readonly kind: string; readonly doneWhen: readonly string[]; readonly params: Obj; readonly prior: unknown; readonly graphId: string; readonly runId: string; readonly nodeId: string }
+export interface MakeRequest { readonly artifactDir?: string; readonly ask: string; readonly kind: string; readonly doneWhen: readonly string[]; readonly params: Obj; readonly prior: unknown; readonly graphId: string; readonly runId: string; readonly nodeId: string }
 export interface MakeOutcome { readonly ok: boolean; readonly ref: string | null; readonly checks: Readonly<Record<string, boolean>>; readonly costUsd?: number; readonly note?: string }
 export type Maker = (req: MakeRequest) => MakeOutcome | Promise<MakeOutcome>;
 
@@ -96,15 +98,17 @@ export function createTaMakeHandler(deps: { readonly makers?: Readonly<Record<st
     const at = clock();
     const { ask, ctx, prior } = envelopeOf(context);
     const kind = typeof ctx.kind === 'string' ? ctx.kind.trim() : '';
-    const doneWhen = Array.isArray(ctx.doneWhen) ? ctx.doneWhen.filter((x): x is string => typeof x === 'string' && !!x.trim()) : [];
+    const doneWhen = Array.isArray(ctx.doneWhen) ? Array.from<unknown>(ctx.doneWhen) : [];
     const fail = (error: string, code: string, extra: Obj = {}): InProcessHandlerResult => ({ ok: false, outcome: 'failed', error, result: { made: false, ...extra }, evidence: { handler: 'ta-make', kind, at, error: code } });
     if (!ask) return fail('ta-make requires an ask (what to make)', 'missing-ask');
     if (!kind) return fail('ta-make requires context.kind (doc · code · card …)', 'missing-kind');
-    if (!doneWhen.length) return fail('ta-make requires context.doneWhen — a made thing without its check is never done', 'missing-done-when');
+    if (!doneWhen.length || !doneWhen.every((x): x is string => typeof x === 'string' && !!x.trim())) {
+      return fail('ta-make requires context.doneWhen — a made thing without its check is never done', 'missing-done-when');
+    }
     const maker = deps.makers && Object.hasOwn(deps.makers, kind) ? deps.makers[kind] : undefined;
     if (typeof maker !== 'function') return fail(`ta-make has no maker for kind ${kind}`, 'unregistered-maker');
     try {
-      const r = await maker({ ask, kind, doneWhen, params: isObj(ctx.params) ? ctx.params : {}, prior, graphId: context.graphId, runId: context.runId, nodeId: context.nodeId });
+      const r = await maker({ artifactDir: context.artifactDir, ask, kind, doneWhen, params: isObj(ctx.params) ? ctx.params : {}, prior, graphId: context.graphId, runId: context.runId, nodeId: context.nodeId });
       const cost = typeof r.costUsd === 'number' ? { costUsd: r.costUsd } : {};
       const missing = doneWhen.filter(c => r.checks[c] !== true);
       if (!r.ok || !r.ref) return { ...fail(r.note ?? `maker ${kind} did not make it`, 'maker-failed', { ref: r.ref }), ...cost };
@@ -115,4 +119,33 @@ export function createTaMakeHandler(deps: { readonly makers?: Readonly<Record<st
 }
 
 export const taDecideHandler = createTaDecideHandler();
-export const taMakeHandler = createTaMakeHandler();
+// Materialize supplied source locally, or draft from the ask through the configured provider.
+// Neither the caller nor the model chooses a filesystem path or reports its own check results.
+export const createArtifactMaker = (invoke = invokeBrain): Maker => async ({ artifactDir, kind, ask, params, prior, doneWhen }) => {
+  if (!artifactDir) throw new Error('The graph runner must supply an artifact directory');
+  const code = kind === 'code';
+  let content = params.content;
+  if (content === undefined) {
+    const format = code ? 'TypeScript source' : 'Markdown with a level-one title';
+    const draft = await invoke(`Return only ${format}, without an enclosing code fence. Request: ${JSON.stringify({ ask, prior, doneWhen })}`);
+    content = draft.text.trim().replace(/^```(?:ts|typescript|md|markdown)?\s*\n([\s\S]*?)\n```$/i, '$1');
+  }
+  if (typeof content !== 'string') throw new Error('Maker requires string source');
+  await mkdir(artifactDir, { recursive: true });
+  const ref = join(artifactDir, `${crypto.randomUUID()}.${code ? 'ts' : 'md'}`);
+  await writeFile(ref, content, { flag: 'wx', mode: 0o600 });
+  const saved = await readFile(ref, 'utf8');
+  const checks: Record<string, boolean> = { 'non-empty': !!saved.trim() };
+  if (code) {
+    try {
+      new Bun.Transpiler({ loader: 'ts' }).transformSync(saved);
+      checks['syntax-ok'] = true;
+    } catch { checks['syntax-ok'] = false; }
+  } else {
+    checks['has-title'] = /^#[ \t]+\S/.test(saved.trimStart());
+  }
+  return { ok: saved === content, ref, checks };
+};
+
+const artifactMaker = createArtifactMaker();
+export const taMakeHandler = createTaMakeHandler({ makers: { code: artifactMaker, doc: artifactMaker } });

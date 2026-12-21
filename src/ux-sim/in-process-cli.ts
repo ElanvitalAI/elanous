@@ -8,6 +8,7 @@ import { format } from 'node:util';
 import { spawnElanous, spawnElanousBun } from '../instance/spawn-elanous.js';
 import { getElanousConfigDirOverride, resetElanousConfigDir, setElanousConfigDir } from '../elanous-config-dir.js';
 import { getTestStateRoot, setTestStateRoot } from '../nexus/paths.js';
+import { isOperationalEnv } from './operational-env.js';
 import { recordCliChildEvent } from './in-process-cli-539-file-adoption-sim.js';
 
 export interface InProcessCliResult {
@@ -259,7 +260,7 @@ function isolatedEnvironment(
   overrides: InProcessCliOptions['env'] = {},
 ): NodeJS.ProcessEnv {
   const env = { ...process.env };
-  for (const key of Object.keys(env)) if (key.startsWith('ELANOUS_') || key.startsWith('LAND_TRAIN_')) delete env[key];
+  for (const key of Object.keys(env)) if (key.startsWith('ELANOUS_') || isOperationalEnv(key)) delete env[key];
   // A caller that names PATH means that PATH, not the parent process PATH plus the override.
   if (overrides?.PATH !== undefined) delete env.PATH;
   for (const [key, value] of Object.entries(overrides ?? {})) {
@@ -381,7 +382,7 @@ async function runInProcessCli(args: readonly string[], options: InProcessCliOpt
     let exitCode = 0;
     const isolatedEnv = isolatedEnvironment(stateRoot, options.env);
     try {
-      for (const key of Object.keys(process.env)) if (key.startsWith('ELANOUS_') || key.startsWith('LAND_TRAIN_')) delete process.env[key];
+      for (const key of Object.keys(process.env)) if (key.startsWith('ELANOUS_') || isOperationalEnv(key)) delete process.env[key];
       for (const [key, value] of Object.entries(options.env ?? {})) if (value === undefined) delete process.env[key];
       Object.assign(process.env, isolatedEnv);
       setTestStateRoot(stateRoot);

@@ -1864,8 +1864,14 @@ stewardCmd.command('mode [mode]').description('Show or set the steward mode: off
 (await import('./loops/op-pulse-cli.js')).registerPulseCommands(program);
 // OP-PHASE-LEDGER — `eln phase set|show|capacity|explain|propose|calibrate|resource-plan|sign|cos-tick` (내부 문서 `OP-PHASE`).
 (await import('./cli/op-phase-cli.js')).registerPhaseCommands(program);
+program.command('readiness').description('Resource readiness policy').command('checklist')
+  .description('List readiness checks and repairs').option('--kind <k>').option('--md', 'Render Markdown')
+  .action(async (o: { kind?: string; md?: boolean }) => {
+    console.log((await import('./kit/host-readiness/checklist.js')).checklist(o.kind, o.md));
+  });
 // OPS-VALUES-LEDGER-DOORS — `eln ops-value set|unset|show|history|sync|export|import` (operating values in the ledger · never a PR).
 (await import('./cli/ops-value-cli.js')).registerOpsValueCommands(program);
+(await import('./cli/fail-cli.js')).registerFailureCommands(program);
 (await import('./cli/risk-phase-cli.js')).registerRiskCommands(program); // RISK-PHASE-PROTOCOL — `eln risk tick · status · snapshot · report`
 (await import('./cli/recipe-cli.js')).registerRecipeCommands(program);
 // COACH-CONTEXT-AUTO-INJECT — `eln coach act|list` · `eln op world [--write]`.
@@ -1896,7 +1902,9 @@ stewardCmd.command('mode [mode]').description('Show or set the steward mode: off
 // QA-LEDGER-3H-RETRO (대표 11-30 09:3x) — `eln qa ledger|retro`: the question ⊕ answer ledger (a view over ✋ · blocks · mail · judge · land).
 (await import('./kit/qa-ledger/qa-cli.js')).registerQaCommands(program);
 // PIPELINE-CHECK (대표 12-06 15:0x) — `eln pipeline check [--json]`: every stage measured, the bottleneck vs 30 lands/h (graphs/pipeline/check.yaml).
-program.command('pipeline').description('Pipeline checks (supply · implement · gate · review · land · rail · health)')
+const pipelineCmd = program.command('pipeline').description('Pipeline checks (supply · implement · gate · review · land · rail · health)');
+(await import('./cli/stage-slots-command.js')).registerStageSlotsCommand(pipelineCmd);
+pipelineCmd
   .command('check').description('Measure every pipeline stage, name the bottleneck and its R&R owner — one ledger row (graphs/policies/pipeline-check.yaml)')
   .option('--json', 'one JSON line').option('--state-root <dir>', 'state root (default: this instance)')
   .action(async (opts: { json?: boolean; stateRoot?: string }) => { process.exitCode = await (await import('./kit/pipeline-check/run.js')).runPipelineCheckCli(opts); });
@@ -5057,6 +5065,10 @@ selfCmd
       const { gateHostReservationRoot } = await import('./release-loop/gate-host-reservation.js');
       process.exitCode = await dispatchHeavyCheck({
         tool: 'self-gate', repo, installPwa: true, remoteArgv, refs: gateBase ? [gateBase] : [], reservationRoot: gateHostReservationRoot(),
+        // CHECK-REMOTE-HOST-VIA-PLACEMENT: hosts from the placement door · a failed remote moves on · never a local fallback
+        // (a host the person named is honoured as is — unmeasured when it fails, as before)
+        ...(typeof opts.remote === 'string' ? {} : { candidates: () => (require('./self-implement/gate-remote.js') as typeof import('./self-implement/gate-remote.js')).placementRemoteHosts('pregate', 'self-gate') }),
+        noLocalFallback: true,
         localOnlyReason,
         explicitRemoteOnly: opts.remote !== undefined, reportRemoteHost: true,
         flags: { remote: typeof opts.remote === 'string' ? opts.remote : opts.remote ? true : undefined, local: !!opts.local },
@@ -6713,6 +6725,7 @@ selfCmd
   .command('review <pr...>')
   .description('자율 PR 리뷰 — GitHub PR(번호/URL/여러개)을 elanous 리뷰어(substrate·codex 사다리 best 칸)가 correctness/미배선/수용기준/설계 검증. gh pr diff → verdict(pass/warn/fail)+must-fix/should-fix. read-only(머지 안 함). --intent 로 리뷰 의도 지정(생략 시 PR 본문 → 제목 → `PR <번호>` 순 폴백).')
   .option('--intent <text>', '리뷰 의도/수용기준(생략 시 PR 본문 → 제목 → `PR <번호>` 순 폴백)')
+  .option('--body <id>', 'Run the reviewer through a mission, native or child-harness body')
   .option('--model <model>', '리뷰어 모델(기본 = codex 사다리 best 칸·ELANOUS_PR_REVIEW_MODEL)')
   .option('--acp', '⭐ ACP(독립 프로세스)로 리뷰 — API 대신 선택한 ACP 백엔드로 독립 리뷰')
   .option('--acp-model <alias>', 'ACP 모델 tier (지정 시 고정, 생략 시 선택한 백엔드 기본값)')
@@ -6729,7 +6742,7 @@ selfCmd
   .option('--over-cap-reason <reason>', '저장 리뷰 r5 상한 이후 이번 호출 1회 예외 사유(doctor.review cap-override 기록)')
   .option('--classification-from <seat>', '미분류 보안 지적 요청 발신 자리(수신 자리도 명시 필요)')
   .option('--classification-to <seat>', '미분류 보안 지적 재분류 요청을 받을 판정자 자리')
-  .action(async (prParts: string[], opts: { intent?: string; model?: string; acp?: boolean; acpModel?: string; acpBackend?: string; acpTimeout?: string; context?: string[]; contextText?: string[]; contextPack?: boolean; json?: boolean; save?: string; sinceReview?: string; full?: boolean; scope?: string; overCapReason?: string; classificationFrom?: string; classificationTo?: string }, command: Command) => {
+  .action(async (prParts: string[], opts: { body?: string; intent?: string; model?: string; acp?: boolean; acpModel?: string; acpBackend?: string; acpTimeout?: string; context?: string[]; contextText?: string[]; contextPack?: boolean; json?: boolean; save?: string; sinceReview?: string; full?: boolean; scope?: string; overCapReason?: string; classificationFrom?: string; classificationTo?: string }, command: Command) => {
     if (!!opts.classificationFrom !== !!opts.classificationTo) { ui.error('분류 요청에는 --classification-from 과 --classification-to 둘 다 필요합니다.'); process.exit(2); }
     const prArgs = prParts.flatMap((p) => String(p).split(/[,\s]+/).filter(Boolean)); // 번호/#번호/URL·콤마목록.
     if (!prArgs.length) { ui.error('PR 필요: elanous self review <번호|URL> [..]'); process.exit(2); }
@@ -6883,7 +6896,9 @@ selfCmd
       return out.failed ? 1 : 0;
     };
     try {
-      if (process.env[placement.REVIEW_PLACED_ENV] === '1') {
+      if (opts.body !== undefined) {
+        exitCode = await runHere(prArgs);
+      } else if (process.env[placement.REVIEW_PLACED_ENV] === '1') {
         exitCode = await runHere(prArgs, placedReviewBrain(process.env));
       } else {
         const ports = placement.livePlacementDeps(stateRoot);
@@ -12469,13 +12484,14 @@ program
   .command('link')
   .description('Print a one-tap connect link (and a QR code) for the Elanous phone app')
   .option('--simulator', 'Use the loopback address (the simulator on this Mac) instead of the tailnet address — `--local` is taken by the global remote flag')
+  .option('--relay', 'Use the end-to-end encrypted relay (nexus.relay) even when a tailnet address exists — no tailnet needed on the phone')
   .option('--android [serial]', 'Hand the link straight to a USB-connected Android phone (adb reverse + am start · the token is never printed)')
   .option('--temp', 'Use a short-lived token instead of the owner token')
   .option('--ttl <duration>', 'Lifetime for --temp (max 24h)', '24h')
   .option('--no-qr', 'Do not print a QR code')
-  .action(async (opts: { simulator?: boolean; android?: boolean | string; temp?: boolean; ttl: string; qr: boolean }) => {
+  .action(async (opts: { simulator?: boolean; relay?: boolean; android?: boolean | string; temp?: boolean; ttl: string; qr: boolean }) => {
     const { runPhoneLink } = await import('./cli/phone-link.js');
-    process.exitCode = await runPhoneLink({ local: opts.simulator, android: opts.android, temp: opts.temp, ttl: opts.ttl, qr: opts.qr });
+    process.exitCode = await runPhoneLink({ local: opts.simulator, relay: opts.relay, android: opts.android, temp: opts.temp, ttl: opts.ttl, qr: opts.qr });
   });
 
 // ── ACP — Agent Client Protocol (claude-code, codex, ...) ──

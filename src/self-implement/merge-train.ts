@@ -1,3 +1,5 @@
+import { landOverlap } from '../kit/land-overlap/index.js';
+import { gitAt } from '../git-fs/smart-run.js';
 import { spawnSync, type SpawnSyncOptionsWithStringEncoding } from 'node:child_process';
 import { mergeTree } from '../kit/smart-merge/merge-tree.js';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -8,7 +10,7 @@ import { planCulpritDriftRepair, type RepairPlan } from '../cli/pr-land-drift-re
 import { addedLines, checkTheirsLinesKept, collectConflictAnalysis, parseMergeTreeConflictPaths, planConflictRepair, type ConflictRepairPlan } from '../kit/smart-merge/append-merge.js';
 import { SPAWN_SYNC_MAX_BUFFER } from '../util/spawn-sync-output.js';
 
-export type TrainCandidate = { number: number; head: string; title?: string; body?: string; files?: string[]; filesUnmeasured?: boolean };
+export type TrainCandidate = { repo?: string; number: number; head: string; title?: string; body?: string; files?: string[]; filesUnmeasured?: boolean };
 export type TrainDeferred = { number: number; reason: 'overlap' | 'files-unknown'; with?: number[] };
 export type TrainConflict = { number: number; reason: 'conflict'; files: string[]; repairPlan?: ConflictRepairPlan };
 export type TrainIntegration = { commitSha?: string; conflicts: TrainConflict[]; conflictPlans?: TrainConflict[]; unmeasured?: boolean };
@@ -69,7 +71,9 @@ export function planTrain(candidates: readonly TrainCandidate[], { maxBatch }: {
     } else if (unknown || batch.some((item) => item.filesUnmeasured || !item.files)) {
       deferred.push({ number: candidate.number, reason: 'files-unknown' });
     } else {
-      const overlapping = batch.filter((item) => item.files!.some((file) => candidate.files!.includes(file))).map((item) => item.number);
+      const overlapping = batch.filter((item) => landOverlap(
+        { head: candidate.head, files: candidate.files! }, { head: item.head, files: item.files! },
+        candidate.repo ? gitAt(candidate.repo) : undefined).verdict !== 'disjoint').map((item) => item.number);
       if (overlapping.length) deferred.push({ number: candidate.number, reason: 'overlap', with: overlapping });
       else if (batch.length < maxBatch) batch.push(candidate);
       // A full batch leaves later candidates untouched for the next selection.

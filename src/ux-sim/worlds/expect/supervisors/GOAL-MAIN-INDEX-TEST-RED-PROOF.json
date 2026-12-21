@@ -4,7 +4,7 @@
     "supervisors/GOAL-MAIN-INDEX-TEST-RED-PROOF": {
       "expect": "green",
       "greenSince": "2026-12-15",
-      "reason": "Control, ops-ui and ops-fleet default families are their host families plus the seat search natives and the control manual renders seven families with memory_save and firecrawl; the pinned harness-ask plan equals planAskFleet's answer for a verified non-HQ host and the bypassed branch is the HQ-identity-unknown refusal; the two test files carry the pin and the ripgrep fixture with their reasons and placement coverage remains."
+      "reason": "Control, ops-ui and ops-fleet default families are their host families plus the seat search natives and the control manual renders seven families with memory_save and firecrawl; the pinned harness-ask plan equals planAskFleet's answer for a verified non-HQ host and for an unresolved worker; the two test files carry the pin and the ripgrep fixture with their reasons and placement coverage remains."
     }
   }
 }

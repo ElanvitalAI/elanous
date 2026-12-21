@@ -1,5 +1,6 @@
 // LOOP-AGENT v2 generic shell — body registry: card id → lazily loaded L1 body. A card without a registered body is listed
 // («몸 없음») and refuses tick/voice — the card alone never acts.
+import { loopDirectoryId } from './organ-id.js';
 import type { AgentCard } from './card.js';
 import type { AgentBody } from './runtime.js';
 
@@ -18,11 +19,11 @@ export const DSP_HANDLERS = [
   'assign', 'claim-for', 'unclaim', 'unassign', 'release-unhealthy-lease',
   'requeue-stalled-hand', 'recover-stalled-hand', 'recover-stopped-hand', 'spawn-hand',
 ] as const;
-export const REVIEW_HANDLERS = ['review', 'settle', 'over-cap-note', 'slot-reclaim', 'waiver-card', 'review-direction'] as const;
+export const REVIEW_HANDLERS = ['review', 'settle', 'over-cap-note', 'slot-reclaim', 'waiver-card', 'review-direction', 'fleet-scale'] as const;
 export type HandlerTable<T extends readonly string[]> = Record<T[number], AgentBody['actions'][string]>;
 
 export function registeredBodyActions(id: string, entryKind: string): readonly string[] {
-  return (BODIES.get(id) ?? KIND_BODIES.get(entryKind))?.actions ?? [];
+  return (BODIES.get(loopDirectoryId(id)) ?? KIND_BODIES.get(entryKind))?.actions ?? [];
 }
 
 /** Register a body loader (lazy: the import runs only when this agent wakes). */
@@ -36,6 +37,7 @@ export function registerKindBody(kind: string, load: () => Promise<BodyFactory>,
 
 /** The kind of the body entry node of graphs/loop-agents/<id>/agent.yaml when that kind carries a whole body (null otherwise · unreadable). */
 export function kindBodyOf(id: string): string | null {
+  id = loopDirectoryId(id);
   try {
     const { readFileSync } = require('node:fs') as typeof import('node:fs');
     const { join } = require('node:path') as typeof import('node:path');
@@ -45,10 +47,11 @@ export function kindBodyOf(id: string): string | null {
     return typeof entry === 'string' && KIND_BODIES.has(entry) ? entry : null;
   } catch { return null; }
 }
-export const hasBody = (id: string): boolean => BODIES.has(id) || kindBodyOf(id) !== null;
+export const hasBody = (id: string): boolean => BODIES.has(loopDirectoryId(id)) || kindBodyOf(id) !== null;
 export const bodyIds = (): string[] => [...BODIES.keys()].sort();
 
 export async function loadBodyFactory(id: string): Promise<BodyFactory> {
+  id = loopDirectoryId(id);
   const kind = BODIES.has(id) ? null : kindBodyOf(id);
   const load = (BODIES.get(id) ?? (kind ? KIND_BODIES.get(kind) : undefined))?.load;
   if (!load) throw new Error(`loop agent ${id}: card exists but no body is registered (src/loop-agent/registry.ts)`);

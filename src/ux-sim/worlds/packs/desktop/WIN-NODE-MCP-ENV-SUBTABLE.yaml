@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: WIN-NODE-MCP-ENV-SUBTABLE
+    module: src/ux-sim/sim-world/desktop/WIN-NODE-MCP-ENV-SUBTABLE.ts

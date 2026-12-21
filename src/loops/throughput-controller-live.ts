@@ -1,7 +1,8 @@
+import { readMainLandings } from '../fed-state/main-landings.js';
 import { liveStewardCaps } from '../steward/live-caps.js';
 // THROUGHPUT-CONTROLLER live probes and actuators (see throughput-controller.ts for the SCQA and the three faces).
 // Every probe reads an existing ledger once and fails open to null («?» — never zero):
-//   lands/h          git log origin/main --since 1h (squash subjects «(#N)») — every landing path, not only the graph
+//   lands/h          git log origin/main --first-parent — every landing path, not only the graph
 //   cells · greens   checklist listChecklist(version in play) — green/h = cells turned green in the last hour
 //   judge-ready      green-triage bucket (a) — merged PR ⊕ same-head PREGATE-GREEN lane (the `green-triage` command)
 //   land             {stateRoot}/land-graph/last-tick.json ⊕ ledger.jsonl (landed/h · refusals · waits · tick spacing)
@@ -292,29 +293,14 @@ function gitLines(cwd: string, args: string[]): string[] | null {
   return out === null ? null : out.split('\n');
 }
 
-function readRecentLandedPrs(cwd: string, nowMs: number): { readonly prs: readonly number[]; readonly metaByPr: Map<number, CellLinkPrMeta> } | null {
-  const raw = gitStdout(cwd, ['log', 'origin/main', `--since=${new Date(nowMs - HOUR).toISOString()}`, '--format=%x1e%s%x1f%b']);
-  if (raw === null) return null;
-  const prs: number[] = [];
-  const seen = new Set<number>();
+export function readRecentLandedPrs(root: string, cwd: string, nowMs: number) {
+  const reading = readMainLandings(root, new Date(nowMs - HOUR), new Date(nowMs), cwd);
+  if (!reading) return null;
   const metaByPr = new Map<number, CellLinkPrMeta>();
-  for (const chunk of raw.split('\x1e')) {
-    if (!chunk.trim()) continue;
-    const sep = chunk.indexOf('\x1f');
-    const subject = (sep >= 0 ? chunk.slice(0, sep) : chunk).trim();
-    const body = sep >= 0 ? chunk.slice(sep + 1).trim() : '';
-    const m = /\(#(\d+)\)\s*$/u.exec(subject);
-    if (!m) continue;
-    const pr = Number(m[1]);
-    if (!seen.has(pr)) {
-      seen.add(pr);
-      prs.push(pr);
-    }
-    if (!metaByPr.has(pr)) {
-      metaByPr.set(pr, { number: pr, title: subject, body });
-    }
+  for (const { pr, title, body } of reading.commits) {
+    if (pr && !metaByPr.has(pr)) metaByPr.set(pr, { number: pr, title, body });
   }
-  return { prs, metaByPr };
+  return { prs: [...metaByPr.keys()], metaByPr, landsLastHour: reading.landed, landedByLane: reading.landedByLane };
 }
 
 /** THROUGHPUT-CELL-LINK-BOARD-SCOPE: strictly read #40437 LAND-CELL-LINK-ALWAYS sweep rows (fail-closed on read/parse error). */
@@ -497,9 +483,8 @@ export async function liveThroughputSnapshot(roots: TpRoots, now: Date, opts: Tp
   const repo = resolveDevRepoRoot();
   if (!repo) unmeasured.push('repo(no git repo with origin/main: ELANOUS_REPO · repo.path · ~/elanous-hq/repo.git)');
   const cwd = repo ?? '';
-  const landedData = repo ? readRecentLandedPrs(cwd, nowMs) : null;
-  const landed = landedData ? new Set(landedData.prs) : null;
-  if (!landed) unmeasured.push('lands(git log)');
+  const landedData = readRecentLandedPrs(roots.stateRoot, cwd, nowMs);
+  if (!landedData) unmeasured.push('lands(git log)');
 
   let version: string | null = null;
   let items: import('../release-loop/checklist.js').ChecklistItem[] | null = null;
@@ -722,7 +707,7 @@ export async function liveThroughputSnapshot(roots: TpRoots, now: Date, opts: Tp
   return {
     throughputCards: (await liveStewardCaps())?.throughputCards ?? null,
     now: now.toISOString(), version, targets: { landsPerH: targets.landsPerHour, greensPerH: targets.greensPerHour },
-    landsLastHour: landed ? landed.size : null, graphLandsLastHour: ledger.readFailed ? null : ledger.graphLands, greensLastHour, judgeReady, ...(judgeVerdicts ? { judgeVerdicts } : {}), landsWithoutCell, cellLinkScope,
+    landsLastHour: landedData?.landsLastHour ?? null, landedByLane: landedData?.landedByLane, graphLandsLastHour: ledger.readFailed ? null : ledger.graphLands, greensLastHour, judgeReady, ...(judgeVerdicts ? { judgeVerdicts } : {}), landsWithoutCell, cellLinkScope,
     land: { conflictBacklog: ledger.conflictBacklog, readyToLand: typeof tick?.readyNotLanded === 'number' ? tick.readyNotLanded : null, slots: liveLandSlots()?.cap ?? cfg.slots, mode: tick?.mode ?? null,
       lastTickAgeMin: tick?.at ? Math.max(0, Math.round((nowMs - Date.parse(tick.at)) / 60_000)) : null, avgTickMin: ledger.avgTickMin, longestPhase: longestPhaseOf(tick?.phases) },
     churn: ledger.readFailed ? null : churn, openPrs, awaitingPregate: ledger.readFailed ? null : ledger.awaiting, staleExcluded: supply ? supply.stale : null, receipts, pregateHosts: pregateHosts(), hands, judgesIdle, frozen, blockedHands, readyCells, ...(supplyVersion ? { supplyVersion } : {}), unmeasured,
@@ -812,7 +797,7 @@ export async function runThroughputLive(roots: TpRoots, now: Date, stage: string
     // OP-TURN-STATE-FIRST: the verdict row carries the signal, the actor and what the machine actions did — the top-blocker
     // rank (kit/top-blocker) reads AUTO only from cards actually sent or still in flight (never from «would»).
     const n = (st: string, ev?: string) => did.filter(d => d.status === st && (ev === undefined || d.evidence === ev)).length;
-    appendVerdictRow(roots.stateRoot, { at: verdict.at, verdict: verdict.binding.kind, lever: verdict.lever.id, lands: verdict.measured.lands, greens: verdict.measured.greens, active: verdict.active.map(a => a.kind),
+    appendVerdictRow(roots.stateRoot, { at: verdict.at, verdict: verdict.binding.kind, lever: verdict.lever.id, landedByLane: snap.landedByLane, lands: verdict.measured.lands, greens: verdict.measured.greens, active: verdict.active.map(a => a.kind),
       signal: verdict.binding.signal.slice(0, 240), actor: verdict.lever.actor, owner: verdict.lever.owner, sent: n('did'), inflight: n('skip', 'sent in the last 6 h'), failed: n('failed'),
       ...(snap.unmeasured?.length ? { unmeasured: snap.unmeasured.slice(0, 20) } : {}) });
   }

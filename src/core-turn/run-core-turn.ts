@@ -23,7 +23,7 @@
 import { isExplicitToolRefusal } from './tool-refusal.js';
 import { resolveToolCallRepair } from './tool-call-repair.js';
 import { buildLedgerCitationRule, RESEARCH_SYNTHESIS_EVIDENCE_BUDGET_CHARS } from '../auto-research/synthesis-evidence-budget.js';
-import { isAuthRejectionError, streamLLMWithTools } from '../llm.js';
+import { isAuthRejectionError, streamLLMWithTools as defaultStream } from '../llm.js';
 import { drainPendingInterjections } from '../session/pending-input.js';
 import { drainMidTurnEvents } from '../session/mid-turn-events.js';
 import { queueNoticeHead } from '../chat/interjection.js';
@@ -248,6 +248,7 @@ export function requestsNamedSkill(text: string | undefined, installedSkillNames
  *     (classified `'error'`). Callers still get a stack trace.
  */
 export interface RunCoreTurnOptions {
+  stream?: typeof defaultStream;
   now?: () => number;
   timers?: { setTimeout(callback: () => void, delayMs: number): ReturnType<typeof setTimeout>; clearTimeout(handle: ReturnType<typeof setTimeout>): void };
   firstReplyBudgetMs?: number;
@@ -356,6 +357,7 @@ export async function runCoreTurn(
   options: RunCoreTurnOptions = {},
 ): Promise<CoreTurnResult> {
   const now = options.now ?? Date.now;
+  const streamLLMWithTools = options.stream ?? defaultStream;
   const turnEnteredAt = now();
   const timers = options.timers ?? {
     setTimeout: (callback: () => void, delayMs: number) => setTimeout(callback, delayMs),
@@ -679,7 +681,10 @@ export async function runCoreTurn(
       const dispatchArgs = name === 'desktop_browser_open' && !personAskedBrowserShowSpent
         ? withPersonAskedBrowserShow(name, constrainedArgs, selectSurfaceUserText(ctx))
         : constrainedArgs;
-      if (name === 'desktop_browser_open' && (dispatchArgs as Record<string, unknown> | undefined)?.show === true) personAskedBrowserShowSpent = true;
+      if (name === 'desktop_browser_open' && (dispatchArgs as Record<string, unknown> | undefined)?.show === true) {
+        personAskedBrowserShowSpent = true;
+        try { ctx.callbacks?.onStatus?.('Using browser · Opening page'); } catch { /* optional UI */ }
+      }
       try {
         const kind = capsulePolicyKindForTool(name);
         if (kind !== null) capsulePolicy.decide({ tool: name, kind, requestedBackground: capsuleRequestedBackground(name, dispatchArgs) });

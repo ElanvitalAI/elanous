@@ -1,0 +1,13 @@
+placeable_roster_depth: 40
+roster_total: 250
+main: 150
+reserve: 100
+must: 50
+basics_per_feature: 2
+time_below_floor_min: 0
+watch_low_min: 15
+watch_idle_min: 20
+author_max: 8
+# OP publishes checklist add-bulk JSONL. Plan docs use the same Markdown table format.
+backlog: op/backlog.jsonl
+plan_docs: '[]'

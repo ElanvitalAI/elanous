@@ -12,6 +12,7 @@
 // 세 얼굴: 관측 = «child harness CHECKPOINT <goal> …» output lines ⊕ the ref (its commit message carries reason ⊕ base) /
 //          판단 근거 = the work moved since the last snapshot (tree compare) ⊕ the notice body / 수복과 인계 = a snapshot that fails is
 //          named on one line and tried again on the next interval · the end of the capsule keeps the SPOT-SHIP-VIA-HQ ship as before.
+import { withOpsValues, clampOpsNumber } from '../kit/ops-values/reader.js';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -68,7 +69,7 @@ export function parseSpotCheckpointPolicy(doc: unknown, layout?: HostLayout): { 
     capsule: {
       refPrefix: prefix(c, 'ref_prefix', 'capsule'), everyMin: num(c, 'every_min', 'capsule', 1),
       interruption: { tokenUrl: str(i, 'token_url', 'capsule.interruption'), tokenTtlS: num(i, 'token_ttl_s', 'capsule.interruption', 1),
-        actionUrl: str(i, 'action_url', 'capsule.interruption'), pollS: num(i, 'poll_s', 'capsule.interruption', 1), timeoutMs: num(i, 'timeout_ms', 'capsule.interruption', 100) },
+        actionUrl: str(i, 'action_url', 'capsule.interruption'), pollS: clampOpsNumber('spot-checkpoint.yaml#capsule.interruption.poll_s', num(i, 'poll_s', 'capsule.interruption', 1)), timeoutMs: num(i, 'timeout_ms', 'capsule.interruption', 100) },
     },
     hq: {
       store, objectsFrom: str(h, 'objects_from', 'hq'), fetchRefPrefix: prefix(h, 'fetch_ref_prefix', 'hq'), everyMin: num(h, 'every_min', 'hq'),
@@ -83,7 +84,7 @@ export function parseSpotCheckpointPolicy(doc: unknown, layout?: HostLayout): { 
 export const spotCheckpointPolicyPath = (repo: string): string => join(repo, 'graphs', 'policies', 'spot-checkpoint.yaml');
 export function loadSpotCheckpointPolicy(path: string, layout?: HostLayout): SpotCheckpointPolicy {
   if (!existsSync(path)) throw new Error(`spot-checkpoint policy missing: ${path}`);
-  const r = parseSpotCheckpointPolicy(parseYaml(readFileSync(path, 'utf8')), layout);
+  const r = parseSpotCheckpointPolicy(withOpsValues('spot-checkpoint.yaml', parseYaml(readFileSync(path, 'utf8'))), layout);
   if (!r.policy) throw new Error(`spot-checkpoint.yaml: ${r.errors.join('; ')}`);
   return r.policy;
 }
@@ -124,7 +125,7 @@ export function snapshotCheckpoint(input: {
     const ahead = Number(git(['rev-list', '--count', `${input.baseSha}..HEAD`]).trim() || '0');
     let prevTree = ''; let prevParent = '';
     try { prevTree = git(['rev-parse', '--verify', '-q', `${ref}^{tree}`]).trim(); prevParent = git(['rev-parse', '--verify', '-q', `${ref}^1`]).trim(); } catch { /* first snapshot */ }
-    if (ahead === 0 && tree === headTree) {
+    if (!input.force && ahead === 0 && tree === headTree) {
       // the work went back to the base: an older checkpoint would bring back what the capsule undid — drop it
       if (prevTree) { git(['update-ref', '-d', ref]); return { ref: null, head: null, line: `CHECKPOINT ${input.goalId} ref=${ref} dropped (back at base)` }; }
       return { ref: null, head: null, line: 'nothing to checkpoint' };
@@ -134,6 +135,7 @@ export function snapshotCheckpoint(input: {
     // always one checkpoint commit on top of HEAD (an empty diff when the work is all committed) — it carries reason ⊕ base to HQ
     const named = git(['commit-tree', tree, '-p', head, '-m', checkpointMessage(input.goalId, input.reason, input.baseSha)], IDENT).trim();
     git(['update-ref', ref, named]);
+    if (input.force) git(['update-ref', `refs/heads/park/${input.goalId}/${named.slice(0, 12)}`, named]);
     return { ref, head: named, line: `CHECKPOINT ${input.goalId} ref=${ref} head=${named.slice(0, 12)} reason=${input.reason}` };
   } catch (error) {
     return { ref: null, head: null, line: `checkpoint failed: ${(error instanceof Error ? error.message : String(error)).split('\n')[0]!.slice(0, 200)}` };
@@ -189,6 +191,7 @@ export function startCapsuleCheckpointer(input: {
   const take = (reason: string, force: boolean) => {
     if (stopped) return;   // a poll answer that lands after the capsule ended never touches its (removed) checkout
     const r = input.snapshot(reason, force);
+    if (force && !r.head) notice = null; // retry until the private ref is durable
     if (r.head || r.line.includes(' dropped ') || r.line.startsWith('checkpoint failed') || r.line.startsWith('checkpoint refused')) input.emit(r.line);
   };
   const stopSnap = timers.every(input.policy.everyMin * 60_000, () => take('interval', false));

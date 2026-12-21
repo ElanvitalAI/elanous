@@ -1,6 +1,8 @@
 branch_prefix: canary/
 min_spot: 1
 file: .fleet-canary/probe.txt
+regression_reasons: [verify/focused-red, verify/tsc-red, pr/head-mismatch, launch/spot-refused,
+  launch/entrance-missing, launch/env-dropped, launch/universe-not-derived, commit/nothing-to-commit]
 pass: { stage: S10, reason: ok }
 goals:
   - { kind: implement, task: Create the probe file. }
@@ -11,6 +13,9 @@ goals:
 # gates.pN = probe N (goals order) decides bulk placement · false = observe (runs · incident · autopsy mail, never holds).
 # required = how many gating probes must reach pass (≤ gating count). OP decision open without a pass = `eln rail canary-open`.
 bulk_open:
+  hold_min: 15
+  fence_min: 45
+  idle_min: 20
   required: 1
   gates: { p1: true, p2: false, p3: false }
 blocking_prefixes: [FLEET-, RAIL-CANARY-, RAIL-GRAPH-, CANARY-, SPOT-GUARD-]

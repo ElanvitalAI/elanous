@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-HAND-PR-CHANGED-TSC-RED-PROOF": {
+      "expect": "green",
+      "reason": "Changed-tsc returns diagnostics to the capsule and prevents new and updated PR heads.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

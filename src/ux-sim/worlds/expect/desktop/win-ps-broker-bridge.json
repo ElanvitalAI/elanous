@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-PS-BROKER-BRIDGE": {
+      "expect": "green",
+      "greenSince": "2026-12-20 WIN-PS-BROKER-BRIDGE",
+      "reason": "PowerShell records only dry-run decisions from the v1 pipe. Untrusted, unsupervised and incompatible requests cannot produce plans."
+    }
+  }
+}

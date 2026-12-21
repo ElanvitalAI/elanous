@@ -10,7 +10,8 @@
 import type { TerrainInputs } from './terrain.js';
 
 export interface TerrainLint { errors: string[]; notes: string[] }
-const DOOR = /^eln [a-z][a-z0-9-]*( [a-z][a-z0-9-]*)*$/u;
+// a later word may carry a dot (a trigger name: «eln loop trigger emit rail.now»)
+const DOOR = /^eln [a-z][a-z0-9-]*( [a-z][a-z0-9.-]*)*$/u;
 
 export function lintTerrain(inp: Pick<TerrainInputs, 'council' | 'domains' | 'actors' | 'doctorChecks'>): TerrainLint {
   const errors: string[] = []; const notes: string[] = [];

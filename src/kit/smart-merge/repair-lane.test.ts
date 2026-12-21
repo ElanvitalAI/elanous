@@ -193,6 +193,11 @@ describe('REPAIR-LANE-SEMANTIC-CACHE-INVALIDATE (Axis 1 registry list_keys settl
   test('loadRepairPolicy parses registryPaths, registryListKeys, and deterministic smartMergeEngineHash that tracks policy + registry-merge changes', () => {
     const loaded = loadRepairPolicy()!;
     expect(loaded.registryPaths).toEqual([
+      'graphs/policies/ops-values.yaml',
+      'graphs/policies/liaison-map.yaml',
+      'graphs/policies/tick-spawn.yaml',
+      'graphs/policies/stage-slots.yaml',
+      'graphs/policies/resource-readiness.yaml',
       'src/ux-sim/worlds/expect/supervisors.json',
       'src/ux-sim/worlds/sim-world-supervisors.yaml',
     ]);

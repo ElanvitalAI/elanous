@@ -13,7 +13,7 @@ import type { SimWorldScenarioContext } from '../types.js';
 test('pack loader finds each implemented scene once', () => {
   const pack = loadSimWorldPack('supervisors', SIM_WORLD_PACK_ROOT);
   expect(simWorldScenarios.map(scene => scene.id)).toEqual([
-    'M4-ELASTIC-L1-PER-STAGE', 'M4-ELASTIC-SHIFT-GATE-LAND', 'M4-ELASTIC-SPOT-RECLAIM',
+    'GOAL-HETERO-M4-DONE-WHEN-PROOF', 'M4-ELASTIC-L1-PER-STAGE', 'M4-ELASTIC-SHIFT-GATE-LAND', 'M4-ELASTIC-SPOT-RECLAIM',
     'M4-ELASTIC-BUDGET-CAP', 'M4-ELASTIC-NO-SUPPLY', 'M4-ELASTIC-DAY-1208',
   ]);
   const explicit = parse(readFileSync(resolve(import.meta.dir, '../../worlds/packs/supervisors/stage-elastic.yaml'), 'utf8')) as { scenarios: { id: string; module: string }[] };
@@ -29,7 +29,7 @@ test('pack loader finds each implemented scene once', () => {
   }
 });
 
-for (const id of ['M4-ELASTIC-L1-PER-STAGE', 'M4-ELASTIC-SHIFT-GATE-LAND', 'M4-ELASTIC-SPOT-RECLAIM', 'M4-ELASTIC-BUDGET-CAP', 'M4-ELASTIC-NO-SUPPLY', 'M4-ELASTIC-DAY-1208']) {
+for (const id of ['GOAL-HETERO-M4-DONE-WHEN-PROOF', 'M4-ELASTIC-L1-PER-STAGE', 'M4-ELASTIC-SHIFT-GATE-LAND', 'M4-ELASTIC-SPOT-RECLAIM', 'M4-ELASTIC-BUDGET-CAP', 'M4-ELASTIC-NO-SUPPLY', 'M4-ELASTIC-DAY-1208']) {
   test(`${id} satisfies its production-backed scene`, async () => {
     const root = mkdtempSync('/tmp/stage-elastic-');
     try {
@@ -70,8 +70,6 @@ test('sustained land waiting expands after the policy period', () => {
   expect(world.tick().cap).toBe(12);
 });
 
-test('gate and rail are not stage slots', () => {
-  expect(STAGES).toEqual(['review', 'land', 'release', 'impl', 'test', 'author']);
-  expect(STAGES as readonly string[]).not.toContain('gate');
-  expect(STAGES as readonly string[]).not.toContain('rail');
+test('all pipeline stages have independent slots', () => {
+  expect(STAGES).toEqual(['review', 'land', 'release', 'impl', 'test', 'author', 'judge', 'repair', 'cheap-check', 'cleanup', 'gate', 'rail']);
 });

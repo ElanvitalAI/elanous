@@ -175,7 +175,7 @@ export function readLocalRegistry(stateRoot: string): Registration[] {
 // process's login name. `ps -U joosung` on a spot worker (login ubuntu) exits 1 «user name does not exist» → every Linux host read
 // «ssh ps failed» → JOB-OVERRUN-REAPER marked it unmeasured → the desk dropped every capability:userns spot from the test-run room
 // (e4-evidence ⊕ sim-scene 110~169 queued · 120 min over target · lease pool refused «카탈로그·보류 검사 통과 0»).
-export const psCommand = 'ps -U "$(id -un)" -axo pid=,ppid=,pgid=,etime=,pcpu=,command=';
+export const psCommand = 'ps -U "$(id -un)" -ww -axo pid=,ppid=,pgid=,etime=,pcpu=,command=';
 const defaultRunTimeoutMs = 20_000; // 출처: 내부 문서 `RFC-ONE-RUNTIME`
 const defaultKillTimeoutMs = 60_000; // 출처: 내부 문서 `RFC-ONE-RUNTIME`
 const maxPsBufferBytes = 32 * 1024 * 1024; // 출처: 내부 문서 `RFC-ONE-RUNTIME`

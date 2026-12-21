@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/ORGAN-RENAME-STAGE-LEAD": {
+      "expect": "green",
+      "greenSince": "ORGAN-RENAME-STAGE-LEAD",
+      "reason": "GATE-LEAD, REVIEW-LEAD, JUDGE-LEAD and LAND-LEAD resolve to their stage seats; with the aliases removed they stay unknown."
+    }
+  }
+}

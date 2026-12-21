@@ -710,6 +710,23 @@ export function defaultTelegramCommands(
     },
     projectCommand(),
     {
+      name: 'ops_value', description: 'Operating values · show [key], set <key> <value> <reason>, unset <key> <reason>',
+      handler: async ([action = 'show', key, ...args], ctx, { userConfig }) => {
+        const client = (await import('./kit/ops-values/nexus-client.js')).opsClient();
+        if (action === 'show') {
+          const rows = (await client.showRows()).rows.filter(r => key ? r.key === key : r.owner === 'CROWN');
+          return rows.map(r => `${r.key}\n${JSON.stringify(r.effective)} · ${r.source}`).join('\n') || 'Unknown operating value';
+        }
+        if (!ctx.isDm || ctx.chatId !== ctx.userId || String(ctx.userId) !== telegramDecisionOwner(userConfig))
+          return 'Only the owner can write in a direct message.';
+        const value = action === 'set' ? args.shift() : undefined;
+        if (!key || !args.length || (!value && action !== 'unset')) return 'Use /ops_value set <key> <value> <reason> or unset <key> <reason>';
+        const why = `CEO «${args.join(' ')}»`;
+        const r = value ? await client.setOpsValue({ key, value, by: 'DIRECTOR', why }) : await client.unsetOpsValue(key, 'DIRECTOR', why);
+        return r.warning ?? (r.ok ? `${key} · revision ${r.rev} · ${value ?? 'YAML default'}` : r.error);
+      },
+    },
+    {
       name: 'wish',
       description: '소원을 카드로 남기기',
       handler: async (args, ctx, { userConfig }) => {

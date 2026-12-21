@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-RAIL-NOLABEL-INSTALL-STALL-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-RAIL-NOLABEL-INSTALL-STALL-PROOF.ts }

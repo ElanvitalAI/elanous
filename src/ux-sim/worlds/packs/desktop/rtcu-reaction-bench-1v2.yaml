@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: RTCU-REACTION-BENCH-1V2
+    module: src/ux-sim/sim-world/desktop/rtcu-reaction-bench-1v2.ts

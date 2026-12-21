@@ -78,6 +78,10 @@ describe('run-doctor card · knowhow · diagnosis table', () => {
       ['hands_stalled_min', 'at_most', 'hand-stall-kpi.json', 'handsStalledMin'],
       ['stall_to_resolve_p50', 'at_most', 'hand-stall-kpi.json', 'stallToResolveP50'],
       ['hands_idle_with_work', 'at_most', 'hand-stall-kpi.json', 'handsIdleWithWork'],
+      ['stuck_hand_reap_minutes', 'at_most', 'hand-reap-kpi.json', 'stuck_hand_reap_minutes'],
+      ['stuck_hands_open', 'at_most', 'hand-reap-kpi.json', 'stuck_hands_open'],
+      ['heal_success_ratio', 'at_least', 'hand-reap-kpi.json', 'heal_success_ratio'],
+      ['harvested_commit_ratio', 'at_least', 'hand-reap-kpi.json', 'harvested_commit_ratio'],
       ['deputy_takeover_min', 'at_most', undefined, undefined],
     ]);
     expect(c.rights.actions).toEqual(['diagnose', 'retry-other-host', 'overlap-notice', 'retry-loop', 'card-loop-owner', 'safe-approve', 'retarget-hand', 'deadline-card', 'escalate-stall', 'probe-zombie', 'quarantine-zombie', 'restart-hand', 'provider-repair', 'release-lease', 'run-retry-other-host', 'run-relaunch', 'run-cancel-stale', 'run-reassign', 'run-escalate']);

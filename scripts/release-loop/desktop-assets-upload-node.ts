@@ -1,7 +1,10 @@
+import { lstatSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { desktopCommand, desktopReleaseManifest, desktopReleasePolicy } from './desktop-build-node.js';
+import { parse } from 'yaml';
+import { isStableVersion } from './release-version.js';
+import { desktopDigest, desktopCommand, desktopReleaseManifest, desktopReleasePolicy } from './desktop-build-node.js';
 import { resolveDesktopUploadPlan } from './desktop-win-sign-node.js';
-import { errorResult, finishNode, readGraphContext, runCommand, type GraphContext } from './node-verdict.js';
+import { nodeOutput, errorResult, finishNode, readGraphContext, runCommand, type GraphContext } from './node-verdict.js';
 
 export async function runDesktopAssetsUpload(context: GraphContext, run = runCommand) {
   if (context.nodeId !== 'desktop-assets-upload') throw new Error('Wrong desktop-assets-upload graph visit');
@@ -9,10 +12,31 @@ export async function runDesktopAssetsUpload(context: GraphContext, run = runCom
   const manifest = desktopReleaseManifest(context, policy);
   const plan = await resolveDesktopUploadPlan(context);
   const dir = plan.assetsDir;
-  const assets = plan.assets;
-  if (assets.length !== 3 || !assets.some(asset => asset.name.endsWith('.dmg')) ||
-      !assets.some(asset => asset.name.endsWith('.exe')) || !assets.some(asset => asset.name === policy.notice_file))
-    throw new Error('Desktop build must contain both installers and the signing notice');
+  const macDir = nodeOutput(context, 'desktop-build', 'assetsDir');
+  const mac = context.outputs['desktop-build']?.macUpdate as {
+    zip: string; sha512: string; blockmapSha256: string;
+  } | undefined;
+  if (!isStableVersion(manifest.version) || !mac || !/^[\w.+-]+\.zip$/.test(mac.zip))
+    throw new Error('Expected a stable Mac update build receipt');
+  const yaml = 'latest-mac.yml';
+  const zipPath = join(macDir, mac.zip);
+  const sha512 = await desktopDigest(zipPath, 'sha512', 'base64');
+  const blockmap = mac.zip + '.blockmap';
+  const mapDigest = await desktopDigest(join(macDir, blockmap), 'sha256', 'hex');
+  const yamlPath = join(macDir, yaml);
+  const yamlDigest = await desktopDigest(yamlPath, 'sha256', 'hex');
+  const info = parse(readFileSync(yamlPath, 'utf8'));
+  if (info?.version !== manifest.version || info.path !== mac.zip || info.sha512 !== sha512 ||
+      mac.sha512 !== sha512 || !Array.isArray(info.files) || info.files.length !== 1 ||
+      info.files[0]?.url !== mac.zip || info.files[0].sha512 !== sha512 ||
+      info.files[0].size !== lstatSync(zipPath).size || mapDigest !== mac.blockmapSha256)
+    throw new Error('latest-mac.yml or Mac artifacts do not match the release build');
+  const assets = [
+    ...plan.assets.map(asset => ({ ...asset, dir })),
+    { name: mac.zip, sha256: await desktopDigest(zipPath, 'sha256', 'hex'), dir: macDir },
+    { name: blockmap, sha256: mapDigest, dir: macDir },
+    { name: yaml, sha256: yamlDigest, dir: macDir },
+  ];
 
   const published = () => JSON.parse(desktopCommand(run, 'gh', ['api',
     `repos/${manifest.publicRepo}/releases/tags/${manifest.tag}`], undefined, policy.command_timeout_ms)) as {
@@ -22,17 +46,22 @@ export async function runDesktopAssetsUpload(context: GraphContext, run = runCom
   if (release.draft !== false) throw new Error('Desktop assets require a public release');
   const identical = (remote: (typeof release.assets)[number], asset: (typeof assets)[number]) =>
     remote.state === 'uploaded' && remote.digest.toLowerCase() === `sha256:${asset.sha256.toLowerCase()}`;
-  const missing: string[] = [];
+  const missing: typeof assets = [];
   for (const asset of assets) {
     const remote = release.assets.find(entry => entry.name === asset.name);
-    if (!remote) missing.push(join(dir, asset.name));
+    if (!remote) missing.push(asset);
     else if (!identical(remote, asset)) throw new Error(`Public asset conflicts with staged bytes: ${asset.name}`);
   }
-  if (missing.length) {
-    desktopCommand(run, 'gh', ['release', 'upload', manifest.tag, ...missing, '--repo', manifest.publicRepo],
+  // gh uploads files concurrently. Verify the archives before advertising the update.
+  for (const metadata of [false, true]) {
+    const batch = missing.filter(asset => (asset.name === yaml) === metadata);
+    if (!batch.length) continue;
+    const files = batch.map(asset => join(asset.dir, asset.name));
+    desktopCommand(run, 'gh', ['release', 'upload', manifest.tag, ...files, '--repo', manifest.publicRepo],
       undefined, policy.upload_timeout_ms);
     const remote = published();
-    if (!assets.every(asset => remote.assets.some(entry => entry.name === asset.name && identical(entry, asset))))
+    const required = metadata ? assets : assets.filter(asset => asset.name !== yaml);
+    if (!required.every(asset => remote.assets.some(entry => entry.name === asset.name && identical(entry, asset))))
       throw new Error('Desktop asset upload could not be verified');
   }
   return {

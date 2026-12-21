@@ -1,13 +1,22 @@
 // One snapshot for census discovery, planning and dispatch. A different world name is
 // not proof of a different machine: SSH aliases can share any local interface.
+import { isIP } from 'node:net';
+import { declaredHqHost } from '../hq/declaration.js';
+import { spawnTailnetStatus } from '../kit/tailnet-status.js';
 import { hqLocalHostName } from '../hq/hq.js';
 import { hqHosts } from '../kit/resource-facts/route.js';
 import { resolveSshHostIdentity, type HostIdentityResolver } from '../task-orchestrator/surfaces/gate-pod-pool-policy.js';
 
 export type FleetHqIdentity = 'hq' | 'other' | 'unknown';
-export const unknownHq = 'HQ identity unknown — refuse_local_on_hq requires a verified host';
 
-export function fleetIdentity(hostname: string, worldName: string, hqs: readonly string[], resolve: HostIdentityResolver = resolveSshHostIdentity) {
+// A registry short name also matches its local or MagicDNS FQDN. Keep IP literals intact.
+export function sameFleetHost(a: string, b: string): boolean {
+  const x = a.trim().toLowerCase().replace(/\.$/, '');
+  const y = b.trim().toLowerCase().replace(/\.$/, '');
+  return !!x && !!y && (x === y || (!isIP(x) && !isIP(y) && (x.split('.')[0] === y || y.split('.')[0] === x)));
+}
+
+export function fleetIdentity(hostname: string, worldName: string, hqs: readonly string[], resolve: HostIdentityResolver = resolveSshHostIdentity, tailnetName = '') {
   const cache = new Map<string, string | null>();
   function addresses(host: string) {
     if (!cache.has(host)) {
@@ -16,7 +25,7 @@ export function fleetIdentity(hostname: string, worldName: string, hqs: readonly
     return cache.get(host)?.split(',').filter(Boolean) ?? [];
   }
   function classify(host: string): FleetHqIdentity {
-    if (worldName && worldName.toLowerCase() === host.toLowerCase()) return 'hq';
+    if ([hostname, worldName, tailnetName].some(name => sameFleetHost(name, host))) return 'hq';
     const local = addresses(hostname);
     const target = addresses(host);
     if (!local.length || !target.length) return 'unknown';
@@ -28,7 +37,7 @@ export function fleetIdentity(hostname: string, worldName: string, hqs: readonly
   return {
     hqIdentity,
     hqHost: hqs[states.indexOf('hq')] ?? hqs[0] ?? null,
-    remote: (host: string) => !hqs.includes(host) && classify(host) === 'other',
+    remote: (host: string) => !hqs.some(hq => sameFleetHost(hq, host)) && classify(host) === 'other',
   };
 }
 
@@ -36,8 +45,19 @@ export function liveFleetIdentity(hostname: string) {
   let worldName = '';
   let hqs: string[] = [];
   try { worldName = hqLocalHostName(); } catch { /* SSH can still identify this machine */ }
-  try { hqs = hqHosts(); } catch { /* unknown */ }
-  return fleetIdentity(hostname, worldName, hqs);
+  try { hqs = hqHosts(); } catch { /* fall back to the local declaration */ }
+  if (!hqs.length) {
+    const declared = declaredHqHost();
+    if (declared) hqs = [declared];
+  }
+  let tailnetName = '';
+  if (hqs.length && !hqs.some(hq => sameFleetHost(hostname, hq) || sameFleetHost(worldName, hq))) {
+    try {
+      const self = JSON.parse(spawnTailnetStatus().stdout)?.Self;
+      if (typeof self?.DNSName === 'string') tailnetName = self.DNSName;
+    } catch { /* SSH aliases can still identify HQ */ }
+  }
+  return fleetIdentity(hostname, worldName, hqs, resolveSshHostIdentity, tailnetName);
 }
 
 export async function batchCensus(identity: ReturnType<typeof fleetIdentity>, read: () => Promise<Record<string, { idle: number; working: number }>>) {

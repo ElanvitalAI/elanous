@@ -132,11 +132,14 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const urls: string[] = [];
     (r.pane as unknown as { download: (u: string) => Promise<Uint8Array> }).download = async (u) => { urls.push(u); return new Uint8Array(crx); };
     const fromStore = await r.pane.installFromStore(storeIdOf(storeUrl, policy.extensions.storeHosts)!);
+    const first = policy.extensions.allow.find((row) => row.rank === 1)!;
     check('on a Web Store page the menu offers it; it downloads that id and installs', {
       offered: Boolean(offered), ok: fromStore.ok, idInUrl: urls[0]?.includes('id%3Dabcdefghijklmnopabcdefghijklmnop') ?? false, note: lastToolbarState(r, 'note'),
-    }, { offered: true, ok: true, idInUrl: true, note: 'Added Grammar Helper' });
+      first: label(r.pane.extensionsMenuTemplate(), `Install ${first.name}`)?.label ?? null,
+    }, { offered: true, ok: true, idInUrl: true, note: 'Added Grammar Helper', first: `Install ${first.name} (recommended)` });
     shownWc.url = 'https://docs.example/';
     check('off a Web Store page there is no store offer', Boolean(label(r.pane.extensionsMenuTemplate(), 'Add This Extension')), false);
+    check('a store id that is not on the allow list is refused before download', (await r.pane.installFromStore('bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb')).note, 'That extension is not on the allow list');
 
     // Remove one, turn one off, restart: only the ones that are on come back.
     label(label(r.pane.extensionsMenuTemplate(), 'Grammar Helper')!.submenu, 'Remove')!.click!();

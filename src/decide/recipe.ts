@@ -28,7 +28,21 @@ export interface RecipeGate {
   escalateWhenNoulAbove?: Record<string, number>;
 }
 
+export type RecipeStep =
+  | { layer: 'dom'; target: { 'data-el': string } }
+  | { layer: 'screen'; target: string };
+
+/** Keep stable identifiers only, never page values, file paths or input text. */
+export function recordRecipeStep(step: RecipeStep): RecipeStep {
+  const id = step?.layer === 'dom' ? step.target?.['data-el'] : step?.target;
+  if (typeof id !== 'string' || !/^[A-Za-z0-9_.:-]+$/.test(id)) throw new RecipeError('Invalid recipe target');
+  if (step.layer === 'dom') return { layer: 'dom', target: { 'data-el': id } };
+  if (step.layer === 'screen') return { layer: 'screen', target: id };
+  throw new RecipeError('Invalid recipe layer');
+}
+
 export interface Recipe {
+  steps?: RecipeStep[];
   name: string;
   /** 사람이 읽는 한 줄 — ⛔ 모델에게 가지 않는다. */
   description: string;
@@ -59,7 +73,9 @@ export function parseRecipe(raw: string, fallbackName?: string): Recipe {
       throw new RecipeError(`${name}.questions.${qn} 은 criteria 가 필요하다`);
     }
   }
+  if (o.steps !== undefined && !Array.isArray(o.steps)) throw new RecipeError('Invalid recipe steps');
   return {
+    ...(o.steps && { steps: o.steps.map(recordRecipeStep) }),
     name,
     description: o.description ?? '',
     requiredStateKeys: Array.isArray(o.requiredStateKeys) ? o.requiredStateKeys : [],

@@ -33,7 +33,7 @@ wake:
   owner: PR-LEAD
   trigger:
     condition:
-      predicate: { kind: state-changed, parts: [{ file: '{seatState}/RES/evidence/PREGATE-GREEN' }, { file: '{stateRoot}/gh-governor' }] }
+      predicate: { kind: state-changed, parts: [{ file: '{seatState}/RES/evidence/PREGATE-GREEN' }, { file: '{stateRoot}/gh-governor' }, { file: '{stateRoot}/land-graph/train.jsonl' }, { file: '{stateRoot}/loop-agents/fleet-conductor/ledger.json' }] }
       cooldown_min: 30
       max_wait_min: 1440
       on_max_wait: fire

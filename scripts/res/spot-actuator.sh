@@ -31,6 +31,7 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 SSHCFG=$HOME/.ssh/config
 j() { jq -r "$1 // empty" <<<"$offer"; }
 prov=$(j .provider); zone=$(j .zone); type=$(j .type); market=$(j .market); family=$(j .imageFamily)
+fixed_name() { [[ $(j .fixed) == true && $market == on-demand && $prov =~ ^(aws|gcp)$ && ( $host =~ ^${prov}[1-9][0-9]*$ || $host =~ ^fixed-${prov}-[a-z0-9-]{3,40}$ ) ]]; }
 region=$(j .region); gproj=$(j .project); gsa=$(j .impersonate); user=$(j .user)
 [[ -n $user ]] || user=ubuntu
 KEY=$(j .sshKey); KEY=${KEY/#\~/$HOME}; [[ -n $KEY ]] || KEY=$HOME/.ssh/id_ed25519   # the HQ key the workers already trust (policy providers.ssh_key)
@@ -65,10 +66,23 @@ NOSTOCK='InsufficientInstanceCapacity|SpotMaxPriceTooLow|capacity-not-available|
 
 QUOTA='MaxSpotInstanceCountExceeded|VcpuLimitExceeded|InstanceLimitExceeded|QUOTA_EXCEEDED|[Qq]uota .*exceeded'
 launch_error() {
-  join_key_drop "$host"
+  [[ $transport == gateway ]] || join_key_drop "$host"
   grep -Eq "$QUOTA" <<<"$1" && die 6 "quota: ${1:0:300}"
   grep -Eq "$NOSTOCK" <<<"$1" && die 4 "no stock: ${1:0:300}"
   die 1 "launch failed: ${1:0:300}"
+}
+
+# SPOT-TAILNET-EPHEMERAL-NODES: a retired spot must leave no offline peer. `tailscale logout` drops an ephemeral node at once, but it runs
+# detached (it cuts its own ssh) — terminating the VM right after raced it and left an offline record (701 of 717 peers). So: ask the node to
+# log out, then wait (≤ 30 s) until HQ no longer sees it online; a node HQ cannot reach, or a status HQ cannot read, is not waited for.
+tailnet_drop() {
+  timeout 15 ssh -o BatchMode=yes -o ConnectTimeout=6 -o ServerAliveInterval=3 -o ServerAliveCountMax=2 "$host" 'sudo nohup tailscale logout >/dev/null 2>&1 &' >/dev/null 2>&1 || return 0
+  local _ st
+  for _ in $(seq 1 15); do
+    st=$(tailscale status --json 2>/dev/null) || return 0
+    jq -e --arg h "$host" '[.Peer[]? | select(.HostName==$h and .Online==true)] | length == 0' <<<"$st" >/dev/null 2>&1 && return 0
+    sleep 2
+  done
 }
 
 # Join and retire can run in parallel. Lock the short SSH config edit, keeping cloud and SSH waits outside.
@@ -117,6 +131,25 @@ pubip() {
     gcp) local n; n=$(gc compute instances describe "elanous-$host" --zone "$zone" --format='value(id,networkInterfaces[0].accessConfigs[0].natIP)' | tail -1); printf '%s\n' "$n" ;;
   esac
 }
+
+transport=$(j .transport); transport=${transport:-tailnet}
+if [[ $transport == gateway ]]; then
+  source "$HERE/spot-gateway.sh" || die 2 "gateway helper missing"
+  case $step in
+    demand) gateway_admin demand <<<'{}' || die 1 "Gateway demand unavailable"; exit 0 ;;
+    join)
+      waitS=$(j .gateway.waitS); [[ $waitS =~ ^[1-9][0-9]{0,2}$ ]] || die 2 "invalid gateway wait"
+      untilAt=$((SECONDS + waitS))
+      while (( SECONDS < untilAt )); do
+        status=$(gateway_status) && jq -e '.ready == true' <<<"$status" >/dev/null && { echo "$status"; exit 0; }
+        sleep 5
+      done
+      die 1 "gateway heartbeat missing" ;;
+    notice|heartbeat) gateway_status || die 1 "gateway status unavailable"; exit 0 ;;
+    launch|terminate|cloud) ;;
+    *) die 2 "unsupported gateway operation" ;;
+  esac
+elif [[ $transport != tailnet ]]; then die 2 "unknown transport"; fi
 
 case $step in
   price)
@@ -173,14 +206,22 @@ case $step in
     esac ;;
 
   launch)
-    [[ $host =~ ^spot-[a-z0-9-]{3,40}$ ]] || die 2 "host $host is not a spot-* name"
+    fixed_name || [[ $market == spot && $host =~ ^spot-[a-z0-9-]{3,40}$ ]] || die 2 "Invalid host or market for launch: $host"
+    boot=$(mktemp) || die 1 "bootstrap unavailable"; trap 'rm -f "$boot"' EXIT
+    source "$HERE/spot-egress.sh" || die 2 "Missing spot firewall"
+    group=$(j .securityGroup); keyArgs=(); metadata=HttpTokens=required,HttpEndpoint=enabled
+    [[ $market != spot ]] || metadata+=,HttpPutResponseHopLimit=1
+    if [[ $transport == gateway ]]; then
+      gateway_boot
+    else
+    keyArgs=(--key-name "$(j .keyName)")
     # SPOT-JOIN-HQ-KEY: no HQ key pair here = the worker can never be reached after it joins — refuse before any money is spent
     [[ -r $KEY && -r $KEY.pub ]] || die 2 "HQ ssh key $KEY (or .pub) missing on $(hostname -s) — fix providers.ssh_key"
     # The boot script joins the tailnet by itself (no inbound ssh from HQ's public IP: security groups admit a fixed home IP only and
     # HQ moves — the tailnet is the federation's only address). The auth key is NEVER in user-data/metadata (Terra #42562 must-fix 1):
     # it goes from eln secret over stdin to one private S3 object (public access blocked · SSE), the boot script fetches it once by a
     # presigned URL that dies in 15 min, and join/terminate delete the object — the instance metadata holds only a dead URL.
-    boot=$(mktemp); chmod 600 "$boot"; trap 'rm -f "$boot"' EXIT
+
     bucket=$(j .joinBucket); [[ -n $bucket ]] || die 2 "no joinBucket given"
     obj="s3://$bucket/spot-join/$host/$(od -An -N12 -tx1 /dev/urandom | tr -d ' \n').key"
     secret=$(j .joinKeySecret); tag=$(j .tailnetTag)
@@ -204,35 +245,61 @@ case $step in
       pk=$(j '.aptPackages // [] | map(select(test("^[a-z0-9][a-z0-9.+-]*$"))) | join(" ")')
       [[ -n $pk ]] && printf 'command -v apt-get >/dev/null && { apt-get update -qq || true; DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -y -qq %s || true; }\n' "$pk"
       # SPOT-IMAGE-NO-NODE: install only the verified binary. A failed boot cannot join or take a gate.
-      if [[ $prov == aws ]]; then
-        printf '# BEGIN spot-node\nNV=%q; URL=%q; SUM=%q; NODE=%q\n' "$(j .node.version)" "$(j .node.url)" "$(j .node.sha256)" "$(j .node.target)"
-        cat <<'NODE_BOOT'
-if [[ $("$NODE" --version 2>/dev/null) != "$NV" || -z $NV ]]; then
+      printf '# BEGIN spot-node\nNODE=%q\ncase $(uname -m) in\n' "$(j .node.target)"
+      for arch in x64 arm64; do
+        machine=x86_64; [[ $arch == arm64 ]] && machine='aarch64|arm64'
+        printf '  %s) ARCH=%q; NV=%q; URL=%q; SUM=%q ;;\n' "$machine" "$arch" \
+          "$(j ".node.architectures.$arch.version")" "$(j ".node.architectures.$arch.url")" "$(j ".node.architectures.$arch.sha256")"
+      done
+      printf '  *) echo "spot-node unsupported architecture" >&2; exit 1 ;;\nesac\n'
+      cat <<'NODE_BOOT'
+[[ -n $NV && -n $URL && $SUM =~ ^[a-f0-9]{64}$ ]] || { echo 'spot-node missing policy pin' >&2; exit 1; }
+if [[ $("$NODE" --version 2>/dev/null) != "$NV" || $("$NODE" -p process.arch 2>/dev/null) != "$ARCH" ]]; then
+  echo "spot-node install $NV linux-$ARCH"
   (
     set -e
     work=$(mktemp -d)
     trap 'rm -rf "$work"' EXIT
     curl -fsSL "$URL" > "$work/node.tar.xz"
     echo "$SUM  $work/node.tar.xz" | sha256sum -c -
-    tar -xJf "$work/node.tar.xz" -C "$work" --strip-components=2 "node-$NV-linux-arm64/bin/node"
-    [[ $("$work/node" --version) == "$NV" ]]
+    tar -xJf "$work/node.tar.xz" -C "$work" --strip-components=2 "node-$NV-linux-$ARCH/bin/node"
+    [[ $("$work/node" --version) == "$NV" && $("$work/node" -p process.arch) == "$ARCH" ]]
     install -m 755 "$work/node" "$NODE"
   )
   if (( $? != 0 )); then echo 'spot-node install failed' >&2; exit 1; fi
+else
+  echo "spot-node reuse $NV linux-$ARCH"
 fi
 # END spot-node
 NODE_BOOT
-      fi
       # SPOT-SIM-USERNS (12-07 P0 · judge queue 21): Ubuntu 24.04 blocks unprivileged user namespaces (AppArmor) — the sim world's
       # network-zero sandbox (unshare -rn / bwrap --unshare-net · src/ux-sim/world.ts) then refuses and every sim-scene / E4 run on a
       # Linux worker reads infra-error (no measurement · the judge cannot sign). A throwaway test worker allows them.
       printf 'sysctl -qw kernel.apparmor_restrict_unprivileged_userns=0 2>/dev/null; [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ] && echo kernel.apparmor_restrict_unprivileged_userns=0 > /etc/sysctl.d/60-elanous-sim-userns.conf\n'
       printf 'systemctl stop tailscaled; rm -f /var/lib/tailscale/tailscaled.state; systemctl start tailscaled\n'
       printf 'umask 077; for i in $(seq 1 20); do curl -fsS --max-time 20 %q -o /root/.ts.key && break; sleep 6; done\n' "$url"
+      if [[ $market == spot ]]; then
+        printf 'command -v nft >/dev/null || apt-get install -y -qq nftables || exit 1\n'
+        spot_egress
+        printf 'mkdir -p /etc/systemd/system/tailscaled.service.d\nprintf "[Unit]\\nRequires=spot-egress.service\\nAfter=spot-egress.service\\n" >/etc/systemd/system/tailscaled.service.d/egress.conf\n'
+      fi
       printf 'for i in 1 2 3 4 5; do tailscale up --reset --auth-key=file:/root/.ts.key --hostname="$HN" --advertise-tags=%s && break; sleep 10; done\nrm -f /root/.ts.key\n' "$tag"
     } > "$boot"
+    fi
     case $prov in
       aws)
+        # SPOT-ACTUATOR-ONDEMAND-BASH32 (12-21 aws4 lifecycle live run): an on-demand offer leaves mo=() and macOS bash 3.2 under
+        # `set -u` reads "${mo[@]}" as unbound → every on-demand launch died with «launch failed:» before run-instances. Expand only
+        # when set. Optional offer disks (rootGb · dataGb) map to gp3 volumes deleted with the instance (fixed VMs: 100 G + 300 G).
+        if [[ $(j .transport) == gateway ]]; then
+          bash "$HERE/../dr/spot-gateway-image.sh" audit "$boot" >/dev/null || die 1 "Gateway user-data failed the secret audit"
+        fi
+        bd=(); rg=$(j .rootGb); dg=$(j .dataGb)
+        [[ -z $rg || $rg =~ ^[1-9][0-9]{0,4}$ ]] && [[ -z $dg || $dg =~ ^[1-9][0-9]{0,4}$ ]] || die 2 "invalid offer disk size"
+        if [[ -n $rg || -n $dg ]]; then
+          bd=(--block-device-mappings "$(jq -nc --arg r "$rg" --arg d "$dg" '[($r | select(. != "") | {DeviceName:"/dev/sda1",Ebs:{VolumeSize:tonumber,VolumeType:"gp3",DeleteOnTermination:true}}),
+            ($d | select(. != "") | {DeviceName:"/dev/sdf",Ebs:{VolumeSize:tonumber,VolumeType:"gp3",DeleteOnTermination:true}})]')")
+        fi
         mo=(); [[ $market == spot ]] && mo=(--instance-market-options "$(jq -nc --arg p "$(j .maxPriceUsd)" '{MarketType:"spot",SpotOptions:({SpotInstanceType:"one-time",InstanceInterruptionBehavior:"terminate"} + (if $p=="" then {} else {MaxPrice:$p} end))}')")
         tags="ResourceType=instance,Tags=[{Key=Name,Value=elanous-$host},{Key=owner,Value=$OWNER},{Key=elanous-host,Value=$host},{Key=market,Value=$market}]"
         vtags="ResourceType=volume,Tags=[{Key=Name,Value=elanous-$host},{Key=owner,Value=$OWNER},{Key=elanous-host,Value=$host}]"
@@ -240,12 +307,13 @@ NODE_BOOT
         image=$(timeout 40 aws ec2 describe-images --region "$region" --owners self --filters "Name=name,Values=$family-*" Name=state,Values=available \
                 --query 'sort_by(Images,&CreationDate)[-1].ImageId' --output text 2>/dev/null)
         [[ $image == ami-* ]] || die 1 "no available image of family $family"
-        out=$(timeout 90 aws ec2 run-instances --region "$region" --client-token "$host" --image-id "$image" --instance-type "$type" --key-name "$(j .keyName)" \
-              --subnet-id "$(j .subnet)" --security-group-ids "$(j .securityGroup)" --associate-public-ip-address \
-              --metadata-options HttpTokens=required,HttpEndpoint=enabled "${mo[@]}" --tag-specifications "$tags" "$vtags" \
+        out=$(timeout 90 aws ec2 run-instances --region "$region" --client-token "$host" --image-id "$image" --instance-type "$type" ${keyArgs[@]+"${keyArgs[@]}"} \
+              --subnet-id "$(j .subnet)" --security-group-ids "$group" --associate-public-ip-address \
+              --metadata-options "$metadata" ${bd[@]+"${bd[@]}"} ${mo[@]+"${mo[@]}"} --tag-specifications "$tags" "$vtags" \
               --user-data "file://$boot" --query 'Instances[0].InstanceId' --output text 2>&1); rc=$?
         if (( rc != 0 )); then launch_error "$out"; fi
         iid=$out
+        if [[ $transport == gateway ]]; then gateway_expect; fi
         timeout 300 aws ec2 wait instance-running --region "$region" --instance-ids "$iid" 2>/dev/null || die 1 "instance $iid not running in 300 s"
         ip=$(aws ec2 describe-instances --region "$region" --instance-ids "$iid" --query 'Reservations[0].Instances[0].PublicIpAddress' --output text 2>/dev/null)
         jq -nc --arg i "$iid" --arg ip "$ip" --arg z "$zone" --arg t "$type" --arg m "$market" --arg im "$image" '{instanceId:$i,publicIp:$ip,zone:$z,type:$t,market:$m,image:$im}' ;;
@@ -273,13 +341,23 @@ NODE_BOOT
     ssh_alias "$tip" || die 1 "could not write SSH alias for $host"
     ok=0; for _ in $(seq 1 18); do ssh -o BatchMode=yes -o ConnectTimeout=10 "$host" true 2>/dev/null && { ok=1; break; }; sleep 10; done
     (( ok )) || die 1 "tailnet ssh $host failed (3 min)"
+    poll=$(j .pollS); repo=$(j .repoDir)
+    [[ $poll =~ ^[1-9][0-9]*$ && $repo =~ ^~/[a-zA-Z0-9._/-]+$ ]] || die 2 "invalid watcher policy"
     scp -q -o BatchMode=yes "$HERE/spot-notice-watch.sh" "$host:.elanous/spot/spot-notice-watch.sh" || die 1 "watcher copy failed"
-    ssh -o BatchMode=yes "$host" "chmod +x ~/.elanous/spot/spot-notice-watch.sh; sudo systemd-run --unit elanous-spot-notice --property=Restart=always --uid=\$(id -u) \$HOME/.elanous/spot/spot-notice-watch.sh $host $prov" >/dev/null 2>&1 \
-      || ssh -o BatchMode=yes "$host" "nohup ~/.elanous/spot/spot-notice-watch.sh $host $prov >/dev/null 2>&1 &" || die 1 "watcher start failed"
+    watcherGroup=
+    [[ $market != spot ]] || watcherGroup=--gid=spotnotice
+    ssh -o BatchMode=yes "$host" "chmod +x ~/.elanous/spot/spot-notice-watch.sh; sudo systemd-run --unit elanous-spot-notice $watcherGroup --property=Restart=always --uid=\$(id -u) \$HOME/.elanous/spot/spot-notice-watch.sh $host $prov live $poll $repo" >/dev/null 2>&1 \
+      || ssh -o BatchMode=yes "$host" "nohup ~/.elanous/spot/spot-notice-watch.sh $host $prov live $poll $repo >/dev/null 2>&1 &" || die 1 "watcher start failed"
     pip=$(pubip | awk '{print $2}')
     jq -nc --arg t "$tip" --arg p "${pip:-}" '{tailnetIp:$t,publicIp:$p}' ;;
 
   version)
+    # Managed spot and on-demand workers can still boot a previous AMI during rollout.
+    if [[ -n $(j .checkoutScript) && -n $(j .gitIdentity.name) ]]; then
+      source "$HERE/../dr/golden-worker.sh"
+      setup=$(worker_script "$HERE/../dr") || die 1 "official worker tools unavailable"
+      ssh -o BatchMode=yes -o ConnectTimeout=10 "$host" 'bash -s' <<<"$setup" >&2 || die 1 "worker setup failed on $host"
+    fi
     # spot onboarding «catch-up»: a spot worker boots from the daily worker golden image (RES golden-daily) — the installed eln must run
     # The fleet ledger admits the host to this path while it is still quarantined from worker routing.
     v=$(ssh -o BatchMode=yes -o ConnectTimeout=10 "$host" 'eln --version' 2>/dev/null | tail -1) || die 1 "eln does not run on $host"
@@ -294,7 +372,7 @@ NODE_BOOT
       # guardian-spot (this graph) · an unshaped value falls through. The refusal tail now reaches the onboarding reason (was hidden).
       actor=guardian-spot
       for a in "${ELANOUS_ACTOR:-}" "${ELANOUS_TRACK:-}"; do [[ $a =~ ^[A-Za-z0-9._:@-]{1,64}$ ]] && { actor=$a; break; }; done
-      cu=$(ssh -o BatchMode=yes -o ConnectTimeout=10 "$host" "cd ~/$src && git fetch -q origin main && git checkout -q --detach $want && (bun install --frozen-lockfile >/dev/null 2>&1; true) && { ELANOUS_ACTOR=$actor eln self-update --from ~/$src --dev --skip-pwa-build >/tmp/elanous-spot-catchup.log 2>&1 || { tail -n 3 /tmp/elanous-spot-catchup.log; exit 1; }; }" 2>&1) \
+      cu=$(ssh -o BatchMode=yes -o ConnectTimeout=10 "$host" "cd ~/$src && git fetch -q origin main && git checkout -q --detach $want && bun install --frozen-lockfile >/dev/null 2>&1 && { ELANOUS_INSTALL_INTERACTIVE=1 ELANOUS_INSTALL_ANSWER=y ELANOUS_INSTALL_SETUP_EXEC=/usr/bin/true ELANOUS_ACTOR=$actor eln self-update --from ~/$src --dev >/tmp/elanous-spot-catchup.log 2>&1 || { tail -n 3 /tmp/elanous-spot-catchup.log; exit 1; }; }" 2>&1) \
         || die 1 "catch-up to ${want:0:12} failed on $host: $(tail -n 3 <<<"$cu" | tr '\n' ' ' | cut -c1-300)"
       v=$(ssh -o BatchMode=yes -o ConnectTimeout=10 "$host" 'eln --version' 2>/dev/null | tail -1)
       [[ $v == *"$want"* ]] || die 1 "catch-up left eln at ${v:0:80} (want ${want:0:12})"
@@ -303,6 +381,13 @@ NODE_BOOT
     checkout=$(j '.checkoutScript // .checkout')
     if [[ -n $checkout ]]; then
       ssh -o BatchMode=yes -o ConnectTimeout=10 "$host" "$checkout" || die 1 "fleet checkout failed on $host"
+    fi
+    # RESOURCE-READINESS-CONTRACT git_identity: a worker with no commit identity gets the policy one (only when empty · never replaced)
+    gn=$(j '.gitIdentity.name // empty'); ge=$(j '.gitIdentity.email // empty')
+    if [[ -n $gn && -n $ge ]]; then
+      [[ $gn =~ ^[A-Za-z0-9][A-Za-z0-9\ ._-]*$ && $ge =~ ^[A-Za-z0-9._+-]+@[A-Za-z0-9.-]+$ ]] || die 2 "bad git identity in policy"
+      ssh -o BatchMode=yes -o ConnectTimeout=10 "$host" "[ -n \"\$(git config --global user.name)\" ] || git config --global user.name '$gn'; [ -n \"\$(git config --global user.email)\" ] || git config --global user.email '$ge'" \
+        || die 1 "git identity could not be set on $host"
     fi
     # SPOT-APT-PACKAGES: a worker without the gate tools is not caught up (rg missing = every .rules disproof fails · zsh missing = every
     # zsh-script test reads FileNotFoundError). SPOT-GATE-TOOLS-ZSH: a fresh Ubuntu boot runs unattended-upgrades holding the dpkg lock
@@ -323,7 +408,9 @@ NODE_BOOT
           dir=\"\$HOME/\$path\"
           [ -e \"\$dir/.git\" ] || continue
           found=true
-          (cd \"\$dir\" && bun add --no-save --trust $native >/dev/null &&
+          (cd \"\$dir\" && bun install --frozen-lockfile >/dev/null &&
+            bun add --no-save --trust $native >/dev/null &&
+            node -e 'for (const p of process.argv.slice(1)) require(p.replace(/@[^@]+$/, \"\"))' $native &&
             changes=\$(git status --porcelain -- package.json bun.lock bun.lockb) && [ -z \"\$changes\" ]) || exit 1
         done
         \$found" || die 1 "native install failed on $host: $native"
@@ -337,18 +424,45 @@ NODE_BOOT
     gm=$(j '.gateMirror // empty')
     if [[ -n $gm ]]; then
       [[ $gm =~ ^(~/|/)[A-Za-z0-9._/-]+$ && $gm != *..* ]] || die 2 "bad gate mirror path: $gm"
+      target="$host:${gm#\~/}"
       [[ $gm == "~/"* ]] && gm="\$HOME/${gm#\~/}"
       # an existing path must already be a bare repository — checked before anything is written; then HEAD=main (as node-setup
       # linux_mirror) · objects and refs are never touched
       ssh -o BatchMode=yes -o ConnectTimeout=10 "$host" "m=$gm; if [ -e \"\$m\" ]; then [ \"\$(git --git-dir=\"\$m\" rev-parse --is-bare-repository 2>/dev/null)\" = true ] && git --git-dir=\"\$m\" symbolic-ref HEAD refs/heads/main; else mkdir -p \"\$(dirname \"\$m\")\" && git init -q --bare -b main \"\$m\"; fi" \
         || die 1 "gate mirror $gm could not be prepared on $host — remote pregate would fail at push"
       # SPOT-GATE-MIRROR-SEED (12-08 17:3x live: 7 new workers · the first pregate on each «push-failed … unexpected disconnect» —
-      # an EMPTY bare mirror makes the HQ push the whole history in one pack): a mirror with no refs is seeded once from the worker's own
-      # golden checkout (main only) so every push is incremental. A mirror that already has refs is never touched.
+      # an EMPTY bare mirror makes the HQ push the whole history in one pack): a mirror without main is seeded once from the worker's own
+      # golden checkout (main only) so every push is incremental. A mirror that already has main is never touched.
       repo=$(j '.repoDir')
       if [[ -n $repo ]]; then
-        ssh -o BatchMode=yes -o ConnectTimeout=10 "$host" "m=$gm; r=$repo; [ -z \"\$(git --git-dir=\"\$m\" for-each-ref --count=1 2>/dev/null)\" ] || exit 0; ref=\$(git -C \"\$r\" for-each-ref --format='%(refname)' refs/remotes/origin/main refs/heads/main | head -1); [ -n \"\$ref\" ] && timeout 300 git --git-dir=\"\$m\" fetch -q \"\$r\" \"+\$ref:refs/heads/main\"" \
+        ssh -o BatchMode=yes -o ConnectTimeout=10 "$host" "m=$gm; r=$repo; git --git-dir=\"\$m\" rev-parse -q --verify 'refs/heads/main^{commit}' >/dev/null && exit 0; ref=\$(git -C \"\$r\" for-each-ref --format='%(refname)' refs/remotes/origin/main refs/heads/main | head -1); [ -n \"\$ref\" ] && timeout 300 git --git-dir=\"\$m\" fetch -q \"\$r\" \"+\$ref:refs/heads/main\"" \
           || die 1 "gate mirror $gm could not be seeded from $repo on $host — the first push would carry the whole history"
+      fi
+      # Exercise the same HQ → SSH receive-pack path as gate-remote, independent of the guardian cwd.
+      if [[ $(j .verifyPush) == true ]]; then
+        (
+          unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
+          scratch=$(mktemp -d) || exit 1
+          trap 'rm -rf -- "$scratch"' EXIT
+          git init --bare -q "$scratch" || exit 1
+          ref=refs/elanous/readiness/$(basename "$scratch")
+          bundle="$scratch/probe.bundle"
+          # A tiny synthetic commit proves bundle transfer without copying repository history.
+          tree=$(git -C "$scratch" mktree </dev/null) &&
+            commit=$(git -C "$scratch" -c user.name="$gn" -c user.email="$ge" commit-tree "$tree" -m readiness) &&
+            git -C "$scratch" update-ref "$ref" "$commit" &&
+            git -C "$scratch" bundle create "$bundle" "$ref" &&
+            git -C "$scratch" bundle verify "$bundle" >/dev/null 2>&1 || exit 1
+          remote=$(ssh -o BatchMode=yes "$host" 'mktemp') || exit 1
+          [[ $remote =~ ^/[A-Za-z0-9._/-]+$ ]] || exit 1
+          trap 'ssh -o BatchMode=yes "$host" "rm -f -- $remote"; rm -rf -- "$scratch"' EXIT
+          scp -q -o BatchMode=yes "$bundle" "$host:$remote" &&
+            ssh -o BatchMode=yes "$host" "git --git-dir=$gm bundle verify $remote" >/dev/null 2>&1 || exit 1
+          oid=$(git -C "$scratch" hash-object -w --stdin <<<"$ref") || exit 1
+          git -C "$scratch" push -q "$target" "$oid:$ref" || exit 1
+          seen=$(git -C "$scratch" ls-remote --exit-code "$target" "$ref") || seen=
+          git -C "$scratch" push -q "$target" ":$ref" && [[ $seen == "$oid"$'\t'"$ref" ]]
+        ) || die 1 "gate mirror push verification failed on $host"
       fi
     fi
     jq -nc --arg v "$v" '{eln:$v}' ;;
@@ -393,24 +507,36 @@ EOS
   cloud)
     case $prov in
       aws) out=$(timeout 40 aws ec2 describe-instances --region "$region" --filters "Name=tag:elanous-host,Values=$host" "Name=tag:owner,Values=$OWNER" \
-                 --query 'Reservations[].Instances[].[State.Name,StateReason.Code,InstanceLifecycle]' --output text 2>/dev/null) || die 1 "probe failed"
+                 --query 'Reservations[].Instances[].[State.Name,StateReason.Code,InstanceLifecycle,SpotInstanceRequestId]' --output text 2>/dev/null) || die 1 "probe failed"
            st=$(awk '$1!="terminated"{print; exit}' <<<"$out"); [[ -n $st ]] || st=$(head -1 <<<"$out")
            [[ -n $st ]] || { jq -nc '{state:"gone",reason:""}'; exit 0; }
-           read -r s r _ <<<"$st"; jq -nc --arg s "$s" --arg r "${r:-}" '{state:$s,reason:$r}' ;;
+           read -r s r lifecycle request <<<"$st"
+           # StateReason alone cannot distinguish a price eviction from reclaimed capacity.
+           if [[ $s == terminated && $lifecycle == spot && $request == sir-* ]]; then
+             code=$(timeout 8 aws ec2 describe-spot-instance-requests --region "$region" --spot-instance-request-ids "$request" \
+               --query 'SpotInstanceRequests[0].Status.Code' --output text 2>/dev/null) || code=
+             [[ $code == instance-terminated-* ]] && r=$code
+           fi
+           jq -nc --arg s "$s" --arg r "${r:-}" '{state:$s,reason:$r}' ;;
       gcp) out=$(gc compute instances describe "elanous-$host" --zone "$zone" --format='value(status,lastStopTimestamp)'); rc=$?
            (( rc == 0 )) || { grep -q 'was not found' <<<"$out" && { jq -nc '{state:"gone",reason:""}'; exit 0; }; die 1 "probe failed"; }
            s=$(tail -1 <<<"$out" | awk '{print tolower($1)}'); jq -nc --arg s "$s" '{state:$s,reason:""}' ;;
     esac ;;
 
   terminate)
-    [[ $host =~ ^spot- ]] || die 3 "refused: $host is not a spot-* host"
+    if [[ $transport == gateway ]]; then
+      instance=$(j .instanceId)
+      [[ $instance =~ ^i-[a-f0-9]{8,17}$ ]] || die 2 "invalid gateway instance"
+      gateway_admin revoke "$instance" || die 1 "gateway revocation failed"
+    fi
+    fixed_name || [[ $host =~ ^spot- ]] || die 3 "refused: $host is not a spot-* host"
     case $prov in
       aws) # a failed describe is NOT «nothing to stop» (Terra #42562 must-fix 2 · an orphan VM is a money leak) → error, the retire retries
            iids=$(timeout 60 aws ec2 describe-instances --region "$region" --filters "Name=tag:elanous-host,Values=$host" "Name=tag:owner,Values=$OWNER" "Name=instance-state-name,Values=pending,running,stopping,stopped" \
                   --query 'Reservations[].Instances[].InstanceId' --output text 2>/dev/null) || die 1 "describe-instances failed for $host — not reporting terminated"
            [[ $iids == None ]] && iids=''
            if [[ -n $iids ]]; then
-             timeout 15 ssh -o BatchMode=yes -o ConnectTimeout=6 -o ServerAliveInterval=3 -o ServerAliveCountMax=2 "$host" 'sudo nohup tailscale logout >/dev/null 2>&1 &' >/dev/null 2>&1 || true   # drop the tailnet node
+             [[ $transport == gateway ]] || tailnet_drop   # the node leaves the tailnet BEFORE the VM dies
              timeout 60 aws ec2 terminate-instances --region "$region" --instance-ids $iids >/dev/null 2>&1 || die 1 "terminate failed"
              timeout 300 aws ec2 wait instance-terminated --region "$region" --instance-ids $iids 2>/dev/null || die 1 "$iids not terminated in 300 s — the retire retries"
            fi ;;
@@ -422,13 +548,15 @@ EOS
              # keep-on guard (GCP-KEYLESS-AUTOMATION-AUTH E3): the one guard (gcpStopGuard via the helper) · unreadable = refused
              desc=$(gcj compute instances describe "elanous-$host" --zone "$zone" --format=json) || die 3 "refused: keep-on labels unreadable for elanous-$host"
              why=$(keyless_helper --stop-guard <<<"$desc" 2>&1) || die 3 "refused: elanous-$host — ${why:-keep-on guard failed}"
-             timeout 15 ssh -o BatchMode=yes -o ConnectTimeout=6 -o ServerAliveInterval=3 -o ServerAliveCountMax=2 "$host" 'sudo nohup tailscale logout >/dev/null 2>&1 &' >/dev/null 2>&1 || true
+             tailnet_drop
              gc compute instances delete "elanous-$host" --zone "$zone" >/dev/null || die 1 "delete failed"
            fi ;;
       *) die 2 "provider $prov" ;;
     esac
-    join_key_drop "$host"
-    ssh_alias || die 1 "could not remove SSH alias for $host"
+    if [[ $transport != gateway ]]; then
+      join_key_drop "$host"
+      ssh_alias || die 1 "could not remove SSH alias for $host"
+    fi
     jq -nc --arg h "$host" '{terminated:$h}' ;;
 
   od-stop)

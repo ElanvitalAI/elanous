@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test';
-import { readFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { simWorldScenarios } from './atelier-standalone-app.js';
+import { runPackages, simWorldScenarios } from './atelier-standalone-app.js';
 
 test('standalone app shard runs the real shell and studio for three seeds', async () => {
   const root = join(import.meta.dir, '../../../..');
@@ -15,7 +15,24 @@ test('standalone app shard runs the real shell and studio for three seeds', asyn
       const events: unknown[] = [];
       const result = await scene.run({ seed, universeRoot: root, recorder: { event: (name: string, data: unknown) => events.push({ name, data }) } } as never);
       expect(result).toEqual({ ok: true });
-      expect(events.length).toBeGreaterThan(0);
+      expect(events).toEqual(expect.arrayContaining([
+        expect.objectContaining({ name: 'desktop.package', data: expect.objectContaining({ target: 'nsis', boothCopies: 0, focused: 1 }) }),
+        expect.objectContaining({ name: 'desktop.package', data: expect.objectContaining({ target: 'dmg', boothCopies: 0, focused: 1 }) }),
+      ]));
     }
   }
-});
+}, 30000);
+
+for (const fault of ['missing', 'throws']) {
+  test('a ' + fault + ' package fails the launch and records the platform', async () => {
+    const events: unknown[] = [];
+    const failure = await runPackages(data => events.push(data), async dir => {
+      if (fault === 'missing') return;
+      mkdirSync(dir!);
+      writeFileSync(join(dir!, 'atelier-main.js'), "throw new Error('injected launch failure')");
+    });
+    expect(failure?.ok).toBe(false);
+    expect(failure?.diff).toContain(fault === 'missing' ? 'ENOENT' : 'injected launch failure');
+    expect(events).toEqual([{ stage: 'win32/nsis', error: failure?.diff }]);
+  });
+}

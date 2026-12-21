@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/PREGATE-HOLD-IGNORES-OP-WAIVER": {
+      "expect": "green",
+      "greenSince": "2026-12-21 PREGATE-HOLD-IGNORES-OP-WAIVER",
+      "reason": "Complete same-head coverage queues the job. Narrowing the waiver blocks even a cached submission."
+    }
+  }
+}

@@ -79,7 +79,7 @@ test('C3: repair_body stem records elan.stem.plan ⊕ cold-fallback and still ru
   const stem = stemRepair(cold, { body: 'stem', policy: () => policy, cells: () => [], execPath: false, ledger: (r) => rows.push(r), now: () => now });
   expect(await stem({ pr: 43325, head: 'h1' })).toEqual({ outcome: 'cold 43325' });
   expect(rows.map((r) => [r.event, r.decision ?? r.reason])).toEqual([
-    ['elan.stem.plan', 'no-warm-cell'], ['elan.stem.cold-fallback', 'no warm stem cell · exec-path-pending ELAN-HSC-EXEC-PATH']]);
+    ['elan.stem.plan', 'no-warm-cell'], ['elan.stem.cold-fallback', 'no warm stem cell']]);
   expect(stemRepair(cold, { body: 'cold', policy: () => policy, cells: () => [], execPath: false, ledger: () => { throw new Error('no ledger'); }, now: () => now })).toBe(cold);
 });
 

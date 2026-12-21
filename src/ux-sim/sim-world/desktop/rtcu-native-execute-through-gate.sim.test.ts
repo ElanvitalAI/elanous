@@ -28,7 +28,7 @@ test('RTCU-NATIVE-EXECUTE-THROUGH-GATE is registered in desktop and passes throu
     expect(await simWorldScenarios[0]!.run(context(universeRoot, 1, events))).toEqual({ ok: true });
     expect(events).toEqual(['rtcu-native.normal', 'rtcu-native.dangers', 'rtcu-native.abort', 'rtcu-native.fail-closed',
       'rtcu-native.applied-unrecorded', 'rtcu-native.after-unrecorded', 'rtcu-native.applied-unknown',
-      'rtcu-native.mode-switch']);
+      'rtcu-native.mode-switch', 'rtcu-native.desktop-ledger']);
   } finally {
     rmSync(universeRoot, { recursive: true, force: true });
   }

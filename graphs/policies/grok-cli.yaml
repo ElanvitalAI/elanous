@@ -1,0 +1,9 @@
+# GROK-AUTH-MIRROR-KEY: public CLI identity, never an account or credential.
+# Key contract: xai-org/grok-build crates/codegen/xai-grok-shell/src/auth/config.rs
+issuer: https://auth.x.ai
+client_id: b1a00492-073a-47ea-816f-4c329264a828
+# Known fleet version supporting --single; older/unknown versions must upgrade.
+minimum_version: 1.0.112
+probe_args: [--single, 'Reply with OK only. Do not use tools.']
+probe_timeout_ms: 20000
+probe_timeout_bounds_ms: [1000, 30000]

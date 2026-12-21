@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
-import { attachComputerUseSupervisor, COMPUTER_USE_POLICY_FILE, loadSupervisorPolicy, readSupervisorLedger } from './computer-use-supervisor.js';
+import { attachComputerUseSupervisor, consumeDelivery, COMPUTER_USE_POLICY_FILE, loadSupervisorPolicy, readSupervisorLedger } from './computer-use-supervisor.js';
 
 const run = { graphId: 'g', runId: 'r', nodeId: 'n', goal: 'Send the form', targetApp: 'Fixture App', irreversible: ['Submit'] };
 const withRoot = (body: (root: string) => void) => {
@@ -83,4 +83,29 @@ test('an unreadable action is blocked as unclassifiable', () => withRoot(stateRo
   expect(sup.command({ line: '** **' })?.kind).toBe('unclassifiable');
   expect(sup.command({ line: 'frobnicate 12 34' })?.kind).toBe('unclassifiable');
   for (const verb of sup.policy.action_verbs) expect(sup.command({ line: `${verb} ${verb}-target` })).toBeUndefined();
+}));
+
+test('delivery is single-use and carries only the reviewed snapshot for the bound app and run', () => withRoot(stateRoot => {
+  const supervisor = attachComputerUseSupervisor(run, { stateRoot });
+  const signal = new AbortController().signal;
+  const cmd = { line: 'click 4 5', target: { x: 1, y: 2 } };
+  const take = (app = run.targetApp) => consumeDelivery(cmd, app, 'drive', signal);
+  const review = () => supervisor.command(cmd, { mode: 'drive', signal });
+  review();
+  expect(take()).toBeUndefined();
+  expect(supervisor.preflight()).toBeUndefined();
+  cmd.line = 'click 1 2';
+  review();
+  expect(take('Other')).toBeUndefined();
+  review();
+  cmd.target.x = 9;
+  cmd.line = 'click Submit';
+  expect(take()).toEqual({ line: 'click 1 2', target: { x: 1, y: 2 } });
+  expect(take()).toBeUndefined();
+  expect(review()?.kind).toBe('unconfirmed-irreversible');
+  expect(take()).toBeUndefined();
+  cmd.line = 'click 3 4';
+  review();
+  supervisor.close('done');
+  expect(take()).toBeUndefined();
 }));

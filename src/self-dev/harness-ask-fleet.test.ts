@@ -17,9 +17,9 @@ const policy = parseFleetBatchPolicy(readFileSync('graphs/policies/worker-fleet.
 const host = { hostname: 'hq-test', totalRamMb: 65536, freeRamMb: 32000, cpus: 18, load1: 88 };
 const byHost = { 'hq-test': { idle: 0, working: 4 }, 'worker-a': { idle: 1, working: 3 }, 'worker-b': { idle: 2, working: 0 } };
 
-test('an unresolved local ask cannot fall through to local execution', () => {
+test('an unresolved local ask stays local', () => {
   expect(planAskFleet({ requested: 'local', host, hqHost: null, hqIdentity: 'unknown', byHost, policy }))
-    .toEqual({ substrate: 'fleet', host: null, why: 'HQ identity unknown — refuse_local_on_hq requires a verified host' });
+    .toEqual({ substrate: 'local' });
 });
 
 test('HQ without capacity plans a remote fleet host and explains why', () => {

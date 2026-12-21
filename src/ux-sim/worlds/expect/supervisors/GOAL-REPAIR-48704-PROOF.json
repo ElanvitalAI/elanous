@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-REPAIR-48704-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21 REPAIR-48704",
+      "reason": "Reopening the ledger preserves the hold and open observations for the harvested install."
+    }
+  }
+}

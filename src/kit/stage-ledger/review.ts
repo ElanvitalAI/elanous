@@ -226,7 +226,7 @@ function readReviewRows(path: string, label: string): ReviewLedgerReadResult {
 
 /** Merge the gap rows into the ledger rows by time — the ledger keeps its own order; a gap row goes before the first ledger row
  *  written after it (ties: the ledger row first). An unreadable gap file fails the read (a lost gap row would read fail-open). */
-function mergeGapRows(ledger: readonly StageRow[], gaps: readonly StageRow[]): StageRow[] {
+export function mergeGapRows(ledger: readonly StageRow[], gaps: readonly StageRow[]): StageRow[] {
   if (!gaps.length) return [...ledger];
   const g = [...gaps].sort((a, b) => a.at.localeCompare(b.at));
   const out: StageRow[] = [];

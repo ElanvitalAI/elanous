@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FU-RECOVERY-67CD20316B0A2508C7EA-12": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Stage meter writes a fresh measurement while an ordinary launch is deferred at HQ capacity."
+    }
+  }
+}

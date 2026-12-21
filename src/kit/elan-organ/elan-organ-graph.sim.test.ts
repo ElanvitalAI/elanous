@@ -140,21 +140,22 @@ test('ORG-GRAPH-NEEDS-HUMAN: a failure with no class → autopsy says needs-huma
   expect(r.path).toEqual(['collect', 'research', 'research-note', 'research-autopsy', 'needs-human']);
 }, 60_000); // not-policy: test timeout of a real runGraph run
 
-test('ORG-GRAPH-ORGAN: the organ tick runs each task Elan as a graph run — repaired · blocked → re-split → done → dissolve', async () => {
+test('ORG-GRAPH-ORGAN: the organ tick reconciles each task graph — repaired · blocked → re-split → done → dissolve', async () => {
   const s = spec();
   const worlds: Record<string, ReturnType<typeof world>> = { 'slot-1': world(0, null), 'slot-2': world(1, 'transient-net'), 'slot-3': world(9, 'transient-net'), 'slot-4': world(0, null) };
-  const deps = { work: (x: { slot: string }) => run(s, worlds[x.slot]!, true, `organ-${x.slot}`) };
+  const results = async (...slots: string[]) => Object.fromEntries(await Promise.all(slots.map(async id =>
+    [id, await run(s, worlds[id]!, true, `organ-${id}`)] as const)));
   const at = (m: number) => new Date(Date.parse('2026-12-03T12:00:00.000Z') + m * 60_000);
   const pending = [{ id: '101', since: '2026-12-03T11:55:00.000Z' }, { id: '102', since: '2026-12-03T11:55:00.000Z' }, { id: '103', since: '2026-12-03T11:55:00.000Z' }];
   const members = { convener: 'up', doctor: 'up' } as const;
   const kinds = (r: { moves: readonly { kind: string; slot?: string }[] }) => r.moves.map(m => `${m.kind}${m.slot ? `:${m.slot}` : ''}`);
-  const t0 = await organTick(s, null, { pending, members, hands: null }, emptyBoard(), at(0), deps);
+  const t0 = await organTick(s, null, { pending, members, hands: null }, emptyBoard(), at(0));
   expect(kinds(t0)).toEqual(['convene', 'open-channel', 'elect', 'split:slot-1', 'split:slot-2', 'split:slot-3']);
-  const t1 = await organTick(s, t0.state, { pending, members, hands: null }, t0.board, at(1), deps);
+  const t1 = await organTick(s, t0.state, { pending, members, hands: null, workResults: await results('slot-1', 'slot-2', 'slot-3') }, t0.board, at(1));
   expect(kinds(t1)).toEqual(['run:slot-1', 'arg-edit:slot-2', 'run:slot-2', 'arg-edit:slot-3', 'arg-edit:slot-3', 'run:slot-3', 'resplit:slot-4']);
   expect(t1.missing).toEqual([{ kpi: 'organ_backlog', organ: 'arg-edit', why: 'supervisor edit budget exhausted (2/2 edits this run)' }]);
   expect(t1.moves[5]!.why).toBe('graph run organ-slot-3 → blocked · verbs collect · edits 2');
-  const t2 = await organTick(s, t1.state, { pending: [pending[2]!], members, hands: null }, t1.board, at(2), deps);
+  const t2 = await organTick(s, t1.state, { pending: [pending[2]!], members, hands: null, workResults: await results('slot-4') }, t1.board, at(2));
   expect(kinds(t2)).toEqual(['run:slot-4', 'dissolve', 'close-channel']);
   expect(t2.note!.verbsRun).toEqual({ collect: 4, research: 3, make: 3, verify: 3, remember: 3 });
   expect(t2.note!.unitsDone).toEqual(['101', '102', '103']);

@@ -9,6 +9,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from '
 import { join } from 'node:path';
 import type { DeviceHand } from './orch-group-fanout.js';
 import { randomBytes } from 'node:crypto';
+import { debug } from '../debug/log.js';
 
 export const FANOUT_DEFAULT_PREFIX = 'FAN';
 
@@ -305,7 +306,9 @@ export async function runDeviceFanout(stateRoot: string, selector: string, sente
     return result.body;
   });
   const { collectDeviceCard } = await import('./orch-group-fanout.js');
-  return collectDeviceCard(hands, metric, timeoutMs, async hand => {
+  const runId = newRunId();
+  debug.log('els.fanout', 'started', { runId, metric, devices: hands.length });
+  const gathered = await collectDeviceCard(hands, metric, timeoutMs, async hand => {
     const body = await read(hand, sentence) as { panes?: unknown } | null;
     if (!Array.isArray(body?.panes)) return undefined;
     const tabs = new Set<string>();
@@ -316,4 +319,17 @@ export async function runDeviceFanout(stateRoot: string, selector: string, sente
     }
     return metric === 'tabs' ? tabs.size : body.panes.length;
   });
+  const receipts = gathered.receipts.map(row => ({ ...row, runId }));
+  const results = receipts.filter(row => row.count !== undefined && !row.reason);
+  const status = results.length === receipts.length ? 'complete' : results.length ? 'partial' : 'failed';
+  const card = { ...gathered, runId, status, receipts, results };
+  // Persist only reduced metadata, never the sentence, raw replies or transport errors.
+  const dir = join(stateRoot, 'els', 'device-fanout');
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const path = join(dir, `${runId}.json`);
+  const tmp = `${path}.tmp`;
+  writeFileSync(tmp, `${JSON.stringify(card)}\n`, { mode: 0o600 });
+  renameSync(tmp, path);
+  debug.log('els.fanout', 'completed', { runId, status, received: results.length, devices: receipts.length });
+  return card;
 }

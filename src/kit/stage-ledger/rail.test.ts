@@ -31,9 +31,9 @@ test('the real rail.yaml parses: owner RELEASE-ROCKET · seven kinds · actor en
 test('rail.yaml owner and subscribers match the liaison-map event rail-actor-missing (one owner · one subscriber list)', () => {
   const ev = loadLiaisonMap()!.events.find(event => event.kind === 'rail-actor-missing')!;
   expect(ev.owner).toBe('RELEASE-ROCKET');
-  expect(ev.subscribers).toEqual(['RAIL-CANARY', 'OP']);
+  expect(ev.subscribers).toEqual(['OP']);
   expect(ev.match.test('rail-actor-missing:host-a:rollback')).toBe(true);
-  expect(rail().subscribers).toEqual(['RAIL-CANARY', 'OP']);
+  expect(rail().subscribers).toEqual(['OP']);
 });
 
 test('a broken rail YAML is refused with the field named (shared head ⊕ rail rules)', () => {

@@ -1,9 +1,9 @@
 // The real desktop bundle, resolver and first-run practice wiring on two isolated classroom layouts.
 import { strict as assert } from 'node:assert';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
-import { buildStudioMcpBundle } from '../../../../apps/desktop/scripts/build-main.js';
+import { buildDesktopMain } from '../../../../apps/desktop/scripts/build-main.js';
 import { desktopPracticeFor, firstRunCodeRedeem } from '../../../../apps/desktop/src/credit-redeem/code-default-relay.js';
 import { disconnectPractice, practiceStatus } from '../../../../apps/desktop/src/credit-redeem/codex-practice.js';
 import { seatsFile } from '../../../kit/compute-grant/client.js';
@@ -15,17 +15,29 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   title: 'Packaged studio MCP practice connection on Windows and macOS',
   async run(ctx) {
     const builder = createRequire(import.meta.url)('../../../../apps/desktop/electron-builder.config.cjs');
-    assert.ok(builder.extraResources.some((r: {from: string; to: string; filter?: string[]}) =>
-      r.from === 'dist/studio-mcp' && r.to === 'studio-mcp' && r.filter?.includes('entry.cjs')));
+    const resource = builder.extraResources.find((r: {from: string; to: string; filter?: string[]}) =>
+      r.from === 'dist/studio-mcp' && r.to === 'studio-mcp' && r.filter?.includes('entry.cjs'));
+    assert.ok(resource);
+    await buildDesktopMain(join(ctx.universeRoot, 'dist'));
     const code = 'ELN-AAAA-BBBB';
-    const until = '2027-01-04T14:59:59.000Z';
+    const until = new Date(Date.now() + 3_600_000).toISOString();
     for (const platform of ['win32', 'darwin'] as const) {
       const root = join(ctx.universeRoot, platform);
       const resources = join(root, platform === 'win32' ? 'Elanous/resources' : 'Elanous.app/Contents/Resources');
       const command = join(root, platform === 'win32' ? 'Elanous/Elanous.exe' : 'Elanous.app/Contents/MacOS/Elanous');
       const entry = join(resources, 'studio-mcp/entry.cjs');
-      await buildStudioMcpBundle(join(resources, 'studio-mcp'));
-      assert.ok(readFileSync(entry).length > 1000);
+      const checkPackage = () => builder.afterPack({
+        electronPlatformName: platform, arch: platform === 'win32' ? 1 : 3,
+        appOutDir: platform === 'win32' ? join(root, 'Elanous') : root,
+        packager: { appInfo: { productFilename: 'Elanous' }, platformSpecificBuildOptions: { identity: 'sim' } },
+      });
+      const expectedError = (e: unknown) => e instanceof Error && e.message.includes(entry);
+      assert.throws(checkPackage, expectedError);
+      mkdirSync(join(resources, resource.to), { recursive: true });
+      writeFileSync(entry, '');
+      assert.throws(checkPackage, expectedError);
+      assert.deepEqual(resolveStudioMcpServer({ execPath: command, resourcesPath: resources }), { missing: entry });
+      copyFileSync(join(ctx.universeRoot, resource.from, 'entry.cjs'), join(resources, resource.to, 'entry.cjs'));
       assert.deepEqual(resolveStudioMcpServer({ execPath: command, resourcesPath: resources }), { command, entry });
       const missing = join(root, 'missing/resources/studio-mcp/entry.cjs');
       assert.deepEqual(resolveStudioMcpServer({ execPath: command, resourcesPath: join(root, 'missing/resources') }), { missing });

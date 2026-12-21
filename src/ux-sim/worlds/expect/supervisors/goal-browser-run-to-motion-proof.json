@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-BROWSER-RUN-TO-MOTION-PROOF": {
+      "expect": "green",
+      "reason": "One browser session record becomes a redacted atelier storyboard and one Atelier Motion file. With redaction off the same session produces no file.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

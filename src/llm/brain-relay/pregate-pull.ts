@@ -1,0 +1,96 @@
+// SPOT-PULL-PREGATE-RECEIPT — HQ brain-relay handlers for detached pregate pull (long-poll envelope + receipt upload).
+// Reuses the same tailnet peer + active non-HQ fleet host authorization boundary as mission-shipping.ts.
+import { parseTailnetPeers, type TailnetPeer } from '../../kit/resource-facts/availability.js';
+import { resourceFacts } from '../../kit/resource-facts/index.js';
+import {
+  acceptPullReceipt,
+  isValidPullHost,
+  loadPregatePullPolicy,
+  longPollPullEnvelope,
+  type PregatePullReceiptUpload,
+} from '../../kit/gate-desk/pull.js';
+import type { BrainRelayDeps } from './server.js';
+
+const refuse = (code: string, status: number, detail?: string) => ({ ok: false as const, code, status, ...(detail ? { detail } : {}) });
+
+async function readPeers(signal: AbortSignal): Promise<TailnetPeer[]> {
+  const ts = Bun.spawn(['tailscale', 'status', '--json'], { stdout: 'pipe', stderr: 'ignore', signal });
+  const [code, output] = await Promise.all([ts.exited, new Response(ts.stdout).text()]);
+  return code === 0 ? parseTailnetPeers(output) : [];
+}
+
+function defaultStateRoot(): string {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { elanousStateDir } = require('../../instance/cli-bin.js') as typeof import('../../instance/cli-bin.js');
+  return elanousStateDir();
+}
+
+function defaultSettle(stateRoot: string, upload: PregatePullReceiptUpload): string | undefined {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { settlePullPregateJob } = require('../../kit/gate-desk/live.js') as typeof import('../../kit/gate-desk/live.js');
+  return settlePullPregateJob(stateRoot, upload.jobKey, upload.attempt)?.status;
+}
+
+export interface PregatePullHandlerDeps {
+  readonly stateRoot?: () => string;
+  readonly peers?: typeof readPeers;
+  readonly hosts?: () => readonly (Pick<ReturnType<typeof resourceFacts>['hosts'][number], 'host' | 'state' | 'hq'> &
+    Partial<Pick<ReturnType<typeof resourceFacts>['hosts'][number], 'tags' | 'preemptible'>>)[];
+  readonly settle?: (stateRoot: string, upload: PregatePullReceiptUpload) => string | undefined;
+  readonly now?: () => number;
+  readonly healSpot?: typeof import('../../worker/spot-park.js').healSpot;
+}
+
+export function makePregatePullHandlers(deps: PregatePullHandlerDeps = {}): Pick<Required<BrainRelayDeps>, 'spotNotice' | 'pullPregateEnvelope' | 'uploadPregateReceipt'> {
+  const verifyPeerHost = async (peer: string, host: unknown, signal: AbortSignal): Promise<{ ok: true; host: string } | { ok: false; code: string; status: number }> => {
+    if (typeof host !== 'string' || !isValidPullHost(host)) return refuse('invalid-host', 400);
+    const peers = await (deps.peers ?? readPeers)(signal);
+    if (!peers.some(p => p.hostName === host && p.ips.includes(peer))) return refuse('pregate-peer-mismatch', 403);
+    const hosts = deps.hosts?.() ?? resourceFacts().hosts;
+    if (!hosts.some(h => h.host === host && h.state === 'active' && h.hq !== true)) return refuse('pregate-peer-mismatch', 403);
+    return { ok: true, host };
+  };
+
+  return {
+    async spotNotice(peer, body, signal) {
+      const checked = await verifyPeerHost(peer, body.host, signal);
+      if (!checked.ok) return checked;
+      const { isSpotFact } = await import('../../kit/resource-facts/spot-fact.js');
+      if (!(deps.hosts?.() ?? resourceFacts().hosts).some(h => h.host === checked.host && isSpotFact(h))) return refuse('not-spot', 403);
+      if ((body.signal !== 'interrupt' && body.signal !== 'rebalance') || typeof body.time !== 'string' || !Number.isFinite(Date.parse(body.time))) return refuse('invalid-notice', 400);
+      const { healSpot } = await import('../../worker/spot-park.js');
+      await (deps.healSpot ?? healSpot)((deps.stateRoot ?? defaultStateRoot)(), checked.host, body.signal, body.time,
+        { provider: body.provider === 'gcp' ? 'gcp' : 'aws' });
+      return { ok: true };
+    },
+    async pullPregateEnvelope(peer, body, signal) {
+      const checked = await verifyPeerHost(peer, body.host, signal);
+      if (!checked.ok) return checked;
+      const policy = loadPregatePullPolicy();
+      const maxWaitMs = policy.longPollSec * 1000; // not-policy: unit conversion
+      const requested = typeof body.waitMs === 'number' && Number.isFinite(body.waitMs) ? Math.floor(body.waitMs) : maxWaitMs;
+      const waitMs = Math.max(0, Math.min(maxWaitMs, requested));
+      const root = (deps.stateRoot ?? defaultStateRoot)();
+      const res = await longPollPullEnvelope(root, checked.host, {
+        waitMs,
+        presenceTtlMs: policy.presenceSec * 1000, // not-policy: unit conversion
+        signal,
+        ...(deps.now ? { now: deps.now } : {}),
+      });
+      return { ok: true, envelope: res.envelope };
+    },
+
+    async uploadPregateReceipt(peer, body, signal) {
+      const checked = await verifyPeerHost(peer, body.host, signal);
+      if (!checked.ok) return checked;
+      const root = (deps.stateRoot ?? defaultStateRoot)();
+      let settledStatus: string | undefined;
+      const accepted = acceptPullReceipt(root, body, {
+        ...(deps.now ? { now: deps.now } : {}),
+        onAccepted: (upload) => { settledStatus = (deps.settle ?? defaultSettle)(root, upload); },
+      });
+      if (!accepted.ok) return accepted;
+      return { ok: true, already: accepted.already, collected: accepted.collected, ...(settledStatus ? { status: settledStatus } : {}) };
+    },
+  };
+}

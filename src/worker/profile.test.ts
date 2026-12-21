@@ -47,8 +47,15 @@ describe('profile policy (graphs/policies/worker-fleet.yaml profile)', () => {
     expect(badAssign.errors).toContain('profile.assignable[1].family_prefix: a non-empty string when given');
   });
 
-  test('the live assignable rule: a hand on any brain · a harness child only on an ACP brain', () => {
-    expect(policy.assignable).toEqual([{ body: 'hand', familyPrefix: null }, { body: 'harness-child', familyPrefix: 'acp:' }]);
+  test('the live assignable rule: hands, ACP and Codex children, subagents, missions and Elans', () => {
+    expect(policy.assignable).toEqual([
+      { body: 'hand', familyPrefix: null },
+      { body: 'harness-child', familyPrefix: 'acp:' },
+      { body: 'harness-child', familyPrefix: 'codex' },
+      { body: 'subagent', familyPrefix: null },
+      { body: 'mission', familyPrefix: null },
+      { body: 'elan', familyPrefix: null },
+    ]);
   });
 });
 

@@ -5,50 +5,61 @@ import type { ApproveVerdict, BodyLoginPolicy } from './index.js';
 
 export const ASIDE_RESULT_MARK = 'BODY-LOGIN-RESULT ';
 
-export function asideApproveScript(v: { url: string; account: string | null; policy: BodyLoginPolicy }): string {
+export function asideApproveScript(v: { url: string; account: string | null; policy: BodyLoginPolicy; pad: Buffer }): string {
   const P = v.policy;
-  const cfg = { url: v.url, account: v.account, buttons: P.browser.approveButtons, human: P.browser.humanMarkers, cb: P.callbackHosts, max: P.browser.maxSteps };
+  const cfg = { pad: Array.from(v.pad), hosts: [new URL(v.url).hostname, ...P.browser.autoHosts],
+    signedOut: P.browser.signedOutMarkers, url: v.url, account: v.account, buttons: P.browser.approveButtons, human: P.browser.humanMarkers, cb: P.callbackHosts, max: P.browser.maxSteps };
   return `
 const BL = ${JSON.stringify(cfg)};
-const blOut = (o) => console.log(${JSON.stringify(ASIDE_RESULT_MARK)} + JSON.stringify(o));
+// The REPL only has a console channel. Mask one ASCII URL with fresh random bytes from the private script.
+const blOut = (o) => {
+  let result = { kind: o.kind };
+  if (o.kind === 'callback') {
+    const u = new URL(o.url).href;
+    result = u.length <= BL.pad.length ? { kind: 'callback', masked: Array.from(u, (c,i) => c.charCodeAt(0) ^ BL.pad[i]) } : { kind: 'human' };
+  }
+  console.log(${JSON.stringify(ASIDE_RESULT_MARK)} + JSON.stringify(result));
+};
 const blIsCb = (u) => { try { const x = new URL(u); return x.protocol === 'http:' && BL.cb.includes(x.hostname); } catch { return false; } };
 let blSeen = null;
 const blPage = await openTab(BL.url);
 try { blPage.on('request', (r) => { try { if (blIsCb(r.url())) blSeen = r.url(); } catch {} }); } catch {}
 let blRes = null;
 let blIdle = 0;
-const blTrace = [];
-const blPops = {};
-let blBase = new Set();
-try { blBase = new Set((await listBrowserTabs()).map((t) => t.targetId)); } catch {}
+// Only popups opened by our own tab can participate. Never attach to unrelated browser tabs.
+let blPopup;
+blPage.on('popup', (p) => {
+  blPopup = p;
+  p.on('request', (r) => { if (blIsCb(r.url())) blSeen = r.url(); });
+});
 try {
   for (let i = 0; i < BL.max * 3 && !blRes; i++) {
     if (blSeen) { blRes = { kind: 'callback', url: blSeen }; break; }
     if (blIsCb(blPage.url())) { blRes = { kind: 'callback', url: blPage.url() }; break; }
     // A provider sign-in may open as a popup (claude.ai «Continue with Google») — work the newest open popup first.
-    let blCur = blPage;
-    try {
-      const fresh = (await listBrowserTabs()).filter((t) => !blBase.has(t.targetId));
-      if (fresh.length) {
-        const id = fresh[fresh.length - 1].targetId;
-        if (!blPops[id]) { blPops[id] = await attachBrowserTab(id); try { blPops[id].on('request', (r) => { try { if (blIsCb(r.url())) blSeen = r.url(); } catch {} }); } catch {} }
-        blCur = blPops[id];
-      }
-      for (const t of fresh) { if (blIsCb(t.url || '')) blSeen = t.url; }
-    } catch {}
+    const blCur = blPopup && !blPopup.isClosed() ? blPopup : blPage;
     if (blCur !== blPage && blIsCb(blCur.url())) { blRes = { kind: 'callback', url: blCur.url() }; break; }
+    const here = new URL(blCur.url());
+    if (here.protocol !== 'https:' || !BL.hosts.includes(here.hostname)) { blRes = { kind: 'human' }; break; }
     const sn = await snapshot(blCur, { interactive: true });
     const tree = sn.tree;
-    const humanHit = BL.human.find((h) => tree.includes(h));
-    if (humanHit) { blRes = { kind: 'human', detail: humanHit }; break; }
+    if (BL.human.some(h => tree.toLowerCase().includes(h.toLowerCase())) ||
+        await blCur.locator('input[type=password],input[autocomplete=one-time-code],iframe[src*="captcha" i],iframe[title*="captcha" i]').count()) {
+      blRes = { kind: 'human' }; break;
+    }
+    if (BL.signedOut.some(m => tree.includes(m)) || await blCur.locator('input[type=email],input[autocomplete=username]').count()) {
+      blRes = { kind: 'unavailable' }; break;
+    }
+    const emails = tree.toLowerCase().match(/[\\w.+-]+@[\\w.-]+/g) || [];
     const lines = tree.split('\\n').filter((l) => /\\[ref=/.test(l));
     const refOf = (l) => (l.match(/\\[ref=([^\\]]+)\\]/) || [])[1];
     let ref = null;
     if (/Choose an account|계정 선택|Use another account|다른 계정 사용/.test(tree)) {
-      const acc = BL.account ? lines.filter((l) => l.toLowerCase().includes(BL.account.toLowerCase())) : [];
+      const acc = BL.account ? lines.filter((l) => (l.toLowerCase().match(/[\\w.+-]+@[\\w.-]+/g) || []).includes(BL.account.toLowerCase())) : [];
       if (acc.length !== 1) { blRes = { kind: 'ambiguous', detail: BL.account || '(no account given)' }; break; }
       ref = refOf(acc[0]);
     } else {
+      if (emails.some(e => e !== BL.account.toLowerCase())) { blRes = { kind: 'ambiguous' }; break; }
       for (const b of BL.buttons) {
         const l = lines.find((x) => /\\b(button|link)\\b/.test(x) && x.includes('"' + b + '"'));
         if (l) { ref = refOf(l); break; }
@@ -57,21 +68,20 @@ try {
     if (!ref) {
       blIdle++;
       if (blIdle > BL.max) {
-        const seen = lines.filter((x) => /\\b(button|link)\\b/.test(x)).map((x) => ((x.match(/"([^"]{1,40})"/) || [])[1] || '').trim()).filter(Boolean).slice(0, 6);
-        blRes = { kind: 'human', detail: 'no known button on «' + (await blCur.title()) + '» (buttons: ' + seen.join(' | ') + ')' };
+        blRes = { kind: 'human' };
         break;
       }
       await sleep(1500);
       continue;
     }
     blIdle = 0;
-    blTrace.push((blCur !== blPage ? 'popup:' : '') + (tree.match(/title: "([^"]{0,40})/) || [])[1] + ' → ' + ((lines.find((x) => x.includes('[ref=' + ref + ']')) || '').match(/"([^"]{1,30})/) || [])[1]);
+    if (blCur.url() !== here.href) continue;
     await blCur.locator(ref).click();
   }
   if (!blRes && blSeen) blRes = { kind: 'callback', url: blSeen };
-  if (!blRes) blRes = { kind: 'human', detail: 'ran out of steps on «' + (await blPage.title()) + '» (steps: ' + blTrace.slice(-6).join(' ; ') + ')' };
-} catch (e) {
-  blRes = blSeen ? { kind: 'callback', url: blSeen } : { kind: 'human', detail: 'browser step threw: ' + String(e && e.message || e).slice(0, 160) };
+  if (!blRes) blRes = { kind: 'human' };
+} catch {
+  blRes = blSeen ? { kind: 'callback', url: blSeen } : { kind: 'human' };
 }
 try { await closeTab(blPage); } catch {}
 blOut(blRes);
@@ -79,14 +89,19 @@ blOut(blRes);
 }
 
 /** Pure: read the REPL's printed verdict. Anything else (no Aside · not running) = unavailable. */
-export function parseAsideResult(output: string, status: number | null): ApproveVerdict {
+export function parseAsideResult(output: string, status: number | null, pad: Buffer): ApproveVerdict {
   const line = output.split('\n').reverse().find((l) => l.includes(ASIDE_RESULT_MARK));
   if (line) {
     try {
-      const v = JSON.parse(line.slice(line.indexOf(ASIDE_RESULT_MARK) + ASIDE_RESULT_MARK.length)) as ApproveVerdict;
-      if (v && (v.kind === 'callback' || v.kind === 'human' || v.kind === 'ambiguous')) return v;
+      const v = JSON.parse(line.slice(line.indexOf(ASIDE_RESULT_MARK) + ASIDE_RESULT_MARK.length));
+      if (v.kind === 'callback' && status === 0) {
+        if (pad && Array.isArray(v.masked) && v.masked.length <= pad.length &&
+            v.masked.every((n: number) => Number.isInteger(n) && n >= 0 && n <= 255)) {
+          return { kind: 'callback', url: v.masked.map((n: number, i: number) => String.fromCharCode(n ^ pad[i]!)).join('') };
+        }
+      }
+      if (v.kind === 'human' || v.kind === 'ambiguous') return { kind: v.kind, detail: 'Verification required' };
     } catch { /* fall through */ }
   }
-  const tail = output.trim().split('\n').slice(-2).join(' ').slice(0, 160) || `exit ${status ?? '?'}`;
-  return { kind: 'unavailable', detail: `aside repl gave no verdict (${tail})` };
+  return { kind: 'unavailable', detail: 'No matching Aside session' };
 }

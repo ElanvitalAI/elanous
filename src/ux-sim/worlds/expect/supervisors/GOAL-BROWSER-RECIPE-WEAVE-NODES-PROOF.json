@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-BROWSER-RECIPE-WEAVE-NODES-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "A five-step browser recipe weaves into a computer-use chain, plays to done with partial resume, and repair rows carry run, recipe, step, axis and Play ids."
+    }
+  }
+}

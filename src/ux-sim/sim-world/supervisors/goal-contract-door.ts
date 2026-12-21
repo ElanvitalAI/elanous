@@ -104,7 +104,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       registerMissionOutCommand(mission, { error: line => { errors += line; }, write: line => { output += line; } });
       const launch = ['mission', 'run', '--agent', 'codex', '--out', join(ctx.universeRoot, 'result'), '--dry-run', '--json', '--prompt'];
       await mission.parseAsync([...launch, 'Missing contract'], { from: 'user' });
-      if (!errors.includes('core-edge-proof @launch') || output) return red(errors || 'Mission passed before lint');
+      const refusal = JSON.parse(output);
+      if (!refusal.refused || !refusal.reason.includes('core-edge-proof @launch') || refusal.missionId) return red(output || errors);
+      output = '';
       process.exitCode = 0;
       await mission.parseAsync([...launch, contractDocumentBlock(base)], { from: 'user' });
       if (!output.includes('"resolved":true')) return red(output || errors);

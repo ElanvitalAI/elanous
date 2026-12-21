@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse } from 'yaml';
 import { createScreenLedger, runLedgeredAction, screenLedgerTrayItems, type LedgerProposal } from '../../../../apps/desktop/src/computer-use-ledger.js';
+import { playLedgerEdges } from '../../../graph-v2/play/edges.js';
 import { readPlay } from '../../../graph-v2/play/play.js';
 import { parseScreenRecordings } from '../../../graph-v2/play/screen-recording.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
@@ -40,7 +41,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
           || n.hitl.options[1].key !== 'N' || !n.hitl.options[1].default) ||
         /private-value|redacted/.test(proposal.yaml))
       return simWorldFailure(runId, 'Unsafe confirmation or masked input');
-    const report = await proposal.play(ctx.universeRoot, [recording!]);
+    const report = await proposal.play(ctx.universeRoot, [recording!], playLedgerEdges);
     const confirmations = report.rows.filter(row => row.status === 'needs-human');
     if (confirmations.length !== 2 || confirmations.some(row => !readPlay(ctx.universeRoot, row.playId)?.steps
       .some(step => step.type === 'node-exit' && step.node === nodes[0].id && step.outcome === 'done')))

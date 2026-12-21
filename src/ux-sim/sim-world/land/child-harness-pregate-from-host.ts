@@ -6,6 +6,8 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
+import { parse } from 'yaml';
+import { pregateScratchPolicy } from '../../../kit/ops-values/reader.js';
 import { resolveFacts } from '../../../kit/resource-facts/facts.js';
 import { hostsFor } from '../../../kit/resource-facts/route.js';
 import { withoutGitRepositoryOverrides } from '../../../self-implement/gate-remote.js';
@@ -18,15 +20,17 @@ import type { SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome
 
 export const CELL = 'CHILD-HARNESS-PREGATE-FROM-HOST';
 
-export type ChildHostName = `gcp${4 | 3}` | `aws${1}`;
+export type ChildHostName = string;
 
-const hostName = (prefix: 'gcp' | 'aws', num: number): string => `${prefix}${num}`;
+const pack = new URL('../../worlds/packs/land/child-harness-pregate-from-host.yaml', import.meta.url);
+export const hostFacts: {
+  controller: string;
+  forbidden: string;
+  workers: [string, string];
+  mirrorWorker: string;
+} = parse(readFileSync(pack, 'utf8')).facts;
 const hqDirName = ['elanous', 'hq'].join('-');
-const forbiddenHqHost = ['ms', 'hq'].join('');
-const simHqHost = hostName('gcp', 1);
-const simGcp4 = hostName('gcp', 4) as ChildHostName;
-const simGcp3 = hostName('gcp', 3) as ChildHostName;
-const simAws1 = hostName('aws', 1) as ChildHostName;
+const { controller: simHqHost, forbidden: forbiddenHqHost, workers: [simGcp4, simGcp3], mirrorWorker: simAws1 } = hostFacts;
 
 export interface HostRegistrationObservation {
   readonly ledgerPath: string;
@@ -69,6 +73,7 @@ export interface InjectedFailureObservation {
   readonly outcome: CapsulePregateOutcome;
   readonly prDraftAfter: boolean;
   readonly greenReceiptExists: boolean;
+  readonly redReceipt: Record<string, unknown> | null;
   readonly redReceiptPath: string | null;
   readonly sshInvoked: boolean;
 }
@@ -128,6 +133,17 @@ function runGit(cwd: string, env: Record<string, string>, ...args: string[]): st
   }).trim();
 }
 
+export function childHarnessEnvironment(parent: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const env = withoutGitRepositoryOverrides(parent);
+  // The outer worker's admission takes precedence over RES_HOST_LEDGER in the launcher.
+  // Synthetic receipts must never be forwarded through the worker's HQ wrapper.
+  delete env.ELANOUS_HQ_ELN;
+  delete env.RES_ADMITTED_HOSTS;
+  delete env.PREGATE_LOCAL_GIT;
+  delete env.PREGATE_OPEN_PR_SNAPSHOT;
+  return env;
+}
+
 function setupUniverse(universeRoot: string, seed: number): UniverseLayout {
   const root = mkdtempSync(join(realpathSync(universeRoot), 'child-harness-pregate-'));
   const hostHome = join(root, 'home');
@@ -149,6 +165,9 @@ function setupUniverse(universeRoot: string, seed: number): UniverseLayout {
   for (const dir of [toolsDir, infraToolsDir, evidenceDir, keastDir, opGuardDir, bunBinDir, inflightDir, fakeBin, ghStateDir]) {
     mkdirSync(dir, { recursive: true });
   }
+
+  // Keep the optional receipt ledger subprocess local, even on workers with eln on PATH.
+  writeExecutable(join(fakeBin, 'eln'), '#!/bin/sh\nexit 1\n');
 
   const scanner = 'src/kit/customer-name-guard';
   mkdirSync(join(hostHome, hqDirName, scanner), { recursive: true });
@@ -214,7 +233,7 @@ function setupUniverse(universeRoot: string, seed: number): UniverseLayout {
     [
       '#!/bin/sh',
       'printf "ssh %s\\n" "$*" >> "${SIM_SSH_LOG:?}"',
-      'printf "ssh: connect to host %s port 22: Connection timed out\\n" "$1" >&2',
+      'printf "ssh: connect to host %s port 22: %s\\n" "$1" "${SIM_SSH_ERROR:?}" >&2',
       'exit 255',
       '',
     ].join('\n'),
@@ -310,7 +329,15 @@ function setupUniverse(universeRoot: string, seed: number): UniverseLayout {
     ) + '\n',
   );
 
-  const sanitized = withoutGitRepositoryOverrides(process.env);
+  writeExecutable(join(fakeBin, 'placement'), [
+    '#!/bin/sh',
+    'case "$*" in',
+    '  "ops-value pregate-scratch") echo "$SIM_SCRATCH_POLICY" ;;',
+    `  "world facts get hosts.pregate-placement --json") echo '${JSON.stringify(childHosts)}' ;;`,
+    '  *) exit 1 ;;',
+    'esac',
+  ].join('\n'));
+  const sanitized = childHarnessEnvironment(process.env);
   const baseEnv: Record<string, string> = {};
   for (const [k, v] of Object.entries(sanitized)) {
     if (typeof v === 'string') baseEnv[k] = v;
@@ -319,12 +346,14 @@ function setupUniverse(universeRoot: string, seed: number): UniverseLayout {
     HOME: hostHome,
     ELANOUS_STATE_DIR: hostHome,
     ELANOUS_STATE_DIR_SOURCE: 'explicit',
+    SIM_SCRATCH_POLICY: JSON.stringify({ ...pregateScratchPolicy(hostHome, true), root: join(root, 'scratch') }),
     SIM_REAL_BUN: process.execPath,
+    SIM_SSH_ERROR: ['Connection timed out', 'Network is unreachable', 'Connection refused'][Math.abs(Math.floor(seed)) % 3]!,
     TMPDIR: root,
     PATH: `${fakeBin}:${bunBinDir}:${baseEnv.PATH ?? '/usr/bin:/bin:/usr/sbin:/sbin'}`,
     RES_HOST_LEDGER: ledgerPath,
     RES_INFLIGHT_DIR: inflightDir,
-    RES_FACTS_CLI: '',
+    RES_FACTS_CLI: join(fakeBin, 'placement'),
     SIM_GH_STATE_DIR: ghStateDir,
     SIM_SSH_LOG: sshLogPath,
     GIT_CONFIG_GLOBAL: '/dev/null',
@@ -394,7 +423,7 @@ function createPrFixture(layout: UniverseLayout, tag: string, pr: number): PrFix
 
   execFileSync('git', ['clone', '-q', '--branch', branch, layout.remoteGit, checkout], {
     env: layout.baseEnv as unknown as NodeJS.ProcessEnv,
-    stdio: 'ignore',
+    stdio: 'pipe',
   });
 
   writeFileSync(
@@ -639,7 +668,9 @@ async function runInjectedFailure(
   const sshBefore = readSshLogCount(layout.sshLogPath);
   const capture = { argv: [] as readonly string[], code: null as number | null, stdout: '', stderr: '' };
   const ports = makeCapsulePorts(layout, capture, kind === 'ssh-failure' ? null : host);
-  if (kind === 'ledger-write-failure') chmodSync(greenRoot, 0o500);
+  // A file at this lane prevents mkdir even in a user-namespace sandbox with root privileges.
+  const blockedLane = greenLaneDir(layout, fixture, host);
+  if (kind === 'ledger-write-failure') writeFileSync(blockedLane, 'injected lane write failure', { flag: 'wx' });
   try {
     const outcome = await runCapsulePregate(
       {
@@ -669,11 +700,12 @@ async function runInjectedFailure(
       outcome,
       prDraftAfter: readPrDraft(layout, fixture.pr),
       greenReceiptExists: existsSync(greenReceipt),
+      redReceipt: existsSync(redReceipt) ? JSON.parse(readFileSync(redReceipt, 'utf8')) : null,
       redReceiptPath: existsSync(redReceipt) ? redReceipt : null,
       sshInvoked: sshAfter > sshBefore,
     };
   } finally {
-    if (kind === 'ledger-write-failure') chmodSync(greenRoot, 0o755);
+    if (kind === 'ledger-write-failure') rmSync(blockedLane, { force: true });
   }
 }
 
@@ -769,7 +801,7 @@ export async function runChildHarnessPregateScene(
       try { return sha256Hex(readFileSync(path)); } catch { return null; }
     };
     const prior = executions.map(row => digest(row.greenReceiptPath));
-    if (prior.includes(null)) return { ok: false, diff: 'Cannot snapshot an existing receipt before ledger failure' };
+    if (prior.includes(null)) return { ok: false, reason: 'Cannot snapshot an existing receipt before ledger failure', diff: JSON.stringify(executions.filter((_, i) => prior[i] === null)) };
     const receiptsPreserved = () => executions.every((row, i) => digest(row.greenReceiptPath) === prior[i]);
     const ledgerWriteFailure = await runInjectedFailure(layout, 'ledger-write-failure', simGcp4, ledgerFixture, policy);
     const preservedAfterFailure = receiptsPreserved();
@@ -799,10 +831,6 @@ export async function runChildHarnessPregateScene(
     }
     return { ok: true, observation };
   } finally {
-    const greenRoot = join(layout.evidenceDir, 'PREGATE-GREEN');
-    if (existsSync(greenRoot)) {
-      try { chmodSync(greenRoot, 0o755); } catch { /* ignore */ }
-    }
     rmSync(layout.root, { recursive: true, force: true });
   }
 }

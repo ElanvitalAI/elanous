@@ -68,14 +68,27 @@ export async function collectFacts(p: PipelineCheckPolicy, roots: ProbeRoots, po
   const git = (args: string[]) => ports.exec(['git', '--git-dir', roots.gitDir, ...args], gitMs);
 
   // ── supply: the conductor queue ⊕ placed batches ⊕ host holds ⊕ the goal-file reserve ──
-  type Ledger = { goals?: Record<string, { status?: string; kind?: string }>; batches?: Record<string, { state?: string; host?: string }>; pregates?: Record<string, { state?: string; at?: string; startedAt?: string }>; hostHolds?: Record<string, { until?: string }> };
-  const ledger = guard('conductor', () => JSON.parse(readFileSync(join(src('conductor_dir'), 'ledger.json'), 'utf8')) as Ledger, null);
+  type Ledger = { goals?: Record<string, { status?: string; kind?: string }>; batches: Record<string, { state: string; host?: string; executionPath?: string; missionId?: string; at?: string }>; pregates?: Record<string, { state?: string; at?: string; startedAt?: string }>; hostHolds?: Record<string, { until?: string }> };
+  const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+  const ledger = guard('conductor', () => {
+    const raw = JSON.parse(readFileSync(join(src('conductor_dir'), 'ledger.json'), 'utf8')) as unknown;
+    if (!isRecord(raw) || !isRecord(raw.batches)) throw new Error('conductor ledger missing batches');
+    const nonempty = (v: unknown) => typeof v === 'string' && v.trim().length > 0;
+    for (const batch of Object.values(raw.batches)) {
+      if (!isRecord(batch) || !nonempty(batch.state)) throw new Error('invalid conductor batch state');
+      if (batch.state !== 'placed') continue;
+      if (!nonempty(batch.host) || (batch.executionPath === 'mission' && !nonempty(batch.missionId))) {
+        throw new Error('incomplete conductor placement');
+      }
+    }
+    return raw as Ledger;
+  }, null);
   const placedHosts = new Set<string>(); const heldHosts = new Set<string>();
   if (ledger) {
     const goals = Object.values(ledger.goals ?? {});
     m.conductor_queue = goals.filter(g => g.status === 'routed' || g.status === 'written' || g.status === 'verified').length;
     m.conductor_feature_queue = countFeatureQueue(ledger.goals ?? {}, ['routed', 'written', 'verified']);
-    for (const b of Object.values(ledger.batches ?? {})) if (b.state === 'placed' && b.host) placedHosts.add(b.host);
+    for (const b of Object.values(ledger.batches)) if (b.state === 'placed' && b.host) placedHosts.add(b.host);
     for (const [h, x] of Object.entries(ledger.hostHolds ?? {})) if (typeof x.until === 'string' && Date.parse(x.until) > nowMs) heldHosts.add(h);
     m.placed_batches = placedHosts.size;
     // gate: the conductor's own pregate queue (queued / running) — its wait p50
@@ -131,14 +144,34 @@ export async function collectFacts(p: PipelineCheckPolicy, roots: ProbeRoots, po
   const sinceInstallP = installed ? git(['rev-list', '--count', '--first-parent', `${installed}..origin/main`]).then(o => (o === null ? null : Number(o.trim()))) : Promise.resolve(null);
 
   const budget = p.run.probeBudgetSec * 1000;
-  const [hostRows, branches, l30, l60, sinceInstall, pending] = await Promise.all([
+  const [probedHostRows, branches, l30, l60, sinceInstall, pending] = await Promise.all([
     withTimeout(hostRowsP, budget, facts.map(h => ({ host: h.host, reachable: false, why: 'probe budget', loadPerCpu: h.loadPerCpu, batches: null, capsules: null, placed: placedHosts.has(h.host), held: heldHosts.has(h.host) }))),
     withTimeout(branchesP, budget, null), withTimeout(landsOf(30), budget, null), withTimeout(landsOf(60), budget, null), withTimeout(sinceInstallP, budget, null), withTimeout(lagLog, budget, null),
   ]);
+  const reachableHosts = new Set(probedHostRows.filter(h => h.reachable).map(h => h.host));
+  const placementByMission = new Map<string, { host: string; at: string }>();
+  for (const batch of Object.values(ledger?.batches ?? {})) {
+    if (batch.state !== 'placed' || batch.executionPath !== 'mission' || !batch.host || !reachableHosts.has(batch.host) || !batch.missionId) continue;
+    const previous = placementByMission.get(batch.missionId);
+    // Conductor writes UTC ISO timestamps. Legacy rows without one sort before dated placements.
+    const at = batch.at ?? '';
+    if (!previous || at > previous.at || (at === previous.at && batch.host < previous.host)) {
+      placementByMission.set(batch.missionId, { host: batch.host, at });
+    }
+  }
+  const missionsByHost = new Map<string, number>();
+  for (const { host } of placementByMission.values()) {
+    missionsByHost.set(host, (missionsByHost.get(host) ?? 0) + 1);
+  }
+  const hostRows = probedHostRows.map(host => {
+    if (!ledger) return { ...host, capsules: null };
+    const count = missionsByHost.get(host.host);
+    return count ? { ...host, capsules: (host.capsules ?? 0) + count } : host;
+  });
   m.ops_install_lag_min = lagMinutes(pending, nowMs);
   if (m.ops_install_lag_min === null) unreadable.ops_install_lag_min = 'Missing install or unreadable main history';
   const reachable = hostRows.filter(h => h.reachable);
-  m.capsules = reachable.length ? reachable.reduce((n, h) => n + (h.capsules ?? 0), 0) : null;
+  m.capsules = ledger && reachable.length ? reachable.reduce((n, h) => n + (h.capsules ?? 0), 0) : null;
   const idleHosts = reachable.filter(h => h.batches === 0 && !h.placed && !h.held && (h.loadPerCpu === null || h.loadPerCpu < p.hosts.loadPerCpuMax)).map(h => h.host);
   m.idle_hosts = facts.length && !reachable.length ? null : idleHosts.length;
   if (branches === null) unreadable.op_branches = 'git ls-remote failed or timed out';

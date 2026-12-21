@@ -302,12 +302,12 @@ describe('INCIDENT-MODE', () => {
       expect(process.exitCode).toBe(78);
 
       process.exitCode = 0;
-      await cliProg.parseAsync(['node', 'eln', 'rail', 'run', '--cell', 'HOTFIX-1', '--', 'true']);
-      expect(process.exitCode).toBe(0);
+      await cliProg.parseAsync(['node', 'eln', 'rail', 'run', '--cell', 'HOTFIX-1', '--pin', 'a'.repeat(40), '--', 'sh', '-c', 'exit 7']);
+      expect(process.exitCode).toBe(7);
 
       // 3. `railLedgerRun` accepts opts.cell override while refusing without it
       expect(await railLedgerRun(['echo', 'ok'], { stateRoot: root, spawn: () => 0, out: () => {}, err: () => {} })).toBe(78);
-      expect(await railLedgerRun(['echo', 'ok'], { stateRoot: root, spawn: () => 0, out: () => {}, err: () => {} }, { cell: 'HOTFIX-1' })).toBe(0);
+      expect(await railLedgerRun(['echo', 'ok'], { stateRoot: root, spawn: () => 0, out: () => {}, err: () => {} }, { cell: 'HOTFIX-1', useDesired: true })).toBe(0);
 
       // 3b. Direct pinDesiredSha and dispatchPinnedRail omitting stateRoot with external railDir still check liveStateRoot (never dirname(railDir))
       const directPinOmitStateRoot = pinDesiredSha({ railDir: externalRailDir, sha: '6'.repeat(40), by: 'OP' });

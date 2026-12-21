@@ -11,22 +11,26 @@ export interface RemoteHandle {
 
 function directory(id: string): string {
   if (!/^[a-f0-9]{32}$/u.test(id)) throw new Error('Invalid remote run id');
-  return `"$HOME/.elanous/gate-runs/${id}"`;
+  return `"${'${ELANOUS_GATE_RUNS_DIR:-$HOME/.elanous/gate-runs}'}/${id}"`;
 }
 
-export function launchScript(id: string, script: string, keepDays: number): string {
+type LaunchPolicy = { keepDays: number; deadlineMs: number };
+
+export function launchScript(id: string, script: string, { keepDays, deadlineMs }: LaunchPolicy): string {
+  if (!Number.isSafeInteger(deadlineMs)) throw new Error('Invalid launch deadline');
   const delimiter = `END_${id}`;
   return `{
 umask 077
 d=${directory(id)}
-mkdir -p "$HOME/.elanous/gate-runs" && mkdir "$d" && cd "$d" || exit 1
+mkdir -p "${'${ELANOUS_GATE_RUNS_DIR:-$HOME/.elanous/gate-runs}'}" && mkdir "$d" && cd "$d" || exit 1
 cat > run <<'${delimiter}' || exit 1
 ${script}
 ${delimiter}
 perl -MPOSIX -MFcntl=:flock -MTime::HiRes=time -e '
   use strict;
-  open my $lease, ">", "lease" or die $!;
+  open my $lease, ">>", "lease" or die $!;
   flock($lease, LOCK_EX) or die $!;
+  exit 1 if -s $lease || time * 1000 >= $ARGV[2];
   $SIG{HUP} = "IGNORE";
   my $pid = fork(); defined $pid or die $!;
   if ($pid) { print "$ARGV[0]\\n"; exit }
@@ -52,14 +56,14 @@ perl -MPOSIX -MFcntl=:flock -MTime::HiRes=time -e '
     unlink map { "$dir/$_" } qw(run stdout stderr tmp receipt collected lease);
     rmdir $dir;
   }
-' '${id}' ${keepDays}
+' '${id}' ${keepDays} ${deadlineMs}
 }
 `;
 }
 
 export type Pending = { kind: 'pending'; why: string; confirmed?: boolean };
-export function launchRemote(h: RemoteHandle, script: string, keepDays: number): Pending | Extract<RemoteRunOutcome, {kind: 'infra'}> {
-  const r = h.ssh(h.host, launchScript(h.id, script, keepDays), h.timeoutMs);
+export function launchRemote(h: RemoteHandle, script: string, policy: LaunchPolicy): Pending | Extract<RemoteRunOutcome, {kind: 'infra'}> {
+  const r = h.ssh(h.host, launchScript(h.id, script, policy), h.timeoutMs);
   // A dropped acknowledgement is ambiguous. The desk saved the id before sending the script.
   if (r.error || r.rc === null || r.rc === 255) return { kind: 'pending', why: 'infra launch acknowledgement lost' };
   if (r.rc !== 0 || String(r.stdout).trim() !== h.id) return { kind: 'infra', reason: 'remote launch failed' };
@@ -74,18 +78,22 @@ export function markCollected(h: RemoteHandle): boolean {
   } catch { return false; }
 }
 
-export function pollRemote(h: RemoteHandle, head: string): Pending | { kind: 'missing' } | RemoteRunOutcome {
+export function pollRemote(h: RemoteHandle & { retireMissing: boolean }, head: string): Pending | { kind: 'missing' } | RemoteRunOutcome {
+  // Reserve an absent directory against late mkdir. If mkdir already won, mark the
+  // lease under the same lock as launch so even a slow remote clock cannot revive it.
   const script = `{
 d=${directory(h.id)}
-if [ ! -d "$d" ]; then echo missing; exit; fi
+${h.retireMissing ? 'umask 077; mkdir -p "$d" || exit 1' : 'if [ ! -d "$d" ]; then echo missing; exit; fi'}
 cd "$d" || exit 1
 perl -MFcntl=:flock -e '
   use strict;
   if (!-e "receipt") {
-    if (!-e "lease") { print "missing\\n"; exit }
-    open my $f, "<", "lease" or die $!;
+    open my $f, ">>", "lease" or die $!;
     unless (flock($f, LOCK_EX | LOCK_NB)) { print "running\\n"; exit }
-    unless (-e "receipt") { print "missing\\n"; exit }
+    unless (-e "receipt") {
+      ${h.retireMissing ? 'print $f "expired" or die $!; close $f or die $!;' : ''}
+      print "missing\\n"; exit
+    }
   }
   open my $r, "<", "receipt" or die $!;
   $| = 1;

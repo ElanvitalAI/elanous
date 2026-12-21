@@ -28,7 +28,7 @@
     },
     "chaos/trigger_retry-wait-storm": {
       "expect": "green",
-      "reason": "GUARDIAN-SUPER-ELAN world rows (chaos door guardian-world) — detected GUARDIAN · healed GUARDIAN · MTTR 4 min · reinjection 2 min",
+      "reason": "RUN-DOCTOR delivered one owner signal per retry storm · MTTR 2 min · reinjection 2 min",
       "greenSince": "2026-12-09"
     },
     "chaos/trigger_unregistered-yaml": {

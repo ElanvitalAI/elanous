@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-TM-LEVERS-FROM-REFUSAL-TAXONOMY-PROOF": {
+      "expect": "green",
+      "reason": "Train adapt handles five concurrent causes, routes misses and suppresses duplicate effects.",
+      "greenSince": "2026-12-21 TM-LEVERS-FROM-REFUSAL-TAXONOMY"
+    }
+  }
+}

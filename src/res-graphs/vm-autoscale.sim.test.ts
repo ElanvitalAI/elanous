@@ -146,11 +146,13 @@ test('A5 keep lease («keep:») is respected', async () => {
   expect(w.read('candidates.json').candidates[0].deny).toBe('keep lease ~2027-01-01T00:00:00Z');
 });
 
-test('A6 budget cap (월 3,000,000원 ÷ 1400 = $2143): month spend near the cap → start denied with the numbers', async () => {
-  const w = world({ running: { gcp3: busy }, stopped: { aws2: idle() }, pressure: [true], monthSpendUsd: 2140 });
+test('A6 budget cap: month spend at the current policy cap → start denied with the numbers', async () => {
+  const { monthlyKrw, krwPerUsd } = loadVmAutoscalePolicy().budget;
+  const cap = monthlyKrw / krwPerUsd;
+  const w = world({ running: { gcp3: busy }, stopped: { aws2: idle() }, pressure: [true], monthSpendUsd: cap });
   await w.windows(2);
   expect(w.acts()).toEqual([]);
-  expect(w.read('candidates.json').candidates.find((c: { host: string }) => c.host === 'aws2').deny).toBe('budget: $2145 > $2143 (월 3000000원)');
+  expect(w.read('candidates.json').candidates.find((c: { host: string }) => c.host === 'aws2').deny).toEndWith(` > $${cap.toFixed(0)} (월 ${monthlyKrw}원)`);
 });
 
 test('A7 VM start failure (capacity) → the next startable VM in the SAME run · the failed one is skipped next window', async () => {

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "enterprise/REVIEW-PLACEMENT-OUTBOX-RC-FU": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Ordinary placement retains the remote outbox on fetch rc 255 and removes it only after HQ saves the verdict (#48511 r2)."
+    }
+  }
+}

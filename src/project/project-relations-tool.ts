@@ -2,6 +2,7 @@ import type { DaemonToolSurface } from '../boot/daemon-tools/types.js';
 import { getProjectContextReceptor } from './project-context.js';
 import { getProjectKnowledge } from './project-knowledge.js';
 import { maxRelationDepth } from './project-relations.js';
+import { dispatchProjectRead, PROJECT_READ_NAME, PROJECT_READ_SPEC } from './project-read-tool.js';
 
 export const PROJECT_RELATIONS_NAME = 'project_relations';
 
@@ -10,7 +11,8 @@ export function withProjectRelations<T extends DaemonToolSurface | undefined>(su
   return {
     kind: surface.kind,
     get specs() {
-      return [...surface.specs, {
+      // PROJECT-CHAT-READ — project_read first: the read tool a project question reaches for at step one.
+      return [...surface.specs, { ...PROJECT_READ_SPEC, parameters: { ...PROJECT_READ_SPEC.parameters } }, {
         name: PROJECT_RELATIONS_NAME,
         description: 'Trace project task or milestone dependencies and cite the source rows. Use downstream for delay impact.',
         parameters: {
@@ -25,6 +27,10 @@ export function withProjectRelations<T extends DaemonToolSurface | undefined>(su
       }];
     },
     async dispatch(name, args, ctx) {
+      if (name === PROJECT_READ_NAME) {
+        getProjectContextReceptor().ensureRegistered(projectId);
+        return dispatchProjectRead(projectId, args);
+      }
       if (name !== PROJECT_RELATIONS_NAME) return surface.dispatch(name, args, ctx);
       const { project, from, direction, depth } = args;
       if (project !== undefined && project !== projectId) throw new Error('Select the project in chat first.');

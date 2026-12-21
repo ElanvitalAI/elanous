@@ -34,7 +34,7 @@ inputs:
       COS: steward-mail/last-tick.json
       GATE-DESK: gate-desk/last-tick.json
       GUARDIAN: guardian/last-tick.json
-      BOTTLENECK-DOCTOR: bottleneck-doctor/last-tick.json
+      TC: tc-super-agent/last-tick.json
       JUDGE-BUTLER: judge-butler/last-tick.json
 op_think: elan/organs/op/ceo-ticks.jsonl   # OP's own think layer = this tick's ledger (its age = OP alive)
 # ── powers (each = doors · a door with status missing = a missing-organ cell) ──
@@ -130,8 +130,8 @@ revival:
   nexus_door: ['loop', 'trigger', 'tick']
   op_trigger: op-ceo-tick   # the nexus watch runs only on hosts where this trigger is registered live (src/kit/op-mandate/nexus-watch.ts)
   fallback: OP   # the Director reads the OP box (CLAUDE-OP has no reader · OP-ELAN-DECIDES-FIRST)
-  roll_call: [GUARDIAN, COS, RUN-DOCTOR, BOTTLENECK-DOCTOR, TRAIN-MANAGER, REVIEW-LOOP, JUDGE-BUTLER]
-  agents: { GUARDIAN: guardian, COS: steward-mail, RUN-DOCTOR: run-doctor, BOTTLENECK-DOCTOR: bottleneck-doctor, TRAIN-MANAGER: train-manager, REVIEW-LOOP: review-loop, JUDGE-BUTLER: judge-butler }
+  roll_call: [GUARDIAN, COS, RUN-DOCTOR, TC, TRAIN-MANAGER, REVIEW-LOOP, JUDGE-BUTLER]
+  agents: { GUARDIAN: guardian, COS: steward-mail, RUN-DOCTOR: run-doctor, TC: tc-super-agent, TRAIN-MANAGER: train-manager, REVIEW-LOOP: review-loop, JUDGE-BUTLER: judge-butler }
   revive_door: ['loop', 'agent', '{agent}', 'tick']
   # the revival chain before any mail (direction 12-09 13:5x «오더 메일이 첫 수단이면 안 된다»): attempt n uses revive_ladder[n]
   # (agent tick → the registry's own path for its trigger: retry the missed window ⊕ one pass for that trigger); past the ladder the
@@ -143,4 +143,4 @@ revival:
   # this many seconds — an early non-zero exit is the act's rc (with its log tail), a live child = rc 0 (tick file advanced = «beat»,
   # else the next CEO tick verifies freshness). Never an inline full agent tick under the door bound (rc 143 · 12-09 14:46 · 15:08 · 15:32).
   readback_sec: 3
-  triggers: { GUARDIAN: guardian, COS: steward-mail, RUN-DOCTOR: run-doctor-agent, BOTTLENECK-DOCTOR: bottleneck-doctor, TRAIN-MANAGER: train-manager-agent, REVIEW-LOOP: review-loop-agent, JUDGE-BUTLER: judge-butler }
+  triggers: { GUARDIAN: guardian, COS: steward-mail, RUN-DOCTOR: run-doctor-agent, TC: tc-super-agent, TRAIN-MANAGER: train-manager-agent, REVIEW-LOOP: review-loop-agent, JUDGE-BUTLER: judge-butler }

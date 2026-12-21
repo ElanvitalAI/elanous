@@ -20,6 +20,7 @@ import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { REMOTE_MIRROR_LOCK_ACQUIRE, REMOTE_MIRROR_LOCK_RELEASE } from '../task-agent/parent-host.js';
 import { withFileLockSync } from '../storage/file-lock.js';
 import { decodeJWTPayload } from '../oauth/jwt.js';
+import { CODEX_LEASE_REMOTE_DIR } from './codex-cli-mirror.js';
 import { emitSecretEvent, readCodexLeaseMarker, type CodexLeaseMarker } from './codex-lease-guard.js';
 import {
   findActiveLease, leaseTargetKey, readLeaseRecords, secretLeaseStorePath, updateLeaseRecords,
@@ -53,7 +54,7 @@ export const CODEX_LEASE_TTL_FLOOR_MS = 5 * 60_000;
 export const CODEX_LEASE_RENEW_AT_FRACTION = 0.5;
 /** Remote store the non-owner Codex provider reads (`codexOwnerMirrorAuthPath`), relative to the remote $HOME.
  *  Source: REMOTE_CODEX_CLI_MIRROR_DIR in src/task-agent/parent-host.ts. */
-export const CODEX_LEASE_REMOTE_DIR = '.elanous/remote-parent-credentials/cli-mirror';
+export { CODEX_LEASE_REMOTE_DIR };
 // 출처: 내부 문서 `HQ-CREDENTIAL-VAULT` §0 «새 상주 프로세스는 만들지 않는다» — 잊힌 전경 루프의 상한
 /** Watch mode never runs longer than this: a lease watch replaces one 30-min cron tick chain for a single run;
  *  7 days bounds a forgotten foreground loop (no resident daemon — §0 «새 상주 프로세스 0»). */

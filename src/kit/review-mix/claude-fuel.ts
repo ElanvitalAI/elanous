@@ -29,6 +29,11 @@ export function claudeIdentity(home: string, isDefault: boolean): ClaudeIdentity
 const identityKey = (i: ClaudeIdentity): string => JSON.stringify([i.email.trim().toLowerCase(), i.orgId.trim()]);
 const validIdentity = (i: ClaudeIdentity | undefined | null): i is ClaudeIdentity => !!i && typeof i.email === 'string' && !!i.email.trim() && typeof i.orgId === 'string' && !!i.orgId.trim();
 
+export function matchesLogin(sample: IdentifiedFuel, account: string, identity: ClaudeIdentity | null): boolean {
+  return sample.account === account && validIdentity(identity) && validIdentity(sample.identity)
+    && identityKey(sample.identity) === identityKey(identity);
+}
+
 /** A home holds a login: `<home>/.credentials.json`, or a `.claude.json` with an oauthAccount (the default home's sits beside it). */
 export function homeLoggedIn(home: string, isDefault: boolean, userHome = homedir()): boolean {
   if (existsSync(join(home, '.credentials.json'))) return true;
@@ -38,8 +43,8 @@ export function homeLoggedIn(home: string, isDefault: boolean, userHome = homedi
   return false;
 }
 
-export function readFuel(path: string): Record<string, FuelSample> {
-  try { const d = JSON.parse(readFileSync(path, 'utf8')) as unknown; return d && typeof d === 'object' && !Array.isArray(d) ? d as Record<string, FuelSample> : {}; } catch { return {}; }
+export function readFuel(path: string): Record<string, IdentifiedFuel> {
+  try { const d = JSON.parse(readFileSync(path, 'utf8')) as unknown; return d && typeof d === 'object' && !Array.isArray(d) ? d as Record<string, IdentifiedFuel> : {}; } catch { return {}; }
 }
 function readProbes(path: string): Record<string, number> {
   try {
@@ -73,6 +78,7 @@ export function probeClaudeFuel(account: string, home: string, isDefault: boolea
   if (process.env.NODE_ENV === 'test') return null;
   const { resolveBackendSpawn, claudeBackend } = require('../../agent-mission/backends.js') as typeof import('../../agent-mission/backends.js');
   const { env } = resolveBackendSpawn(claudeBackend, process.env);
+  if (isDefault) delete env.CLAUDE_CONFIG_DIR;
   const r = spawnSync('claude', ['-p', '--model', model, '--output-format', 'stream-json', '--verbose', 'reply with: ok'], {
     encoding: 'utf8', timeout: 90_000, env: { ...env, NODE_ENV: process.env.NODE_ENV, ...(isDefault ? {} : { CLAUDE_CONFIG_DIR: home }) },
   });
@@ -127,24 +133,31 @@ export function liveFuelDoor(): FuelDoorPort | null {
   } catch { return null; }
 }
 
+/** A memoized decision is valid only for this ordered set of logins. */
+export function reviewLogins(deps: ClaudeSignalDeps, hands: ClaudeHandsPolicy) {
+  return reviewAccounts(hands).map(account => {
+    const isDefault = account === 'default';
+    const home = accountHome(account, hands);
+    const loggedIn = (deps.loggedIn ?? homeLoggedIn)(home, isDefault);
+    const identity = loggedIn ? (deps.identity ?? claudeIdentity)(home, isDefault) : null;
+    return { account, home, isDefault, loggedIn, identity };
+  });
+}
+
 /** The Claude pool states, probing a stale logged-in account once (sample cache under the state root). */
-export function liveClaudeAccounts(deps: ClaudeSignalDeps, policy: ReviewMixPolicy, hands: ClaudeHandsPolicy, now: number): ClaudeAccountState[] {
+export function liveClaudeAccounts(deps: ClaudeSignalDeps, policy: ReviewMixPolicy, hands: ClaudeHandsPolicy, now: number, logins = reviewLogins(deps, hands)): ClaudeAccountState[] {
   const path = claudeFuelPath(deps.stateRoot);
   const cache = readFuel(path);
   let dirty = false;
   const probePath = claudeProbePath(deps.stateRoot);
   const probes = readProbes(probePath);
   const seen = new Map<string, string>();
-  const out = reviewAccounts(hands).map((account) => {
-    const isDefault = account === 'default';
-    const home = accountHome(account, hands);
-    const loggedIn = (deps.loggedIn ?? homeLoggedIn)(home, isDefault);
-    const identity = loggedIn ? (deps.identity ?? claudeIdentity)(home, isDefault) : null;
+  const out = logins.map(({ account, home, isDefault, loggedIn, identity }) => {
     const key = validIdentity(identity) ? identityKey(identity) : null;
     const duplicateOf = key ? seen.get(key) : undefined;
     if (key && !duplicateOf) seen.set(key, account);
-    let sample = cache[account] as IdentifiedFuel | null ?? null;
-    if (sample && (!key || !validIdentity(sample.identity) || identityKey(sample.identity) !== key)) {
+    let sample: IdentifiedFuel | null = cache[account] ?? null;
+    if (sample && !matchesLogin(sample, account, identity)) {
       delete cache[account]; dirty = true; sample = null;
     }
     const probeKey = key ? `${account}:${createHash('sha256').update(key).digest('hex')}` : account;
@@ -152,13 +165,14 @@ export function liveClaudeAccounts(deps: ClaudeSignalDeps, policy: ReviewMixPoli
     // one probe per account per probe_max_age_min, whatever it returned (a failed probe is not retried on the next PR)
     const probedAt = probes[probeKey];
     const probedRecently = typeof probedAt === 'number' && now >= probedAt && now - probedAt < maxAgeMs;
+    let identityLost = loggedIn && !key;
     if (key && identity && !duplicateOf && (!sample || now - sample.at > maxAgeMs) && !probedRecently && claimProbe(probePath, probeKey, now, maxAgeMs)) {
       // the claim is written BEFORE the probe (#43194 review): a concurrent process (another door · the train) sees it and skips
       const fresh = (deps.probe ?? probeClaudeFuel)(account, home, isDefault, policy.claudePool.probeModel, now);
       const after = (deps.identity ?? claudeIdentity)(home, isDefault);
       const verified = validIdentity(after) && identityKey(after) === key;
-      if (!verified) { sample = null; delete cache[account]; dirty = true; }
-      if (fresh && verified) { sample = { ...fresh, identity }; cache[account] = sample; dirty = true; }
+      if (!verified) { identityLost = true; sample = null; delete cache[account]; dirty = true; }
+      if (fresh && verified && fresh.account === account) { sample = { ...fresh, identity }; cache[account] = sample; dirty = true; }
       // REVIEW-ROUTE-HONORS-MIX ②: the brain door's quota hold on THIS account stays until a success on it — no Claude review runs
       // while held, so none comes (12-14 → 12-18 self-perpetuating). A fresh sample of this account with room is that success.
       if (fresh && verified && !claudeParticipation(hands, fresh, now).stopped && fuelReleasesHold(fresh, account, hands.fuel.stopAt, now, hands.fuel.fiveHourHold)) {
@@ -177,7 +191,7 @@ export function liveClaudeAccounts(deps: ClaudeSignalDeps, policy: ReviewMixPoli
     }
     const { factor, stopped } = claudeParticipation(hands, sample, now);
     const curveHold = stopped ? `seven_day curve ×${Number(factor.toFixed(3))} — skipped` : undefined;
-    return { account, home, loggedIn, sample: duplicateOf ? null : sample, unavailableReason: duplicateOf ? `same account as ${duplicateOf}` : loggedIn && !key ? 'account identity unavailable — unmeasured' : curveHold, resetHint: hands.accounts[account]?.resetHint ?? null };
+    return { account, home, loggedIn, sample: duplicateOf ? null : sample, unavailableReason: duplicateOf ? `same account as ${duplicateOf}` : identityLost ? 'account identity unavailable — unmeasured' : curveHold, resetHint: hands.accounts[account]?.resetHint ?? null };
   });
   if (dirty) writeFuel(path, cache);
   return out;

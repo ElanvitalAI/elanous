@@ -20,10 +20,12 @@ import { join } from 'node:path';
 import { parseCheckpointMessage, type SpotCheckpointPolicy } from '../../worker/spot-checkpoint.js';
 
 export interface CheckpointRow {
+  readonly branch?: string; readonly step?: string;
   readonly host: string; readonly goal: string; readonly ref: string; readonly head: string;
   readonly base: string | null; readonly reason: string | null; readonly at: string;
 }
 export interface CheckpointState {
+  safety?: ReturnType<typeof import('../../worker/spot-park.js').spotSafety> & { lost_work: number; missing: string[] };
   hosts: Record<string, { pulledAt: string; ok: boolean; refs?: number; why?: string }>;
   goals: Record<string, CheckpointRow>;
 }
@@ -40,7 +42,7 @@ export interface CheckpointPorts {
 }
 /** the slice of the conductor ledger the pull reads (never written here) */
 export interface LedgerView {
-  readonly batches: Record<string, { readonly host: string; readonly state: string; readonly ship?: boolean; readonly goals: readonly string[]; readonly lostAt?: string }>;
+  readonly batches: Record<string, { readonly host: string; readonly state: string; readonly ship?: boolean; readonly executionPath?: string; readonly goals: readonly string[]; readonly lostAt?: string }>;
   readonly goals: Record<string, { readonly status: string; readonly host?: string; readonly batch?: string }>;
 }
 export interface PullEvent { readonly kind: string; readonly [k: string]: unknown }
@@ -50,7 +52,7 @@ const minutesSince = (now: Date, iso: string | undefined): number => (iso ? (now
 /** The hosts to pull now: each host of a placed ship-mode batch — or one the conductor lost less than `after_lost_min` ago (a host
  *  that answers again still hands over its last checkpoint) — due by `every_min` (`notice_every_min` under a going-away fact). */
 export function hostsDue(l: LedgerView, s: CheckpointState, p: SpotCheckpointPolicy['hq'], now: Date, ports: Pick<CheckpointPorts, 'goingAway'>): string[] {
-  const live = (b: LedgerView['batches'][string]): boolean => b.ship === true &&
+  const live = (b: LedgerView['batches'][string]): boolean => (b.ship === true || (b.executionPath === 'mission' && ports.goingAway(b.host))) &&
     (b.state === 'placed' || (b.state === 'lost' && minutesSince(now, b.lostAt) < p.afterLostMin));
   const hosts = [...new Set(Object.values(l.batches).filter(live).map(b => b.host))];
   const due = hosts.filter(h => minutesSince(now, s.hosts[h]?.pulledAt) >= (ports.goingAway(h) ? p.noticeEveryMin : p.everyMin));
@@ -86,7 +88,7 @@ export function checkpointPass(input: { ledger: LedgerView; state: CheckpointSta
       if (!g || g.host !== host || (g.status !== 'placed' && g.status !== 'verified')) continue;
       const prev = s.goals[ref.goal];
       if (prev && prev.host === host && prev.head === ref.head) continue;
-      s.goals[ref.goal] = { host, goal: ref.goal, ref: `${p.fetchRefPrefix}${host}/${ref.goal}`, head: ref.head, base: ref.base, reason: ref.reason, at: now.toISOString() };
+      s.goals[ref.goal] = { host, branch: parkBranch(ref.goal, ref.head), step: ref.reason ?? 'checkpoint', goal: ref.goal, ref: `${p.fetchRefPrefix}${host}/${ref.goal}`, head: ref.head, base: ref.base, reason: ref.reason, at: now.toISOString() };
       const notice = (ref.reason ?? '').startsWith('interruption-notice');
       events.push({ kind: notice ? 'checkpoint-notice' : 'checkpoint', host, cell: ref.goal, head: ref.head, reason: ref.reason });
     }
@@ -100,6 +102,8 @@ export function resumeFor(s: CheckpointState, g: { readonly id: string; readonly
   if (!ck || g.cls !== 'infra' || ck.host === host) return null;
   return ck;
 }
+
+export const parkBranch = (id: string, head: string) => `park/${id}/${head.slice(0, 12)}`;
 
 /** The ref HQ seeds on the next host — one per checkpoint head, so a re-seed never overwrites (no forced push). */
 export const resumeRefOf = (p: Pick<SpotCheckpointPolicy['hq'], 'resumeRefPrefix'>, ck: Pick<CheckpointRow, 'goal' | 'head'>): string =>
@@ -180,6 +184,6 @@ export function liveSeedResume(host: string, ck: CheckpointRow, input: { policy:
   { ok: true; ref: string } | { ok: false; detail: string } {
   if (!SAFE.test(host) || !SAFE.test(ck.goal) || !/^[0-9a-f]{40}$/.test(ck.head)) return { ok: false, detail: 'unsafe host, goal or head' };
   const ref = resumeRefOf(input.policy.hq, ck);
-  const r = gitIn(input.storeAbs, input.policy.hq)(['push', '-q', input.url ? input.url(host) : `${host}:${input.remoteRepo.replace(/^~\//, '')}`, `${ck.head}:${ref}`]);
+  const r = gitIn(input.storeAbs, input.policy.hq)(['push', '-q', input.url ? input.url(host) : `${host}:${input.remoteRepo.replace(/^~\//, '')}`, `${ck.head}:${ref}`, ...(ck.branch ? [`${ck.head}:refs/heads/${parkBranch(ck.goal, ck.head)}`] : [])]);
   return r.status === 0 ? { ok: true, ref } : { ok: false, detail: why('push', r) };
 }

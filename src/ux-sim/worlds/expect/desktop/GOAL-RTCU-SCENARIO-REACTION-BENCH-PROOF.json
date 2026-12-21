@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/GOAL-RTCU-SCENARIO-REACTION-BENCH-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21 RTCU-SCENARIO-REACTION-BENCH",
+      "reason": "Six synthetic trials preserve stage means, mistakes, completion denominators and missing measurements in one comparison."
+    }
+  }
+}

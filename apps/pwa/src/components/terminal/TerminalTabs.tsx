@@ -926,7 +926,9 @@ export function TerminalTabs({
       ? 'disconnected' as const
       : acpRef.current?.state === 'OPEN'
         ? 'connected' as const : 'connecting' as const;
-    return renderSheet({
+    return <>
+      <span hidden data-elanous-terminal-running={tabs.some((id) => terminalBusy(daemonInfo.get(id))) ? 'true' : 'false'} />
+      {renderSheet({
       tabs,
       status: connectionStatus,
       onSwitch,
@@ -949,7 +951,8 @@ export function TerminalTabs({
         {recording && <span>REC</span>}{peerCount > 1 && <span>{peerCount} devices</span>}
         <span title="터미널 PTY 는 데몬에 상주 — 연결이 끊겨도 유지되고 재접속 시 이어집니다">{status}</span>
       </div>,
-    });
+    })}
+    </>;
   }
 
   return (

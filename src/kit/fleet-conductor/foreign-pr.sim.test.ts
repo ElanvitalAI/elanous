@@ -48,6 +48,7 @@ test('real git: the mission guard refuses the owner branch, the proposal branch 
     const guard: PushGuard = { pr: 45880, branch: OWNER_BRANCH, owner: 'OP', proposal: PROPOSAL, head: ownerHead };
     const script = [
       `w=${JSON.stringify(w)}`,
+      `repair_head=${ownerHead}`,
       ...missionPushGuardLines(guard),
       'cd "$w/tree" || exit 1',
       'git -c user.email=fleet@example.invalid -c user.name=fleet commit -q --allow-empty -m "fleet repair" || exit 1',
@@ -163,7 +164,7 @@ function world(opts: { lane: string | null; branch?: string; labels?: string[]; 
     readBatch: unexpected, pregateStart: unexpected, pregatePoll: unexpected, prReady: unexpected, mail: unexpected,
     prView: (pr) => pr === 45880
       ? { state: 'OPEN', isDraft: false, head: heads[45880]!, branch: opts.branch ?? OWNER_BRANCH, title: OWNER_TITLE, labels: opts.labels ?? [] }
-      : pr === 46001 ? { state: 'OPEN', isDraft: true, head: 'b'.repeat(40), branch: PROPOSAL, title: 'fleet proposal for #45880', labels: [], base: OWNER_BRANCH } : null,
+      : pr === 46001 ? { state: 'OPEN', isDraft: true, head: 'b'.repeat(40), branch: PROPOSAL, title: 'fleet proposal for #45880', labels: [], base: 'main' } : null,
     hqLaneText: () => opts.lane,
     prComment: (pr, body) => { const ok = opts.commentOk ? opts.commentOk() : true; if (ok) comments.push({ pr, body }); return ok; },
     hosts: () => ['fleet-worker'],
@@ -204,7 +205,7 @@ test('conductor: another seat\'s PR → proposal mission under the push guard ·
     expect(m.guard).toEqual({ pr: 45880, branch: OWNER_BRANCH, owner: 'OP', proposal: PROPOSAL, head: HEAD });
     expect(m.goalText).toContain(`Never push to \`${OWNER_BRANCH}\``);
     expect(m.goalText).toContain(`git push origin HEAD:refs/heads/${PROPOSAL}`);
-    expect(m.goalText).toContain(`gh pr create --draft --base ${OWNER_BRANCH} --head ${PROPOSAL}`);
+    expect(m.goalText).toContain(`gh pr create --draft --base main --head ${PROPOSAL}`);
     expect(m.goalText).not.toContain('it merges main, verifies and pushes the PR branch itself');
     expect(m.goalText).not.toContain('the capsule pushes your commits to the PR branch');
     expect(m.goalText).not.toContain('Push the changed head to the actual PR head branch');

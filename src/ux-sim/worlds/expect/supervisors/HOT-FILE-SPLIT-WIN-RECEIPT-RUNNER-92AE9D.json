@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HOT-FILE-SPLIT-WIN-RECEIPT-RUNNER-92AE9D": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "The acyclic runner split preserves x64 wait without an attempt and retries immediately on a confirmed host."
+    }
+  }
+}

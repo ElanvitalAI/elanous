@@ -37,7 +37,8 @@ organs:
       - { id: cos, label: COS, agent: steward-mail, kind: cos-intake, log: cos/intake.jsonl, fresh_min: 30, landed_by: graphs/loop-agents/steward-mail/agent.yaml }
       # RNR-LEDGER-SYNC-TC-SPACE (대표 12-19): the doctor is the TC organ's stage gauge (liaison-map up TC) — OP READS it (read: true =
       # timeline · KPI chips · «지금 가장 중요한 것») but it is not an OP member (no chip · not in the alive count).
-      - { id: doctor, label: Doctor, agent: bottleneck-doctor, read: true, kind: doctor-observations, log: loop-agents/bottleneck-doctor/observations.jsonl, state: loop-agents/bottleneck-doctor/state.json, fresh_min: 30, landed_by: graphs/loop-agents/bottleneck-doctor/agent.yaml }
+      # 대표 12-21 08:2x: the doctor's observation is TC's stage meter now (graphs/triggers/stage-meter.yaml) · state = the doctor's open episodes until it retires
+      - { id: doctor, label: Meter, trigger: stage-meter, read: true, kind: doctor-observations, log: stage-meter/observations.jsonl, state: loop-agents/bottleneck-doctor/state.json, fresh_min: 30, landed_by: graphs/triggers/stage-meter.yaml }
       - { id: landing, label: 착지감사, trigger: op-landing-auditor, kind: landing-audit, log: elan/organs/op/landing-audit.jsonl, fresh_min: 90, landed_by: graphs/triggers/op-landing-auditor.yaml }
       - { id: ceo, label: CEO틱, trigger: op-ceo-tick, kind: ceo-ticks, log: elan/organs/op/ceo-ticks.jsonl, fresh_min: 90, landed_by: graphs/triggers/op-ceo-tick.yaml, cell: OP-ELAN-THINK-LAYER }
       - { id: inspector, label: 감독, agent: op-inspector, kind: none, fresh_min: 90, landed_by: graphs/loop-agents/op-inspector/agent.yaml, cell: OP-ELAN-INSPECTOR }

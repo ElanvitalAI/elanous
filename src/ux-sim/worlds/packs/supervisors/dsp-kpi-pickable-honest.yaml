@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: DSP-KPI-PICKABLE-HONEST
+    module: src/ux-sim/sim-world/supervisors/dsp-kpi-pickable-honest.ts

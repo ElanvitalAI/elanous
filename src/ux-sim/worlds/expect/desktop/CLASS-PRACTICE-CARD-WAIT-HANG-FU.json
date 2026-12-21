@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/CLASS-PRACTICE-CARD-WAIT-HANG-FU": {
+      "expect": "green",
+      "greenSince": "CLASS-PRACTICE-CARD-WAIT-HANG-FU",
+      "reason": "r5: a shortcut-style start with no main window whose ended-practice restore first fails never hangs the startup chain: the real accept IPC sets the practice up on a Windows-shaped CODEX_HOME, the real restoreEndedPractice sweep throws once and is logged, the 60 s card deadline releases the 3D step, a late window still gets the retry card, [다시 시도] re-runs the real sweep (config.toml back to the student's own bytes, skill out, seat returned, release called once), the one-line success card follows and no grant code ever leaks; a fully restored practice with no window settles the notice at once and still delivers the info card to a very late window."
+    }
+  }
+}

@@ -277,6 +277,33 @@ describe('E4 direct-land graph (merge = OP · CLAUDE-OP · CROWN · TRAIN-MANAGE
     expect(u.incidents).toEqual([]);
   });
 
+  test('GRAPH-LAUNCHER-ACTOR: the runner stamps graph:<id>/<run> on ELANOUS_ACTOR · rights follow the launcher (land-train) → merges', async () => {
+    const u = universe('land-train'); const w = world();
+    const seen: string[] = [];
+    const deps = { root: u.root, inProcessHandlers: healthyRailHandlers, runBash: async (_body: string, opts: { env?: NodeJS.ProcessEnv }) => {
+      const env: NodeJS.ProcessEnv = { ...opts.env };
+      seen.push(String(env.ELANOUS_ACTOR));
+      const { ctx, doc } = readStepContext(env);
+      const r = await runOpsStep(ctx, doc, { shell: w.shell, policy, header: readOpsHeader(doc).header, env, now: () => new Date('2026-12-01T05:00:00Z'),
+        vars: { stateRoot: u.root, seatState: join(u.root, 'seat-state'), runtime: REPO },
+        raise: (i) => { u.incidents.push({ key: i.key, owner: i.owner }); return 'opened'; }, pidAlive: (pid) => pid === process.pid });
+      return { stdout: `${JSON.stringify(r)}\n`, stderr: '', exitCode: 0 };
+    } } as never;
+    const prev = { actor: process.env.ELANOUS_ACTOR, launcher: process.env.ELANOUS_GRAPH_LAUNCHER, track: process.env.ELANOUS_TRACK };
+    process.env.ELANOUS_ACTOR = 'land-train'; delete process.env.ELANOUS_GRAPH_LAUNCHER; delete process.env.ELANOUS_TRACK;
+    try {
+      const run = await runGraph(graph('direct-land'), { quiet: true, input, deps });
+      expect(seen[0]).toStartWith('graph:direct-land/');
+      expect(run.status).toBe('done');
+      expect(w.calls.filter(c => c.node === 'merge').length).toBe(1);
+      expect(u.incidents).toEqual([]);
+    } finally {
+      for (const [k, v] of [['ELANOUS_ACTOR', prev.actor], ['ELANOUS_GRAPH_LAUNCHER', prev.launcher], ['ELANOUS_TRACK', prev.track]] as const) {
+        if (v === undefined) delete process.env[k]; else process.env[k] = v;
+      }
+    }
+  });
+
   test('failure: actor TC (not on the run list) → nothing runs · incident → stopped · merge never executed', async () => {
     const u = universe('TC'); const w = world();
     const run = await runGraph(graph('direct-land'), { quiet: true, input, deps: runDeps(u, w) });

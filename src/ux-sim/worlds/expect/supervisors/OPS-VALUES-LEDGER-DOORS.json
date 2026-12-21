@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/OPS-VALUES-LEDGER-DOORS": {
+      "expect": "green",
+      "greenSince": "2026-12-20",
+      "reason": "Synthetic operations exercise the real ledger doors, transition checks, audit, reader and snapshot repair."
+    }
+  }
+}

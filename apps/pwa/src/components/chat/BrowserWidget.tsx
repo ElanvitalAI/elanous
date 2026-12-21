@@ -2,9 +2,9 @@
 
 // DESKTOP-SIMPLE-MODE (대표 12-06 18:0x · 18:1x) — the agent's browser work as one card in the chat.
 //
-// The side browser never opens by itself: the card carries what the person needs to decide (page title · URL · latest
+// A requested open keeps its finished card beside the pane. The card carries what the person needs to decide (page title · URL · latest
 // capture · the step list · the pages read), one live «Using browser · <step>» line while a browser step runs, Stop (stops
-// the turn), and «Open browser» — the only way the side browser opens (desktop: beside the chat on the agent's tab). A
+// the turn), and «Open browser» (desktop: beside the chat on the agent's tab). A
 // sign-in · CAPTCHA · 2FA wall highlights «Open browser to continue» (still no auto-open). When the person already has the
 // side browser open (the desktop says so), the card shrinks to the one line.
 // Data = lib/browser-activity.ts BrowserWidgetData (shared widget pieces — value chips · crop · source line — plug in there).
@@ -52,14 +52,15 @@ export function BrowserWidget({ data, streaming }: { data: BrowserWidgetData; st
   const line = data.step ? `${live ? 'Using browser' : 'Used browser'} · ${data.step}` : null;
   const elapsedMs = streaming && data.startedAt !== null ? Math.max(data.elapsedMs ?? 0, Date.now() - data.startedAt) : data.elapsedMs;
   const meta = `${data.steps.length} ${data.steps.length === 1 ? 'step' : 'steps'}${elapsedMs !== null ? ` · ${durationWords(elapsedMs)}` : ''}`;
+  const compact = sideOpen && !data.handoff && (streaming || !data.shownByRequest);
   const attrs = {
-    'data-elanous-browser-widget': sideOpen ? 'line' : 'card',
+    'data-elanous-browser-widget': compact ? 'line' : 'card',
     'data-live': live ? 'true' : 'false',
     'data-step-count': String(data.steps.length),
     ...(data.handoff ? { 'data-handoff': '' } : {}),
   };
 
-  if (sideOpen && !data.handoff) {
+  if (compact) {
     return (
       <div {...attrs} className="flex items-center gap-2 text-xs text-muted-foreground">
         <span aria-hidden className={cn('inline-block h-1.5 w-1.5 rounded-full bg-primary', live && 'animate-pulse')} />

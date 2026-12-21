@@ -1,4 +1,5 @@
 // kit/op-mandate — the OP Elan's CEO tick (OP-ELAN-THINK-LAYER · graphs/policies/op-mandate.yaml · 내부 문서 `ELAN-COORDINATOR` §5).
+import { organId } from '../../loop-agent/organ-id.js';
 //
 // S: direction 12-09 09:0x · 09:3x — the OP Elan is the federation's COO (the CEO sets only the top goals) and its final owner: it takes the guardian's diagnosis, the KPI tree and
 //    every Elan's report, and returns the federation to normal by the first principle (observe → cognize → heal) by itself.
@@ -174,6 +175,8 @@ export interface CeoFacts {
 interface Flap { readonly flap: true; readonly revived_at: string; readonly down_again_at: string }
 export interface Deviation extends Partial<Flap> { readonly symptom: string; readonly key: string; readonly severity: number; readonly detail: string; readonly owner?: string; readonly cause?: string | null }
 export interface CeoTickRow {
+  /** OP owns these undelivered orders until a matching act is available. Stored with the tick in one append. */
+  pendingOrders?: { owner: string; body: string; reason: 'no-act-door'; rc: number }[];
   readonly at: string; readonly accountable: string;
   readonly organRevivals?: Readonly<Record<string, string>>;
   readonly flapCards?: readonly { readonly key: string; readonly revived_at: string; readonly argv: readonly string[]; sent?: boolean }[];
@@ -193,7 +196,10 @@ export function ceoTick(i: { readonly facts: CeoFacts; readonly mandate: Mandate
   const { facts: f, mandate: m } = i;
   // OP-ELAN-DECIDES-FIRST: an owner that is OP's own decision door or an address nobody reads (CLAUDE-OP · DIRECTOR) is decided by OP
   // itself (kit/op-decide) — 12-17: 315 orders to CLAUDE-OP evaporated
-  const selfOwners = new Set([...(m.self_decide ? [m.self_decide] : []), ...(i.noReader ?? [])]);
+  const selfOwners = new Set([...(m.self_decide ? [m.self_decide] : []), ...(i.noReader ?? [])].map(a => a.trim().toUpperCase()));
+  const decides = (address: string) => selfOwners.has(address.trim().toUpperCase());
+  // Persist the actual decision owner on both the prescription and its individual orders.
+  const ownerOf = (address: string) => decides(address) ? m.self_decide ?? address : address;
   const sym = (id: string): Symptom => { const s = m.symptoms[id]; if (!s) throw new Error(`op-mandate: symptom ${id} missing`); return s; };
   const dev: Deviation[] = [];
   /** key = the symptom ⊕ its subject (a KPI · an Elan · a pattern) — a repeat is the same key, not the same symptom */
@@ -236,7 +242,8 @@ export function ceoTick(i: { readonly facts: CeoFacts; readonly mandate: Mandate
       if (revived) organRevivals[address] = revived;
       continue;
     }
-    const accountable = domains.find(d => d.A.includes(address)) ?? domains.find(d => d.R.includes(address));
+    const lead = organId(address);
+    const accountable = domains.find(d => d.A.includes(lead)) ?? domains.find(d => d.R.includes(lead));
     if (!policy || (!accountable && liaison) || (address === 'GUARDIAN' && guardianDown)) {
       ordinary.push(address);
       continue;
@@ -313,11 +320,11 @@ export function ceoTick(i: { readonly facts: CeoFacts; readonly mandate: Mandate
   if (top) {
     const s = sym(top.symptom);
     const ladder = s.ladder.map(o => (o === 'from-stage' || o === 'from-cause' ? top.owner ?? (o === 'from-cause' ? m.hq_overload.no_cause.owner : 'COS') : o));
-    const owner = ladder[Math.min(repeats, ladder.length - 1)]!;
+    const owner = ownerOf(ladder[Math.min(repeats, ladder.length - 1)]!);
     const power = m.powers[s.power]!;
     for (const d of power.doors) if (d.status === 'missing') missingOrgans.push({ power: s.power, door: d.id });
     const live = power.doors.find(d => d.status === 'exists');
-    const door = selfOwners.has(owner) ? 'decide' : s.missing_organ || !live ? 'missing-organ-cell' : live.id;
+    const door = decides(owner) ? 'decide' : s.missing_organ || !live ? 'missing-organ-cell' : live.id;
     const cell = `OP-MANDATE-${(s.missing_organ ? top.symptom : `${s.power}-door`).toUpperCase()}`;
     const argv = door === 'decide' ? [] : fill(m.doors[door]!, { from: m.from, to: owner, due_min: String(m.order_due_min), body: `${s.order} · ${top.detail}`, title: s.order, cell, version: i.version });
     // R3: revive the dead in roll-call order through the revive door (one act each) — a repeat climbs to the fallback instead
@@ -340,11 +347,11 @@ export function ceoTick(i: { readonly facts: CeoFacts; readonly mandate: Mandate
     const orders: HqOrder[] | undefined = top.symptom === 'hq-overload'
       ? (hqCauses.length ? hqCauses : [null]).map((c, n) => {
         const pc = c ? m.hq_overload.causes[c.cause]! : null;
-        const o = n === 0 ? owner : pc!.owner.replace('{subject}', c!.subject ?? '?');
+        const o = n === 0 ? owner : ownerOf(pc!.owner.replace('{subject}', c!.subject ?? '?'));
         const text = pc ? pc.order.replaceAll('{subject}', c!.subject ?? '?').replaceAll('{value}', String(c!.value)).replaceAll('{count}', String(c!.count ?? 0)).replaceAll('{cell}', pc.cell ?? '') : m.hq_overload.no_cause.order;
         const causeId = c?.cause ?? 'unobserved';
         const held = holdReason(causeId, o, pc?.cell);
-        const decide = selfOwners.has(o);
+        const decide = decides(o);
         return { cause: causeId, owner: o, value: c?.value ?? 0, order: text, ...(held ? { held } : {}), ...(decide ? { decide, ...(c?.subject ? { subject: c.subject } : {}) } : {}),
           argv: decide ? [] : fill(m.doors[door === 'decide' ? 'order' : door]!, { from: m.from, to: o, due_min: String(m.order_due_min), body: `${text} · ${top.detail}`, title: text, cell, version: i.version }) };
       }) : undefined;

@@ -7,7 +7,7 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
-import { withOpsValuesText } from '../kit/ops-values/reader.js';
+import { resolveVmCap, withOpsValuesText } from '../kit/ops-values/reader.js';
 import { markRequesterDone, requestLease, type Lease } from './burst.js';
 
 const repoRoot = resolve(import.meta.dir, '../..');
@@ -176,7 +176,7 @@ export function parseGatePoolElasticPolicy(text: string): GatePoolElasticPolicy 
       },
     },
     monthlyBudget: {
-      capKrw: reqNum(budget, 'cap_krw', 'monthly_budget.cap_krw', 1),
+      capKrw: reqNum({ ...budget, cap_krw: resolveVmCap(budget?.cap_krw) }, 'cap_krw', 'monthly_budget.cap_krw', 1),
       krwPerUsd: reqNum(budget, 'krw_per_usd', 'monthly_budget.krw_per_usd', 1),
       warnRatio: reqNum(budget, 'warn_ratio', 'monthly_budget.warn_ratio', 0),
       blockRatio: reqNum(budget, 'block_ratio', 'monthly_budget.block_ratio', 0.1),

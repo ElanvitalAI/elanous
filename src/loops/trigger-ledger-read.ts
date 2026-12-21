@@ -1,14 +1,30 @@
+import { effective } from './trigger-accountability.js';
 import { Database } from 'bun:sqlite';
-import { join } from 'node:path';
+import { opsNumber, withOpsValues } from '../kit/ops-values/reader.js';
+import { dirname, join } from 'node:path';
 import type { FireRow, FireStatus, TriggerDecl, TriggerRow, TriggerStage } from './trigger-registry.js';
 
 export function triggerRegistryPath(stateRoot: string): string { return join(stateRoot, 'graph-trigger-registry.db'); }
 
 export function rowFrom(raw: Record<string, unknown>, db: Database): TriggerRow {
   const decl = JSON.parse(String(raw.decl_json)) as TriggerDecl;
+  // Resolve on each registry read so a ledger change takes effect without re-registration.
+  if (decl.period && 'hoursKey' in decl.period) {
+    // A missing overlay policy during a rail update must not stop unrelated triggers.
+    let hours = decl.period.hours;
+    try {
+      const value = opsNumber(decl.period.hoursKey, dirname(db.filename));
+      if (value >= 1 && 24 % value === 0) hours = value;
+    } catch { /* keep the validated registration period */ }
+    decl.cron = `0 */${hours} * * *`;
+  } else if (decl.period) {
+    const { file, minutes } = decl.period;
+    const policy = withOpsValues(file, { period_min: minutes }, { stateRoot: dirname(db.filename) }) as { period_min: number };
+    decl.cron = `*/${Math.min(59, Math.max(1, policy.period_min))} * * * *`;
+  }
   const last = db.query(`SELECT window, status, run_id, updated_at FROM graph_trigger_fires WHERE graph_id = ? ORDER BY window DESC LIMIT 1`)
     .get(decl.graphId) as { window: string; status: FireStatus; run_id: string | null; updated_at: string } | null;
-  return { ...decl, stage: raw.stage as TriggerStage, shadowSuccesses: Number(raw.shadow_successes), declSha: String(raw.decl_sha),
+  return { ...decl, ...effective(db, decl), stage: raw.stage as TriggerStage, shadowSuccesses: Number(raw.shadow_successes), declSha: String(raw.decl_sha),
     registeredAt: String(raw.registered_at), lastWindow: last?.window ?? null, lastStatus: last?.status ?? null,
     lastRunId: last?.run_id ?? null, lastAt: last?.updated_at ?? null };
 }

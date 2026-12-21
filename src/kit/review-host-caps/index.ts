@@ -70,6 +70,7 @@ export function loadReviewHostCapsPolicy(file = REVIEW_HOST_CAPS_POLICY_FILE, ga
 
 /** One routable host as the plan sees it (null = not measured / not known — never guessed). */
 export interface ReviewHostIn {
+  readonly preemptible?: boolean;
   readonly host: string;
   readonly ncpu: number | null;
   readonly ramGiB: number | null;

@@ -68,16 +68,18 @@ beforeEach(() => {
 afterEach(() => { db.close(); rmSync(dir, { recursive: true, force: true }); });
 
 describe('SIM graph trigger registry', () => {
-  test('migrated host schedule uses its supervisor for both exception and health incident', async () => {
+  test('migrated host schedule escalates above the supervisor to the loop-exception owner, never OP (op-inbound-budget)', async () => {
     const graphId = 'cron-example';
     registerTrigger(db, bulletin({ graphId, owner: 'OP', supervisor: 'guardian', maxAttempts: 1, legacy: undefined,
       goal: { kind: 'file-mtime', path: `{stateRoot}/loops/host-schedule/${graphId}.stamp` } }));
     runOutcome = () => 'failed';
     at('2026-11-25T09:05:00Z'); await tickTriggers(db, deps());
     at('2026-11-25T09:35:00Z'); await tickTriggers(db, deps());
-    expect(db.query('SELECT owner FROM graph_trigger_health').get()).toEqual({ owner: 'GUARDIAN' });
-    expect(cards.filter(c => c.body.includes('[trigger-health]'))[0]?.owner).toBe('GUARDIAN');
-    expect(cards.some(c => c.owner === 'TC')).toBe(false);
+    expect(db.query('SELECT owner FROM graph_trigger_health').get()).toEqual({ owner: 'TC' });
+    expect(cards.filter(c => c.body.includes('[trigger-health]'))[0]?.owner).toBe('TC');
+    expect(cards.filter(c => c.body.startsWith('[graph-trigger exception]'))[0]?.owner).toBe('TC');
+    // OP still gets the one designed trigger-health «inform» line (liaison C); the exception mail itself never reaches OP or GUARDIAN.
+    expect(cards.filter(c => c.body.startsWith('[graph-trigger exception]')).some(c => c.owner === 'OP' || c.owner === 'GUARDIAN')).toBe(false);
   });
   test('config-mapped trigger sends the original exception to its real owner, not TC', async () => {
     const policy = readFileSync(new URL('./trigger-health-owner.policy.yaml', import.meta.url), 'utf8').replace('owners: {}', 'owners:\n  sim-bulletin: SIM-OWNER');

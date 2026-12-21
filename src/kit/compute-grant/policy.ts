@@ -105,9 +105,12 @@ export interface LlmSurfaceSpec {
   image?: { path: string; model: string } | null;
 }
 export interface GrantPolicy {
+  spot?: { nonce: number; expected: number; ttl: number; lease: number; heartbeat: number; misses: number;
+    certificates: Record<string, string>; hourly: { brainTokens: number; bundleBytes: number; resultBytes: number } };
   desktopHint: { pointerCacheMs: number; recordMinIntervalMs: number; criticalMinConfig: string | null };
   runpodServerlessHost?: { endpoint: string; usdPerHour: number };
   recovery?: { windowMs: number; maxAttempts: number; pollLeaseMs: number };
+  spotBrain?: { roles: string[]; turns: number; concurrent: number; maxOutput: number; timeoutMs: number; maxBytes: number };
   rehearsal?: { bind: string; ttlMinutes: number };
   relay: { bind: string; port: number; publicBase: string | null; maxBodyBytes: number;
     redeemFailPerDevicePerMin: number; redeemFailPerPeerPerMin: number;
@@ -274,6 +277,22 @@ export function parseGrantPolicy(
         pollLeaseMs: positiveInt(rec.poll_lease_ms, 'recover.poll_lease_ms'),
       };
     })(),
+    spot: r.spot && (() => {
+      const s = r.spot;
+      const ms = (key: string, max: number) => Math.min(max, positiveInt(s[key], key)) * 1000;
+      const cap = (key: string) => Math.min(Number.MAX_SAFE_INTEGER, positiveInt(s.hourly[key], key));
+      return { nonce: ms('nonce_s', 60), expected: ms('expected_s', 900), ttl: ms('ttl_s', 7200),
+        lease: ms('lease_s', 86400), heartbeat: ms('heartbeat_s', 60), misses: Math.min(10, positiveInt(s.misses, 'misses')),
+        certificates: s.certificates, hourly: { brainTokens: cap('brainTokens'), bundleBytes: cap('bundleBytes'), resultBytes: cap('resultBytes') } };
+    })(),
+    spotBrain: r.spot_brain ? {
+      roles: Array.isArray(r.spot_brain.roles) ? r.spot_brain.roles.filter((v: unknown) => typeof v === 'string') : [],
+      turns: Math.min(3600, positiveInt(r.spot_brain.turns_per_hour, 'spot_brain.turns_per_hour')),
+      concurrent: Math.min(32, positiveInt(r.spot_brain.concurrent, 'spot_brain.concurrent')),
+      maxOutput: Math.min(200_000, positiveInt(r.spot_brain.max_output, 'spot_brain.max_output')),
+      timeoutMs: Math.min(3_600_000, positiveInt(r.spot_brain.timeout_ms, 'spot_brain.timeout_ms')),
+      maxBytes: Math.min(16 << 20, positiveInt(r.spot_brain.max_bytes, 'spot_brain.max_bytes')),
+    } : undefined,
     rehearsal: r.rehearsal ? {
       bind: str(r.rehearsal.bind) ?? '',
       ttlMinutes: Math.min(60, positiveInt(r.rehearsal.ttl_minutes, 'rehearsal.ttl_minutes')),
@@ -359,11 +378,16 @@ function parseLlmKeys(raw: unknown): Record<string, LlmKeyProviderSpec> {
   return out;
 }
 
+export function surfaceImagePath(value: unknown): string | null {
+  const path = str(value);
+  return path && /^v1\/[a-z][a-z0-9/_-]{0,60}$/.test(path) ? path : null;
+}
+
 function parseSurfaceImage(raw: unknown): LlmSurfaceSpec['image'] {
   if (!raw || typeof raw !== 'object') return null;
   const v = raw as Record<string, unknown>;
-  const path = str(v.path);
-  if (!path || !/^v1\/[a-z][a-z0-9/_-]{0,60}$/.test(path)) return null;
+  const path = surfaceImagePath(v.path);
+  if (!path) return null;
   const route = str(v.model_route);
   const model = route ? catalogRouteModelId(route) : str(v.model); // `model` (an id as is) is kept for fixtures
   return model && /^[\w./:-]{1,120}$/.test(model) ? { path, model } : null;

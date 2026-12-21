@@ -408,6 +408,18 @@ export function registerResCommands(program: Command): void {
     else if (opts.json) await writeStdoutJson(`${JSON.stringify({ ok: true, lease: out.lease, estUsd: out.estUsd })}\n`);
     return true;
   };
+  lease.command('extend <id>').description('extend an active VM lease within its policy and budget limits')
+    .requiredOption('--until <timestamp>', 'new expiration (ISO timestamp)')
+    .action(async (id: string, opts: { until: string }) => {
+      const vl = await import('../res-graphs/vm-lease.js');
+      const out = vl.extendVmLease(await leaseRoot({}), vl.loadVmPolicy(), id, opts.until, new Date());
+      if (!out.ok) {
+        console.error(`VM lease extension refused (${out.code}): ${out.message}`);
+        process.exitCode = 2;
+        return;
+      }
+      console.log(`lease ${out.lease.id} extended until ${out.lease.expiresAt}`);
+    });
   lease.command('vm-tick').description('reconcile vm leases once (request → active · eviction → retry · expiry/stop → delete the group → 잔재 0) — the guardian trigger runs the same')
     .option('--json').option('--root <dir>')
     .action(async (opts: { json?: boolean; root?: string }) => { await vmTick(await leaseRoot(opts), opts.json); });
@@ -544,7 +556,7 @@ export function registerResCommands(program: Command): void {
         process.exitCode = 2;
       }
     });
-  res.command('catalog').description('host catalog: ram/cpu/kind/cost/ready/lease (defaults ⊕ discovered cache ⊕ config)')
+  res.command('catalog').description('host catalog: ram/cpu/kind/cost/ready/lease (world ledger ⊕ discovery ⊕ config)')
     .option('--discover', 'refresh by ssh sysctl/proc and cloud-vm.sh map').option('--json').option('--root <dir>')
     .action(async (opts: { discover?: boolean; json?: boolean; root?: string }) => {
       const cap = await import('../res-graphs/capacity.js'); const b = await import('../res-graphs/burst.js');
@@ -552,6 +564,7 @@ export function registerResCommands(program: Command): void {
       const failed = opts.discover ? cap.discoverCatalog(r, now).failed : [];
       const hosts = cap.loadCatalog(r); const leases = b.loadLeases(r); const rv = b.loadReservation(r); const pol = cap.loadPolicy(r);
       if (opts.json) { await writeStdoutJson(JSON.stringify({ hosts, failed, policy: pol }, null, 2) + '\n'); return; }
+      if (rv?.active && !pol.releaseReservedHosts.length) console.log('No role:release-host tag, no hosts reserved for release');
       for (const h of hosts) {
         const l = b.liveLease(leases, h.host);
         const ready = h.kind === 'cloud' ? (b.isReady(r, h.host, b.READY_MAX_AGE_DAYS, now) ? 'ready' : 'not-ready') : 'n/a';
@@ -638,17 +651,17 @@ export function registerResCommands(program: Command): void {
     });
   // GUARDIAN-HOST-ONBOARD-DOOR: enroll a NEW machine that already runs — detect → sanitize → real-work PASS → ledger
   // (the resource door's `onboard` intent calls this; tests use --root + ELANOUS_RES_ACTUATOR).
-  res.command('onboard <host>').description('새 머신 편입 — 탐지 → 새너타이즈 → 실작업 PASS(catchup·auth·light pregate) → 원장 등록 (이미 켜진 머신 · 기동 없음 · 요금 0)')
+  res.command('onboard [host]').description('Enroll a running host or select the next ready fixed VM from the world ledger')
     .requiredOption('--reason <text>', 'why (shown on the board and receipts)')
     .option('--requester <seat>', 'who asked', process.env.ELANOUS_TRACK ?? 'OP')
     .option('--root <dir>', 'state root (tests)')
     .option('--json', 'JSON 출력')
-    .action(async (host: string, opts: { reason: string; requester: string; root?: string; json?: boolean }) => {
+    .action(async (host: string | undefined, opts: { reason: string; requester: string; root?: string; json?: boolean }) => {
       const { onboardHost, elsHostsHumanLine } = await import('../res-graphs/onboard-door.js');
       const r = await leaseRoot(opts);
       const { onboardManagedSpot } = await import('../res-graphs/spot-workers.js');
       const input = { requester: opts.requester, reason: opts.reason };
-      const result = await onboardManagedSpot(r, host, input) ?? onboardHost(r, host, input);
+      const result = (host ? await onboardManagedSpot(r, host, input) : undefined) ?? onboardHost(r, host, input);
       if (opts.json) { await writeStdoutJson(JSON.stringify(result, null, 2) + '\n'); }
       else if (result.outcome === 'registered') {
         console.log(`onboard ${result.host} registered · ${result.detection.os}/${result.detection.cpus}c/${result.detection.ramGiB}G · ready.json ⊕ BOARD.md ⊕ pregate pool ⊕ onboard-ledger`);

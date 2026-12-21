@@ -54,7 +54,13 @@ const rec = (v: unknown): Record<string, unknown> => (v && typeof v === 'object'
 export const expandVars = (text: string, v: StepDeps['vars']): string =>
   text.replaceAll('{stateRoot}', v.stateRoot).replaceAll('{seatState}', v.seatState).replaceAll('{runtime}', v.runtime);
 const tail = (s: string, n: number): string => (Buffer.byteLength(s) <= n ? s : Buffer.from(s).subarray(-n).toString('utf8'));
-const actorOf = (env: NodeJS.ProcessEnv): string => (env.ELANOUS_ACTOR || env.ELANOUS_TRACK || '').trim().toUpperCase();
+// GRAPH-LAUNCHER-ACTOR: inside a graph run ELANOUS_ACTOR is the run's gh actor (graph:<id>/<run>) — rights belong to whoever launched
+// the run (ELANOUS_GRAPH_LAUNCHER, set by the runner) · else the seat track. Without this every rights-gated graph run was denied.
+const actorOf = (env: NodeJS.ProcessEnv): string => {
+  const actor = (env.ELANOUS_ACTOR ?? '').trim();
+  const raw = actor.toLowerCase().startsWith('graph:') ? (env.ELANOUS_GRAPH_LAUNCHER?.trim() || env.ELANOUS_TRACK || '') : (actor || env.ELANOUS_TRACK || '');
+  return raw.trim().toUpperCase();
+};
 /** The liaison actor a process lane name stands for (policy step.actor_aliases · land-train → TRAIN-MANAGER) — else itself. */
 const rightsActor = (raw: string, policy: OpsWorkPolicy): string => policy.step.actorAliases?.[raw] ?? raw;
 /** LOCK_BUSY_RC: a node lock still busy after lock_wait_ms — HOLD (requeue), never a refusal (same code as the gh governor hold). */
@@ -329,7 +335,9 @@ export async function runOpsStep(ctx: StepContext, doc: Record<string, unknown>,
       writeFileSync(join(dir, `${ctx.graphId}.${builtin}`), `${JSON.stringify(row)}\n`);
       r = { outcome: 'ok', rc: 0, event: builtin, ...(Object.keys(attached).length ? { attached } : {}) };
     } else if (builtin === 'incident') {
-      const key = `${String(n.key ?? `${ctx.graphId}-failed`)}:${ctx.runId}`;
+      const hold = typeof n.shared_hold === 'string' ? n.shared_hold : '';
+      const shared = hold && nodeOutputText(ctx.outputs?.[hold]).split('\n').some(l => l.startsWith(`HOLD ${hold} infra `));
+      const key = `${String(n.key ?? `${ctx.graphId}-failed`)}:${shared ? hold : ctx.runId}`;
       const owner = String(n.owner ?? deps.header?.owner ?? 'OP').toUpperCase();
       const failed = failedNodes(ctx.outputs ?? {}).join(' ');
       const detail = `${String(n.detail ?? `${ctx.graphId} failed`)} · run ${ctx.runId}${failed ? ` · ${failed}` : ''}`;
@@ -402,6 +410,14 @@ export async function runOpsStep(ctx: StepContext, doc: Record<string, unknown>,
   } finally {
     if (lockName) lockRelease(deps, ctx, lockName);
   }
+  // A killed shell or a failed prerequisite can exit before the guard wrapper prints its marker.
+  if (typeof n.infra_hold === 'string' && (res.rc !== 0 || res.timedOut)) {
+    const id = n.infra_hold;
+    const lines = res.stdout.split('\n');
+    if (!lines.some(l => l.startsWith(`REFUSE ${id}:`) || l.startsWith(`HOLD ${id} infra `))) {
+      res = { ...res, stdout: `${res.stdout}\nHOLD ${id} infra rc=${res.rc ?? res.signal ?? 'unknown'}\n` };
+    }
+  }
   const okRc = Array.isArray(n.ok_rc) ? n.ok_rc as number[] : [0];
   const partialRc = Array.isArray(n.partial_rc) ? n.partial_rc as number[] : [];
   const outcome: StepOutcome = res.timedOut ? 'fail'
@@ -438,7 +454,8 @@ export async function runOpsStep(ctx: StepContext, doc: Record<string, unknown>,
       ...(prevVal !== undefined ? { prevSha: prevVal } : {}),
     };
   }
-  const r: StepResult = { outcome, rc: res.rc, ...(res.timedOut ? { timedOut: true } : {}), ms: deps.now().getTime() - started, ...guardMeta,
+  const r: StepResult = { outcome, rc: res.rc,
+    ...(outcome === 'fail' && typeof n.infra_hold === 'string' ? { guard: n.infra_hold } : {}), ...(res.timedOut ? { timedOut: true } : {}), ms: deps.now().getTime() - started, ...guardMeta,
     ...(lockName ? { lock: lockName, lockWaitMs } : {}), ...(runDir && runDir.visit > 1 ? { visit: runDir.visit } : {}) };
   ledgerRow(deps, ctx, { ...r, stdout: tail(res.stdout, max), stderr: tail(res.stderr, max) });
   // WORLD-PHASE-PRODUCER-MISSING: a failing step says why in its run output — the last stderr (else stdout) line becomes `why`
@@ -450,7 +467,13 @@ export async function runOpsStep(ctx: StepContext, doc: Record<string, unknown>,
   // deadline) still gets a why: «killed by SIGTERM» / «timed out · …» / «exit N» (childFailureWhy never returns '') — before,
   // the run read «snapshot: outcome fail (no reason given)».
   const why = outcome === 'ok' || outcome === 'up-to-date' || outcome === 'resume' ? '' : childFailureLine(res) || childFailureWhy({ rc: res.rc, signal: res.signal ?? null, timedOut: res.timedOut, stdout: res.stdout, stderr: res.stderr, max: 300 });
-  return { ...r, stdoutTail: tail(res.stdout, 2000), ...(why ? { why, stderrTail: tail(res.stderr, max) } : {}) };
+  // Keep the verdict line even when the guard lists more files than fit in the output tail.
+  let stdoutTail = tail(res.stdout, 2000);
+  if (r.guard) {
+    const verdict = res.stdout.split('\n').find(l => l.startsWith(`REFUSE ${r.guard}:`));
+    if (verdict && !stdoutTail.includes(verdict)) stdoutTail = `${verdict}\n${stdoutTail}`;
+  }
+  return { ...r, stdoutTail, ...(why ? { why, stderrTail: tail(res.stderr, max) } : {}) };
 }
 
 /** Live shell: /bin/bash -c in its own process group, killed as a group on timeout. */

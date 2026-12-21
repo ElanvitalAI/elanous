@@ -1,3 +1,4 @@
+import { organLabel } from '../loop-agent/organ-id.js';
 import type { Command } from 'commander';
 import { join } from 'node:path';
 import { elanousStateRoot } from '../autopilot/state-paths.js';
@@ -25,7 +26,7 @@ export function formatMessage(message: Message, clockStatus?: string, ackState?:
   const kind = message.kind ? ` ${Object.hasOwn(KIND_EMOJI, message.kind) ? KIND_EMOJI[message.kind] : ''}[${message.kind}]` : '';
   const clock = clockStatus === undefined ? '' : ` [${clockStatus}]`;
   const ack = ackState === undefined ? '' : ` (${ackState})`;
-  return `#${message.id} ${message.createdAt} ${message.from} → ${message.to}${kind}${clock}${ack}: ${message.body}`;
+  return `#${message.id} ${message.createdAt} ${organLabel(message.from)} → ${organLabel(message.to)}${kind}${clock}${ack}: ${message.body}`;
 }
 
 /** MSG-FILTERS-RELAX: per-row ack state for history reads — `unread` · `acked` · `done` (fail-soft: `unknown`). */

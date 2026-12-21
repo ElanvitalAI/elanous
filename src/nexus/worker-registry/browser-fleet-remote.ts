@@ -92,3 +92,13 @@ export function createRemoteBrowserRunner(opts: {
     },
   };
 }
+
+// Individual desktop verbs share fleet eligibility, but do not create a screenshot visit.
+export async function runFleetBrowserVerb(host: string, verb: string, args: Record<string, unknown>,
+  timeoutMs: number, test?: { hosts: readonly string[]; ssh: import('../../ssh/ssh-fs.js').SshFsDeps }) {
+  const { fleetHosts, parseBrowserFleetPolicy } = await import('./browser-fleet.js');
+  const hosts = test?.hosts ?? fleetHosts(parseBrowserFleetPolicy().hostSelector);
+  if (!hosts.includes(host)) return { ok: false, code: 'ineligible-host', output: 'This host is not eligible for browser work.' };
+  const { remoteBrowserCommand } = await import('../../ssh/remote-browser.js');
+  return remoteBrowserCommand(host, verb, args, { ...test?.ssh, timeoutMs });
+}

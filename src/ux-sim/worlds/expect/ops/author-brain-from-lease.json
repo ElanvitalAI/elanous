@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/AUTHOR-BRAIN-FROM-LEASE": {
+      "expect": "green",
+      "greenSince": "AUTHOR-BRAIN-FROM-LEASE",
+      "reason": "Codex leases and implementation receipts override sticky Terra reviews and reduce unknown lineage."
+    }
+  }
+}

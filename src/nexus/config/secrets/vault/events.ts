@@ -6,10 +6,14 @@
 // reason codes only. `eln logs --category secret` reads them back.
 
 export type VaultEventName =
+  | 'browser.fill' | 'browser.capture'
   | 'meta.upsert' | 'meta.remove' | 'meta.touch' | 'store'
   | 'kek.create' | 'kek.unavailable' | 'write.refused' | 'inventory';
 
 export interface VaultEventData {
+  readonly site?: string;
+  readonly fingerprint?: string;
+  readonly actor?: string;
   readonly itemId?: string;
   readonly kind?: string;
   readonly provider?: string;

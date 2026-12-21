@@ -19,6 +19,8 @@ per_tick_max: 2
 active_max: 4
 # Leases one task may use before the Elan gives it up (→ the cell goes back to the board for hands · a ledger row names why).
 max_leases_per_task: 3
+# Count failed runs of a body across brains, excluding refused starts.
+max_failures_per_body: 2
 # A body that ended its turn with no new commit on the PR head for this many ticks = stalled → another body.
 stall_ticks: 1
 # Wall clock of one lease: past it with ≥1 commit = harvest · with 0 commits = another body.

@@ -24,6 +24,7 @@ function fixture(remoteResult: RemoteRunOutcome, worktreeExists = false) {
   const worktree = join(root, 'tsc-safety-net', 'worktree');
   const deps: SafetyNetDeps = {
     instanceRoot: () => root,
+    candidates: () => ['configured-msb1'],
     settings: () => ({ enabled: true, host: 'configured-msb1', loadThreshold: 20, hostCap: 2, mirror: '~/mirror/elanous-agent.git', slotWaitSeconds: 0 }),
     exists: (path) => path === worktree ? worktreeExists : path === join(worktree, 'node_modules'),
     now: () => 1_700_000_000_000,

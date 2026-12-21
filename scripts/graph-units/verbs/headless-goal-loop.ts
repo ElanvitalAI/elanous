@@ -142,6 +142,7 @@ async function run(): Promise<void> {
   const outcome = outcomeForGraph(ctx.graphId, result.ok, docs);
   process.stdout.write(`${JSON.stringify({
     outcome,
+    ...(outcome === 'failed' ? { reason: result.ok ? 'the maker wrote no document' : result.summary || `maker ended ${result.terminalStatus ?? 'failed'}` } : {}),
     result: result.summary,
     evidence: {
       worktree: cwd,

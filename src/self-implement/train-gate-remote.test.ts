@@ -10,7 +10,7 @@ import { computeReceiptKey, GATE_RECEIPT_SCHEMA, loadGateReceipts, type GateRece
 const COMMIT = 'a'.repeat(40);
 const BASE = 'b'.repeat(40);
 const MAIN = 'd'.repeat(40);
-const settings = { ...GATE_REMOTE_DEFAULTS, slotWaitSeconds: 0 };
+const settings = { ...GATE_REMOTE_DEFAULTS, candidates: () => ['msb1'], slotWaitSeconds: 0 };
 const RAN = (rc: number): SshResult => ({ rc: 0, stdout: 'out\n', stderr: `\n__GATE_REMOTE_RC=${rc}\n` });
 const BUSY: SshResult = { rc: 98, stdout: '', stderr: '__GATE_REMOTE_BUSY\n' };
 

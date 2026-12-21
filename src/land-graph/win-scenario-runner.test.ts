@@ -7,6 +7,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { parse } from 'yaml';
+import * as facts from '../kit/resource-facts/index.js';
 import { winPolicy } from './win-real-machine.js';
 import { deployBody, runScenario, sshPsArgv, validateScenario, parseStep, scenarioConfig, deploySettings, selfKillName } from './win-scenario-runner.js';
 import { leaseSshPath, writeLeaseSshAlias } from '../kit/win-ps/lease-ssh.js';
@@ -60,6 +61,49 @@ test('dry-run validates and plans without host or ssh', async () => {
   const plan = await runScenario({ ...args, dryRun: true, hosts: [], transport() { throw Error('ssh'); } });
   expect(plan.steps?.map(s => s.action)).toEqual(['launch','wait_window','expect','run_cli','expect']);
   await expect(runScenario({ ...args, dryRun: true, scenario: '../outside' })).rejects.toThrow();
+});
+
+test('automatic arm64 selection deploys 206s and accepts the 137s install from one host lookup', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'scenario-'));
+  const install = JSON.parse(good[0]);
+  install.ms = install.install.ms = 137_000;
+  const { hosts, transport, ...args } = replay(root, 11, [JSON.stringify(install), ...good.slice(1)]);
+  const world = facts.resolveFacts({ actors: [], ledger: null, policy: null });
+  const lookup = spyOn(facts, 'resourceFacts').mockReturnValue({
+    ...world, hosts: hosts.map(h => ({ ...h, priority: 1, ncpu: null, note: null, source: 'ledger',
+      tags: [...h.tags, h.hq ? 'arch:x86_64' : 'arch:arm64'] })),
+  });
+  try {
+    let ceiling: number | undefined;
+    const outcome = await runScenario({ ...args, transport(alias, dir) {
+      const replayTransport = transport(alias, dir);
+      return { ...replayTransport, async deploy(steps, settings) {
+        ceiling = steps.find(s => s.id === 'install')?.timeout_sec;
+        await replayTransport.deploy(steps, settings);
+      } };
+    } });
+    expect(lookup).toHaveBeenCalledTimes(1);
+    expect(ceiling).toBe(206);
+    expect(outcome.result).toBe('pass');
+  } finally {
+    lookup.mockRestore();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('Parallels install ceiling requires one unambiguous VM and carrier match', async () => {
+  const args = replay(tmpdir(), 11, []);
+  const carrier = args.hosts[1];
+  const arm = { ...carrier, tags: ['prl-vm:guest', 'arch:arm64'] };
+  const ceiling = async (hosts: typeof arm[]) => {
+    const plan = await runScenario({ ...args, dryRun: true, hosts, target: 'prl:guest@' + carrier.host });
+    return plan.steps?.find(s => s.id === 'install')?.timeout_sec;
+  };
+  expect(await ceiling([{ ...arm, tags: ['prl-vm:other', 'arch:arm64'] }])).toBe(120);
+  expect(await ceiling([{ ...arm, host: args.hosts[0].host }])).toBe(120);
+  expect(await ceiling([arm, arm])).toBe(120);
+  expect(await ceiling([{ ...arm, tags: [...arm.tags, 'prl-vm:other'] }])).toBe(120);
+  expect(await ceiling([arm, { ...arm, host: args.hosts[0].host }])).toBe(206);
 });
 
 test('ordered and verified evidence binds a private step log to the existing receipt', async () => {

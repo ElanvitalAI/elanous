@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/MAC-SIGN-KEYCHAIN-PROBE-0421": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "The named keychain distinguishes an invalid identity from an absent one and only signs with a valid identity."
+    }
+  }
+}

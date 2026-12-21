@@ -3,7 +3,7 @@ import { createReadStream, existsSync, lstatSync, readFileSync, readdirSync } fr
 import { isAbsolute, join, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { gt, lt, prerelease, valid } from 'semver';
-import { readWindowsFeedSecrets, validateWindowsFeed, windowsPolicy } from './desktop-win-feed-stage.js';
+import { readWindowsFeedSecrets, validateWindowsFeed, windowsChannels, windowsPolicy } from './desktop-win-feed-stage.js';
 import { parse } from 'yaml';
 import { finishNode, runCommand, type CommandRunner } from './node-verdict.js';
 import { userConfigPath } from '../../src/user-config/path.js';
@@ -217,10 +217,11 @@ export function planFeedPublish(stagedDir: string, policy: FeedPolicy, live?: Li
   if (manifests.length === 1 && manifests[0]?.path.startsWith('stable/win-') && !manifests[0].fullInstaller)
     throw new FeedFailure('unsigned-installer', 'Missing trusted Windows signing receipt');
   const prior = live?.pointer.channels.stable?.win32?.version ?? live?.pointer.channels.stable?.version;
-  const next = pointer.channels.stable?.win32?.version ?? pointer.channels.stable?.version;
+  const win32 = pointer.channels.stable?.win32;
+  const next = win32?.version;
   if (rollback || !next || prerelease(next) || lt(next, policy.windows_first_stable) || (prior && !gt(next, prior)) ||
-      manifests.length !== 1 || existsSync(notices) || Object.entries(pointer.channels).some(([name, value]) =>
-        name !== 'stable' && !isDeepStrictEqual(value, live?.pointer.channels[name]))) approvalId = undefined;
+      manifests.length !== 1 || existsSync(notices) ||
+      !isDeepStrictEqual(pointer.channels, windowsChannels(live?.pointer, { ...win32, version: next }))) approvalId = undefined;
   const notes = planUserNotes(stagedDir, policy, new Set(manifests.map(m => m.version)), liveNotes, repoNotes);
   metadata.push(...notes.uploads);
   return { pointer, manifests, rollback, stable, ...(notes.errors.length ? { notesErrors: notes.errors } : {}), ...(approvalId ? { approvalId } : {}), uploads: [...artifacts, ...metadata, {

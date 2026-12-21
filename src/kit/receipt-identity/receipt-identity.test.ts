@@ -79,7 +79,7 @@ const lines = (n: number, tag = 'l') => Array.from({ length: n }, (_, i) => `${t
 function world() {
   const r = new Repo({ 'src/a.ts': lines(40, 'a'), 'src/b.ts': lines(40, 'b'), 'src/c.ts': lines(40, 'c') });
   r.checkout('pr', true);
-  const h0 = r.commit({ 'src/a.ts': lines(40, 'a').replace('a5\n', 'a5 PR\n') }, 'pr: edit a5');
+  const h0 = r.commit({ 'src/a.ts': lines(40, 'a').replace('a5\n', 'a5;PR\n') }, 'pr: edit a5');
   return { r, h0 };
 }
 
@@ -136,10 +136,10 @@ describe('receipt identity — edge scenes (real git)', () => {
 
   test('a whitespace-only / comment-only own commit → changed by default · whitespace_counts=false ignores whitespace', () => {
     const { r, h0 } = world();
-    const ws = r.commit({ 'src/a.ts': lines(40, 'a').replace('a5\n', 'a5 PR   \n') }, 'pr: trailing spaces');
+    const ws = r.commit({ 'src/a.ts': lines(40, 'a').replace('a5\n', 'a5;PR   \n') }, 'pr: trailing spaces');
     expect(r.same(h0, ws).same).toBe(false);
     expect(r.same(h0, ws, parseReceiptIdentityPolicy(IDENTITY_YAML(false))).same).toBe(true);
-    const cm = r.commit({ 'src/a.ts': lines(40, 'a').replace('a5\n', 'a5 PR\n// note\n') }, 'pr: comment');
+    const cm = r.commit({ 'src/a.ts': lines(40, 'a').replace('a5\n', 'a5;PR\n// note\n') }, 'pr: comment');
     expect(r.same(h0, cm).same).toBe(false);
   });
 
@@ -187,7 +187,7 @@ describe('receipt identity — edge scenes (real git)', () => {
 
   test('a policy edit re-reads identities (cache keyed on head ⊕ main ref ⊕ whitespace)', () => {
     const { r, h0 } = world();
-    const ws = r.commit({ 'src/a.ts': lines(40, 'a').replace('a5\n', 'a5 PR   \n') }, 'pr: trailing spaces');
+    const ws = r.commit({ 'src/a.ts': lines(40, 'a').replace('a5\n', 'a5;PR   \n') }, 'pr: trailing spaces');
     let p = POLICY;
     const id = createReceiptIdentity({ git: r.git, policy: () => p });
     expect(id.same(h0, ws).same).toBe(false);
@@ -226,7 +226,7 @@ describe('receipt identity — edge scenes (real git)', () => {
 
   test('carry switch off for a kind → that kind never carries', () => {
     const { r, h0 } = world();
-    r.checkout('main'); r.commit({ 'src/b.ts': 'b main\n' }, 'main'); r.checkout('pr'); const h1 = r.mergeMain();
+    r.checkout('main'); r.commit({ 'src/b.ts': 'b;main\n' }, 'main'); r.checkout('pr'); const h1 = r.mergeMain();
     const id = createReceiptIdentity({ git: r.git, policy: () => ({ ...POLICY, carry: { ...POLICY.carry, waiver: false } }) });
     expect(id.carries('review-clear', h0, h1).same).toBe(true);
     expect(id.carries('waiver', h0, h1).same).toBe(false);
@@ -252,7 +252,7 @@ describe('receipt identity → review admission (real git · the 4 literal scene
   };
   const merged = () => {
     const { r, h0 } = world();
-    r.checkout('main'); r.commit({ 'src/b.ts': 'b main\n' }, 'main'); r.checkout('pr'); const h1 = r.mergeMain();
+    r.checkout('main'); r.commit({ 'src/b.ts': 'b;main\n' }, 'main'); r.checkout('pr'); const h1 = r.mergeMain();
     return { r, h0, h1 };
   };
 

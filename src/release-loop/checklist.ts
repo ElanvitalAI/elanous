@@ -1342,7 +1342,7 @@ export function noteDispatchSkip(v: string, id: string, reason: string, expected
 }
 
 /** Apply a measured verdict only while the release cell is still the snapshot that was judged. */
-export function setItemIfSnapshot(v: string, id: string, patch: Parameters<typeof setItem>[2], by: string, expected: Pick<ChecklistItem, 'title' | 'status' | 'evidence'> & Partial<Pick<ChecklistItem, 'doneCriterion' | 'contract' | 'doneProof'>>, attribution?: GreenAttribution): Checklist {
+export function setItemIfSnapshot(v: string, id: string, patch: Parameters<typeof setItem>[2], by: string, expected: Pick<ChecklistItem, 'title' | 'status' | 'evidence'> & Partial<Pick<ChecklistItem, 'doneCriterion' | 'contract' | 'doneProof' | 'body'>>, attribution?: GreenAttribution): Checklist {
   const before = patch.status === 'green' ? expected : null;
   const out = setItemGuarded(v, id, patch, by, expected, true);
   // A measured green is a green fact too (the judge-butler signs through here) — attribution names the decider and the doer.
@@ -1361,7 +1361,7 @@ export function appendEvidenceLine(v: string, id: string, line: string, by: stri
   try { setItemIfSnapshot(v, id, { evidence: i.evidence ? `${i.evidence}\n${line}` : line }, by, { title: i.title, status: i.status, evidence: i.evidence }); return true; } catch { return false; }
 }
 
-function setItemGuarded(v: string, id: string, patch: Parameters<typeof setItem>[2], by: string, expected?: Pick<ChecklistItem, 'title' | 'status' | 'evidence'> & Partial<Pick<ChecklistItem, 'doneCriterion' | 'contract' | 'doneProof'>>, signature = false): Checklist {
+function setItemGuarded(v: string, id: string, patch: Parameters<typeof setItem>[2], by: string, expected?: Pick<ChecklistItem, 'title' | 'status' | 'evidence'> & Partial<Pick<ChecklistItem, 'doneCriterion' | 'contract' | 'doneProof' | 'body'>>, signature = false): Checklist {
   return setItemsGuarded(v, [id], patch, by, expected, signature);
 }
 
@@ -1387,7 +1387,7 @@ function recordCellFacts(v: string, ids: readonly string[], patch: { status?: Ch
   }
 }
 
-function setItemsGuarded(v: string, ids: string[], originalPatch: Parameters<typeof setItem>[2], by: string, expected?: Pick<ChecklistItem, 'title' | 'status' | 'evidence'> & Partial<Pick<ChecklistItem, 'doneCriterion' | 'contract' | 'doneProof'>>, signature = false): Checklist {
+function setItemsGuarded(v: string, ids: string[], originalPatch: Parameters<typeof setItem>[2], by: string, expected?: Pick<ChecklistItem, 'title' | 'status' | 'evidence'> & Partial<Pick<ChecklistItem, 'doneCriterion' | 'contract' | 'doneProof' | 'body'>>, signature = false): Checklist {
   // CHECKLIST-PROOF-AMEND: a proof or contract amendment names who and why on its history rows.
   const amendReason = originalPatch.reason?.trim() || undefined;
   if (!ids.length || new Set(ids).size !== ids.length) throw new CliUserError('칸 id 는 하나 이상, 중복 없이 지정한다');
@@ -1414,7 +1414,7 @@ function setItemsGuarded(v: string, ids: string[], originalPatch: Parameters<typ
       let patch = originalPatch;
       const item = data.items.find((i) => i.id === id);
       if (!item) throw new CliUserError(`없는 칸: ${id}`, 'list 로 칸 목록을 본다');
-      if (expected && (item.title !== expected.title || item.status !== expected.status || item.evidence !== expected.evidence || (Object.hasOwn(expected, 'doneCriterion') && item.doneCriterion !== expected.doneCriterion) ||
+      if (expected && ((Object.hasOwn(expected, 'body') && item.body !== expected.body) || item.title !== expected.title || item.status !== expected.status || item.evidence !== expected.evidence || (Object.hasOwn(expected, 'doneCriterion') && item.doneCriterion !== expected.doneCriterion) ||
         (Object.hasOwn(expected, 'contract') && !isDeepStrictEqual(item.contract, expected.contract)) ||
         (Object.hasOwn(expected, 'doneProof') && !isDeepStrictEqual(item.doneProof, expected.doneProof))))
         throw new CliUserError(`판정 중 칸 변경: ${id}`, '현재 칸으로 다시 측정한다');

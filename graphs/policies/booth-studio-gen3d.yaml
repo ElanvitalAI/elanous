@@ -42,6 +42,7 @@ engines: [runpod, meshy, higgsfield]
 runpod:
   commercial_worker_tag: v3-commercial
 meshy:
+  asset_origin: https://assets.meshy.ai
   seat_job: image-to-3d-meshy
   own_secret_ref: MESHY_API_KEY
   relay_files_prefix: /v1/grant/files/

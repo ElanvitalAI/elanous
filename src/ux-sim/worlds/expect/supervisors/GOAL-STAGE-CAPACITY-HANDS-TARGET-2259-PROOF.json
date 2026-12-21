@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-STAGE-CAPACITY-HANDS-TARGET-2259-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-19",
+      "reason": "Real tick measures failed author cards and submissions per working hand-hour. Slower output raises demand to 24 while 10 live hands limit the staffing request to 12."
+    }
+  }
+}

@@ -374,6 +374,7 @@ function offeredCredential(req: Request): boolean {
 export function handleOpsApi(req: Request, metaApi: MetaApiOpts | undefined): Response | Promise<Response> {
   const url = new URL(req.url);
   const { pathname } = url;
+  if (pathname === '/v1/ops/values') return import('./ops-values.js').then(m => m.handleValues(req, metaApi));
   // RES-LEDGER-ONE-READ — the one write under /v1/ops: RES's scripts post resource observations. The owner credential
   // (bearer · short owner token · same-origin PWA) is required — the operator proxy signal is read-only and is not enough.
   if (pathname === '/v1/ops/resources/observations' && req.method === 'POST') {

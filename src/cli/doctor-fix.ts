@@ -13,14 +13,14 @@ import { checkPythonEnv, runPythonSetup } from './python-cli.js';
 import { remediesFor, toolInstallLine } from './doctor-distro.js';
 import { installManagedPython, installStaticTool, linuxArch, staticToolBinDir, STATIC_TOOLS, type StaticToolName } from './doctor-static-tools.js';
 import { declaredPythonVersion, PYTHON_MIN_SUPPORTED } from '../python/resolve-python.js';
-import { bundledGitPolicy } from '../platform/default-shell.js';
-import { createHash, randomUUID } from 'node:crypto';
+import { ensureWinUserGit } from '../platform/win-user-git.js';
+import { randomUUID } from 'node:crypto';
 import { appendFileSync, chmodSync, closeSync, constants, existsSync, fchmodSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync, writeSync } from 'node:fs';
 import { spawn, spawnSync } from 'node:child_process';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve, win32 } from 'node:path';
 import { checkInstallPath, checkReadiness, ghVersionAtLeast, serviceSecretEntries, SERVICE_VERSION_FOLDER, type ReadinessDeps, type ReadinessItem } from './doctor-readiness.js';
-import { isUsableExternalWinNode, relativeWinPathEntries, ensureWinUserPathDir, verifyWinNodePaths, detectWinNativeNode, installWinNativeNode, loadWinNativeNodePolicy, winNativeNodeArch, winNativeNodeInstallDir, type WinNodeInstallDeps } from '../platform/win-node-install.js';
+import { isUsableExternalWinNode, relativeWinPathEntries, verifyWinNodePaths, detectWinNativeNode, installWinNativeNode, loadWinNativeNodePolicy, winNativeNodeArch, winNativeNodeInstallDir, type WinNodeInstallDeps } from '../platform/win-node-install.js';
 
 export interface GitInstallResult {
   ran: boolean;
@@ -146,45 +146,17 @@ async function installMinGit(
   run: (command: string, args: readonly string[]) => { status: number | null },
   deps: { env?: NodeJS.ProcessEnv; fetchArchive?: (url: string) => Promise<Response> },
 ): Promise<GitInstallResult> {
-  const ran = true;
-  let ok = false;
   const env = deps.env ?? process.env;
-  const local = env.LOCALAPPDATA;
   const system = env.SystemRoot ?? env.SYSTEMROOT;
-  if (!local || !system || !win32.isAbsolute(local) || !win32.isAbsolute(system)) {
-    return { ran, ok: false, detail: 'Missing Windows profile or system directory' };
-  }
-  const git = bundledGitPolicy();
-  const response = await (deps.fetchArchive ?? fetch)(git.url);
-  if (!response.ok || (response.url && new URL(response.url).protocol !== 'https:')) {
-    return { ran, ok: false, detail: 'MinGit download failed' };
-  }
-  const bytes = new Uint8Array(await response.arrayBuffer());
-  if (createHash('sha256').update(bytes).digest('hex') !== git.sha256) {
-    return { ran, ok: false, detail: 'MinGit SHA-256 mismatch' };
-  }
-  const root = join(local, 'Elanous');
-  mkdirSync(root, { recursive: true });
-  const stage = mkdtempSync(join(root, 'mingit-'));
-  const archive = join(stage, 'archive.zip');
-  try {
-    writeFileSync(archive, bytes); // ps1-encoding: not-ps1 MinGit zip archive bytes
-    const [tool, ...args] = command;
-    const extracted = run(win32.join(system, 'System32', tool!), [...args, archive, '-C', stage]);
-    const exe = join(stage, git.git_rel);
-    if (extracted.status !== 0 || !smokeCheck('git', exe, run)) {
-      return { ran, ok: false, detail: 'MinGit extraction or git init failed' };
-    }
-    rmSync(archive);
-    const bin = dirname(exe);
-    const path = ensureWinUserPathDir(bin, { env });
-    if (!path.ok) return { ran, ok: false, detail: path.error ?? 'Cannot update user PATH' };
-    ok = true;
-    env.PATH = [bin, env.PATH].filter(Boolean).join(';');
-    return { ran, ok, detail: 'MinGit installed and git init verified' };
-  } finally {
-    if (!ok) rmSync(stage, { recursive: true, force: true });
-  }
+  if (!system || !win32.isAbsolute(system)) return { ran: true, ok: false, detail: 'Missing Windows profile or system directory' };
+  // DOCTOR-GIT-AUTO-INSTALL: user scope only (UAC 0) — the bundled MinGit offline, else the pinned archive with one retry.
+  const result = await ensureWinUserGit({
+    env,
+    smoke: exe => smokeCheck('git', exe, run),
+    extract: (archive, into) => run(win32.join(system, 'System32', command[0]!), [...command.slice(1), archive, '-C', into]).status === 0,
+    ...(deps.fetchArchive ? { fetchArchive: deps.fetchArchive } : {}),
+  });
+  return { ran: true, ok: result.ok, detail: result.ok ? `${result.detail} · git init verified` : result.detail };
 }
 
 export interface DoctorFixDeps {

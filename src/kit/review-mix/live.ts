@@ -2,7 +2,7 @@
 import { elanousStateRoot } from '../../autopilot/state-paths.js';
 import { LLM_USAGE_REFRESH_MS, LLM_USAGE_STALE_MS, llmUsageCachePath, readLlmUsageSnapshot, type LlmUsageAccount } from '../../statusline/sources/llm-usage.js';
 import { reviewAccounts, accountHome, loadClaudeHandsPolicy, type ClaudeHandsPolicy } from '../claude-hands/index.js';
-import { readFuel, claudeFuelPath, liveClaudeAccounts, type ClaudeSignalDeps } from './claude-fuel.js';
+import { claudeIdentity, matchesLogin, reviewLogins, readFuel, claudeFuelPath, liveClaudeAccounts, type ClaudeSignalDeps } from './claude-fuel.js';
 import { liveGeminiBlocked } from './gemini-availability.js';
 import { weeklyProviderSuffix, adaptiveReviewPolicy, decideReviewer, loadReviewMixPolicy, REVIEWERS, pickClaudeAccount, reviewFailureStreaks, type CodexLevel, type ReviewDecision, type ReviewMixPolicy, type ReviewSignals, type Reviewer, type StickyReview } from './index.js';
 
@@ -36,7 +36,9 @@ export interface LiveSignalDeps extends ClaudeSignalDeps {
 export const reviewSupplyLedgerPath = (stateRoot: string): string => `${stateRoot}/review-mix/supply.jsonl`;
 let lastSupplyLine: { root: string; line: string } | null = null;
 function recordSupplySplit(stateRoot: string, supply: AdaptiveMix, now: number): void {
-  if (lastSupplyLine?.root === stateRoot && lastSupplyLine.line === supply.line) return;
+  // The rounded split can stay identical while a home's verdict or headroom changes.
+  const basis = JSON.stringify([supply.line, supply.rows.map(r => r.accounts.map(a => [a.account, a.headroom, a.why]))]);
+  if (lastSupplyLine?.root === stateRoot && lastSupplyLine.line === basis) return;
   try {
     const fs = require('node:fs') as typeof import('node:fs');
     const path = reviewSupplyLedgerPath(stateRoot);
@@ -44,7 +46,7 @@ function recordSupplySplit(stateRoot: string, supply: AdaptiveMix, now: number):
     fs.appendFileSync(path, `${JSON.stringify({ at: new Date(now).toISOString(), kind: 'review-supply-split', line: supply.line, mix: supply.mix,
       rows: supply.rows.map((r) => ({ reviewer: r.member, percent: r.percent, pace: r.pace, account: r.account, why: r.why,
         accounts: r.accounts.map((a) => ({ account: a.account, headroom: a.headroom, hours: a.hours, why: a.why })) })) })}\n`);
-    lastSupplyLine = { root: stateRoot, line: supply.line };
+    lastSupplyLine = { root: stateRoot, line: basis };
   } catch { /* observation only — the decision stands */ }
 }
 
@@ -398,6 +400,7 @@ export function grokReviewUsable(i: { cached: 'usable' | 'exhausted' | 'unknown'
 /** The grok quota sources (the usage-store verdict · the account facts rows · the account cap) — one port for the live reader. */
 export interface GrokQuotaIo {
   readonly stateRoot?: string;
+  readonly claudeIdentity?: typeof claudeIdentity;
   readonly timestamp?: () => number | undefined;
   readonly cached: () => 'usable' | 'exhausted' | 'unknown';
   readonly rows: () => Parameters<typeof grokUsableFromFacts>[0];
@@ -432,18 +435,25 @@ export function grokPlacementBlock(policy: Pick<ReviewMixPolicy, 'grokCapPercent
 }
 
 // Use the existing review pool only. The ledger stores sevenDayUsed as a fraction, just like fuel.
-function claudeWeekly(root: string, now: number, selected?: string): number[] {
+function claudeWeekly(root: string, now: number, selected?: string, identify = claudeIdentity): number[] | null {
   const hands = loadClaudeHandsPolicy();
   const accounts = reviewAccounts(hands).filter(a => !selected || a === selected);
   const fuel = readFuel(claudeFuelPath(root));
+  let invalidLogin = false;
   const values = accounts.flatMap(account => {
     const s = fuel[account];
+    if (s && !matchesLogin(s, account, identify(accountHome(account, hands), account === 'default'))) {
+      invalidLogin = true;
+      return [];
+    }
     const week = s?.windows?.seven_day;
     if (!s || s.account !== account || !Number.isFinite(s.at) || s.at > now || now - s.at > hands.fuel.sampleMaxAgeMin * 60_000
       || !week || !Number.isFinite(week.resetsAt) || week.resetsAt <= now || !Number.isFinite(week.used)) return [];
     return [week.status === 'rejected' || s.overage ? 100 : week.used * 100];
   });
   if (values.length) return values;
+  // A home-only fallback cannot prove that it measured the replacement login.
+  if (invalidLogin) return null;
   const { readLlmAllocationLedger } = require('../llm-allocation/index.js') as typeof import('../llm-allocation/index.js');
   const ledger = readLlmAllocationLedger(root, { now: new Date(now), maxAgeMin: loadReviewMixPolicy().adaptive?.snapshotMaxAgeMin ?? hands.fuel.sampleMaxAgeMin });
   if (!ledger.ok || Date.parse(ledger.snapshot.writtenAt) > now) return [];
@@ -454,12 +464,13 @@ function claudeWeekly(root: string, now: number, selected?: string): number[] {
 /** One measured account with room suffices. Never substitute the leading session window for an explicit weekly observation. */
 export function liveWeeklyUsableAt(io: GrokQuotaIo, now = Date.now(), selectedClaude?: string): ReviewSignals['weeklyUsableAt'] {
   const fresh = (at: number | undefined) => typeof at === 'number' && at <= now && now - at <= LLM_USAGE_STALE_MS;
-  let pool: number[] | undefined;
+  let pool: number[] | null | undefined;
   return (cap, provider) => {
     const under = (used: unknown) => typeof used === 'number' && used >= 0 && used < cap;
     try {
       if (provider === 'claude' && io.stateRoot) {
-        pool ??= claudeWeekly(io.stateRoot, now, selectedClaude);
+        if (pool === undefined) pool = claudeWeekly(io.stateRoot, now, selectedClaude, io.claudeIdentity);
+        if (pool === null) return false;
         if (pool.length) return pool.some(under);
       }
       if (io.timestamp && !fresh(io.timestamp())) return false;
@@ -501,21 +512,23 @@ let signalsMemo: { key: string; at: number; v: Signals } | null = null;
 export function resetReviewSignalsMemo(): void { signalsMemo = null; lastSupplyLine = null; }
 
 function liveSignals(deps: LiveSignalDeps, now: number): Signals {
-  const injected = deps.now !== undefined || deps.policy !== undefined || deps.hands !== undefined || deps.probe !== undefined || deps.loggedIn !== undefined
+  const injected = deps.now !== undefined || deps.policy !== undefined || deps.hands !== undefined || deps.identity !== undefined || deps.probe !== undefined || deps.loggedIn !== undefined
     || deps.codexLevel !== undefined || deps.grokUsable !== undefined || deps.grokQuota !== undefined || deps.geminiBlocked !== undefined || deps.failing !== undefined
     || deps.paceRows !== undefined || deps.allocation !== undefined;
-  const key = deps.stateRoot;
+  const hands = deps.hands ?? loadClaudeHandsPolicy();
+  const logins = deps.allocation ? [] : reviewLogins(deps, hands);
+  const key = JSON.stringify([deps.stateRoot, logins]);
   const wall = Date.now();
   if (!injected && signalsMemo && signalsMemo.key === key && wall >= signalsMemo.at && wall - signalsMemo.at < SIGNALS_TTL_MS) return signalsMemo.v;
   const policy = deps.policy ?? loadReviewMixPolicy();
-  const hands = deps.hands ?? loadClaudeHandsPolicy();
   // GUARDIAN-ALLOC-PUBLISH-LIVE (#47081 r1 should ③): with the Guardian's snapshot the Claude pool is the snapshot's — no local probe.
-  const accounts = deps.allocation ? [] : liveClaudeAccounts(deps, policy, hands, now);
+  const accounts = deps.allocation ? [] : liveClaudeAccounts(deps, policy, hands, now, logins);
   const claude = pickClaudeAccount({ accounts, fuel: hands.fuel, maxAgeMin: hands.fuel.sampleMaxAgeMin, now });
   // #47147 r1 m1: each weekly-capped row is judged at its own cap — the quota sources are read once and judged per cap.
   const grokIo = snapshotGrokQuotaIo(deps.grokQuota ?? liveGrokQuotaIo(deps.stateRoot));
   const injectedGrok = deps.grokUsable ? deps.grokUsable() : null; // an injected fact (sims) holds at every cap
-  const weekly = liveWeeklyUsableAt(grokIo, now,
+  const weekly = liveWeeklyUsableAt(deps.allocation ? grokIo : { ...grokIo,
+    claudeIdentity: home => logins.find(login => login.home === home)?.identity ?? null }, now,
     deps.allocation?.claudeAccount ?? claude.account ?? undefined);
   const weeklyUsableAt: ReviewSignals['weeklyUsableAt'] = (cap, provider) => provider === 'grok' && injectedGrok !== null ? injectedGrok : weekly(cap, provider);
   let signals: ReviewSignals = { codexLevel: (deps.codexLevel ?? liveCodexLevel)(), claude, grokUsable: injectedGrok ?? liveGrokUsable(policy.grokCapPercent, grokIo, now),
@@ -539,9 +552,9 @@ function liveSignals(deps: LiveSignalDeps, now: number): Signals {
 
 /** REVIEW-SUPPLY-ADAPTIVE: `policy` with this reading's adaptive split (the same liveSignals the decision uses) — for callers that decide
  *  the primary themselves (review placement). No `adaptive` in the policy = the policy as is. */
-export function liveAdaptivePolicy(policy: ReviewMixPolicy, stateRoot: string, now = Date.now()): ReviewMixPolicy {
+export function liveAdaptivePolicy(policy: ReviewMixPolicy, stateRoot: string, now = Date.now(), facts: Omit<LiveSignalDeps, 'stateRoot' | 'policy' | 'now' | 'allocation'> = {}): ReviewMixPolicy {
   if (!policy.adaptive) return policy;
-  const v = liveSignals({ stateRoot, policy, now }, now);
+  const v = liveSignals({ ...facts, stateRoot, policy, now }, now);
   if (v.supply) recordSupplySplit(stateRoot, v.supply, now); // an injected policy skips the memo — the basis row is still written
   return v.policy;
 }

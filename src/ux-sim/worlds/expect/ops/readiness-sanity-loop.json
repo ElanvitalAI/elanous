@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/READINESS-SANITY-LOOP": {
+      "expect": "green",
+      "greenSince": "2026-12-21 READINESS-SANITY-LOOP",
+      "reason": "One world ledger and the real doors: a readiness verdict written by the one readiness writer holds the host out of the fleet lane (git identity) while test-run still takes it; GUARDIAN sanity reads the same verdict, finds the role gap (gh for role hand) and degrades the host through the one registry writer, after which no lane takes it; a repaired host (fresh ready verdict, health restored by the same writer) is admitted again."
+    }
+  }
+}

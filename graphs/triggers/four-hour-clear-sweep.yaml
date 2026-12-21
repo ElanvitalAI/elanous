@@ -1,0 +1,35 @@
+graph_id: four-hour-clear-sweep
+version: 1
+supervisors:
+  - { ref: 'loop:train-manager@1', role: primary, scope: run, authority: [repair] }
+loop:
+  title: Verify main and settle landed reviews
+  root: 조율자
+  managed_by: trigger-registry
+  owner: TRAIN-MANAGER
+  scope: hq
+  description: Pin main, batch reviews, run remote checks and collect judge and recovery evidence.
+  trigger: { cron: '* * * * *', period_key: 'clear-sweep.yaml#period_hours' }
+  goal: { kind: file-mtime, path: '{stateRoot}/land-graph/clear.jsonl' }
+  failure: { goal_deadline_min: 220, max_attempts: 1, backoff_sec: [60] }
+entry_node: batch
+terminal_nodes: [done, failed]
+terminal_status: { done: done, failed: failed }
+nodes:
+  - { node_id: batch, kind: agent, recipe: 'cmd:clear-sweep-batch', max_visits: 1 }
+  - { node_id: typecheck, kind: agent, recipe: 'cmd:clear-sweep-typecheck', max_visits: 1 }
+  - { node_id: suite, kind: agent, recipe: 'cmd:clear-sweep-suite', max_visits: 1 }
+  - { node_id: worlds, kind: agent, recipe: 'cmd:clear-sweep-worlds', max_visits: 1 }
+  - { node_id: review, kind: agent, recipe: 'cmd:clear-sweep-review', max_visits: 1 }
+  - { node_id: judge, kind: agent, recipe: 'cmd:clear-sweep-judge', max_visits: 1 }
+  - { node_id: report, kind: agent, recipe: 'cmd:clear-sweep-report', max_visits: 1 }
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+edges:
+  - { from: batch, on: outcome, map: { ok: typecheck, fail: typecheck, error: typecheck } }
+  - { from: typecheck, on: outcome, map: { ok: suite, fail: suite, error: suite } }
+  - { from: suite, on: outcome, map: { ok: worlds, fail: worlds, error: worlds } }
+  - { from: worlds, on: outcome, map: { ok: review, fail: review, error: review } }
+  - { from: review, on: outcome, map: { ok: judge, fail: judge, error: judge } }
+  - { from: judge, on: outcome, map: { ok: report, fail: report, error: report } }
+  - { from: report, on: outcome, map: { ok: done, fail: failed, error: failed } }

@@ -27,7 +27,8 @@ for (const host of ['minim5', 'mbp', 'mshq', 'aws1', 'aws2', 'gcp1']) {
 for (const [i, host] of ['msb1', 'minih', 'elanainuc-wsl'].entries()) {
   recordWorldEvents([{ event: 'world-actor', at: '2026-12-13T00:00:00.000Z', by: 'loop:guardian',
     actor: { id: `host:${host}`, kind: 'host', mode: 'owner', registered: true, host, owner: 'RES',
-      meta: { roles: ['gate'], health: 'healthy', priority: i + 1, registryHealth: 'ready' } } }], process.env.RESOURCE_FACTS_LEDGER);
+      meta: { roles: ['gate'], health: 'healthy', priority: i + 1, registryHealth: 'ready',
+        ncpu: 32 - i, load1: 0, memAvailGb: 64, factsAt: new Date().toISOString() } } }], process.env.RESOURCE_FACTS_LEDGER);
 }
 resetResourceFactsCache();
 afterAll(() => {
@@ -886,13 +887,13 @@ test('busy hosts wait slotWaitSeconds then retry before gate-host-busy', () => {
   const evidenceDir = mkdtempSync(join(tmpdir(), 'pr-land-heavy-'));
   const input = { pr: 70, head: HEAD, main: MAIN, repo: '/repo', evidenceDir };
   const hosts: string[] = [];
-  let clock = 0;
+  const start = Date.now(); let clock = 0;
   try {
     expect(GATE_REMOTE_DEFAULTS.slotWaitSeconds).toBe(600);
     const result = ensurePrLandHeavyRemote(input, {
       settings: { ...GATE_REMOTE_DEFAULTS, slotWaitSeconds: 30 },
       observe: () => {},
-      now: () => clock,
+      now: () => start + clock,
       sleep: (ms) => { clock += ms; },
       runRemote: (options: RemoteRunOptions) => { hosts.push(options.host); return { kind: 'busy' }; },
     });
@@ -908,12 +909,12 @@ test('a busy host that frees within slotWaitSeconds is used for landing', () => 
   const evidenceDir = mkdtempSync(join(tmpdir(), 'pr-land-heavy-'));
   const input = { pr: 71, head: HEAD, main: MAIN, repo: '/repo', evidenceDir };
   const hosts: string[] = [];
-  let clock = 0;
+  const start = Date.now(); let clock = 0;
   try {
     const result = ensurePrLandHeavyRemote(input, {
       settings: { ...GATE_REMOTE_DEFAULTS, slotWaitSeconds: 60 },
       observe: () => {},
-      now: () => clock,
+      now: () => start + clock,
       sleep: (ms) => { clock += ms; },
       runRemote: (options: RemoteRunOptions) => {
         hosts.push(options.host);
@@ -954,12 +955,12 @@ test('a slot that frees exactly at the deadline is not used', () => {
   const evidenceDir = mkdtempSync(join(tmpdir(), 'pr-land-heavy-'));
   const input = { pr: 72, head: HEAD, main: MAIN, repo: '/repo', evidenceDir };
   const hosts: string[] = [];
-  let clock = 0;
+  const start = Date.now(); let clock = 0;
   try {
     const result = ensurePrLandHeavyRemote(input, {
       settings: { ...GATE_REMOTE_DEFAULTS, slotWaitSeconds: 20 },
       observe: () => {},
-      now: () => clock,
+      now: () => start + clock,
       sleep: (ms) => { clock += ms; },
       runRemote: (options: RemoteRunOptions) => {
         hosts.push(options.host);

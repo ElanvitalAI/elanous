@@ -1,0 +1,5 @@
+schema: 1
+world: harness
+scenarios:
+  - id: CHILD-HARNESS-PREGATE-FROM-HOST-2
+    module: src/ux-sim/sim-world/harness/child-harness-pregate-from-host-2.ts

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/PREGATE-DETACHED-REMOTE-RUN": {
+      "expect": "green",
+      "greenSince": "2026-12-21 PREGATE-DETACHED-REMOTE-RUN",
+      "reason": "One remote attempt survives SSH hangup and two HQ poll timeouts and publishes a green receipt."
+    }
+  }
+}

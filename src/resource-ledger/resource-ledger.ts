@@ -938,7 +938,16 @@ export function requestSlotLease(request: SlotLeaseRequest, options: { now?: Dat
       const policy = options.policy!;
       const activeCount = records.filter(record => record.state === 'active'
         && record.kind === request.kind && record.host === request.host).length;
-      if (activeCount >= policy.capacity) {
+      let admissionCapacity = policy.capacity;
+      if (request.kind === 'host') {
+        const reserve = require('../kit/stage-slots/test-reserve.js') as typeof import('../kit/stage-slots/test-reserve.js');
+        if (reserve.handPurpose(request.purpose)) {
+          const facts = (require('../kit/resource-facts/index.js') as typeof import('../kit/resource-facts/index.js')).resourceFacts({ now });
+          const roles = facts.hosts.find(h => h.host === request.host)?.roles ?? [];
+          admissionCapacity -= reserve.reservedTestSlots(roles, policy.capacity, reserve.testReserveShare());
+        }
+      }
+      if (activeCount >= admissionCapacity) {
         // Full capacity queues with position and alternative hosts; never over-allocate.
         const position = records.filter(record => record.state === 'queued'
           && record.kind === request.kind && record.host === request.host).length + 1;

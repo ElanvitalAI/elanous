@@ -18,11 +18,14 @@ import { join, resolve } from 'node:path';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import { withOpsValues } from '../ops-values/reader.js';
 import { KNOB, knobOf, type KnobCarrier } from './cap-knobs.js';
+import { hostCostClass } from './cost-class.js';
 
 export interface CapacityPolicy {
   readonly minFreeCores: number; readonly maxLoadPerCpu: number; readonly maxFactAgeMin: number;
   /** free RAM (GB) below this = busy · 0 = not checked */
   readonly minMemAvailGb?: number;
+  /** LOCAL-FIRST-PLACEMENT: free cores added to a local (not paid) host's rank · 0 = no bonus */
+  readonly localBonusCores?: number;
 }
 export const capacityPolicyPath = (repo = resolve(import.meta.dir, '../../..')): string => join(repo, 'graphs', 'policies', 'land-checks-remote.yaml');
 
@@ -37,7 +40,7 @@ export function parseCapacityPolicy(text: string): CapacityPolicy {
     if (typeof v !== 'number' || !Number.isFinite(v) || v < 0) throw new Error(`land-checks-remote policy: capacity.${k} must be a non-negative number`);
     return v;
   };
-  return { minFreeCores: n('min_free_cores'), maxLoadPerCpu: n('max_load_per_cpu'), maxFactAgeMin: n('max_fact_age_min'), minMemAvailGb: n('min_mem_avail_gb', true) };
+  return { minFreeCores: n('min_free_cores'), maxLoadPerCpu: n('max_load_per_cpu'), maxFactAgeMin: n('max_fact_age_min'), minMemAvailGb: n('min_mem_avail_gb', true), localBonusCores: n('local_bonus_cores', true) };
 }
 /** CAPACITY-OPS-VALUES: the fleet default with the ledger overlay (`eln ops-value set land-checks-remote.yaml#capacity.… `) · the
  *  per-host GUARDIAN knobs (cap-knobs.ts) still win for their host. */
@@ -48,6 +51,8 @@ export function loadCapacityPolicy(path = capacityPolicyPath(), opts: { stateRoo
 export interface CapacityFact {
   readonly host: string; readonly ncpu?: number | null; readonly load1?: number | null; readonly loadAt?: string | null;
   readonly memAvailGb?: number | null; readonly health?: string; readonly hq?: boolean;
+  /** LOCAL-FIRST-PLACEMENT: a paid VM (spot or fixed) · absent = local */
+  readonly paid?: boolean; readonly preemptible?: boolean;
   /** The registry row's GUARDIAN fields — its capacity knobs (load_line · min_free_cores) override this policy per host
    *  (GUARDIAN-CAPACITY-KNOBS-IN-LEDGER · cap-knobs.ts) · absent = the YAML numbers. */
   readonly guardian?: Readonly<Record<string, unknown>> | undefined;
@@ -109,7 +114,9 @@ export function capacityRouteOrder(facts: readonly CapacityFact[], pol: Capacity
   for (const f of facts) {
     if (!measuredFresh(f, pol, nowMs)) { unmeasured.push(f.host); continue; }
     const free = (f.ncpu as number) - (f.load1 as number); const lpc = (f.load1 as number) / (f.ncpu as number);
-    if (busyWhy(f, pol)) busy.push({ host: f.host, lpc }); else room.push({ host: f.host, free, lpc });
+    // LOCAL-FIRST-PLACEMENT: a local host ranks as if it had local_bonus_cores more free (room only — busy stays busy)
+    const bonus = hostCostClass(f) === 0 ? pol.localBonusCores ?? 0 : 0;
+    if (busyWhy(f, pol)) busy.push({ host: f.host, lpc }); else room.push({ host: f.host, free: free + bonus, lpc });
   }
   room.sort((a, b) => b.free - a.free || a.lpc - b.lpc || a.host.localeCompare(b.host));
   busy.sort((a, b) => a.lpc - b.lpc || a.host.localeCompare(b.host));

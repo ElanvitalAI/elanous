@@ -123,13 +123,57 @@ export function templateElanStart(open: (template: string, req: import('../../lo
     const opened = await open(req.template, { goal: elanGoalWithContext(req.goal, req.context), doneWhen, ...(items.length ? { items } : {}), owner, parent: `${owner}:${req.lease}`, area: { role: req.role }, hints: [], lane: req.lane }, { model: req.brain.model, part: { role: req.role, upstream: req.upstream }, ...(cwd ? { cwd } : {}), ...(req.approval ? { approval: req.approval } : {}) });
     if ('refused' in opened) return opened;
     const h = opened.handle;
-    return { elan: h.id, stop: (why: string) => h.stop(why),
+    return { elan: h.id, host: h.host, stop: (why: string) => h.stop(why),
       done: h.done.then(r => ({ verdict: r.verdict, reason: r.reason, artifacts: runArtifacts(r.workdir?.runDir, log) })) };
   };
 }
 
+export function captainChooser(door: Pick<import('../brain-door/live.js').BrainDoor, 'policy' | 'ask'>,
+  host: string): import('./brain.js').BrainChooser {
+  const { catalogCandidate } = require('../brain-door/live.js') as typeof import('../brain-door/live.js');
+  return (steps) => {
+    const { policy, errors } = door.policy();
+    if (!policy) return { refused: `brain-door.yaml: ${errors.join(' · ')}`, skipped: [] };
+    const candidates = steps.map(id => catalogCandidate(policy, id)).filter((c): c is NonNullable<typeof c> => !!c);
+    const choice = door.ask({ role: 'elan', host, candidates });
+    const skipped = choice.skipped.map(x => ({ route: x.id, why: x.why }));
+    if (!choice.ok) return { refused: choice.refused, skipped };
+    const why = choice.account ? choice.why.replace(`${choice.provider}:${choice.account}`, choice.provider) : choice.why;
+    return { route: choice.id, why, skipped };
+  };
+}
+
+export async function memberAutopsy(root: string, reason: string): Promise<string> {
+  const { runGraph } = await import('../../graph-runner/runner.js');
+  const death = { kind: 'run-died', cls: reason === 'pod-died' || reason === 'pod-vanished' ? reason : null, text: reason };
+  const state = await runGraph(join(import.meta.dir, '../../../graphs/units/autopsy.yaml'), {
+    input: { ask: 'Classify member failure', context: { death }, prior: {} }, deps: { root }, quiet: true,
+  });
+  return state.path.at(-1) ?? 'needs-human';
+}
+
+/** Commit only the placement acknowledged by the fleet backend. */
+export function captainFleetOpen(parts: import('../../worker/assign.js').DoorParts, owner: string,
+  key: (lease: string) => string, host: string): LiveOrganDeps['door']['open'] {
+  return async (need, brain, start) => {
+    const { assignWork } = await import('../../worker/assign.js');
+    let handle: LiveElanHandle | null = null; let busy = false; let permanent = false;
+    const r = await assignWork({ target: { goal: need.units?.join(' · ') ?? need.lease, key: key(need.lease) }, door: 'door', via: 'fleet', families: [brain.family], owner }, {
+      policy: parts.policy, leases: parts.store, silenceMin: parts.silenceMin, census: () => null, now: parts.now,
+      backends: { fleet: async () => {
+        const h = await start();
+        if ('refused' in h) { busy = h.busy === true; permanent = h.permanent === true; return { ok: false, detail: h.refused }; }
+        handle = h;
+        return { ok: true, model: brain.model, host: h.host === undefined ? host : h.host, worker: `elan:${h.elan}`, detail: `${brain.route} (${brain.channel}) → ${brain.model}` };
+      } },
+    });
+    if (!r.ok || !handle) return { refused: r.ok ? 'the door answered no Elan' : `${r.why}: ${r.detail}`, ...(busy ? { busy: true } : {}), ...(permanent ? { permanent: true } : {}) };
+    return { body: r.worker, host: r.host, handle };
+  };
+}
+
 export async function liveOrganDeps(spec: OrganSpec, stateRoot: string, opts: { readonly cwd?: string; readonly print?: (line: string) => void } = {}): Promise<LiveOrganDeps> {
-  const { assignWork, goalCell, liveAssignParts } = await import('../../worker/assign.js');
+  const { goalCell, liveAssignParts } = await import('../../worker/assign.js');
   const { foldLeases, releaseLease } = await import('../../nexus/cell-writer-lease.js');
   const { openTemplateElan } = await import('../../loop-agent/v5/elan-template-run.js');
   const { lintAgentDir } = await import('../../loop-agent/v3/agent-yaml.js');
@@ -162,14 +206,7 @@ export async function liveOrganDeps(spec: OrganSpec, stateRoot: string, opts: { 
   // window · rotation · failure holds) — the organ no longer probes brains on its own; every Elan end is reported back to it.
   const { catalogCandidate, liveBrainDoor, thisHost } = await import('../brain-door/live.js');
   const door = liveBrainDoor(); const host = thisHost();
-  const chooser: import('./brain.js').BrainChooser = (steps) => {
-    const { policy, errors } = door.policy();
-    if (!policy) return { refused: `brain-door.yaml: ${errors.join(' · ')}`, skipped: [] };
-    const candidates = steps.map(id => catalogCandidate(policy, id)).filter((c): c is NonNullable<typeof c> => !!c);
-    const choice = door.ask({ role: 'elan', host, candidates });
-    return choice.ok ? { route: choice.id, why: choice.why, skipped: choice.skipped.map(x => ({ route: x.id, why: x.why })) }
-      : { refused: choice.refused, skipped: choice.skipped.map(x => ({ route: x.id, why: x.why })) };
-  };
+  const chooser = captainChooser(door, host);
   // ELAN-STAGE-LIVE-RUN: a slot's lease names this driver run — a stopped driver's leases (never released) wait out their silence on
   // their own key, and the next run's slot-1… is not refused «lease-held» by them (12-06 run 5: 7 refusals in 2 ticks)
   const key = (lease: string): string => `organ:${spec.id}:${runStamp}:${lease}`;
@@ -214,20 +251,7 @@ export async function liveOrganDeps(spec: OrganSpec, stateRoot: string, opts: { 
   } catch (e) { log('elan.organ.signal-replay-failed', { organ: spec.id, why: String(e).slice(0, 200) }); }
   return {
     door: {
-      async open(need, brain, start) {
-        let handle: LiveElanHandle | null = null; let busy = false; let permanent = false;
-        const r = await assignWork({ target: { goal: need.units?.join(' · ') ?? need.lease, key: key(need.lease) }, door: 'door', via: 'fleet', families: [brain.family], owner }, {
-          policy, leases: parts.store, silenceMin: parts.silenceMin, census: () => null, now: () => Date.now(),
-          backends: { fleet: async () => {
-            const h = await start();
-            if ('refused' in h) { busy = h.busy === true; permanent = h.permanent === true; return { ok: false, detail: h.refused }; }
-            handle = h;
-            return { ok: true, worker: `elan:${h.elan}`, detail: `${brain.route} (${brain.channel}) → ${brain.model}` };
-          } },
-        });
-        if (!r.ok || !handle) return { refused: r.ok ? 'the door answered no Elan' : `${r.why}: ${r.detail}`, ...(busy ? { busy: true } : {}), ...(permanent ? { permanent: true } : {}) };
-        return { body: r.worker, handle };
-      },
+      open: captainFleetOpen({ policy, store: parts.store, silenceMin: parts.silenceMin, now: Date.now }, owner, key, host),
       release(_organ, lease, previousBody) {
         const current = goalCell(key(lease));
         if (previousBody) {
@@ -241,6 +265,7 @@ export async function liveOrganDeps(spec: OrganSpec, stateRoot: string, opts: { 
         } else releaseLease(parts.store, { version: current.version, cell: current.id, seat: owner, nowMs: Date.now() });
       },
     },
+    autopsy: reason => memberAutopsy(stateRoot, reason),
     start: templateElanStart(openTemplateElan, owner, opts.cwd, log),
     brainOf: (need) => elanBrain({ member: need.brain ?? null, template: need.template ? brainOfTemplate(need.template) : null, agent: need.template ?? spec.id }, voice, routes, families, new Set(), chooser),
     brainReport: (brain, result) => {

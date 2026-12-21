@@ -1,9 +1,13 @@
+import { readJson as readJsonSafe } from '../homeostasis/ledger.js';
+import { watchNumbers } from '../director-catch/axes.js';
 // PIPELINE COUNCIL — the cmd node of graphs/triggers/pipeline-council.yaml (recipe pipeline-council-node · one operation per node).
 // The I/O half of src/kit/pipeline-council/index.ts: read the declared sources · persist the council ledger · post the ladder mails ·
 // call the COS stage-capacity door (kit/pipeline stageCapacityStep — the existing formal door · GUARDIAN executes the desired row).
 // State: <stateRoot>/cos/council/{state.json · rx.jsonl · minutes.jsonl · last-tick.json}.
-import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync, appendFileSync, openSync, readSync, fstatSync, closeSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync, appendFileSync, openSync, readSync, fstatSync, closeSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
+import { liveOutput, type OutputIo } from '../stage-capacity/output.js';
+import { reviewNumbers } from '../review-loop/fleet.js';
 import { pipelineBoard, stageCapacityTick } from '../stage-capacity/live.js';
 import { closeAgenda, liveCouncilIo } from '../stage-capacity/council-node.js';
 import { parse } from 'yaml';
@@ -14,10 +18,11 @@ import { spawnElanousBun } from '../../instance/spawn-elanous.js';
 import { appendOnce } from '../../msg/append-once.js';
 import { openMsgStore } from '../../msg/msg-store.js';
 import { loadElanLedgerPolicy, rxRow } from '../elan-ledger/index.js';
+import { parseLiaisonMap } from '../liaison/index.js';
 import {
-  chairDecision, evalSignal, foldTable, frontRed, minutesLine, parseCouncilPolicy, prescribe, redLineOf, reviewRx,
-  type CouncilPolicy, type CouncilState, type LadderAction, type PriorMeeting, type Readings,
-  type SignalVerdict, type SourceSpec, type StageRow,
+  chairDecision, evalSignal, foldTable, frontRed, minutesLine, parseCouncilPolicy, prescribe, redLineOf, resolveWants, reviewRx,
+  type CouncilPolicy, type WantBound, type CouncilState, type LadderAction, type PriorMeeting, type Readings,
+  type SignalVerdict, type SourceSpec, type StageRow, type ActingBodyResolve,
 } from './index.js';
 
 export const ADDRESS = 'COS';
@@ -28,13 +33,36 @@ export function loadCouncil(root = REPO): { policy: CouncilPolicy; owners: Recor
   const owners = Object.fromEntries(Object.entries(map.rnr.domains).map(([k, v]) => [k, v.A]));
   const { policy, errors } = parseCouncilPolicy(parse(readFileSync(join(root, 'graphs', 'policies', 'pipeline-council.yaml'), 'utf8')), new Set(Object.keys(owners)));
   if (!policy) throw new Error(`pipeline-council policy: ${errors.join(' · ')}`);
-  return { policy, owners };
+  return { policy: resolveWants(policy, wantLookup(root)), owners };
+}
+
+/** `want` refs → the KPI owner's own want: `<kpi>` = liaison-map kpi_tree (its $rail refs resolved by kit/liaison) ·
+ *  `<agent>/<kpi>` = graphs/loop-agents/<agent>/agent.yaml kpis (numbers only · a $policies ref stays unresolved). */
+export function wantLookup(root = REPO): (ref: string) => WantBound | null {
+  const mapPath = join(root, 'graphs', 'policies', 'liaison-map.yaml');
+  let tree: readonly { kpi: string; want: WantBound | null }[] = [];
+  try { tree = parseLiaisonMap(readFileSync(mapPath, 'utf8'), mapPath).map?.kpiTree.stages ?? []; } catch { tree = []; }
+  return (ref) => {
+    if (ref === 'main_red_to_green_min' || ref === 'known_failing_tests_on_main') {
+      const { landLimits } = require('../../land-graph/train/main-red-kpi.js') as typeof import('../../land-graph/train/main-red-kpi.js');
+      return { at_most: landLimits(undefined, root).limits[ref]! };
+    }
+    const slash = ref.indexOf('/');
+    if (slash < 0) return tree.find(st => st.kpi === ref)?.want ?? null;
+    try {
+      const doc = parse(readFileSync(join(root, 'graphs', 'loop-agents', ref.slice(0, slash), 'agent.yaml'), 'utf8')) as { kpis?: Record<string, unknown>[] };
+      const row = (doc.kpis ?? []).find(k => k?.name === ref.slice(slash + 1));
+      if (typeof row?.at_least === 'number') return { at_least: row.at_least };
+      if (typeof row?.at_most === 'number') return { at_most: row.at_most };
+    } catch { /* unreadable → unresolved */ }
+    return null;
+  };
 }
 
 export const councilHome = (root: string): string => join(root, 'cos', 'council');
 const expand = (path: string, root: string): string => path.replace('{stateRoot}', root).replace('{seatState}', seatStateRoot());
 
-function tailRows(path: string, bytes: number): Record<string, unknown>[] {
+export function tailRows(path: string, bytes: number): Record<string, unknown>[] {
   const fd = openSync(path, 'r');
   try {
     const size = fstatSync(fd).size;
@@ -102,6 +130,19 @@ function priorMeetings(root: string): StoredMeeting[] {
 }
 
 /** The first line of a meeting: whether the previous meeting's prescription closed (COUNCIL-MUST-DECIDE). */
+/** COUNCIL-DECIDE-ACTING-BODY: the chair's owner → the first acting body (kit/elan-ledger resolveLiveOwnerBody · the canonical walk). */
+function liveActingBody(root: string, now: Date, seats: readonly string[]): ActingBodyResolve {
+  const ol = require('../elan-ledger/owner-liveness.js') as typeof import('../elan-ledger/owner-liveness.js');
+  let live: import('../elan-ledger/owner-liveness.js').OwnerLiveness | null = null;
+  return owner => {
+    try {
+      live ??= ol.liveOwnerLiveness(root, now);
+      const { resolved } = ol.resolveLiveOwnerBody(owner, live, { exclude: seats });
+      return { body: resolved.resolved_body, proxy: resolved.proxy === true, why: resolved.why };
+    } catch { return { body: owner, proxy: false, why: null }; }  // unreadable liveness = the declared owner (never a false card)
+  };
+}
+
 function priorResultLine(prior: readonly StoredMeeting[], openNow: boolean): string {
   const last = prior.at(-1);
   if (!last) return '';
@@ -111,13 +152,18 @@ function priorResultLine(prior: readonly StoredMeeting[], openNow: boolean): str
 }
 
 export interface Io {
+  output?: OutputIo;
   readSources(policy: CouncilPolicy, root: string, now: number): Promise<Readings>;
   post(root: string, key: string, to: string, body: string, intent: 'request' | 'info' | 'decision'): void;
   capacity(root: string, now: Date): string[];
   now(): number;
+  /** COUNCIL-DECIDE-ACTING-BODY: the chair's owner → the first acting body · absent (scenes) = the declared owner */
+  actingBody?(root: string, now: Date, seats: readonly string[]): ActingBodyResolve;
 }
 export const liveIo: Io = {
+  output: liveOutput,
   readSources,
+  actingBody: (root, now, seats) => liveActingBody(root, now, seats),
   post(root, key, to, body, intent) {
     mkdirSync(join(root, 'msg'), { recursive: true });
     const store = openMsgStore(join(root, 'msg', 'messages.db'));
@@ -131,11 +177,13 @@ export const liveIo: Io = {
 };
 
 interface Context {
+  /** the graph run (one meeting) — the runner's context file carries it */
+  runId?: string;
   nodeInput: { operation: string };
   input?: { vars?: { stateRoot?: string; readingsFile?: string } };
   outputs: Record<string, Record<string, unknown> | undefined>;
 }
-interface Gathered { pipeline: ReturnType<typeof pipelineBoard>; at: number; verdicts: SignalVerdict[]; table: StageRow[]; unreadable: string[] }
+interface Gathered { numbers: ReturnType<typeof watchNumbers>; pipeline: ReturnType<typeof pipelineBoard>; at: number; verdicts: SignalVerdict[]; table: StageRow[]; unreadable: string[] }
 
 /** One meeting step. Every op reads the gather output (the table is measured once per meeting). */
 export async function runCouncilNode(context: Context, io: Io = liveIo, loaded = loadCouncil()) {
@@ -166,13 +214,18 @@ export async function runCouncilNode(context: Context, io: Io = liveIo, loaded =
       const front = frontRed(table);
       let pipeline = pipelineBoard(root, now);
       if (!pipeline) {
-        const { at, stages } = stageCapacityTick(root, now, liveCouncilIo.landTarget(), liveCouncilIo.doctorBase(root));
+        const base = { ...liveCouncilIo.doctorBase(root), output: file ? undefined : io.output };
+        const { at, stages } = stageCapacityTick(root, now, liveCouncilIo.landTarget(), base);
         pipeline = { at, stages };
       }
       const reds = new Set([...table.filter(r => r.state === 'red'), ...(pipeline?.stages.filter(s => s.red) ?? [])].map(s => s.id));
-      return { outcome: 'ok', at: now, verdicts, table, pipeline, unreadable, red_stages: reds.size,
+      const flow = readJsonSafe(join(root, 'flow-council/last-tick.json')) as {prior?:unknown} | null;
+      return { outcome: 'ok', at: now, verdicts, table, pipeline: { ...pipeline, numbers: reviewNumbers(root, now) }, numbers: watchNumbers(root,now), flowVerification: JSON.stringify(flow?.prior ?? []), unreadable, red_stages: reds.size,
         front: front?.id ?? '', front_reds: front?.red.length ?? 0, tie: (front?.red.length ?? 0) >= 2 ? 1 : 0, line: minutesLine(table) };
     }
+    // CORE4-COUNCIL-WHOLE-BOARD: the whole board before any judgement · a judgement contradiction → the graph re-reads it whole
+    if (op === 'board' || op === 'board-recheck') return await boardStep(op, context, root);
+    if (op === 'core4') return core4Step(context, root);
     const g = context.outputs.gather as unknown as Gathered | undefined;
     if (!g) throw new Error('pipeline council: gather output missing');
     if (op === 'review') {
@@ -205,13 +258,11 @@ export async function runCouncilNode(context: Context, io: Io = liveIo, loaded =
       if (!front) return { outcome: 'ok', orders, opened: '', capacity_bound: false };
       const choice = String((context.outputs.cause as Record<string, unknown> | undefined)?.choice ?? 'front');
       const signalId = (choice === 'alternate' ? front.red[1] : undefined) ?? front.red[0]!;
-      const doctor = readJsonSafe(join(root, 'loop-agents', 'bottleneck-doctor', 'state.json')) as { episodes?: { stage: string; state: string }[] } | null;
-      const doctorOpen = (doctor?.episodes ?? []).filter(e => e.state === 'open' || e.state === 'ongoing').map(e => e.stage);
-      const { state, opened, folded } = prescribe(readState(root), policy, front, signalId, g.verdicts, doctorOpen, g.at);
+      const { state, opened, folded } = prescribe(readState(root), policy, front, signalId, g.verdicts, [], g.at);
       writeState(root, state);
       if (opened) {
         append(join(home, 'rx.jsonl'), { ...rxRow({ id: opened.id, elan: ADDRESS, kpi: opened.signal, symptom: `${opened.stage}:${opened.signal}`, actor: opened.owner,
-          door: opened.action, due: opened.due, verify: `probe:council-not-red:${opened.signal}`, succession: policy.ladder.slice(1) }, new Date(g.at), loadElanLedgerPolicy()), stage: opened.stage });
+          door: opened.action, due: opened.due, verify: `probe:council-not-red:${opened.signal}`, succession: policy.ladder.slice(1) }, new Date(g.at), loadElanLedgerPolicy()), stage: opened.stage, board: boardIdOf(context) });
         io.post(root, `council:rx:${opened.id}`, opened.owner,
           `[COS 파이프라인 회의 · 처방] 맨 앞 빨강 단계 = ${front.label} (${opened.signal})\n원인: ${opened.signal} 값 ${JSON.stringify(g.verdicts.find(v => v.id === opened.signal)?.values ?? [])}\n행동: ${opened.action}\n기한: ${opened.due} (다음 회의가 다시 잰다 · 안 줄면 ${policy.ladder.slice(1).join(' → ')})`, 'request');
       }
@@ -229,7 +280,9 @@ export async function runCouncilNode(context: Context, io: Io = liveIo, loaded =
       // COUNCIL-MUST-DECIDE: the same front red `same_red_decide` meetings in a row is one chair line on THIS meeting,
       // whether or not the graph opened an Rx (a tie whose cause node could not choose still decides).
       const prior = priorMeetings(root);
-      const decision = chairDecision(policy, g.table, prior, g.at);
+      // COUNCIL-DECIDE-ACTING-BODY: the live owner-body walk (io.actingBody · a sim meeting keeps the declared owner)
+      // ladder seats past the owner (COS · OP) hold an Rx but never act on one — the walk passes through them, never names them
+      const decision = chairDecision(policy, g.table, prior, g.at, context.input?.vars?.readingsFile ? undefined : io.actingBody?.(root, new Date(g.at), policy.ladder.slice(1)));
       const red = redLineOf(g.table);
       const openNow = red !== '' && (prior.at(-1)?.red ?? '') === red;
       if (decision?.kind === 'blocked') {
@@ -241,21 +294,109 @@ export async function runCouncilNode(context: Context, io: Io = liveIo, loaded =
       const priorLine = priorResultLine(prior, openNow);
       const coverage = closeAgenda(root, ADDRESS, new Date(g.at).toISOString(), g.pipeline, (p.orders ?? []) as Parameters<typeof closeAgenda>[4],
         g.table.filter(s => s.state === 'red').map(s => s.id));
-      const row = { ...coverage, pipeline: g.pipeline, at: new Date(g.at).toISOString(), chair: ADDRESS, line: `${priorLine ? priorLine + ' | ' : ''}${minutesLine(g.table, decision)}`, table: g.table,
+      const row = { ...coverage, numbers: g.numbers, pipeline: g.pipeline, at: new Date(g.at).toISOString(), chair: ADDRESS, line: `${priorLine ? priorLine + ' | ' : ''}${minutesLine(g.table, decision)}\n${coverage.failures.line}`, table: g.table,
         unreadable: g.unreadable, prescribed, folded: p.folded ?? '', signal: (typeof p.signal === 'string' && p.signal) ? p.signal : decision?.signal ?? '',
         owner: (typeof p.owner === 'string' && p.owner) ? p.owner : decision?.owner ?? '',
         red, prior: priorLine, decision: decision?.line ?? '', decision_kind: decision?.kind ?? '',
         verified: context.outputs.review?.verified ?? [], stepped: (context.outputs.review?.cards as unknown[] | undefined)?.length ?? 0,
-        capacity: context.outputs.capacity?.lines ?? null };
+        capacity: context.outputs.capacity?.lines ?? null, board: boardIdOf(context), core4: context.outputs.core4?.line ?? null };
       append(join(home, 'minutes.jsonl'), row);
-      writeFileSync(join(home, 'last-tick.json'), JSON.stringify({ ...coverage, at: row.at, line: row.line, prescribed: row.prescribed, folded: row.folded, red, decision: row.decision }));
+      try { rmSync(meetingDir(root, context), { recursive: true, force: true }); } catch { /* the next board step prunes old meetings */ }
+      writeFileSync(join(home, 'last-tick.json'), JSON.stringify({ ...coverage, numbers: g.numbers, at: row.at, line: row.line, prescribed: row.prescribed, folded: row.folded, red, decision: row.decision }));
       return { outcome: 'ok', minutes: row.line, prescribed: row.prescribed, decision: row.decision, decision_kind: row.decision_kind };
     }
     throw new Error(`pipeline council: unknown operation ${op}`);
   } finally { release(); }
 }
 
-function readJsonSafe(path: string): unknown { try { return JSON.parse(readFileSync(path, 'utf8')); } catch { return null; } }
+/** The board snapshot this meeting judged on (the re-read one when the graph re-read it) · '' = no board node ran. */
+function boardIdOf(context: Context): string {
+  return String((context.outputs['board-recheck'] as Record<string, unknown> | undefined)?.id ?? (context.outputs.board as Record<string, unknown> | undefined)?.id ?? '');
+}
+
+interface BoardCtx { input?: { vars?: { stateRoot?: string; boardInputsFile?: string } } }
+/** board: read the whole board once · board-recheck: read it whole again and keep only what both reads saw (the snapshot ⊕ the core
+ *  four's cards are written here) · sim seam: vars.boardInputsFile = [first, second] BoardInputs (the rest is the same code). */
+async function boardStep(op: 'board' | 'board-recheck', context: Context, root: string) {
+  const b = await import('../../coordination/board.js');
+  const bl = await import('../../coordination/board-live.js');
+  const policy = bl.loadCore4Policy();
+  const vars = (context as BoardCtx & { input?: { vars?: { readingsFile?: string } } }).input?.vars;
+  const file = vars?.boardInputsFile;
+  // a sim meeting without a board file never reads the live world (the readings file replaced the live sources)
+  if (!file && vars?.readingsFile) return { outcome: 'ok', id: '', judgement: 0, measurable: 0, line: 'sim: no board file' };
+  const sim = file ? JSON.parse(readFileSync(file, 'utf8')) as [import('../../coordination/board.js').BoardInputs, import('../../coordination/board.js').BoardInputs] : null;
+  const readOnce = async (i: 0 | 1) => b.foldBoard(sim ? sim[i] : await bl.liveBoardInputs({ stateRoot: root, seatState: seatStateRoot(), now: new Date(), policy }));
+  const home = meetingDir(root, context); touchMeeting(root, context);
+  if (op === 'board') pruneMeetings(root, Date.now());
+  if (op === 'board') {
+    const first = await readOnce(0);
+    writeFileSync(join(home, 'board-first.json'), JSON.stringify(first));
+    const judgement = first.contradictions.filter(c => b.JUDGEMENT_KINDS.has(c.kind)).length;
+    if (!judgement) {   // nothing to confirm — this read is the meeting's board
+      const tick = b.core4Council(first, policy, []);
+      pinMeetingBoard(root, context, first, tick);
+      bl.writeBoard(root, { board: first, tick, confirmed: [], transient: [] }, sim ? {} : bl.core4Agents(policy));
+    }
+    return { outcome: 'ok', id: first.id, judgement, measurable: first.measurable ? 1 : 0, line: first.line };
+  }
+  const first = JSON.parse(readFileSync(join(home, 'board-first.json'), 'utf8')) as import('../../coordination/board.js').Board;
+  const r = b.recheckBoard(first, await readOnce(1));
+  const tick = b.core4Council(r.board, policy, r.confirmed);
+  pinMeetingBoard(root, context, r.board, tick);
+  bl.writeBoard(root, { board: r.board, tick, confirmed: r.confirmed, transient: r.transient }, sim ? {} : bl.core4Agents(policy));
+  return { outcome: 'ok', id: r.board.id, first: first.id, confirmed: r.confirmed.length, transient: r.transient.length, measurable: r.board.measurable ? 1 : 0, line: r.board.line };
+}
+
+/** The meeting's own board (#47072 r1 m4 · r1b): one directory per meeting (graph run id) — a second meeting that starts while this
+ *  one is between nodes writes its own directory, and a detached `eln fed board --write` writes cos/board/board.json, never these. */
+export const meetingDir = (root: string, context: { runId?: string }): string =>
+  join(councilHome(root), 'meetings', String(context.runId ?? 'local').replace(/[^A-Za-z0-9._-]/gu, '_') || 'local');
+/** A meeting that died between nodes leaves its directory. Every node of a meeting touches it (touchMeeting) — only a directory no node
+ *  touched for longer than the meeting's own life (the graph's failure.goal_deadline_min × max_attempts, read from the graph file ·
+ *  #47072 r1c should ①) is removed: a meeting still running keeps its pinned board. */
+function pruneMeetings(root: string, nowMs: number) {
+  const dir = join(councilHome(root), 'meetings');
+  const lifeMs = meetingLifeMs();
+  if (lifeMs === null) return;   // unknown life = never prune (a leftover costs a few KB; a lost pin costs a meeting)
+  try { for (const d of readdirSync(dir)) { const p = join(dir, d); if (nowMs - statSync(p).mtimeMs > lifeMs) rmSync(p, { recursive: true, force: true }); } } catch { /* none yet */ }
+}
+function meetingLifeMs(): number | null {
+  try {
+    const g = parse(readFileSync(join(REPO, 'graphs', 'triggers', 'pipeline-council.yaml'), 'utf8')) as { loop?: { failure?: { goal_deadline_min?: number; max_attempts?: number; backoff_sec?: number[] } } };
+    const f = g.loop?.failure; if (!f?.goal_deadline_min || !f.max_attempts) return null;
+    // every attempt to its deadline ⊕ every backoff, twice over (a margin, not a guess at a live meeting)
+    return 2 * (f.goal_deadline_min * 60_000 * f.max_attempts + (f.backoff_sec ?? []).reduce((a, b) => a + b * 1000, 0));
+  } catch { return null; }
+}
+function touchMeeting(root: string, context: { runId?: string }) {
+  const d = meetingDir(root, context); mkdirSync(d, { recursive: true });
+  const t = new Date(); try { utimesSync(d, t, t); } catch { /* observation */ }
+}
+const meetingBoardPath = (root: string, context: { runId?: string }) => join(meetingDir(root, context), 'meeting-board.json');
+function pinMeetingBoard(root: string, context: { runId?: string }, board: import('../../coordination/board.js').Board, tick: import('../../coordination/board.js').Core4Tick) {
+  const path = meetingBoardPath(root, context);
+  writeFileSync(`${path}.${process.pid}.tmp`, JSON.stringify({ id: board.id, core4: tick }));
+  renameSync(`${path}.${process.pid}.tmp`, path);
+}
+
+/** core4: the four organs' shares of the meeting's board → core4.jsonl rows (each with the board id). No mail: the shared state is
+ *  the organ's board card (loop-agents/<agent>/board-card.json · written by the board step) — the organ reads it on its own tick. */
+function core4Step(context: Context, root: string) {
+  const want = boardIdOf(context);
+  if (!want) return { outcome: 'ok', rows: 0, line: 'no board this meeting' };
+  touchMeeting(root, context);
+  const path = meetingBoardPath(root, context);
+  if (!existsSync(path)) return { outcome: 'fail', rows: 0, line: `meeting board ${want} missing` };
+  const doc = JSON.parse(readFileSync(path, 'utf8')) as { id: string; core4?: import('../../coordination/board.js').Core4Tick };
+  const tick = doc.core4;
+  // a board that is not the one this meeting read is a failure, never an empty success
+  if (!tick || doc.id !== want || tick.board !== want) return { outcome: 'fail', rows: 0, line: `meeting board ${doc.id} ≠ ${want}` };
+  const home = councilHome(root);
+  for (const r of [...tick.rows, ...tick.escalations]) append(join(home, 'core4.jsonl'), r);
+  return { outcome: 'ok', rows: tick.rows.length, escalations: tick.escalations.length, conflicts: tick.conflicts.length, first: tick.first?.stage ?? '', line: tick.line };
+}
+
 
 if (import.meta.main) {
   try {

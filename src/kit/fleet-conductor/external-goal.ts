@@ -14,6 +14,7 @@
 // 세 얼굴: 관측 = the goal row in <state>/loop-agents/fleet-conductor/ledger.json (id `elan-<elan>-<unit>`) ⊕ the conductor's events /
 //          판단 근거 = the conductor's placement (host-claim · load · preemptible relay brain) — never decided here / 수복과 인계 = a
 //          conductor lock held by a live run = the spawn answers busy (the Elan retries at its next tick) · stop marks the row failed.
+import type { Park } from '../pr-aging/lead-verdict.js';
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { contractDocumentBlock, contractFromDocument, parseGoalContract, type GoalContract } from '../goal-contract/index.js';
@@ -32,6 +33,8 @@ export interface ExternalGoal {
 }
 
 interface Row {
+  missionAgent?: string;
+  triage?: Park[];
   external?: true;
   id: string; version: string; kind: string; world: string; priority: string; title: string; done: string; route: 'goal'; why: string;
   status: string; attempts: number; at: string; goal?: string; brain?: 'llm'; repairHead?: string; triedHosts: string[]; pr?: number | null; cls?: string;
@@ -191,7 +194,7 @@ export function goalOutcome(row: { status: string; pr?: number | null; why?: str
 }
 
 /** A WorkerFleet over the conductor ledger — only spawn · collect · stop · steer are meaningful (the capsule lives on another host). */
-export function conductorOverflowFleet(o: { dir: string; staleMin: number; policy: WorkerFleetPolicy; world: string; version: string; now?: () => Date; runId?: string; repair?: OverflowRepair }): WorkerFleet & { enqueue(req: FleetSpawnRequest): FleetSpawnResult } {
+export function conductorOverflowFleet(o: { dir: string; staleMin: number; policy: WorkerFleetPolicy; world: string; version: string; now?: () => Date; runId?: string; repair?: OverflowRepair }): WorkerFleet & { enqueue(req: FleetSpawnRequest, triage?: Park[]): FleetSpawnResult } {
   const now = o.now ?? (() => new Date());
   const runId = o.runId ?? `elan-overflow-${process.pid}`;
   const mine = new Set<string>();
@@ -204,7 +207,7 @@ export function conductorOverflowFleet(o: { dir: string; staleMin: number; polic
   return {
     policy: o.policy,
     async spawn(req) { return this.enqueue(req); },
-    enqueue(req: FleetSpawnRequest): FleetSpawnResult {
+    enqueue(req: FleetSpawnRequest, triage?: Park[]): FleetSpawnResult {
       const elan = String((req.params as Record<string, unknown> | undefined)?.elan ?? req.owner ?? 'elan');
       const text = req.goal ?? '';
       const unit = text.split('\n')[0]!.slice(0, 40);
@@ -214,7 +217,7 @@ export function conductorOverflowFleet(o: { dir: string; staleMin: number; polic
       // written `routed`, so the conductor's write node gives it the repair template (the capsule starts on the PR head)
       const repairUnit = o.repair && !askRunId ? landRepairUnitOf(text) : null;
       const id = askRunId ? elanGoalId('ask', askRunId) : repairUnit ? `${o.repair!.prefix}${repairUnit.pr}` : elanGoalId(elan, unit);
-      const done = repairUnit ? o.repair!.done(repairUnit.pr, repairUnit.cls) : 'the PR is open, its pregate is green and the train can take it';
+      const done = triage ? 'Classify every assigned PR at its exact head and return evidence to PR-LEAD' : repairUnit ? o.repair!.done(repairUnit.pr, repairUnit.cls) : 'the PR is open, its pregate is green and the train can take it';
       const goal: ExternalGoal = { id, title: text.split('\n')[0]!.slice(0, 160), goal: text, done, priority: 'P0', world: o.world, version: o.version };
       const delegated = typeof params?.delegatedByRecipe === 'string' ? params.delegatedByRecipe : null;
       const why = delegated ? `elan ${elan} delegated by recipe ${delegated}` : `elan overflow — ${elan}: the world host has no organ slot (ELAN-CODE-BODY-PLACEMENT)`;
@@ -250,16 +253,17 @@ export function conductorOverflowFleet(o: { dir: string; staleMin: number; polic
           l.goals[id] = { id, version: goal.version, kind: repair.kind, world: goal.world, priority: goal.priority, title: goal.title, done, route: 'goal',
             why: `${why} · repair of #${repairUnit.pr} (${repairUnit.cls})`, status: 'routed', attempts: prior?.attempts ?? 0, at: current.toISOString(), triedHosts: [],
             ...(typeof params?.deskHost === 'string' ? { deskHost: params.deskHost } : {}),
+            ...(typeof params?.missionAgent === 'string' && /^[a-z][a-z0-9-]*$/u.test(params.missionAgent) ? { missionAgent: params.missionAgent } : {}),
             repairHead: repairUnit.head, contract, previousRepairs };
           return { state: 'queued', id, joined: false, attempt: previousRepairs.length };
         }
         // a conductor goal without its ## CONTRACT is refused at verify — an Elan goal brings the planned-scene contract (an ask
         // brings its own goal text and contract: refused by the conductor when it has none, as before)
         const contract = !askRunId && 'error' in contractFromDocument(text) ? elanGoalContract(id, done) : undefined;
-        l.goals[id] = { id, version: goal.version, kind: 'implement', external: true, world: goal.world, priority: goal.priority, title: goal.title, done: goal.done, route: 'goal',
+        l.goals[id] = { id, version: goal.version, kind: triage ? 'pr-triage' : 'implement', external: true, world: goal.world, priority: goal.priority, title: goal.title, done: goal.done, route: 'goal',
           why, status: 'verified', attempts: prior?.attempts ?? 0, at: now().toISOString(),
           goal: contract ? `${goal.goal.trimEnd()}\n\n${contractDocumentBlock(contract)}\n` : goal.goal, brain: 'llm', triedHosts: [],
-          ...(contract ? { contract } : {}),
+          ...(contract ? { contract } : {}), ...(triage ? { triage } : {}),
           ...(askRunId ? { askRunId } : {}),
           ...(askRunId && typeof params?.askHost === 'string' ? { askHost: params.askHost } : {}),
           ...(typeof params?.base === 'string' ? { base: params.base } : {}),

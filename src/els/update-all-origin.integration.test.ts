@@ -35,7 +35,7 @@ function owner(seats) {
   const core = createElsCore({ load: () => journal, save: j => { journal = j; },
     spawn: () => ({ id: 'pty' + ++n, pid: 100 + n, isAlive: () => true, write() {}, kill() {}, renderScreen: async () => '', onExit() {} }), mailBadges: () => new Map() });
   core.start(); const fg = new Map();
-  for (const [seat, kind] of seats) { const p = JSON.parse(core.newPane({ ws: 'W', cwd: '/test/seats/' + seat, command: ['sh'] }).message); fg.set(p.pane, { kind, command: [kind], pid: 101 }); core.reportBuild(p.pane, old); }
+  for (const [seat, kind] of seats) { const p = JSON.parse(core.newPane({ ws: 'W', cwd: '/test/seats/' + seat, command: [kind] }).message); fg.set(p.pane, { kind, command: [kind], pid: 101 }); core.reportBuild(p.pane, old); }
   core.setForegrounds(fg); return core;
 }
 const local = owner([['TC','eln'], ['TC','eln']]);

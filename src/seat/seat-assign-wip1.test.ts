@@ -194,7 +194,7 @@ describe('SIM WIP-1 assign guard (live 12:10 — P1 stacked on an active P0)', (
       if (withFree) {
         expect(pooled.ok && pooled.seat).toBe('TC-H-POOL-5');
       } else {
-        expect(pooled.ok ? 'ok' : pooled.reason).toBe('seat assign: no idle hand — YAML-DEF-LOADER stays on the board for pull (3 hands, none with zero active cells)');
+        expect(pooled.ok ? 'ok' : pooled.reason).toBe('seat assign: no idle hand — YAML-DEF-LOADER stays on the board for pull (3 hands, none eligible and live)');
         expect(w.board.get('YAML-DEF-LOADER')!.owner).toBeUndefined();
       }
       expect(w.board.get('HOT-P0')!.owner).toBe('TC-H-POOL-3');

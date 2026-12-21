@@ -33,6 +33,7 @@ function answer(native = 'ok') {
   return { status: 0, startMs: ms, endMs: ms, stderr: '', stdout: [
     'os=Linux', 'arch=aarch64', 'bun=1.3.4', 'node=v26.0.0', 'git=git version 2.43.0', 'tailnet=ok',
     'repo=/work', 'modules=/work', 'native=' + native, 'disk_free_kb=209715200', 'mem_total_kb=33554432',
+    'root_free_kb=209715200', 'data_disk=ok', 'tailnet_name=ok', 'remote_peer=ok', 'gate_mirror=ok', 'pty_spawn=ok', 'gate_runtime=ok', 'work_tree=true', 'git_name=sim', 'git_email=sim@example.invalid',
     'epoch=' + epoch, 'head_epoch=' + epoch,
   ].join('\n') };
 }
@@ -99,7 +100,7 @@ async function scene(off: boolean, native = 'ok') {
   await tick.saturate();
   const events = await tick.fire(undefined, off ? 'think' : undefined);
   await sweep;
-  expect(await nodeOnboard(d, host)).toMatchObject({ outcome: 'ok' });
+  expect(await nodeOnboard(d, host)).toMatchObject({ outcome: native === 'ok' ? 'ok' : 'fail' });
   expect(facts().registryHealth).toBe('ready');
   return { ledgerPath, events, observed, host, row: readinessCurrent(facts()), placement: eligibility(facts(), 'pregate'), refusal: refusal() };
 }
@@ -118,7 +119,9 @@ test('6/6 think children: reflex sweep launches and a later onboarding enters pr
 
 test('mutation: think sweep and no onboard probe leave the same worker unmeasured', async () => {
   const s = await scene(true);
-  expect(s.events.find(e => e.event === 'deferred')?.detail).toContain('run_concurrency.tick_spawn: 6/6');
+  // GUARDIAN-FAST-NORMALIZE: host-readiness owns a dedicated tick-spawn share, so even a think-lane sweep is no longer
+  // deferred by 6/6 think children — the periodic snapshot still predates the worker, so without the onboard probe it stays unmeasured.
+  expect(s.events.some(e => e.event === 'deferred')).toBe(false);
   expect(s.row).toBeUndefined();
   expect(s.placement.why).toContain('readiness unmeasured');
   expect(s.refusal.cls).toBe('spot-held-readiness');

@@ -413,7 +413,19 @@ export async function matrixCase(kind: MatrixBodyKind, failure: Failure, random?
       w.setFact(main.id, { online: false });
       await w.fail((p) => p.body.id === main.id, () => new BodyLostError(main.host));
       await w.finish(); break;
-    case 'timeout': w.advance(w.policy.timeoutMin[shape[kind]] * 60 + 1); for (const p of w.pending) p.ctx.heartbeat(); w.pool.tick(); w.vanish(() => true); break;
+    case 'timeout': {
+      // Keep the lease live until the task deadline. A late heartbeat triggers redispatch.
+      let remaining = w.policy.timeoutMin[shape[kind]] * 60 + 1;
+      while (remaining > 0) {
+        const step = Math.min(remaining, w.policy.leaseTtlS / 2);
+        w.advance(step);
+        remaining -= step;
+        for (const p of w.pending) p.ctx.heartbeat();
+      }
+      w.pool.tick();
+      w.vanish(() => true);
+      break;
+    }
     case 'duplicate-result':
       w.pool.acceptResult('t01', main.host, { ok: true, output: 'first copy' });
       await w.finish(); w.pool.acceptResult('t01', main.host, { ok: true, output: 'second copy' }); break;

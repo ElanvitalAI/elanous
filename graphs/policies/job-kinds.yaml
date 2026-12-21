@@ -30,8 +30,9 @@ kinds:
     retry_after_min: 60
     max_attempts: 1
     cancel_stale_head: true
-  pregate-light:               # GATE-DESK-PREGATE-LIGHT-KIND: light pregate on a remote isolated checkout (allows merged PR heads; writes PREGATE-GREEN/<pr>-<head12>-<host>/receipt.json)
-    dedupe: [pr, head]         # same PR at the same head = the same job (a new head opens a new one)
+  pregate-light: &pregate        # GATE-DESK-PREGATE-LIGHT-KIND: light pregate on a remote isolated checkout (allows merged PR heads; writes PREGATE-GREEN/<pr>-<head12>-<host>/receipt.json)
+    dedupe: [pr, head, main?]  # retain receipts and cancellation history for each main pin
+    supersede_queued_main: true # one queued pin per (kind, PR, head); running pins finish
     roster_priority: true     # open MUST, then P0, then ranked cells. Earlier future cut and roster order break ties.
     lane: pregate              # guardian route purpose (kit/resource-facts ROUTE_PURPOSES · local first, HQ never)
     slots: 1
@@ -59,6 +60,15 @@ kinds:
     # a live job whose PR moved head or left the open set is cancelled by the desk (shared open-PR snapshot · unreadable = keep all ·
     # params.merged=true landed-head runs are never touched).
     cancel_stale_head: true
+  receipt-probe:
+    <<: *pregate
+    dedupe: [host, head, main]
+    cancel_stale_head: false
+    infra_requeue: false
+    install_pwa: false
+  cheap-check:
+    <<: *pregate
+    dedupe: [pr, head, main]
   pr-facts:
     dedupe: [pr, head, old, policy] # policy token includes the code build and the main ref used by prDelta
     lane: test-run
@@ -205,7 +215,8 @@ desk:
 capacity:
   target_wait_min:             # a kind's queue should drain inside this (need = ceil(Σ outstanding slot-minutes / remaining window) − free room)
     pr-repair: 10
-    pregate-light: 10
+    pregate-light: &pregate_10 10
+    cheap-check: *pregate_10
     pr-facts: 10
     land-facts: 5
     e4-evidence: 15
@@ -214,7 +225,8 @@ capacity:
     offload-run: 5
   est_default_min:             # a kind's run minutes before it has done history (then: p50 of the last est_window runs)
     pr-repair: 1
-    pregate-light: 5
+    pregate-light: &pregate_5 5
+    cheap-check: *pregate_5
     pr-facts: 1
     land-facts: 1
     e4-evidence: 5

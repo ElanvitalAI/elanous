@@ -269,7 +269,7 @@ test('(t) three silent remote hosts: the remote node ends within one host budget
   const w = world();
   const bin = mkdtempSync(join(tmpdir(), 'els-silent-ssh-'));
   const fakeSsh = join(bin, 'ssh'); writeFileSync(fakeSsh, '#!/bin/sh\nexec sleep 30\n', { mode: 0o755 });
-  const pin = join(bin, 'known_hosts'); writeFileSync(pin, '');
+  const pin = join(bin, 'known_hosts'); writeFileSync(pin, '', { mode: 0o600 });
   try {
     const silent = ['host-a', 'host-b', 'host-c'];
     const remotePanes: UpdatePane[] = silent.map((h, i) => ({ address: `${h}:w1/t1/HAND-0${i}`, host: h, reach: 'up', seat: `HAND-0${i}`, state: 'idle', cwd: `/seats/HAND-0${i}`, pid: 80 + i, kind: 'eln' }));

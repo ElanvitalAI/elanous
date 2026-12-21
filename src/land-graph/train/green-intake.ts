@@ -1,6 +1,7 @@
 import { basename, dirname, join } from 'node:path';
 import { readFileSync, statSync, watch, watchFile, unwatchFile } from 'node:fs';
 import { customerNameRefusal } from '../../kit/receipt/customer-name.js';
+import { retryHost } from './host-environment.js';
 import { focusedDisagreement } from '../focused-disagreement.js';
 import { indexPregateReceiptDirs, readPregateReceipt, readPregateRedReceipts } from '../../kit/receipt/index.js';
 import { fileQueueStore, isP0Line, parseQueue, type QueueLine, type ServeDeps } from './queue.js';
@@ -143,6 +144,7 @@ export function intakeBlockers(log: string, cap: number, cars: readonly { pr: nu
 }
 
 type GreenIntakeDeps = Pick<ServeDeps, 'ledger' | 'card' | 'loopOwner'> & {
+  hostRetryRoot?: string;
   queue: ReturnType<typeof fileQueueStore>;
   dir: string;
   op?: ReturnType<typeof import('./pregate-waiver.js').opTickets>;
@@ -459,6 +461,7 @@ export function createGreenIntake(d: GreenIntakeDeps, policy: { cap: number; win
       }));
     }
     const decisions: { r: Receipt; h: History; why: ReturnType<typeof decideGreenIntake> | 'stale-overwrite' | 'stale-overwrite-unmeasured'; identity: IdentityMatch; repeats?: number; final: boolean }[] = [];
+    const retries = new Map<number, import('../land-graph.js').Receipt>();
     if (!d.queue.transact(before => {
       readDrops();
       const queue = new Map(parseQueue(before).map(q => [q.pr, q]));
@@ -504,6 +507,7 @@ export function createGreenIntake(d: GreenIntakeDeps, policy: { cap: number; win
               conflictWitness.get(conflictKey(failure)) ??
               greens.find(g => g.head !== pr.head && g.host && g.host !== failure.host)?.host);
             if (red) {
+              if (red.hostDisagreement) retries.set(r.pr, red);
               const key = conflictKey(red);
               if (!conflictWitness.has(key)) {
                 conflictWitness.set(key, red.disagreeingGreenHost);
@@ -574,6 +578,7 @@ export function createGreenIntake(d: GreenIntakeDeps, policy: { cap: number; win
       for (const line of changes.values()) if (line) next.push(line);
       return next.join('\n') + '\n';
     })) return handled;
+    if (d.hostRetryRoot) for (const [pr, red] of retries) retryHost(d.hostRetryRoot, pr, red, now(), d.ledger);
     for (const { r, h, why, identity, repeats, final } of decisions) {
       // GREEN-INTAKE-STALE-SEEN (12-10 18:2x KST: 66 «stale-head» skips in 1 h = 2 PRs × 33 sweeps, each sweep a GitHub facts read for
       // a receipt that can never board): a final stale-head is seen once — one skip row, no further reads for that receipt.

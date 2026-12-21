@@ -361,6 +361,10 @@ export function executeDirectLandGitFirst(opts: DirectLandGitFirstOpts): DirectL
     const git = opts.git ?? defaultDirectLandGit;
     const guardMain = opts.guardMain.toLowerCase();
     let moved: string[] | null = [];
+    if (guardMain !== meta.mainSha && opts.fromTrain) {
+      return { ok: false, outcome: 'requeue', pr: opts.pr, head: meta.head, ghCalls: 0, ghCommands,
+        reason: 'HOLD main advanced after train verification. Rebuild on the new tip.' };
+    }
     if (guardMain !== meta.mainSha) {
       const names = (args: string[]) => { const r = git(opts.repo, args, opts.timeoutMs ?? 60_000); return r.ok ? r.stdout.split('\n').map(l => l.trim()).filter(Boolean) : null; };
       // --no-renames: a rename is its old ⊕ new path (main touching the old path of a file the PR renamed is a move on its files)

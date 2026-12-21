@@ -1,3 +1,4 @@
+import { recordWorldEvents } from '../resource-ledger/resource-ledger.js';
 /**
  * SIM world — capacity lease requests (RES-CAPACITY-LEASE · 대표 11-25 22:4x «size, not a host»).
  * Fixture catalog (literals, not DEFAULT_HOSTS): requests of 16/64/128/256 GB with mixed availability, the release
@@ -141,6 +142,13 @@ describe('commit → lease graph', () => {
 });
 
 describe('catalog discovery', () => {
+  const world = () => ({ ledgerPath: join(dir, 'events.jsonl'), now });
+  beforeEach(() => {
+    for (const [host, paid] of [['msb1', false], ['minim5', false], ['aws1', true], ['aws2', true]] as const)
+      recordWorldEvents([{ event: 'world-actor', at: now.toISOString(), by: 'sim-guardian',
+        actor: { id: 'host:' + host, host, kind: 'host', registered: true, owner: 'RES', mode: 'owner',
+          meta: { paid, roles: ['burst'], health: 'healthy', ncpu: 16 } } }], world().ledgerPath);
+  });
   test('ssh sysctl + cloud map type → specs; a silent host keeps its old value', () => {
     const seat = join(dir, 'seat'); mkdirSync(join(seat, 'OP', 'tools'), { recursive: true });
     writeFileSync(join(seat, 'OP', 'cloud-rates.tsv'), 'vm\tr8g.4xlarge\tap-northeast-2\tlinux\t1.5\thour\n');
@@ -150,17 +158,17 @@ describe('catalog discovery', () => {
       if (host === 'msb1') return { status: 0, stdout: `${512 * 2 ** 30} 32 3.5 ${100 * 2 ** 20}\n` };
       return { status: 255, stdout: '' };
     };
-    const { hosts, failed } = discoverCatalog(root, now, { sh, seatState: seat });
+    const { hosts, failed } = discoverCatalog(root, now, { sh, seatState: seat, worldFacts: world() });
     const by = Object.fromEntries(hosts.map(h => [h.host, h]));
     expect([by['msb1']!.ramGiB, by['msb1']!.cpu, by['msb1']!.load1, by['msb1']!.diskGiB, by['msb1']!.source]).toEqual([512, 32, 3.5, 100, 'discovered']);
     expect([by['aws1']!.ramGiB, by['aws1']!.ratePerHourUsd]).toEqual([128, 1.5]);
     expect(failed).toContainEqual({ host: 'aws2', why: 'unknown instance type weird.type' });
     expect(failed).toContainEqual({ host: 'minim5', why: 'ssh probe failed (exit 255)' });
-    expect(loadCatalog(root).find(h => h.host === 'aws1')!.ratePerHourUsd).toBe(1.5);
+    expect(loadCatalog(root, world()).find(h => h.host === 'aws1')!.ratePerHourUsd).toBe(1.5);
   });
   test('config override wins over cache', () => {
     writeFileSync(join(root, 'host-catalog.config.json'), JSON.stringify({ hosts: [{ host: 'minim5', ramGiB: 96 }], policy: { cloudBudgetUsd: 3 } }));
-    expect(loadCatalog(root).find(h => h.host === 'minim5')!.ramGiB).toBe(96);
+    expect(loadCatalog(root, world()).find(h => h.host === 'minim5')!.ramGiB).toBe(96);
   });
 });
 

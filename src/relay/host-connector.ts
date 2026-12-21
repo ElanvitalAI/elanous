@@ -404,6 +404,34 @@ function validateRelayUrl(value: string): URL {
   return url;
 }
 
+/**
+ * PHONE-RELAY-PASEO — what a phone needs to reach this host through the relay without a tailnet:
+ * the relay's `/client` URL for this server and the daemon's X25519 public key to pin (a relay that
+ * swaps keys cannot read traffic: the phone refuses any other key). Same URL validation as the host
+ * connection, so a link is never minted for a relay the host itself would refuse.
+ */
+export interface RelayPairing {
+  readonly clientUrl: string;
+  readonly serverId: string;
+  /** Standard base64 of the 32-byte daemon public key (same encoding as the identity file). */
+  readonly daemonPublicKey: string;
+}
+
+export function relayPairingFromIdentity(
+  identity: Pick<RelayHostIdentity, "daemonKeys" | "serverId">,
+  relayUrl: string,
+): RelayPairing {
+  const url = validateRelayUrl(relayUrl);
+  url.pathname = "/client";
+  url.search = "";
+  url.searchParams.set("serverId", identity.serverId);
+  return {
+    clientUrl: url.toString(),
+    serverId: identity.serverId,
+    daemonPublicKey: Buffer.from(identity.daemonKeys.publicKey).toString("base64"),
+  };
+}
+
 function binaryMessage(data: unknown): Uint8Array | undefined {
   if (data instanceof ArrayBuffer) return new Uint8Array(data);
   if (ArrayBuffer.isView(data))

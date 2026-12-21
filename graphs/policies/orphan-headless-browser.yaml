@@ -1,0 +1,6 @@
+# Guardian sanitize. Preview with eln loop guardian tick --dry-run.
+older_than_hours: 24
+verify_after_seconds: 2
+# Full paths only. Match disposable browser launchers under Unix and macOS temp roots.
+temp_profiles:
+  - '^/(?:private/)?(?:tmp|var/tmp|var/folders/[\w-]+/[\w-]+/T)/(?:elanous-cdp|elanous-snapshot|elanous-fidelity-chrome|ux-cdp|agent-session|playwright_chromiumdev_profile)-[\w-]+$'

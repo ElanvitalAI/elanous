@@ -92,10 +92,21 @@ export function startTriggerPulse(o: {
   policy?: TriggerPulsePolicy;
 }): { stop(): void; beat(): Promise<PulseDecision> } {
   const policy = o.policy ?? loadTriggerPulsePolicy();
+  let listener: import('node:worker_threads').Worker | undefined;
   let inFlight = false;
   const beat = async (): Promise<PulseDecision> => {
     const { TRIGGER_TICK_MARKER } = await import('./trigger-cli.js');
     const entry = o.schedules().find(j => !!j.enabled && `${j.command ?? ''} ${j.raw ?? ''}`.includes(TRIGGER_TICK_MARKER)) ?? null;
+    if (entry && !listener) {
+      try {
+        const { enabled, startWorker } = await import('../kit/judge-queue/resident.js');
+        if (!listener && enabled(o.stateRoot())) {
+          listener = startWorker(o.stateRoot(), 'listen');
+          listener.once('exit', () => { listener = undefined; });
+        }
+      } catch (e) { o.log?.('[judge-flow] ' + String(e)); }
+    }
+    if (!entry && listener) void listener.terminate();
     const decision = pulseDecision({ installed: entry !== null, inFlight, lastBeatAt: lastTriggerTickBeat(o.stateRoot()), now: new Date(), minGapSec: policy.minGapSec });
     if (decision !== 'run') return decision;
     const raw = (entry!.command ?? '').includes(TRIGGER_TICK_MARKER) ? entry!.command! : (entry!.raw ?? '').replace(/^\s*\S+\s+\S+\s+\S+\s+\S+\s+\S+\s+/u, '');
@@ -108,5 +119,5 @@ export function startTriggerPulse(o: {
   };
   const timer = setInterval(() => { void beat().catch(() => { /* fail-open: the crontab safety net ticks */ }); }, policy.everySec * 1000);
   if (typeof (timer as { unref?: () => void }).unref === 'function') (timer as { unref: () => void }).unref();
-  return { stop: () => clearInterval(timer), beat };
+  return { stop: () => { clearInterval(timer); void listener?.terminate(); }, beat };
 }

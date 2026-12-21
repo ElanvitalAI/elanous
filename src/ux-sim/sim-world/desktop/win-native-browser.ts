@@ -128,7 +128,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
 
         const snapshot = await runtimeOf('desktop_browser_snapshot').run({}, { surface: 'mcp' }) as Record<string, unknown>;
         assert.equal(snapshot.ok, true);
-        assert.equal(snapshot.output, 'heading "Native Browser"\n  button "Continue"\n(page · https://example.test/native «Native Browser»)');
+        assert.equal(JSON.parse(String(snapshot.output)).data.snapshot, 'heading "Native Browser"\n  button "Continue"');
+        assert.equal(snapshot.trust, 'untrusted');
         assertNoTokenLeak(snapshot, tokens);
 
         bridge.stop();

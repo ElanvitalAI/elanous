@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MAIN-RED-WIN-RELEASE-PWSH-PATH": {
+      "expect": "green",
+      "greenSince": "2026-12-21 MAIN-RED-WIN-RELEASE-PWSH-PATH",
+      "reason": "Signing preflight and installer verification use absolute PowerShell paths even when the PowerShell 7 probe fails."
+    }
+  }
+}

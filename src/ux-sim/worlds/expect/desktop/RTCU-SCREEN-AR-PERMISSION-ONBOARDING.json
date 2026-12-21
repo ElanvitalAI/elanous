@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/RTCU-SCREEN-AR-PERMISSION-ONBOARDING": {
+      "expect": "green",
+      "greenSince": "RTCU-SCREEN-AR-PERMISSION-ONBOARDING",
+      "reason": "First enable and update use the Mac guide with a scripted helper. Stale grants require a real trial or a human handoff."
+    }
+  }
+}

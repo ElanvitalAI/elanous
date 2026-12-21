@@ -1,18 +1,8 @@
 # LAND-TRAIN v2 (0.4.5 P0 · 대표 12-04 05:57 «빠르게 묶음 착지로» · 06:43 «열차 그래프 v2 도 바로 시작» — every node kind ⊕ an adaptive layer)
-# The official landing route's train: GREEN PRs (current or carried pregate receipt) ride one combined check and land
-# back to back. One run = the given queue, until every car has landed, been isolated as a culprit, or been sent back.
-#
-#   serve intake: PR-owned patch proof or focused dependency proof carries GREEN; an affected or unreadable patch
-#   stays queued while the remote pregate-light desk measures its current head.
-#   intake → adapt (train manager: run-ledger signals → policy knobs · graphs/land/train-situations.yaml)
-#     → review (post-land — the standing rule of graphs/policies/security-review.yaml: every security-4 car boards with a
-#               `train.review-skipped` row and the post-land window scores the landed head · only under `mode: blocking` (a 대표
-#               decision) does a security-4 car without a clear review get `eln self review` · a real defect → HOLD · no verdict →
-#               the human list · REVIEW-TRIAGE-AT-HAND-DOOR comment fix, 대표 12-14 18:5x «보안은 사후»)
-#     → route ─idle→ idle
-#         └→ compose → build (merge-tree · a speculated next train is reused when main moved to exactly the landed train)
-#              → check (map-reduce: ratchet · tsc · isolation shards on pool hosts · a preempted spot shard = unmeasured ·
-#                       the next train's check starts at once on «main ⊕ this train» — speculative pipelining)
+# Ordinary cars use one placement-door worker for focused tests, changed tsc, fast ratchets and build smoke.
+# Security-4, destructive migrations and release cuts keep pre-review, combined checks and the judge veto.
+# Compose disjoint batches per lane. Rebuild the remaining cars when main advances between serial merges.
+# Fast landings request core review on the landed head through the judge's review ledger.
 #              → verdict ─green→ land (single writer · queue order) ─refused→ autopsy · ─ok→ next
 #                        ─unmeasured→ unmeasured → next
 #                        ─red · 1 car→ red-evidence ─main-red→ next
@@ -34,10 +24,10 @@ supervisors:
     role: primary
     scope: run
     authority: [reroute, repair, hitl]
-    # A red bare-main probe fences intake and the merge lock until the tip changes.
+    # Prefer a repair without fencing ordinary cars.
     # Resolve the repair by the exact cell ID or the PR linked from main status / conductor.
     params:
-      main_ratchet_repair: { kind: main-red, cell: RATCHET, world: ops }
+      main_ratchet_repair: { kind: main-red, world: ops }
 entry_node: intake
 terminal_nodes: [done, failed]
 nodes:
@@ -119,9 +109,9 @@ nodes:
   - { node_id: idle, kind: gate, recipe: none, max_visits: 1 }
   - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
 edges:
-  - { from: intake, on: outcome, map: { ok: verify-receipts, fail: failed } }
-  - { from: verify-receipts, on: outcome, map: { ok: freshness, fail: failed } }
-  - { from: freshness, on: outcome, map: { ok: adapt, fail: failed } }
+  - { from: intake, on: outcome, map: { ok: freshness, fail: failed } }
+  - { from: verify-receipts, on: outcome, map: { ok: adapt, fail: failed } }
+  - { from: freshness, on: outcome, map: { ok: verify-receipts, fail: failed } }
   - { from: adapt, on: outcome, map: { ok: review, fail: failed } }
   - { from: review, on: outcome, map: { ok: route, fail: failed } }
   - { from: route, on: outcome, map: { compose: compose, idle: idle, failed: failed, hitl: failed } }

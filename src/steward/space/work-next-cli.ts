@@ -288,6 +288,8 @@ export function liveWorkNextDeps(seatRaw: string, opts: { version?: string; now?
     try { return { ok: true as const, bound: bindRestrictionRequest(join(import.meta.dir, '../../../graphs/policies/judging.yaml'), new Date(now)) }; }
     catch (error) { return { ok: false as const, error: error instanceof Error ? error.message : String(error) }; }
   })();
+  const tabHeld = seat.startsWith('HAND-') && (require('../../kit/host-readiness/hand-tab.js') as typeof import('../../kit/host-readiness/hand-tab.js'))
+    .recentTab(opts.stateRoot ?? effectiveInstanceRoot(), seat, now)?.state === 'quarantined';
   const out: WorkNextDeps & { readonly prsNaming: (cell: BoardCell) => readonly number[] } = {
     ownPrCells: ownPrs,
     prMerged,
@@ -296,7 +298,7 @@ export function liveWorkNextDeps(seatRaw: string, opts: { version?: string; now?
     closeObsoleteRepair,
     openPrNumbers: openPrNums,
     ...(ctx.hostDisk ? { hostDisk: ctx.hostDisk } : {}),
-    restrictionOf: (hand, cell) => restrictionRequest.ok
+    restrictionOf: (hand, cell) => tabHeld ? { version: 'GUARDIAN', ids: ['hand-tab'] } : restrictionRequest.ok
       ? { version: restrictionRequest.bound.version, ids: restrictionRequest.bound.matching({ hand, cell }).map((entry) => entry.id) }
       : { version: 'read-error', ids: [], error: restrictionRequest.error },
     // HAND-TAB-ONE-CONTRACT ⓒ — the open non-draft PRs naming a cell (pr-opened events · the context's PR read · unreadable → none).
@@ -533,11 +535,15 @@ export async function runWorkNextCli(opts: { scope?: string; seat?: string; vers
       const hr = await import('../../kit/feature-overlap/hot-record.js');
       const { predictedPaths } = await import('../../kit/feature-overlap/live.js');
       const { hotFileSets } = await import('../../kit/smart-merge/registry-merge.js');
-      const c = result.cell as { id: string; title?: string; doneCriterion?: string | null };
+      const c = result.cell as { id: string; title?: string; body?: string; doneCriterion?: string | null };
       const sets = hotFileSets();
       const root = effectiveInstanceRoot();
-      const p = hr.dspPredict(hr.readHotRows(root), { cell: c.id, seat, cellPaths: predictedPaths(`${c.title ?? ''}\n${c.doneCriterion ?? ''}`), hot: sets.hot, registries: sets.registries }, new Date());
-      if (p) { hr.appendHotRow(root, p.row); hotLine = p.line; }
+      const cellPaths = predictedPaths([c.title, c.body, c.doneCriterion].join('\n'));
+      const { dispatchOverlap } = await import('../../kit/feature-overlap/inventory.js');
+      const brief = dispatchOverlap(root).brief({ files: cellPaths }, null).trim();
+      const p = hr.dspPredict(hr.readHotRows(root), { cell: c.id, seat, cellPaths, hot: sets.hot, registries: sets.registries }, new Date());
+      if (p) hr.appendHotRow(root, p.row);
+      hotLine = brief || p?.line || null;
     } catch { hotLine = null; /* the prediction never blocks a claim */ }
   }
   // MODEL-BY-DIFFICULTY: a claim sets the hand's model for the cell (applied at its next turn start · same tab) — written by the
@@ -547,7 +553,7 @@ export async function runWorkNextCli(opts: { scope?: string; seat?: string; vers
   // WORK-NEXT-STALE-PR-SNAPSHOT-CLAIMABLE-ZERO ⓒ — a degraded / unreadable open-PR read is named in the answer and leaves one
   // ledger row (gh-governor/work-pull-pr-facts.jsonl) for GATE-DESK ⊕ GUARDIAN: the snapshot producer needs a restart / backoff look.
   const prFactsNote = workPullPrFactsNote(walkCtx, seat, result.code);
-  if (opts.json) out(workNextJsonLine(result, prFactsNote, walkCtx));
+  if (opts.json) out(workNextJsonLine(hotLine ? { ...result, overlap: hotLine } : result, prFactsNote, walkCtx));
   else {
     if (result.code === 0 && result.freeze) out(result.freeze);
     out(result.line);

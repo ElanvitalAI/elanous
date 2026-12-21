@@ -1,0 +1,14 @@
+kinds: [test, main-red, pr, host, disk, vm, spot, brain-login, loop, other]
+heal_kinds: [host, disk, vm, spot, brain-login]
+helpers: 4
+failure_route_p50_min: 5
+failure_quick_min: 15
+failure_structural_min: 30
+failure_close_p50_min: 60
+failure_open_over_4h: 0
+failure_duplicate_merge_rate: 1
+doors:
+  queue-drop: { match: 'direct land.*refus|recheck.*(spin|loop)', verdict: BOTH, ladder: surgery }
+  retry-host: { match: 'gate host.*(down|lost|unavailable)', verdict: QUICK, ladder: quick-win }
+  single-lane: { match: 'batch.*requeue', verdict: BOTH, ladder: medium }
+  rollback: { match: 'train size.*regression', verdict: BOTH, ladder: quick-win }

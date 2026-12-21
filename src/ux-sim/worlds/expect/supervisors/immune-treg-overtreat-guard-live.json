@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/IMMUNE-TREG-OVERTREAT-GUARD-LIVE": {
+      "expect": "green",
+      "greenSince": "IMMUNE-TREG-OVERTREAT-GUARD-LIVE",
+      "reason": "Failed requeues consume the repeat budget. Treg blocks the next write until the window expires."
+    }
+  }
+}

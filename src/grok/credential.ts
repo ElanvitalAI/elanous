@@ -105,6 +105,7 @@ export interface GrokCredential {
 }
 
 interface GrokAuthScope {
+  source?: unknown;
   key?: unknown;
   expires_at?: unknown;
   refresh_token?: unknown;
@@ -122,7 +123,7 @@ export function grokAuthFilePath(home: string = userHomeDir()): string {
  *     키가 다르다(실측: 이 기계는 `https://auth.x.ai::<uuid>`). 그래서 «훑는다». */
 function readSubscriptionToken(
   path: string,
-): { token: string; expiresAt: string | null; userId: string | null; scopeName: string } | null {
+): { token: string; expiresAt: string | null; userId: string | null; scopeName: string; mirrored: boolean } | null {
   if (!existsSync(path)) return null;
   let parsed: unknown;
   try {
@@ -135,10 +136,10 @@ function readSubscriptionToken(
 
 function selectSubscriptionToken(
   parsed: unknown,
-): { token: string; expiresAt: string | null; userId: string | null; scopeName: string } | null {
+): { token: string; expiresAt: string | null; userId: string | null; scopeName: string; mirrored: boolean } | null {
   if (!parsed || typeof parsed !== 'object') return null;
 
-  type SubscriptionToken = { token: string; expiresAt: string | null; userId: string | null; scopeName: string; ms: number };
+  type SubscriptionToken = { token: string; expiresAt: string | null; userId: string | null; scopeName: string; ms: number; mirrored: boolean };
   let best: SubscriptionToken | null = null;
   let hqMirror: SubscriptionToken | null = null;
   for (const [scopeName, scope] of Object.entries(parsed as Record<string, unknown>)) {
@@ -152,13 +153,14 @@ function selectSubscriptionToken(
       expiresAt,
       userId: typeof s.user_id === 'string' ? s.user_id : null,
       scopeName,
+      mirrored: s.source === 'mirror' || scopeName === 'https://auth.x.ai::hq-mirror',
       ms: Number.isNaN(ms) ? Number.NEGATIVE_INFINITY : ms,
     };
-    if (scopeName === 'https://auth.x.ai::hq-mirror') hqMirror = cand;
+    if (scopeName === 'https://auth.x.ai::hq-mirror' || s.source === 'mirror') hqMirror = cand;
     if (best === null || cand.ms > best.ms) best = cand;
   }
   const selected = hqMirror && (best === null || hqMirror.ms >= best.ms) ? hqMirror : best;
-  return selected ? { token: selected.token, expiresAt: selected.expiresAt, userId: selected.userId, scopeName: selected.scopeName } : null;
+  return selected ? { token: selected.token, expiresAt: selected.expiresAt, userId: selected.userId, scopeName: selected.scopeName, mirrored: selected.mirrored } : null;
 }
 
 /** 호스트 발급 문이 응답에 실을 access. user id 는 반환하지 않는다. */
@@ -347,7 +349,7 @@ function readGrokCredential(opts: {
 
   if (opts.skipSubscription !== true) {
     const sub = readSubscriptionToken(grokAuthFilePath(opts.home));
-    if (sub && (sub.scopeName !== 'https://auth.x.ai::hq-mirror'
+    if (sub && (!sub.mirrored
       || (sub.expiresAt && Date.parse(sub.expiresAt) > Date.now() + 120_000))) {
       return {
         kind: 'subscription',
@@ -420,7 +422,7 @@ export type GrokRefreshOutcome = 'refreshed' | 'unchanged' | 'failed' | 'no-cred
 const grokSubscriptionRefreshesInProgress = new Set<string>();
 
 /** 토큰의 만료 시각만 뽑는다(비교용). ⛔ 토큰 값은 안 낸다. */
-function readSelectedScope(path: string): { token: string; expiresAt: string | null; refreshToken: string | null; scopeName: string; userId: string | null } | null {
+function readSelectedScope(path: string): { token: string; expiresAt: string | null; refreshToken: string | null; scopeName: string; userId: string | null; mirrored: boolean } | null {
   try {
     const parsed = JSON.parse(readFileSync(path, 'utf-8')) as Record<string, unknown>;
     const selected = selectSubscriptionToken(parsed);
@@ -430,6 +432,7 @@ function readSelectedScope(path: string): { token: string; expiresAt: string | n
     const value = scope as GrokAuthScope;
     if (value.key !== selected.token) return null;
     return {
+      mirrored: (scope as Record<string, unknown>).source === 'mirror',
       token: selected.token,
       expiresAt: selected.expiresAt,
       refreshToken: typeof value.refresh_token === 'string' && value.refresh_token.trim() ? value.refresh_token : null,
@@ -507,7 +510,7 @@ export function refreshGrokSubscriptionToken(
   const path = grokAuthFilePath(opts.home);
   const selected = readSelectedScope(path);
   if (!selected) return 'no-credential';
-  if (selected.scopeName === 'https://auth.x.ai::hq-mirror') return 'no-credential';
+  if (selected.mirrored || selected.scopeName === 'https://auth.x.ai::hq-mirror') return 'no-credential';
   if (opts.requireRefreshToken && !selected.refreshToken) return 'no-credential';
   // A nested refresh for the same auth file observes the outer call's result later.
   if (grokSubscriptionRefreshesInProgress.has(path)) return 'unchanged';

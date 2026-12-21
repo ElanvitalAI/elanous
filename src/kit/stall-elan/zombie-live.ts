@@ -61,7 +61,7 @@ function clearPullHint(root: string, cell: string, seat: string, by: string, now
 }
 
 /** Release a board claim through the existing ritual, then clear any DSP reservation for that same hand. */
-export function releaseStalledCell(seat: string, cell: string, now: Date) {
+export function releaseStalledCell(seat: string, cell: string, now: Date, keepTrees = false) {
   const { effectiveInstanceRoot } = require('../../instance/resolve.js') as typeof import('../../instance/resolve.js');
   const { liveCellBoard } = require('../work-pull/board-walk-live.js') as typeof import('../work-pull/board-walk-live.js');
   const { releaseHandLive } = require('../hand-release/live.js') as typeof import('../hand-release/live.js');
@@ -75,7 +75,14 @@ export function releaseStalledCell(seat: string, cell: string, now: Date) {
   if (item?.status !== 'yellow') return { ok: false, line: `${cell} is no longer open` };
   const held = isSeat(item.owner) || isSeat(item.writer?.seat);
   if (!held && !isSeat(hint?.seat)) return { ok: false, line: `${cell} is no longer assigned to ${seat}` };
-  if (held) {
+  if (held && keepTrees) {
+    const { liveHandReleaseDeps } = require('../hand-release/live.js') as typeof import('../hand-release/live.js');
+    const deps = liveHandReleaseDeps(require('../hand-release/index.js').loadHandReleasePolicy(), { version });
+    const c = deps.claim(cell);
+    if (!c || c.status !== 'yellow' || (c.writer && !isSeat(c.writer))) throw Error('Claim changed');
+    if (isSeat(c.writer ?? undefined) && deps.clearWriter(c, 'RUN-DOCTOR') !== 'swapped') throw Error('Writer changed');
+    if (isSeat(c.owner ?? undefined) && deps.returnOwner(c, null, 'RUN-DOCTOR') !== 'swapped') throw Error('Owner changed');
+  } else if (held) {
     const report = releaseHandLive({ seat, cell, event: 'released' });
     const cleared = report?.status !== 'skipped' &&
       (!isSeat(item.owner) || report?.claim?.owner === 'swapped') &&

@@ -5,6 +5,11 @@
       "expect": "green",
       "greenSince": "2026-12-20 POST-LAND-CORE-48406",
       "reason": "Through the real refreshed wrapper, a sustained stream of concurrent calls across three holder-TTL windows asks the host lease exactly once per window: none just before the boundary and one, not six, just after; every call still answers through the gate."
+    },
+    "land/GOAL-POST-LAND-CORE-48406-REALTIME-PROOF": {
+      "expect": "green",
+      "greenSince": "POST-LAND-CORE-48406",
+      "reason": "Real wrappers coalesce repeated lease status requests across a real 60-second TTL boundary while preserving gate forwarding."
     }
   }
 }

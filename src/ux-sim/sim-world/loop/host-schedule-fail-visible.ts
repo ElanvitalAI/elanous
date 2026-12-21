@@ -61,11 +61,11 @@ export async function verifyHostScheduleFailure(dir: string, observe: (event: st
     await tickTriggers(db, deps);
     const exceptions = cards.filter(card => card.body.startsWith('[graph-trigger exception]'));
     assert.equal(exceptions.length, 1);
-    // OP-SENDERS-REROUTE: the moved line's owner is GUARDIAN — the repeated-failure (memo) alarm pages the guardian too, never OP
-    assert(cards.every(card => card.owner === 'GUARDIAN'), `every card goes to GUARDIAN: ${cards.map(c => c.owner).join(',')}`);
+    // The supervisor cannot be its own escalation target, and OP takes no GRAPH-TRIGGER mail (op-inbound-budget → loop-exception owner).
+    assert(cards.every(card => card.owner === 'TC'), `every card goes to the loop-exception owner: ${cards.map(c => c.owner).join(',')}`);
     const [exception] = exceptions;
-    assert(exception, 'expected the GUARDIAN exception card');
-    assert.equal(exception.owner, 'GUARDIAN');
+    assert(exception, 'expected the escalation card');
+    assert.equal(exception.owner, 'TC');
     assert(exception.body.includes(`failed 2/2 attempts: graph run failed: ${why}`));
     const card = listFires(db, graphId)[0]?.card;
     assert.equal(card, 'card-1');
@@ -76,7 +76,7 @@ export async function verifyHostScheduleFailure(dir: string, observe: (event: st
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'HOST-SCHEDULE-FAIL-VISIBLE',
-  title: 'A deployed host schedule fails, retries, and cards GUARDIAN once',
+  title: 'A deployed host schedule fails, retries, and escalates once',
   async run({ universeRoot, recorder }) {
     try {
       await verifyHostScheduleFailure(universeRoot, (event, data) => recorder.event(event, data));

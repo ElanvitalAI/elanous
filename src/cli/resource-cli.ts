@@ -94,9 +94,12 @@ export function registerResourceOptCommands(resource: Command): void {
   // PREGATE-RESUBMIT-ORPHAN-HEAD — the steward's pregate rows without the retired OP TUI (the pregate-receipt-collect tick).
   resource.command('steward-pregate').description('Pregate-only steward pass: non-draft PRs with no same-head receipt → pregate-light on the gate desk (by = author seat)')
     .option('--json', 'JSON')
-    .action(async (opts: { json?: boolean }) => {
+    .option('--reserve-at <iso>', 'Publish expected demand for a future sweep without submitting jobs')
+    .action(async (opts: { json?: boolean; reserveAt?: string }) => {
+      const reserveAt = opts.reserveAt === undefined ? undefined : new Date(opts.reserveAt);
+      if (reserveAt && !(reserveAt.getTime() > Date.now())) throw Error('Expected a future reservation time');
       const { runLivePregateSweep } = await import('../resource-opt/gather.js');
-      const r = await runLivePregateSweep();
+      const r = await runLivePregateSweep(reserveAt);
       debug.log('resource', 'steward-pregate-sweep', { rows: r.rows, submitted: r.submitted.length, reused: r.reused, failed: r.failed.length, deferred: r.deferred, unmeasured: r.unmeasured });
       if (r.unmeasured.length) process.exitCode = 1;
       if (opts.json) { await writeStdoutJson(`${JSON.stringify(r)}\n`); return; }

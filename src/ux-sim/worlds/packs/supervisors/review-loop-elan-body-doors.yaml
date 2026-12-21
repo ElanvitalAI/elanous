@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: REVIEW-LOOP-ELAN-BODY-DOORS
+    module: src/ux-sim/sim-world/supervisors/REVIEW-LOOP-ELAN-BODY-DOORS.ts

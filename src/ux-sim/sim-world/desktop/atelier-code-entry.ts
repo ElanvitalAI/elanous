@@ -9,7 +9,8 @@ import { dirname, join } from 'node:path';
 import product from '../../../../graphs/policies/atelier-product.yaml';
 import { startAtelierApp, type AtelierShellDeps } from '../../../../apps/desktop/src/atelier-app/app-shell.js';
 import { CODES_LIST_CHANNEL, CODES_REMOVE_CHANNEL } from '../../../../apps/desktop/src/credit-redeem/code-benefits.js';
-import { studioCreditText, type AtelierCreditBadge } from '../../../../apps/desktop/src/credit-redeem/grant-screen.js';
+import { paintStudioCredits } from '../../../../apps/desktop/src/credit-redeem/code-benefits-text.js';
+import type { AtelierCreditBadge } from '../../../../apps/desktop/src/credit-redeem/grant-screen.js';
 import { t } from '../../../../apps/desktop/src/booth-studio/booth-strings.js';
 import { handleExportViewsEvent, initialStudioState, studioReducer } from '../../../../apps/desktop/src/booth-studio/booth-model.js';
 import { deviceSeatsFile, readSeats } from '../../../kit/compute-grant/client.js';
@@ -39,38 +40,45 @@ async function exercise(check: Check, edges: boolean, seed: number) {
   let want: unknown;
   let redeems = 0;
   let releases = 0;
+  const balances = seats.map(({ badge }, i) => ({
+    ...badge, from: `Instructor ${i + 1}`, left: `$${i + 1}.25`,
+    until: new Date(Date.UTC(2099, seed, i + 2)).toISOString(),
+  }));
+  let withdrawn = false;
   let revoked = false;
   let relayOffline = false;
-  const server = Bun.serve({
-    hostname: '127.0.0.1', port: 0,
-    async fetch(request) {
-      switch (new URL(request.url).pathname) {
-        case '/v1/grant/preview': {
-          const body = await request.json() as { code: string };
-          return body.code === code ? Response.json({ offer })
-            : Response.json({ error: { code: 'code-revoked', message: 'Code withdrawn.' } }, { status: 403 });
-        }
-        case '/v1/grant/redeem': {
-          const body = await request.json() as { code: string; want?: string[] };
-          redeems++;
-          want = body.want;
-          if (body.code !== code) return Response.json({ error: { code: 'code-revoked', message: 'Code withdrawn.' } }, { status: 403 });
-          return Response.json({ ...seats[0], missing: [], skipped: ['openrouter'], seats: [...seats, {
-            ...seats[0], seat: 'llm-seat', grant: 'llm-grant', benefit: { kind: 'provider-credential', name: 'Workshop LLM', until },
-            llm: { key: 'fixture-key', provider: 'openrouter', apiBase: 'https://provider.test/v1',
-              providerId: 'workshop', profile: 'workshop', envKey: 'WORKSHOP_API_KEY', model: 'fixture', wireApi: 'responses' },
-          }] });
-        }
-        case '/v1/grant/me': {
-          if (relayOffline) return Response.json({}, { status: 503 });
-          const seat = seats.find(s => request.headers.get('authorization') === `Bearer ${s.token}`);
-          return seat ? Response.json({ badge: { ...seat.badge, revoked } }) : Response.json({}, { status: 401 });
-        }
-        case '/v1/grant/release': releases++; return Response.json({ ok: true });
-        default: return Response.json({}, { status: 404 });
+  // SimKit isolates network access. Drive the real client through its transport port.
+  const grantFetch = async (url: string, init?: RequestInit) => {
+    const request = new Request(url, init);
+    switch (new URL(request.url).pathname) {
+      case '/v1/grant/preview': {
+        const body = await request.json() as { code: string };
+        return body.code === code ? Response.json({ offer })
+          : Response.json({ error: { code: 'code-revoked', message: 'Code withdrawn.' } }, { status: 403 });
       }
-    },
-  });
+      case '/v1/grant/redeem': {
+        const body = await request.json() as { code: string; want?: string[] };
+        redeems++;
+        want = body.want;
+        if (body.code !== code) return Response.json({ error: { code: 'code-revoked', message: 'Code withdrawn.' } }, { status: 403 });
+        const provider = {
+          ...seats[0], seat: 'llm-seat', grant: 'llm-grant', benefit: { kind: 'provider-credential', name: 'Workshop LLM', until },
+          llm: { key: 'fixture-key', provider: 'openrouter', apiBase: 'https://provider.test/v1',
+            providerId: 'workshop', profile: 'workshop', envKey: 'WORKSHOP_API_KEY', model: 'fixture', wireApi: 'responses' },
+        };
+        const bundle = edges ? [...seats, provider] : [provider, ...seats];
+        return Response.json({ ...bundle[0], missing: [], skipped: ['openrouter'], seats: bundle });
+      }
+      case '/v1/grant/me': {
+        if (relayOffline) return Response.json({}, { status: 503 });
+        const seat = seats.find(s => request.headers.get('authorization') === `Bearer ${s.token}`);
+        if (withdrawn && seat === seats[0]) return Response.json({ error: { code: 'unknown-seat' } }, { status: 401 });
+        return seat ? Response.json({ badge: { ...balances[seats.indexOf(seat)], revoked } }) : Response.json({}, { status: 401 });
+      }
+      case '/v1/grant/release': releases++; return Response.json({ ok: true });
+      default: return Response.json({}, { status: 404 });
+    }
+  };
   const appPath = join(import.meta.dir, '../../../../apps/desktop');
   const codePage = join(appPath, 'src/atelier-app/first-run.html');
   const studioPage = join(appPath, 'src/booth-studio/booth-studio.html');
@@ -112,7 +120,7 @@ async function exercise(check: Check, edges: boolean, seed: number) {
       ipcMain: { handle: (channel: string, handler: Handler) => handlers.set(channel, handler) },
       Menu: { buildFromTemplate: (items: typeof menu) => items, setApplicationMenu: (items: typeof menu) => { menu = items; } },
     } as unknown as Parameters<typeof startAtelierApp>[0], {
-      platform: 'win32', args: [], isolatedUserData: home,
+      platform: 'win32', args: [], isolatedUserData: home, grantFetch,
       benefitContext: { codex: { home, env, platform: process.platform } },
     });
   };
@@ -120,12 +128,12 @@ async function exercise(check: Check, edges: boolean, seed: number) {
     handlers.get(channel)!({ sender: win.webContents }, ...args) as T;
   type Result = { ok: boolean; message?: string; kind?: string; skipped?: string[] };
   const accept = (win: WindowDouble, input: string) =>
-    invoke<Promise<Result>>(win, 'elanous:grant:accept', input, server.url.origin);
+    invoke<Promise<Result>>(win, 'elanous:grant:accept', input, null);
   const submitOnce = async (win: WindowDouble, input: string) => {
-    const { window } = new JSDOM(readFileSync(codePage, 'utf8'), { url: 'https://fixture.test/?mode=start&locale=en' });
+    const { window } = new JSDOM(readFileSync(codePage, 'utf8'), { url: pathToFileURL(codePage).href + '?mode=start&locale=en' });
     const bridge: GrantBridge = {
-      preview: code => invoke<ReturnType<GrantBridge['preview']>>(win, 'elanous:grant:preview', code, server.url.origin),
-      accept: code => invoke<ReturnType<GrantBridge['accept']>>(win, 'elanous:grant:accept', code, server.url.origin),
+      preview: code => invoke<ReturnType<GrantBridge['preview']>>(win, 'elanous:grant:preview', code, null),
+      accept: code => invoke<ReturnType<GrantBridge['accept']>>(win, 'elanous:grant:accept', code, null),
       onGrantLink() {},
     };
     renderClassCode(bridge, window.document);
@@ -141,9 +149,16 @@ async function exercise(check: Check, edges: boolean, seed: number) {
       return window.document.querySelector('#message')!.textContent;
     } finally { window.close(); }
   };
-  const render = async (win: WindowDouble, locale: 'en' | 'ko' = 'en') =>
-    studioCreditText(await invoke<Promise<AtelierCreditBadge[]>>(win, CODES_LIST_CHANNEL), locale,
+  const studio = new JSDOM(readFileSync(studioPage, 'utf8'));
+  const render = async (win: WindowDouble, locale: 'en' | 'ko' = 'en') => {
+    const page = studio.window.document;
+    paintStudioCredits(page, await invoke<Promise<AtelierCreditBadge[]>>(win, CODES_LIST_CHANNEL), locale,
       (key, vars) => t(locale, key, vars));
+    return {
+      lines: Array.from(page.querySelectorAll('#class-credits > div'), line => line.textContent),
+      availability: page.getElementById('class-engine')!.textContent,
+    };
+  };
 
   try {
     await boot();
@@ -181,14 +196,18 @@ async function exercise(check: Check, edges: boolean, seed: number) {
       studioWindow = windows.at(-1)!;
     }
     const sharedPath = deviceSeatsFile(home);
+    const localPath = join(userData, product.code_entry.seats_file);
+    const checkLocal = () => check('app file contains only the two credit seats',
+      readSeats(localPath).map(s => [s.grant, s.benefit?.kind, !!s.llm]), [['g0', 'credits', false], ['g1', 'credits', false]]);
+    checkLocal();
     check('bundle request', want, ['credits']);
     check('only credits persisted', readSeats(sharedPath).map(s => s.benefit?.kind), ['credits', 'credits']);
     check('Codex files byte invariant', [config, dotenv].every((path, i) => readFileSync(path).equals(snapshot[i]!)), true);
     check('filtered provider seat is not released', releases, 0);
-    const date = new Date(until).toLocaleString('en', { dateStyle: 'short', timeStyle: 'short' });
+    const date = (iso: string) => new Date(iso).toLocaleString('en', { dateStyle: 'short', timeStyle: 'short' });
     const live = await render(studioWindow!);
     check('studio renders two live badge lines', live.lines,
-      offer.jobs.map(job => `${job} · Credit by ${offer.from} · ${offer.left} left · until ${date}`));
+      balances.map(b => `${b.jobs[0]} · Credit by ${b.from} · ${b.left} left · until ${date(b.until)}`));
     check('3D credit availability in both languages',
       [live.availability, (await render(studioWindow!, 'ko')).availability],
       [`Credit available for 3D: ${offer.jobs.join(', ')}`, `3D 크레딧 사용 가능: ${offer.jobs.join(', ')}`]);
@@ -200,7 +219,7 @@ async function exercise(check: Check, edges: boolean, seed: number) {
       const reopened = windows.at(-1)!;
       check('held seats are reused', (await accept(reopened, code)).ok && redeems, 1);
       reopened.close();
-      const localPath = join(userData, product.code_entry.seats_file);
+      checkLocal();
       mkdirSync(dirname(localPath), { recursive: true });
       const shared = readSeats(sharedPath);
       writeFileSync(localPath, JSON.stringify({ seats: [
@@ -217,6 +236,10 @@ async function exercise(check: Check, edges: boolean, seed: number) {
       check('last known amounts survive offline', offline.lines, live.lines.map(line => `${line} · offline`));
     }
     relayOffline = false;
+    withdrawn = true;
+    const mixed = await render(studioWindow!);
+    check('a missing seat ends independently', mixed.lines.slice(0, 2),
+      ['Class credit ended — your own keys still work', live.lines[1]]);
     revoked = true;
     check('revoked badges render ended', (await render(studioWindow!)).lines,
       Array.from({ length: offer.jobs.length + (edges ? 0 : 1) }, () => 'Class credit ended — your own keys still work'));
@@ -232,10 +255,10 @@ async function exercise(check: Check, edges: boolean, seed: number) {
       const first = list()[0];
       check('Remove releases selected seat only',
         first && (await invoke<Promise<{ released: boolean }>>(connections, CODES_REMOVE_CHANNEL, first.grant)).released, true);
-      check('one credit remains after Remove', [list().length, releases], [1, 1]);
+      check('one credit remains after Remove', [list().length, readSeats(localPath).length, releases], [1, 1, 1]);
     }
   } finally {
-    server.stop(true);
+    studio.window.close();
     rmSync(root, { force: true, recursive: true });
   }
 }

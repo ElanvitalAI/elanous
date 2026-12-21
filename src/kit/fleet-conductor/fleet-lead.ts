@@ -21,13 +21,14 @@ export interface FleetDoors {
   canary(request: string): Promise<void>;
 }
 
-function throughput(l: Ledger, now: number) {
+export function throughput(l: Ledger, now: number) {
   const recent = Object.values(l.goals).filter(g => {
+    if (g.askRunId && !g.batch && !g.host) return false; // Admission refusals never ran on the fleet.
     const elapsed = now - Date.parse(g.progressAt ?? g.at);
     return (g.status === 'done' || g.status === 'failed') && elapsed >= 0 && elapsed < 60 * minute;
   });
   const done = recent.filter(g => g.status === 'done').length;
-  return { fleet_goals_done_per_hour: done, fleet_fail_ratio: recent.length ? (recent.length - done) / recent.length : null };
+  return { fleet_goals_done_per_hour: done, failed_1h: recent.length - done, fleet_fail_ratio: recent.length ? (recent.length - done) / recent.length : null };
 }
 
 type Result = { goal: string; stage: string; reason: string; owner?: string; sha?: string | null; pr?: number | null };

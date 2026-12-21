@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/TRAIN-HOST-ENV-RED-AS-CAR-FAULT": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Missing node-pty triggers rehosting. An unresolved local import remains red."
+    }
+  }
+}

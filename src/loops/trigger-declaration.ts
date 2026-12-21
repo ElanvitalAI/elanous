@@ -28,6 +28,7 @@ export interface ConditionDecl {
   expiresAt?: string;
   cooldownMin: number;
   cooldownFile?: string;
+  cooldownExemptInput?: string;
   coalescePending?: boolean;
   maxWaitMin?: number;
   maxWaitAt?: string;
@@ -49,6 +50,7 @@ export interface TriggerDecl {
   loopAgent?: string;
   /** Exactly one of cron / condition. */
   cron?: string;
+  period?: { file: string; minutes: number } | { hoursKey: string; hours: number };
   condition?: ConditionDecl;
   timeZone?: string;
   memoLiveness?: readonly { path: string; freshMin: number }[];
@@ -166,6 +168,22 @@ export function readTriggerDecl(file: string, root: string, source?: ReturnType<
     failure.max_attempts = 1 + policy.maxRestarts;
   }
   const legacy = loop.legacy as Record<string, unknown> | undefined;
+  let period: TriggerDecl['period'];
+  if (trigger.period_key !== undefined) {
+    const match = typeof trigger.period_key === 'string' && /^([a-z0-9-]+[.]yaml)#period_(min|hours)$/u.exec(trigger.period_key);
+    if (!match || trigger.cron !== '* * * * *') throw Error('period_key requires a minute clock and a policy period');
+    const file = match[1]!;
+    const policy = parseYaml(readFileSync(join(root, 'graphs/policies', file), 'utf8'));
+    if (match[2] === 'hours') {
+      const hours = policy.period_hours;
+      if (!Number.isSafeInteger(hours) || hours < 1 || 24 % hours) throw Error('Hourly trigger period must divide a day');
+      period = { hoursKey: String(trigger.period_key), hours };
+    } else {
+      const minutes = policy.period_min;
+      if (!Number.isSafeInteger(minutes)) throw Error('Invalid policy period_min');
+      period = { file, minutes };
+    }
+  }
   const hasCron = typeof trigger.cron === 'string';
   if (hasCron === (trigger.condition !== undefined)) throw new Error(`trigger ${doc.graph_id}: loop.trigger needs exactly one of cron | condition`);
   if (hasCron && (trigger.cron as string).trim().split(/\s+/).length !== 5) throw new Error(`trigger ${doc.graph_id}: loop.trigger.cron must be a 5-field cron`);
@@ -184,6 +202,7 @@ export function readTriggerDecl(file: string, root: string, source?: ReturnType<
     // must be evaluated on the next tick. `recheck` stays opt-in: only an explicitly declared recheck throttles (#40956).
     condition = { ...(c.recheck !== undefined ? { edgeRecheckMin: c.recheck as number } : {}), ...(typeof c.expires === 'string' ? { expiresAt: c.expires } : {}), predicate: c.when !== undefined ? parseWhen(c.when, `trigger ${doc.graph_id}: condition.when`) : parsePredicate(c.predicate, `trigger ${doc.graph_id}: condition.predicate`), cooldownMin: num(c.cooldown_min, 0),
       ...(typeof c.cooldown_file === 'string' && c.cooldown_file ? { cooldownFile: c.cooldown_file } : {}),
+      ...(typeof c.cooldown_exempt_input === 'string' && c.cooldown_exempt_input ? { cooldownExemptInput: c.cooldown_exempt_input } : {}),
       ...(c.coalesce_pending === true ? { coalescePending: true } : {}),
       ...(typeof c.max_wait_min === 'number' ? { maxWaitMin: num(c.max_wait_min, 0) } : {}),
       ...(typeof c.max_wait_at === 'string' ? { maxWaitAt: c.max_wait_at } : {}),
@@ -207,7 +226,7 @@ export function readTriggerDecl(file: string, root: string, source?: ReturnType<
   }
   if (loop.scope !== undefined && loop.scope !== 'hq' && loop.scope !== 'host') throw new Error(`trigger ${doc.graph_id}: loop.scope must be hq | host`);
   if (loop.lane !== undefined && loop.lane !== 'reflex' && loop.lane !== 'think') throw new Error(`trigger ${doc.graph_id}: loop.lane must be reflex | think`);
-  if (loop.group !== undefined && (typeof loop.group !== 'string' || !SAFE_ID.test(loop.group))) throw new Error(`trigger ${doc.graph_id}: loop.group must be a safe id`);
+  if (loop.group !== undefined && (typeof loop.group !== 'string' || loop.group.split('/').length > 2 || !loop.group.split('/').every(part => SAFE_ID.test(part)))) throw new Error(`trigger ${doc.graph_id}: loop.group must be a safe id`);
   const rawLiveness = trigger.memo_liveness;
   let memoLiveness: TriggerDecl['memoLiveness'];
   if (rawLiveness !== undefined) {
@@ -226,6 +245,7 @@ export function readTriggerDecl(file: string, root: string, source?: ReturnType<
     ? failure.backoff_sec as number[] : [...defaults.backoffSec];
   return {
     graphId: doc.graph_id, file: stableTriggerFile(file, root), owner: loop.owner, ...(loopAgent ? { loopAgent } : {}), ...('agent' in own ? { supervisor: own.agent } : {}), ...(hasCron ? { cron: (trigger.cron as string).trim() } : { condition: condition! }),
+    ...(period ? { period } : {}),
     ...(memoLiveness ? { memoLiveness } : {}),
     ...(typeof trigger.time_zone === 'string' ? { timeZone: trigger.time_zone } : {}),
     goal: goal.kind === 'ledger-line' ? { kind: 'ledger-line', path: goal.path as string, contains: goal.contains as string } : { kind: goal.kind, path: goal.path as string },

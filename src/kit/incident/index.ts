@@ -644,6 +644,7 @@ function planTick(io: IncidentIo, now: Date, current: readonly Incident[], only:
     moves.push({ row, card: role === 'crown', label: `${i.key}→${holder}${fold ? `(folded:${fold})` : ''}`, notice });
   }
   return written => {
+    if (io.notify) withdrawResolvedCards(io, selected);
     const climbed: string[] = []; const carded: string[] = []; const notices = [...pending];
     for (const move of moves) {
       if (!written[move.row]) continue;
@@ -654,9 +655,35 @@ function planTick(io: IncidentIo, now: Date, current: readonly Incident[], only:
   };
 }
 
+/** Only committed resolutions can retire an escalation. Reuse the exact raiseOnce reference
+ * (including the episode start), never the thread key shared by later recurrences.
+ * Run outside the incident lock. A late card delivery or a busy ledger is reconciled on tick. */
+function withdrawResolvedCards(io: IncidentIo, incidents: readonly Incident[]): void {
+  const refs = new Set(incidents
+    .filter(i => i.state === 'resolved' && i.meta.cardedAt && !i.meta.foldedInto)
+    .map(i => noticeKey(i, i.meta.step)));
+  if (!refs.size) return;
+  try {
+    const { DecisionLedger } = require('../../decisions/decision-ledger.js') as typeof import('../../decisions/decision-ledger.js');
+    const ledger = new DecisionLedger({ stateDir: io.stateRoot });
+    for (const card of ledger.list({ status: 'open', category: 'scope' })) {
+      if (card.raisedBy.agent !== 'incident-kit' || card.refs?.length !== 1 || !refs.has(card.refs[0]!)) continue;
+      try {
+        ledger.withdraw(card.id, 'Incident resolved. The escalation no longer requires a decision.');
+      } catch {
+        // A concurrent answer wins under the decision lock. Never overwrite it.
+        console.warn('Incident card withdrawal deferred until the next tick', card.id);
+      }
+    }
+  } catch {
+    console.warn('Incident card reconciliation deferred until the next tick');
+  }
+}
+
 /** Close an incident (its fault is normal again). Unknown / already resolved → null. */
 export function resolve(io: IncidentIo, key: string, m: { by: string; why: string }, now: Date): Incident | null {
   const inc = transact<Incident | null>(io, (current, append) => planResolve(io, current.find(i => i.key === key), m, now, append), null);
+  if (inc) withdrawResolvedCards(io, [inc]);
   if (inc) try { io.fanout?.({ key, state: 'resolved', owner: inc.owner, detail: m.why, since: inc.detectedAt, severity: inc.meta.severity }); } catch { /* fail-soft */ }
   return inc;
 }
@@ -705,6 +732,7 @@ function commitSweep(io: IncidentIo, plan: readonly AutoResolveStep[], now: Date
       return inc ? [{ step, inc }] : [];
     });
   }, null);
+  if (rows) withdrawResolvedCards(io, rows.map(row => row.inc));
   for (const { step, inc } of rows ?? []) {
     try { io.fanout?.({ key: inc.key, state: 'resolved', owner: inc.owner, detail: step.why, since: inc.detectedAt, severity: inc.meta.severity }); } catch { /* fail-soft */ }
   }

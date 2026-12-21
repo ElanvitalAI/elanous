@@ -5,7 +5,8 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { resolveFacts } from '../kit/resource-facts/facts.js';
 import { knobLedgerPath, readGraphKnob } from './release-graph-knob.js';
 import { readVerifyDocsResult } from '../cli/release-cli.js';
 import { landNotes, notesCommitMessage, notesSource, writeNotesPage } from '../../scripts/release-loop/notes-land.js';
@@ -320,11 +321,15 @@ describe('plan', () => {
   });
 
   test('tail hosts follow release.graph config (cloud HQ: gcp3 pregate · local docs · cloud rail)', () => {
-    const cloud = { ...OPTS, pregateHost: 'gcp3', pagesHost: 'local', railHqHost: 'gcp3', railHosts: 'local aws2 gcp3' };
+    const railFacts = resolveFacts({ policy: null, actors: [{
+      id: 'host:fixture-worker', kind: 'host', host: 'fixture-worker', declaredState: 'live', state: 'live', reason: null,
+      meta: { roles: ['hand'], health: 'healthy', registryHealth: 'ready' },
+    }] });
+    const cloud = { ...OPTS, railFacts, pregateHost: 'gcp3', pagesHost: 'local', railHqHost: 'gcp3', railHosts: 'local fixture-worker gcp3' };
     const byId = new Map(releaseSteps(V, CLOCK, { notesFile: '/h/notes.md', prepDir: '/h/prep' }, cloud).map(s => [s.id, s.cmd]));
     expect(byId.get('pregate')).toContain('pregate.py --host gcp3 --light ');
     expect(byId.get('pregate')).not.toContain('minim5');
-    expect(byId.get('rail')).toBe("elanous loop trigger emit rail.now --data actor=REL caller=release-graph-exec 'why=release-graph-exec: L-8 after publishing 0.3.36' 'hosts=gcp3 local aws2' --json");
+    expect(byId.get('rail')).toBe("elanous loop trigger emit rail.now --data actor=REL caller=release-graph-exec 'why=release-graph-exec: L-8 after publishing 0.3.36' 'hosts=gcp3 local fixture-worker' --json");
     expect(byId.get('docs')).toContain(' && bun website/scripts/deploy-pages.ts --yes; rc=$?; ');
     expect(byId.get('docs')).not.toContain('--remote');
     const remote = new Map(releaseSteps(V, CLOCK, { notesFile: '/h/notes.md', prepDir: '/h/prep' }, { ...OPTS, pagesHost: 'aws2' }).map(s => [s.id, s.cmd]));
@@ -878,6 +883,7 @@ describe('prepare-remote', () => {
       }
       if (cmd === 'rsync') {
         const dest = args[args.length - 1]!; const host = args[args.length - 2]!.split(':')[0]!; calls.push({ cmd, host });
+        if (args.at(-2)?.endsWith('/full.log')) return { status: 23, stdout: '', stderr: 'log unavailable' };
         if (behaviour[host] === 'pull-fail') return { status: 23, stdout: '', stderr: 'rsync: connection unexpectedly closed' };
         mkdirSync(join(dest, 'dist'), { recursive: true });
         writeFileSync(join(dest, 'release.json'), JSON.stringify({ version: '0.4.11', sourceCommit: CUT, publicDir: `/home/remote/p-${host}/prep/public`, distDir: `/home/remote/p-${host}/prep/dist` }));
@@ -910,7 +916,8 @@ describe('prepare-remote', () => {
     const r = prepareRemote({ version: '0.4.11', sha: CUT, out, hosts: ['h1', 'h2'], mirror: '~/mirror/elanous-agent.git', exec: f.exec, log: () => {} });
     expect(r.ok).toBe(false);
     expect(r.attempts.map(a => a.outcome)).toEqual(['prepare-failed', 'mirror-stale']);
-    expect(r.attempts[0]!.detail).toContain('PWA 빌드 실패');
+    expect(r.attempts[0]!.detail).toContain('full.log unavailable, transcript=');
+    expect(readFileSync(r.attempts[0]!.detail.split('transcript=')[1]!, 'utf8')).toContain('PWA 빌드 실패');
     expect(existsSync(join(out, 'release.json'))).toBe(false);
     expect(f.calls.some(c => c.cmd !== 'ssh' && c.cmd !== 'rsync')).toBe(false);
     expect(f.calls.some(c => c.host === 'h1' && c.input?.includes('worktree remove'))).toBe(true); // the failed host's scratch is cleaned
@@ -1006,7 +1013,7 @@ test('quick surgery treats desktop signing failure as a release blocker card, ne
 
 test('desktop-build failure surfaces sanitized cause from receipt into hard-stop blocker card without skipping win-sign', async () => {
   const version = loadFeedPolicy().windows_first_stable;
-  const run = createRun(root, { version, quick: true, clock: CLOCK }, now, OPTS);
+  const run = createRun(root, { version, quick: true, prepDir: join(root, 'prepared'), clock: CLOCK }, now, OPTS);
   for (const [id, step] of Object.entries(run.steps)) {
     if (!['desktop-build', 'desktop-win-sign', 'desktop-win-feed-stage', 'desktop-feed-publish'].includes(id)) {
       step.status = 'done';
@@ -1024,12 +1031,27 @@ test('desktop-build failure surfaces sanitized cause from receipt into hard-stop
     cause: 'Mac signing configuration missing: APPLE_SIGN_KEYCHAIN_PASSWORD',
   }));
   await tickRelease(version, deps('live'));
+  expect(loadRun(root, version)!.steps['desktop-win-sign']!.status).toBe('running');
+  const commit = 'a'.repeat(40);
+  mkdirSync(dirname(run.prepDir), { recursive: true });
+  writeFileSync(join(dirname(run.prepDir), 'cut.sha'), commit);
+  const logs = dirname(receiptFile);
+  writeFileSync(join(logs, 'desktop-win-sign.receipt.json'), JSON.stringify({
+    version, commit, signed: true, windowsSigned: 'signed', signature: 'valid', timestamped: true,
+    assetsDir: logs, sha256: 'b'.repeat(64),
+  }));
+  await tickRelease(version, deps('live'));
+  await tickRelease(version, deps('live'));
+  writeFileSync(join(logs, 'desktop-feed-publish.receipt.json'), JSON.stringify({
+    version, commit, feedStatus: 'done', feedRunId: 'test-feed',
+  }));
+  await tickRelease(version, deps('live'));
   const updated = loadRun(root, version)!;
   const rows = readLedger(root, version);
   const card = rows.find(row => row.step === 'desktop-build' && row.kind === 'card');
   expect(updated.hardStop?.reason).toContain('mac-signing: Mac signing configuration missing');
   expect(String(card?.body ?? '')).toContain('mac-signing');
-  expect(updated.steps['desktop-win-sign']!.status).toBe('pending');
+  expect(updated.steps['desktop-feed-publish']!.exit).toBe(0);
   expect(updated.hardStop?.step).toBe('desktop-build');
 });
 

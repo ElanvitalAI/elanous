@@ -7,19 +7,21 @@
 // C: «onboarded» was not written down once, so each reader invented it.
 // Q: what does «onboarded» mean for a relay-brain host vs a permanent host, and who reads it?
 // A: one section — graphs/policies/guardian-spot-workers.yaml `onboard.done` — read here and nowhere else. A relay host (the selector
-//    `relay_host_when`: preemptible · a tag · a name prefix) runs its brain through the HQ relay (hq:<backend>), so its `never` list
+//    `relay_host_when`: preemptible · billing tag) runs its brain through the HQ relay (hq:<backend>), so its `never` list
 //    (codex binary · gh auth · codex login mirror) is never required of it. A permanent host keeps today's tools (bun · codex).
 //
 // 세 얼굴: 관측 = `onboardKindOf()` says relay|permanent and why / 판단 근거 = the policy section / 수복과 인계 = a reader that needs a
 //   check consults `requires()` — a missing tool on a relay host that the definition never asks for is not a failure.
 import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { billingTier } from '../resource-facts/spot-fact.js';
 import { parse } from 'yaml';
 
 export type OnboardKind = 'relay' | 'permanent';
 export interface OnboardSpec { readonly tools: readonly string[]; readonly never: readonly string[] }
 export interface OnboardDone {
-  readonly relayHostWhen: { readonly preemptible: boolean; readonly tagsAny: readonly string[]; readonly namePrefix: string | null };
+  readonly lanes?: readonly string[];
+  readonly relayHostWhen: { readonly preemptible: boolean; readonly tagsAny: readonly string[] };
   readonly relay: OnboardSpec;
   readonly permanent: OnboardSpec;
 }
@@ -48,20 +50,22 @@ export function parseOnboardDone(text: string): { done: OnboardDone | null; erro
     return { tools, never };
   };
   const done: OnboardDone = {
-    relayHostWhen: { preemptible: w.preemptible === true, tagsAny: strs(w.tags_any), namePrefix: typeof w.name_prefix === 'string' && w.name_prefix ? w.name_prefix : null },
+    lanes: strs(d.lanes),
+    relayHostWhen: { preemptible: w.preemptible === true, tagsAny: strs(w.tags_any) },
     relay: spec('relay'), permanent: spec('permanent'),
   };
-  if (!done.relayHostWhen.preemptible && !done.relayHostWhen.tagsAny.length && !done.relayHostWhen.namePrefix) errors.push('onboard.done.relay_host_when: one selector at least');
+  if (!done.relayHostWhen.preemptible && !done.relayHostWhen.tagsAny.length) errors.push('onboard.done.relay_host_when: one selector at least');
   return errors.length ? { done: null, errors } : { done, errors };
 }
 
 /** relay | permanent for one host, with the selector that decided it. Pure. */
 export function onboardKindOf(h: OnboardHostFact, d: OnboardDone): { kind: OnboardKind; why: string } {
   const w = d.relayHostWhen;
+  const tier = billingTier(h.tags);
+  if (tier && tier !== 'spot') return { kind: 'permanent', why: tier };
   if (w.preemptible && h.preemptible === true) return { kind: 'relay', why: 'preemptible' };
   const tag = (h.tags ?? []).find(t => w.tagsAny.includes(t));
   if (tag) return { kind: 'relay', why: tag };
-  if (w.namePrefix && h.host.startsWith(w.namePrefix)) return { kind: 'relay', why: `name ${w.namePrefix}*` };
   return { kind: 'permanent', why: 'no relay selector matched' };
 }
 
@@ -99,13 +103,34 @@ export function loadOnboardDone(path = onboardPolicyPath()): OnboardDone {
   cached = { path, done };
   return done;
 }
-/** The live kind of a host by name — the resource fact (preemptible · tags) when the registry knows it, else the name selector. */
+/** The live kind of a host by name — the resource fact (preemptible · tags) when the registry knows it, otherwise permanent. */
 export function liveOnboardKind(host: string, d: OnboardDone = loadOnboardDone()): { kind: OnboardKind; why: string } {
   let fact: OnboardHostFact = { host };
   try {
     const rf = require('../resource-facts/index.js') as typeof import('../resource-facts/index.js');
     const f = rf.resourceFacts().hosts.find(x => x.host === host) as (OnboardHostFact & { tags?: string[] }) | undefined;
     if (f) fact = { host, ...(typeof f.preemptible === 'boolean' ? { preemptible: f.preemptible } : {}), ...(f.tags ? { tags: f.tags } : {}) };
-  } catch { /* registry unreadable → the name selector alone */ }
+  } catch { /* registry unreadable → no evidence of spot billing */ }
   return onboardKindOf(fact, d);
+}
+
+/** Only the lanes of roles this worker actually received. Registry health changes invalidate older probes. */
+export function spotOnboardBlock(f: Partial<import('../resource-facts/types.js').HostFact> | undefined): string | null {
+  const { readinessCurrent, liveReadinessGate } = require('../host-readiness/index.js') as typeof import('../host-readiness/index.js');
+  const { laneBlocks } = require('../host-readiness/contract.js') as typeof import('../host-readiness/contract.js');
+  const { PURPOSE_ROLE, isRoutePurpose } = require('../resource-facts/route.js') as typeof import('../resource-facts/route.js');
+  const row = f && readinessCurrent(f);
+  if (!f || !row || row.verdict !== 'ready') return row?.failed.join(',') || 'readiness pending';
+  if (f.registryHealth && f.registryHealth !== 'ready') return `registry ${f.registryHealth}`;
+  const { done, contract } = liveReadinessGate();
+  if (!contract || !done?.lanes?.length || !f.roles?.length) return 'onboard lanes unavailable';
+  let blocked = 'no assigned onboard lane';
+  for (const lane of done.lanes) {
+    if (!isRoutePurpose(lane) || !contract.lanes.has(lane)) return `unknown onboard lane ${lane}`;
+    if (!f.roles.includes(PURPOSE_ROLE[lane])) continue;
+    const why = laneBlocks({ passed: row.passed ?? [] }, lane, contract);
+    if (!why) return null;
+    blocked = why;
+  }
+  return blocked;
 }

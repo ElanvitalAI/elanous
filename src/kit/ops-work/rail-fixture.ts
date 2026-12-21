@@ -4,5 +4,5 @@ import type { InProcessHandlerRegistry } from '../../graph-runner/in-process-reg
 
 export const healthyRailHandlers: InProcessHandlerRegistry = {
   'rail-canary': () => ({ ok: true, outcome: 'ok',
-    result: { passed: 3 }, evidence: { synthetic: true } }),
+    result: { passed: 3, open: 1 }, evidence: { synthetic: true } }),
 };

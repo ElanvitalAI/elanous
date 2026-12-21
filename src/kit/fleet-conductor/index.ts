@@ -1,3 +1,4 @@
+import { readShare, stageOrder, type StageShare } from './stage-share.js';
 import { classifyCapsuleStage, type CapsuleCode } from '../../worker/capsule-stage.js';
 // FLEET-CONDUCTOR-AS-ELAN (0.4.5 P0 · 대표 12-04) — the fleet conductor's pure verbs (no I/O). The graph
 // graphs/triggers/fleet-conductor.yaml runs them through its code nodes (./graph-nodes.ts); every number and every word they
@@ -13,6 +14,7 @@ import { classifyCapsuleStage, type CapsuleCode } from '../../worker/capsule-sta
 //
 // 세 얼굴: 관측 = each verb returns the reason with the value (route.why · verify errors · failure class) / 판단 근거 = the policy
 //          (no constant here) / 수복과 인계 = an unknown failure class or an unparseable batch output is `human`, never a guess.
+import { loadReadinessContract } from '../host-readiness/contract.js';
 import { bodyRoom, loadFleetPoolPolicy, type BodyFact } from '../../worker/fleet-pool.js';
 import { resolveHostRef, type HostLayout } from '../../worker/host-layout.js';
 import { DEFAULT_HQ_REPO_SEGMENTS } from '../resource-facts/defaults.js';
@@ -55,6 +57,7 @@ export interface BoardItem {
 }
 
 export interface Candidate {
+  readonly repairKey?: string;
   readonly split?: { parent: string; files: string[]; text: string };
   /** ROSTER-SUPPLY-FOLLOW-RANK: the cell's place on OP's roster (lifted · 0 = first) — the goal row keeps it so write ⊕ place keep the
    *  roster order · absent = unranked */
@@ -85,6 +88,10 @@ export interface FleetConductorPolicy {
     readonly lookahead: number;
     /** hard ceiling on goals one tick writes, whatever the deficit says */
     readonly goalsPerTickMax: number;
+    /** DSP-KPI-PICKABLE-HONEST: ended goals' PRs confirmed (one gh view each · cached for good) per tick · 0 = none */
+    readonly confirmClosedPerTick: number;
+    /** DSP-KPI-PICKABLE-HONEST: ended rows kept per retaken cell (newest first) */
+    readonly retakenHistoryMax: number;
     /** the throughput controller's lands-per-hour row older than this = unmeasured (room decides alone) */
     readonly throughputFreshMin: number;
     /** cell fields that say «not for a fleet capsule» (owner · claim · dispatch kind · disposition) — never a cell id list */
@@ -144,7 +151,8 @@ export interface FleetConductorPolicy {
     readonly repoUrl: string;
     /** a launch that failed moves to the next host; no new host is started past this many seconds of the place node */
     readonly placeBudgetSec: number;
-    readonly hostLoadPerCpuMax: number;
+    /** SPOT-HAND-FLEET-BODY: on a spot, batch room may follow RAM (÷ spotGibPerBatch) when that exceeds the CPU room. */
+    readonly spotGibPerBatch: number;
     /** FLEET-HOST-MULTI-BATCH: placed batches one host runs at once — min(hostBatchesMax, ⌊ncpu ÷ hostCoresPerBatch⌋), ≥ 1 */
     readonly hostBatchesMax: number;
     readonly hostCoresPerBatch: number;
@@ -159,6 +167,8 @@ export interface FleetConductorPolicy {
     readonly lostAfterMin: number;
     /** FLEET-BATCH-LIVENESS: harvest ticks in a row a host may not answer before its batch is lost */
     readonly unreachableTicks: number;
+    /** FLEET-ROOM-EXCLUDE-STUCK: a place-stuck list older than this (a few place ticks) no longer counts — the goals take room again */
+    readonly stuckTtlMin: number;
   };
   /** SPOT-SHIP-VIA-HQ: a preemptible host's capsule never pushes or opens a PR — HQ fetches its branch, pushes it, opens the draft PR */
   readonly ship: {
@@ -209,7 +219,7 @@ export interface FleetConductorPolicy {
   /** FLEET-YIELD-CAPACITY: free hand hosts 0 while goals wait under the land target → one capacity ask on the spot path */
   readonly capacity: { readonly ask: { readonly maxExtra: number; readonly ttlMin: number } };
   /** FLEET-YIELD-MIX: under the land target this share of each batch (and of the waiting queue) is new board cells, never all repairs */
-  readonly mix: { readonly featureShare: number };
+  readonly mix: { readonly featureShare: number; readonly stageShare?: StageShare };
   readonly pass: { readonly evidenceLine: string };
   readonly notify: { readonly from: string; readonly to: string };
   readonly lock: { readonly staleMin: number };
@@ -264,6 +274,8 @@ const ACTIONS: readonly FailureAction[] = ['retry', 'organ', 'human', 'next', 'r
 
 /** `layout` = the host layout `{host: kind}` paths resolve through (graphs/policies/elan-workdir.yaml · HOST-LAYOUT-YAML). */
 export function parseFleetConductorPolicy(doc: unknown, layout?: HostLayout): FleetConductorPolicy {
+  const fleet = loadReadinessContract().placement?.actions['fleet-goal'];
+  if (!fleet?.batches_max || !fleet.cores_per_batch || !fleet.spot_gib_per_batch) throw new Error('Missing fleet-goal batch limits');
   const d = rec(doc, 'root');
   if (d.schema !== 1) throw new Error('fleet-conductor policy: schema must be 1');
   const b = rec(d.board, 'board');
@@ -335,7 +347,7 @@ export function parseFleetConductorPolicy(doc: unknown, layout?: HostLayout): Fl
   for (const k of [defaultKind, ...kinds.map(x => x.kind)]) if (!templates[k]) throw new Error(`fleet-conductor policy: templates.${k} missing`);
   return {
     board: {
-      lookahead: num(b, 'lookahead', 'board', false), goalsPerTickMax: num(b, 'goals_per_tick_max', 'board'), throughputFreshMin: num(b, 'throughput_fresh_min', 'board'), eligible: eligibleOf(rec(b.eligible, 'board.eligible')),
+      lookahead: num(b, 'lookahead', 'board', false), goalsPerTickMax: num(b, 'goals_per_tick_max', 'board'), confirmClosedPerTick: num(b, 'confirm_closed_per_tick', 'board'), retakenHistoryMax: num(b, 'retaken_history_max', 'board'), throughputFreshMin: num(b, 'throughput_fresh_min', 'board'), eligible: eligibleOf(rec(b.eligible, 'board.eligible')),
       setArgv: strs(b, 'set_argv', 'board'), env,
       timeoutSec: num(b, 'timeout_sec', 'board'), priorities: strs(b, 'priorities', 'board'), statuses: strs(b, 'statuses', 'board'),
       evidenceMarker: str(b, 'evidence_marker', 'board'), skip: strs(b, 'skip', 'board', true),
@@ -356,11 +368,11 @@ export function parseFleetConductorPolicy(doc: unknown, layout?: HostLayout): Fl
           providerEnv: str(m, 'provider_env', 'placement.account.mix'), modelEnv: str(m, 'model_env', 'placement.account.mix'),
           brainRole: str(m, 'brain_role', 'placement.account.mix') } }))(rec(acc.mix, 'placement.account.mix'))) },
       remoteRepo: resolveHostRef(p.remote_repo, 'fleet-conductor policy: placement.remote_repo', layout), repoUrl: str(p, 'repo_url', 'placement'),
-      placeBudgetSec: num(p, 'place_budget_sec', 'placement'), hostLoadPerCpuMax: num(p, 'host_load_per_cpu_max', 'placement'),
-      hostBatchesMax: Math.max(1, Math.floor(num(p, 'host_batches_max', 'placement'))), hostCoresPerBatch: num(p, 'host_cores_per_batch', 'placement'), remoteWork: resolveHostRef(p.remote_work, 'fleet-conductor policy: placement.remote_work', layout),
+      placeBudgetSec: num(p, 'place_budget_sec', 'placement'),
+      hostBatchesMax: fleet.batches_max, spotGibPerBatch: fleet.spot_gib_per_batch, hostCoresPerBatch: fleet.cores_per_batch, remoteWork: resolveHostRef(p.remote_work, 'fleet-conductor policy: placement.remote_work', layout),
       sshArgv: strs(p, 'ssh_argv', 'placement'), scpArgv: strs(p, 'scp_argv', 'placement'),
       launchTimeoutSec: num(p, 'launch_timeout_sec', 'placement'), readTimeoutSec: num(p, 'read_timeout_sec', 'placement'),
-      spawnMaxBufferBytes: num(p, 'spawn_max_buffer_bytes', 'placement'), lostAfterMin: num(p, 'lost_after_min', 'placement'), unreachableTicks: num(p, 'unreachable_ticks', 'placement'),
+      spawnMaxBufferBytes: num(p, 'spawn_max_buffer_bytes', 'placement'), lostAfterMin: num(p, 'lost_after_min', 'placement'), unreachableTicks: num(p, 'unreachable_ticks', 'placement'), stuckTtlMin: num(p, 'stuck_ttl_min', 'placement'),
     },
     ship,
     autopsy: { classes, defaultAction, recardPerTick: num(a, 'recard_per_tick', 'autopsy'), onMainScan: num(a, 'on_main_scan', 'autopsy'), splitWhenSpent: strs(a, 'split_when_spent', 'autopsy', true), splitNow: strs(a, 'split_now', 'autopsy', true),
@@ -379,7 +391,7 @@ export function parseFleetConductorPolicy(doc: unknown, layout?: HostLayout): Fl
       repairBoards: (Array.isArray(g.repair_boards) ? g.repair_boards : []).map((b, i) => ({ kind: str(rec(b, `pregate.repair_boards[${i}]`), 'kind', `pregate.repair_boards[${i}]`), version: re(rec(b, `pregate.repair_boards[${i}]`).version, `pregate.repair_boards[${i}].version`) })),
     },
     capacity: { ask: { maxExtra: num(capAsk, 'max_extra', 'capacity.ask'), ttlMin: num(capAsk, 'ttl_min', 'capacity.ask') } },
-    mix: { featureShare: share },
+    mix: { featureShare: share, stageShare: readShare(rec(d.mix, 'mix').stage_share) },
     pass: { evidenceLine: str(ps, 'evidence_line', 'pass') },
     notify: { from: str(n, 'from', 'notify'), to: str(n, 'to', 'notify') },
     lock: { staleMin: num(l, 'stale_min', 'lock') },
@@ -462,6 +474,23 @@ export const CONTRACTLESS_CELL_REASON = 'Skipped (missing contract)';
 /** GOAL-CONTRACT-AT-REGISTRATION: the reason a skipped contractless cell carries on candidates.json — the BRD supply queue's name */
 export const NEEDS_CONTRACT_REASON = 'needs-contract';
 
+/** SUPPLY-KPI-PICKABLE-PER-IDLE — why the read node does not pick one board cell (its OWN admission, in the order it applies) · null =
+ *  pickable on the board (the busy check — a live claim / an open PR — is the read node's, on top). `taken:<status>` names the
+ *  conductor ledger goal holding the cell (a done / carded goal holds it too — the DSP-KPI-PICKABLE-HONEST input). Pure. */
+export type BoardCellWhy = 'status' | 'priority' | 'evidence' | `taken:${string}` | 'skip-id' | `ineligible:${string}` | 'contract';
+export function boardCellWhy(x: BoardItem, goals: Readonly<Record<string, { readonly status?: string }>> | ReadonlySet<string>, p: FleetConductorPolicy, nowMs: number): BoardCellWhy | null {
+  if (!p.board.priorities.includes(x.priority ?? '')) return 'priority';
+  if (!p.board.statuses.includes(x.status ?? '')) return 'status';
+  if ((x.doneCriterion ?? '').includes(p.board.evidenceMarker)) return 'evidence';
+  const held = goals instanceof Set ? (goals.has(x.id) ? 'goal' : null) : (goals as Record<string, { status?: string }>)[x.id] ? ((goals as Record<string, { status?: string }>)[x.id]!.status ?? 'goal') : null;
+  if (held) return `taken:${held}`;
+  if (p.board.skip.some(s => x.id.includes(s))) return 'skip-id';
+  const why = ineligibleWhy(x, p, nowMs);
+  if (why !== null) return `ineligible:${why.split(' ')[0]}`;
+  if (!cellContractOf(x) && !inheritedContract({ id: x.id, kind: kindOf(x.id, p) }, p)) return 'contract';
+  return null;
+}
+
 /** Reject otherwise eligible code cells before either the general or feature candidate slots are assigned. `needsContract` names
  *  every skipped cell (GOAL-CONTRACT-AT-REGISTRATION — a bare count hid which cells BRD has to supply). */
 export function admitBoardCells(items: readonly BoardItem[], taken: ReadonlySet<string>, p: FleetConductorPolicy, nowMs: number): { eligible: BoardItem[]; contractless: number; needsContract: string[] } {
@@ -469,12 +498,10 @@ export function admitBoardCells(items: readonly BoardItem[], taken: ReadonlySet<
   const needsContract: string[] = [];
   let contractless = 0;
   for (const item of items) {
-    if (!boardCandidateEligible(item, taken, p, nowMs)) continue;
-    if (!cellContractOf(item) && !inheritedContract({ id: item.id, kind: kindOf(item.id, p) }, p)) {
-      contractless++;
-      needsContract.push(item.id);
-      continue;
-    }
+    // the one admission (boardCellWhy) — the supply KPI reads the same verdicts (SUPPLY-KPI-PICKABLE-PER-IDLE)
+    const why = boardCellWhy(item, taken, p, nowMs);
+    if (why === 'contract') { contractless++; needsContract.push(item.id); continue; }
+    if (why !== null) continue;
     eligible.push(item);
   }
   return { eligible, contractless, needsContract };
@@ -509,10 +536,11 @@ export function rosterCmp(rank: ReadonlyMap<string, number> | undefined, a: stri
 export function pickCandidates(version: string, items: readonly BoardItem[], taken: ReadonlySet<string>, p: FleetConductorPolicy, limit: number, nowMs = Date.now(), rank?: ReadonlyMap<string, number>): Candidate[] {
   const prio = (x: BoardItem): number => p.board.priorities.indexOf(x.priority ?? '');
   const kindRank = (x: BoardItem): number => { const k = p.board.kinds.findIndex(k => x.id.startsWith(k.prefix)); return k < 0 ? p.board.kinds.length : k; };
-  return items
+  const ordered = items
     .filter(x => boardCandidateEligible(x, taken, p, nowMs))
     .map((x, i) => ({ x, i }))
-    .sort((a, b) => rosterCmp(rank, a.x.id, b.x.id) || prio(a.x) - prio(b.x) || kindRank(a.x) - kindRank(b.x) || a.i - b.i)
+    .sort((a, b) => rosterCmp(rank, a.x.id, b.x.id) || prio(a.x) - prio(b.x) || kindRank(a.x) - kindRank(b.x) || a.i - b.i);
+  return stageOrder(ordered, p.mix.stageShare, a => kindOf(a.x.id, p), a => rank?.has(a.x.id) ? a.x.id : String(prio(a.x)))
     .slice(0, Math.max(0, limit))
     .map(({ x }) => {
       const contract = cellContractOf(x);
@@ -560,9 +588,10 @@ export function inheritedContract(g: { id: string; kind: string; goal?: string; 
 export function mergeBoards(perBoard: ReadonlyArray<readonly Candidate[]>, p: FleetConductorPolicy, limit: number, rank?: ReadonlyMap<string, number>): Candidate[] {
   const prio = (c: Candidate): number => p.board.priorities.indexOf(c.priority);
   const seen = new Set<string>();
-  return perBoard.flatMap((cs, b) => cs.map((c, i) => ({ c, b, i })))
+  const ordered = perBoard.flatMap((cs, b) => cs.map((c, i) => ({ c, b, i })))
     .sort((x, y) => rosterCmp(rank, x.c.id, y.c.id) || prio(x.c) - prio(y.c) || x.b - y.b || x.i - y.i)
-    .filter(({ c }) => (seen.has(c.id) ? false : (seen.add(c.id), true)))
+    .filter(({ c }) => (seen.has(c.id) ? false : (seen.add(c.id), true)));
+  return stageOrder(ordered, p.mix.stageShare, x => x.c.kind, x => rank?.has(x.c.id) ? x.c.id : String(prio(x.c)))
     .slice(0, Math.max(0, limit)).map(({ c }) => c);
 }
 
@@ -662,7 +691,7 @@ export function writeGoal(c: Candidate, brief: string, p: FleetConductorPolicy):
   const vars: Record<string, string> = {
     id: c.id, version: c.version, priority: c.priority, title: c.title || '(none)', done: c.done || '(none written — derive 2–4 observable done-when lines from the title)',
     scene_ref: sceneRefFor(c.id, c.world, c.contract),
-    world: c.world, branch: branchOf(c), brief, rules: p.templates.rules ?? '',
+    world: c.world, branch: branchOf(c), repair_key: c.repairKey ?? '', brief, rules: p.templates.rules ?? '',
   };
   const goal = fillTemplate(p.templates[c.kind] ?? p.templates[p.board.defaultKind]!, vars);
   // FLEET-CONDUCTOR-SPOT-GOAL-CONTRACT (12-11: 27 hand missions and every capsule LAND-REPAIR goal refused at launch by
@@ -876,7 +905,32 @@ export const sshArgvFor = (argv: readonly string[], hasInput: boolean): readonly
 /** The remote shell that makes sure the host's fleet checkout exists and sits on origin/main — a worktree of the host's HQ bare
  *  repository when it has one (no second object store), otherwise a fresh clone — then cds into it. Idempotent: an existing
  *  checkout is only fetched and detached. Every failing step names itself on stderr. */
+/** FLEET-CHECKOUT-RACE-LOCK (12-21 07:5x KST: 106 «checkout-race» drops in 3 h — up to 5 missions on one host ran this bootstrap at
+ *  once against the ONE fleet checkout: «cannot lock ref 'refs/remotes/origin/main': is at X but expected Y» · «invalid reference:
+ *  FETCH_HEAD» · the judge butler's scene-author goals spent their retries on the same race). One host-wide lock (a mkdir — flock is
+ *  missing on macOS) serialises the shared steps: create/move the fleet checkout, fetch, and (for a mission) add its own worktree.
+ *  A lock older than 15 min is a dead holder's and is taken over. Every exit path releases it. */
+export function fleetCheckoutLockLines(p: FleetConductorPolicy): string[] {
+  // the lock sits beside the fleet checkout (placement.remote_repo) — no new home path
+  return [
+  `fleet_lock=${remoteHomePath(p.placement.remoteRepo)}'.checkout-lock'`,
+  'fleet_unlock() { rmdir "$fleet_lock" 2>/dev/null || true; }',
+  'fleet_lock_n=0',
+  'until mkdir "$fleet_lock" 2>/dev/null; do',
+  '  if [ -n "$(find "$fleet_lock" -maxdepth 0 -mmin +15 2>/dev/null)" ]; then rmdir "$fleet_lock" 2>/dev/null; continue; fi',
+  '  fleet_lock_n=$((fleet_lock_n + 1))',
+  '  [ "$fleet_lock_n" -ge 900 ] && { echo "fleet checkout: lock $fleet_lock held over 15 min" >&2; exit 83; }',
+  '  sleep 1',
+  'done',
+  ];
+}
+
 export function fleetCheckoutScript(p: FleetConductorPolicy, hqRepo = `~/${DEFAULT_HQ_REPO_SEGMENTS.join('/')}`): string {
+  return [...fleetCheckoutLockLines(p), fleetCheckoutBody(p, hqRepo), 'fleet_unlock'].join('\n');
+}
+
+/** The checkout steps without the lock (callers hold fleetCheckoutLockLines · every failing exit releases it). */
+function fleetCheckoutBody(p: FleetConductorPolicy, hqRepo = `~/${DEFAULT_HQ_REPO_SEGMENTS.join('/')}`): string {
   const repo = remoteHomePath(p.placement.remoteRepo); const src = remoteHomePath(hqRepo);
   const main = `'+refs/heads/main:refs/remotes/origin/main'`;
   const githubRepo = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+?)(?:\.git)?$/.exec(p.placement.repoUrl)?.[1];
@@ -893,21 +947,29 @@ export function fleetCheckoutScript(p: FleetConductorPolicy, hqRepo = `~/${DEFAU
     ] : []),
     `if [ ! -e ${repo}/.git ]; then`,
     `  if [ -d ${src} ]; then`,
-    `    { git --git-dir=${src} fetch -q origin ${main} && git --git-dir=${src} worktree prune && git --git-dir=${src} worktree add -q --detach ${repo} origin/main; } || { echo "fleet checkout: worktree add from ${hqRepo} failed" >&2; exit 81; }`,
+    `    { git --git-dir=${src} fetch -q origin ${main} && git --git-dir=${src} worktree prune && git --git-dir=${src} worktree add -q --detach ${repo} origin/main; } || { echo "fleet checkout: worktree add from ${hqRepo} failed" >&2; fleet_unlock; exit 81; }`,
     `  else`,
-    `    git clone -q ${shellQuote(p.placement.repoUrl)} ${repo} || { echo "fleet checkout: clone into ${p.placement.remoteRepo} failed" >&2; exit 81; }`,
+    `    git clone -q ${shellQuote(p.placement.repoUrl)} ${repo} || { echo "fleet checkout: clone into ${p.placement.remoteRepo} failed" >&2; fleet_unlock; exit 81; }`,
     `  fi`,
     `fi`,
-    `cd ${repo} && git fetch -q origin ${main} && git checkout -q --detach origin/main || { echo "fleet checkout: ${p.placement.remoteRepo} could not move to origin/main" >&2; exit 82; }`,
+    `cd ${repo} && git fetch -q origin ${main} && git checkout -q --detach origin/main || { echo "fleet checkout: ${p.placement.remoteRepo} could not move to origin/main" >&2; fleet_unlock; exit 82; }`,
   ].join('\n');
 }
 
 /** The mission runs in its own worktree and inherits the bootstrap's Git transport. */
-export function fleetMissionCheckoutScript(policy: FleetConductorPolicy, repairPr: number | null, hqRepo?: string): string {
+export function fleetMissionCheckoutScript(policy: FleetConductorPolicy, repairPr: number | null, hqRepo?: string, resume?: string): string {
+  if (resume && !/^park\/[A-Za-z0-9._-]+\/[a-f0-9]{12}$/.test(resume)) throw Error('Invalid resume branch');
   return [
-    fleetCheckoutScript(policy, hqRepo),
-    ...(repairPr ? [`git fetch -q origin pull/${repairPr}/head || exit 1`] : []),
-    `git worktree add -q --detach "$w/tree" ${repairPr ? 'FETCH_HEAD' : 'origin/main'} || exit 1`,
+    ...fleetCheckoutLockLines(policy),
+    fleetCheckoutBody(policy, hqRepo),
+    ...(repairPr ? [`git fetch -q origin pull/${repairPr}/head || { fleet_unlock; exit 1; }`] : []),
+    ...(repairPr ? ['repair_head=$(git rev-parse --verify FETCH_HEAD) || { fleet_unlock; exit 1; }'] : []),
+    `git worktree add -q ${resume && !repairPr ? '' : '--detach '}"$w/tree" ${repairPr ? 'origin/main' : resume ?? 'origin/main'} || { fleet_unlock; exit 1; }`,
+    'fleet_unlock',
     'cd "$w/tree" || exit 1',
+    ...(repairPr ? [
+      'git -c user.name=elanous-capsule -c user.email=capsule@elanous.invalid merge -q --no-edit "$repair_head" >&2 || exit 1',
+      ...(resume ? [`git merge -q --no-edit ${resume} >&2 || exit 1`] : []),
+    ] : []),
   ].join('\n');
 }

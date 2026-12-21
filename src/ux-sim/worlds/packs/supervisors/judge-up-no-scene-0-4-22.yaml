@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: JUDGE-UP-NO-SCENE-0-4-22
+    module: src/ux-sim/sim-world/supervisors/JUDGE-UP-NO-SCENE-0-4-22.ts

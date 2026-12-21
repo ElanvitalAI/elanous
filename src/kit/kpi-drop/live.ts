@@ -29,7 +29,10 @@ export function readRefusals(stateRoot: string, nowMs: number, windowMin: number
     return text.split('\n').flatMap((l) => {
       if (!l.trim()) return [];
       try { const r = JSON.parse(l) as { event?: string; cls?: string; at?: string; synthetic?: boolean };
-        return r.event === 'refused' && !r.synthetic && typeof r.cls === 'string' && typeof r.at === 'string' && Date.parse(r.at) >= since ? [{ cls: r.cls }] : []; } catch { return []; }
+        if (r.event !== 'refused' || r.synthetic || typeof r.cls !== 'string' || typeof r.at !== 'string') return [];
+        const at = Date.parse(r.at);
+        return at >= since && at <= nowMs ? [{ cls: r.cls }] : [];
+      } catch { return []; }
     });
   } catch { return null; }
 }

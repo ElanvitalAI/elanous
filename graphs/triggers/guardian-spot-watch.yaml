@@ -12,7 +12,8 @@ loop:
   root: 수호자
   managed_by: trigger-registry
   description: >-
-    Every minute, for each live spot worker of the guardian ledger: read the notice its watcher wrote (ssh) and, when there is none,
+    Guardian lease failure streaks trigger a same-pulse cloud check. The minute watch also prioritizes these spots, bypassing SSH.
+    For other live workers read the watcher notice (ssh) and, when there is none,
     the cloud state; a notice or a vanishing machine becomes the going-away world fact (atomic file per host), the worker leaves the
     ready pool and the pregate pool at once, and a machine the cloud already removed is closed on the meter. Facts past goneBy are
     pruned after keep_after_gone_min. Every number lives in graphs/policies/guardian-spot-workers.yaml.

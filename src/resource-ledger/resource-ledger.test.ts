@@ -8,7 +8,7 @@ import { buildResourceLedgerSnapshot, collectResourceMeasurement, registerResour
 import { compactPolicyPath, compactResourceLedger, parseCompactPolicy } from './compact.js';
 import { foldBrainFacts } from '../kit/brain-door/ledger.js';
 import { capacityDoorActor } from '../kit/capacity-door/live.js';
-import { projectHostReadiness } from './host-readiness.js';
+import { heartbeatDiagnostics } from './host-readiness.js';
 import { Command } from 'commander';
 
 const dirs: string[] = [];
@@ -341,7 +341,7 @@ test('compaction preserves brain suffix, readiness on delayed delivery, decision
   writeFileSync(path, history.map(e => JSON.stringify(e) + '\n').join(''));
   const snapshot = () => {
     const events = readResourceLedger(path);
-    return { book: foldBrainFacts(events.filter(e => e.event === 'brain-observed')), ready: projectHostReadiness(events, now) };
+    return { book: foldBrainFacts(events.filter(e => e.event === 'brain-observed')), ready: heartbeatDiagnostics(events, now) };
   };
   const before = snapshot();
   const report = compactResourceLedger(path, { ...policy, minBytes: 0 }, now);

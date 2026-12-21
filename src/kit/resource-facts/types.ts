@@ -18,7 +18,10 @@ export type HostHealth = typeof HOST_HEALTH[number];
 
 export type FactSource = 'ledger' | 'policy' | 'default';
 
+export interface SpotProfile { tailnetIp: string | null; ramGiB?: number }
+
 export interface HostFact {
+  readonly spotProfile?: SpotProfile;
   readonly host: string;
   readonly roles: readonly HostRole[];
   /** A paid VM (cloud). Never routed unless `paidApproved`. */
@@ -61,6 +64,7 @@ export interface HostFact {
   readonly repoMissingStreak?: number;
   /** HOST-READINESS-GATE: GUARDIAN's last readiness verdict for the host (world registry meta.readiness · kit/host-readiness) ·
    *  absent = never measured. Placement lanes admit only `ready` (route.ts eligibility · graphs/policies/host-readiness.yaml gate). */
+  readonly capability?: unknown;
   readonly readiness?: import('../host-readiness/index.js').ReadinessRow;
   /** HOST-READINESS-GATE (OP 12-19): when GUARDIAN's registry last changed this host's health (meta.registryHealthAt) · absent = unknown. */
   readonly registryHealthAt?: string;
@@ -168,7 +172,7 @@ export interface ResourceFacts {
 /** The policy file (under state) — every field optional; a missing field falls through to the code default. */
 export interface PolicyFile {
   readonly warmPoolQuotas?: Readonly<Record<string, Readonly<Partial<Record<'lite' | 'standard', number>>>>>;
-  readonly hosts?: Readonly<Record<string, Partial<Pick<HostFact, 'roles' | 'paid' | 'paidApproved' | 'hq' | 'health' | 'priority' | 'ncpu' | 'note' | 'preemptible' | 'tags' | 'state' | 'registryHealth'>>>>;
+  readonly hosts?: Readonly<Record<string, Partial<Pick<HostFact, 'roles' | 'paid' | 'paidApproved' | 'hq' | 'health' | 'priority' | 'ncpu' | 'note' | 'spotProfile' | 'preemptible' | 'tags' | 'state' | 'registryHealth'>>>>;
   readonly accountNames?: Readonly<Record<string, readonly string[]>>;
   readonly review?: Partial<ReviewPolicy>;
   /** Routes / uses replace same-named defaults; alarmTo replaces the default. */

@@ -94,7 +94,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         const minutes = rows(root, 'minutes');
         assert.equal(minutes.length, 1);
         const [m] = minutes;
-        assert.deepEqual(m.table.map((s: StageRow) => s.id), ['ready', 'claim', 'impl', 'pr', 'review', 'pregate', 'judge', 'land']);
+        assert.deepEqual(m.table.map((s: StageRow) => s.id), ['ready', 'claim', 'fleet', 'impl', 'pr', 'inventory', 'review', 'pregate', 'judge', 'land', 'rail', 'capacity']);
         assert.deepEqual([m.chair, m.signal, m.owner], ['COS', signal, owner]);
         const rx = rows(root, 'rx');
         assert.equal(rx.length, 1);
