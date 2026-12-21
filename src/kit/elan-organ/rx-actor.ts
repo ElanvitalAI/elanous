@@ -11,6 +11,7 @@
 //
 // 세 얼굴: 관측 = the organ Rx ledgers (kit/elan-ledger readRx · latest row per id) / 판단 근거 = the row's actor · status · its
 //   unit `<cell>@<board>` / 수복과 인계 = the named cell is paired first by DSP · a row past due moves along its succession (sweep).
+import { organId } from '../../loop-agent/organ-id.js';
 import { existsSync, readFileSync } from 'node:fs';
 import { loadElanLedgerPolicy, normalizeRx, readRx, rxPath, type RxRow, type RxStatus } from '../elan-ledger/index.js';
 import { loadOrgans } from './spec.js';
@@ -28,7 +29,7 @@ export function rxUnitOf(id: string): { organ: string; cell: string; board: stri
 export function owedCells(rows: ReadonlyArray<{ readonly id: string; readonly actor: string; readonly status: RxStatus }>, actor: string, board: string): Set<string> {
   const out = new Set<string>();
   for (const r of rows) {
-    if (r.actor.toUpperCase() !== actor.toUpperCase() || !OWED.has(r.status)) continue;
+    if (organId(r.actor) !== organId(actor) || !OWED.has(r.status)) continue;
     const u = rxUnitOf(r.id);
     if (u && u.board === board) out.add(u.cell);
   }
@@ -81,7 +82,7 @@ export function owedRx(stateRoot: string, actor: string, organIds?: readonly str
   const ids = organIds ?? [...loadOrgans().flatMap(o => (o.spec ? [o.spec.id] : [])), 'elan-contract'];
   const p = loadElanLedgerPolicy();
   const rows: OwedRx[] = []; const unreadable: Array<{ organ: string; why: string }> = [];
-  const who = actor.trim().toUpperCase();
+  const who = organId(actor);
   for (const organ of ids) {
     const r = readRxStrict(rxPath(stateRoot, 'organ', { organ }, p));
     if (r.why) { unreadable.push({ organ, why: r.why }); continue; }

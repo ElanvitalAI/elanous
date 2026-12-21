@@ -26,7 +26,7 @@ export function registerFanoutCommands(side: Command, deps: FanoutCliDeps): void
   const readText = (path: string): string | undefined => { try { return readFileSync(path, 'utf8'); } catch { return undefined; } };
   side.command('fanout')
     .description('Open one tab per item in a workspace («<prefix>·<i>»), each running the command with {item} (shell-quoted) and {i}; --max K queues the rest until earlier tabs exit. Prints the run record (runId) for `els gather`')
-    .option('--tag <selector>', 'world ledger device tags, e.g. role:els — "열린 탭 수를 알려줘" or "count panes"')
+    .option('--tag <selector>', 'world ledger device tags, e.g. role:els — "count open tabs" or "count panes"; returns one run-linked result card')
     .option('--ws <workspace>', 'workspace (created if missing)')
     .option('--over <file|N>', 'items: a file (one per line) or a count N (1..N)')
     .option('--name <prefix>', 'tab name prefix', FANOUT_DEFAULT_PREFIX)

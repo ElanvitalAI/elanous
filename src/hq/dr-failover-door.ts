@@ -20,10 +20,11 @@ import { Database } from 'bun:sqlite';
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { homedir, hostname } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
+import defaults from '../../graphs/policies/hq-dr-failover-door.yaml';
 import { parse } from 'yaml';
 import { getElanousConfigDir } from '../elanous-config-dir.js';
 import { DR_LADDER_POLICY, kst, loadDrLadderPolicy, telegramSender, type DrDecisionFile, type DrLadderPolicy } from './dr-ladder.js';
-import { drLivenessMain } from './dr-failover-liveness.js';
+import { drLivenessMain, reportPolicyFailure, type GetMe } from './dr-failover-liveness.js';
 
 export const GOLDEN_POLICY_PATH = resolve(import.meta.dir, '../../graphs/policies/guardian-daily-golden.yaml');
 export const BACKUP_POLICY_PATH = resolve(import.meta.dir, '../../graphs/policies/hq-backup-chain.yaml');
@@ -37,11 +38,12 @@ export interface DoorPolicy {
   decisionFreshMin: number;
   requestTtlMin: number;
   lockWaitMs: number;
+  startRetrySec: number;
   hqPingAttempts: number;
   cardCommand: string[];
   files: { doorLedger: string; request: string; crownAnswers: string };
   phone: { channel: string; command: string; menuTtlMin: number; expectedGap: string; files: { offset: string; menu: string; ledger: string } };
-  liveness: { ladderMaxAgeMin: number; pollerUnit: string; goldenMaxAgeH: number; credUri: string; credMaxAgeMin: number; standbyViewMaxMin: number; ledger: string; alertOnUnmeasured: boolean };
+  liveness: { ladderMaxAgeMin: number; pollerUnit: string; goldenMaxAgeH: number; credUri: string; credMaxAgeMin: number; standbyViewMaxMin: number; alertOnUnmeasured: boolean };
 }
 
 const need = (v: unknown, w: string): string => { if (typeof v !== 'string' || !v) throw new Error(`hq-dr-failover-door: ${w} must be a string`); return v; };
@@ -62,6 +64,7 @@ export function loadDoorPolicy(path = DR_DOOR_POLICY, read: (path: string) => st
     confirm: { env: need(c.env, 'confirm.env'), value: need(c.value, 'confirm.value') },
     decisionFreshMin: needNum(dec.fresh_min, 'decision.fresh_min'),
     requestTtlMin: needNum(rq.ttl_min, 'request.ttl_min'),
+    startRetrySec: Math.max(1, Math.min(Math.floor(needNum(dec.retry_sec, 'decision.retry_sec')), needNum(dec.fresh_min, 'decision.fresh_min') * 60)),
     lockWaitMs: needNum(map(d.lock, 'lock').wait_ms, 'lock.wait_ms'),
     hqPingAttempts: Math.max(1, Math.floor(needNum(pr.hq_ping_attempts, 'probe.hq_ping_attempts'))),
     cardCommand: card as string[],
@@ -72,7 +75,7 @@ export function loadDoorPolicy(path = DR_DOOR_POLICY, read: (path: string) => st
     liveness: { ladderMaxAgeMin: needNum(lv.ladder_max_age_min, 'liveness.ladder_max_age_min'), pollerUnit: need(lv.poller_unit, 'liveness.poller_unit'),
       goldenMaxAgeH: needNum(lv.golden_max_age_h, 'liveness.golden_max_age_h'), credUri: need(lv.cred_uri, 'liveness.cred_uri'),
       credMaxAgeMin: needNum(lv.cred_max_age_min, 'liveness.cred_max_age_min'), standbyViewMaxMin: needNum(lv.standby_view_max_min, 'liveness.standby_view_max_min'),
-      ledger: need(lv.ledger, 'liveness.ledger'), alertOnUnmeasured: lv.alert_on_unmeasured === true },
+      alertOnUnmeasured: lv.alert_on_unmeasured !== false },
   };
 }
 
@@ -84,7 +87,8 @@ export interface DoorPorts {
   run(cmd: string, args: readonly string[], env?: Record<string, string>): RunResult;
   home: string;
   env: Record<string, string | undefined>;
-  send(text: string): Promise<{ sent: boolean; why?: string }>;     // the DR telegram channel
+  getMe?: GetMe;
+  send(text: string): Promise<{ sent: boolean; messageId?: number; why?: string }>;     // the DR telegram channel
   readText(path: string): string;                                   // every file read of the door (throws when missing) — tests count them
 }
 
@@ -110,14 +114,18 @@ function gcloudEnv(ports: DoorPorts, dp: DoorPolicy): Record<string, string> {
 }
 
 export function newestDecision(dir: string, nowSec: number, read: (path: string) => string = readUtf8): DoorObservation['latest'] {
+  const unreadable = { id: '?', scenario: 'unreadable', approval: '?', target: '?', ageMin: Infinity };
   let files: string[] = [];
-  try { files = readdirSync(dir).filter((f) => f.endsWith('.json')); } catch { return null; }
+  try { files = readdirSync(dir).filter((f) => f.endsWith('.json')); } catch (e) {
+    return (e as NodeJS.ErrnoException).code === 'ENOENT' ? null : unreadable;
+  }
   let best: { f: string; m: number } | null = null;
-  for (const f of files) { try { const m = statSync(join(dir, f)).mtimeMs; if (!best || m > best.m) best = { f, m }; } catch { /* raced away */ } }
+  for (const f of files) { try { const m = statSync(join(dir, f)).mtimeMs; if (!best || m > best.m) best = { f, m }; } catch { return unreadable; } }
   if (!best) return null;
   const mtimeAgeMin = Math.max(0, Math.round((nowSec * 1000 - best.m) / 60_000));
   try {
     const d = JSON.parse(read(join(dir, best.f))) as Partial<DrDecisionFile>;
+    if (!d.decision_id || !d.scenario || !d.approval?.state || !d.target) return unreadable;
     const fence = d.fence && typeof d.fence.demote === 'string' && typeof d.fence.lease_generation === 'number' ? { demote: d.fence.demote, generation: d.fence.lease_generation } : null;
     // Age = the older of the file's mtime (what the VM's verify uses) and its own decided time (an unreadable time = too old to reuse).
     const decided = kstSec(d.decided_kst);
@@ -204,6 +212,7 @@ export function judgeDoor(o: DoorObservation, lp: DrLadderPolicy, dp: DoorPolicy
           : `cloud VM ${o.target} ${o.vm.status}` },
   ];
   const l = o.latest;
+  if (l?.scenario === 'unreadable') guards.push({ id: 'decision-readable', ok: false, text: 'Cannot verify the latest decision. Inspect the decision directory.' });
   // Reuse only a decision the VM would still admit for THIS lease: same target · approved · fresh · fence = the current holder ⊕ generation.
   const reuse = l && l.scenario === 'B_CLOUD' && (l.approval === 'yes' || l.approval === 'auto') && l.target === o.target && l.ageMin < dp.decisionFreshMin
     && !!o.lease && l.fence?.demote === o.lease.holder && l.fence?.generation === o.lease.generation
@@ -235,8 +244,34 @@ function ledger(c: Ctx, row: Record<string, unknown>): void {
   const dir = homeIn(c.ports.home, c.lp.paths.stateDir);
   mkdirSync(dir, { recursive: true });
   const at = kst(c.ports.now()).full;
-  appendFileSync(join(dir, c.dp.files.doorLedger), `${JSON.stringify({ at, ...row })}\n`);
-  appendFileSync(join(dir, 'ledger.jsonl'), `${JSON.stringify({ at, source: 'live', runner: 'failover-door', ...row })}\n`);
+  const files = [c.dp.files.doorLedger, 'ledger.jsonl'];
+  const append = (file: string, data: Record<string, unknown>) =>
+    appendFileSync(join(dir, file), JSON.stringify({ at, source: 'live', runner: 'failover-door', ...data }) + '\n');
+  for (const file of files) {
+    try { append(file, row); } catch {
+      const failure = { action: 'ledger-failed', file, attempted: row.action, decision: row.decision };
+      c.out(JSON.stringify(failure));
+      try { append(files.find(f => f !== file)!, failure); } catch { /* stdout remains available */ }
+      throw new LedgerFailure();
+    }
+  }
+}
+
+class LedgerFailure extends Error {}
+
+function lastAction(c: Ctx, decision?: string) {
+  const path = stateFile(c, c.dp.files.doorLedger);
+  if (!existsSync(path)) return;
+  const lines = c.ports.readText(path).trim().split('\n');
+  for (const line of lines.reverse()) {
+    if (!line) continue;
+    const row = JSON.parse(line) as { action: string; at: string; decision?: string };
+    if (!decision || (row.decision === decision && ['starting', 'started', 'start-failed'].includes(row.action))) return row;
+  }
+}
+
+function history(c: Ctx) {
+  try { return lastAction(c)?.action ?? 'none'; } catch { return 'unreadable'; }
 }
 
 function writeAtomic(path: string, body: string): void {
@@ -293,6 +328,12 @@ export async function doorStart(c: Ctx, o: DoorObservation, opts: StartOptions):
     for (const p of plan) c.out(`  ${j.open ? 'PLAN' : 'WOULD'} ${p}`);
     c.out(j.open ? `dry-run: the door is OPEN — apply with ${c.dp.confirm.env}=${c.dp.confirm.value} … start --apply (or a YES on \`request\`)`
       : `dry-run: the door is CLOSED (${j.guards.filter((g) => !g.ok).map((g) => g.id).join(', ')}) — apply would be refused`);
+    // Never publish a rehearsal to the VM's decision listener.
+    const preview = { action: 'dry-run', dry_run: true, open: j.open, target: o.target, guards: j.guards, plan };
+    writeAtomic(stateFile(c, 'failover-preview.json'), JSON.stringify({ at: o.at, ...preview }) + '\n');
+    const tg = await c.ports.send(`Dry run · cloud HQ move ${j.open ? 'OPEN' : 'CLOSED'} · ${o.target} · no VM start requested`);
+    ledger(c, { ...preview, telegram: tg.sent });
+    c.out(`  telegram ${tg.sent ? 'sent' : 'not sent'}`);
     return { rc: j.open ? 0 : 3 };
   }
   if (!j.open) {
@@ -302,6 +343,16 @@ export async function doorStart(c: Ctx, o: DoorObservation, opts: StartOptions):
     if (opts.viaCard) await c.ports.send(`⛔ Cloud move NOT started (${opts.viaCard.id}) — ${stops}. Run \`hq-failover status\` on the control host.`);
     return { rc: 3 };
   }
+  // The async API can still report TERMINATED when another caller acquires the lock.
+  if (j.reuse) {
+    let previous;
+    try { previous = lastAction(c, id); } catch { c.out('STOP cannot verify prior starts'); return { rc: 3 }; }
+    if (previous && previous.action !== 'start-failed' && o.at - (kstSec(previous.at) ?? o.at) < c.dp.startRetrySec) {
+      c.out(`busy: start already requested for ${id} — check hq-failover watch`);
+      return { rc: 4 };
+    }
+  }
+  ledger(c, { action: 'starting', decision: id, target: o.target, by: cardId, reused: !!j.reuse, fence: { generation: o.lease?.generation } });
   if (!j.reuse) {
     const dir = homeIn(c.ports.home, c.lp.paths.decisionsDir);
     mkdirSync(dir, { recursive: true });
@@ -313,10 +364,10 @@ export async function doorStart(c: Ctx, o: DoorObservation, opts: StartOptions):
   const s = c.ports.run('gcloud', ['compute', 'instances', 'start', o.target, '--zone', c.dp.vm.zone, '--project', c.dp.vm.project, '--async', '--quiet'], gcloudEnv(c.ports, c.dp));
   const started = s.status === 0;
   c.out(started ? `  DONE start requested for ${o.target}` : `  FAIL start ${o.target}: ${(s.stderr.trim().split('\n').pop() ?? '').slice(0, 200)}`);
-  ledger(c, { action: started ? 'started' : 'start-failed', decision: id, reused: !!j.reuse, planned: !!opts.viaCard?.planned, target: o.target, by: cardId, fence: { demote: o.lease?.holder, generation: o.lease?.generation }, reason: opts.reason });
   const tg = await c.ports.send(started
     ? `▶️ Cloud HQ move started · ${id} · ${o.target} booting · fence ${o.lease?.holder} gen ${o.lease?.generation} · by ${cardId} · watch: hq-failover watch`
     : `🚨 Cloud HQ move: decision ${id} written but ${o.target} did not start — run hq-failover start --apply again or start it from the console`);
+  ledger(c, { action: started ? 'started' : 'start-failed', decision: id, telegram: tg.sent, reused: !!j.reuse, planned: !!opts.viaCard?.planned, target: o.target, by: cardId, fence: { demote: o.lease?.holder, generation: o.lease?.generation }, reason: opts.reason });
   if (!tg.sent) c.out(`  note telegram not sent (${tg.why ?? '?'})`);
   return { rc: started ? 0 : 1, decision: id };
 }
@@ -353,7 +404,11 @@ export async function withDoorLock(c: Ctx, what: string, fn: () => Promise<numbe
       return 4;
     }
     try { writeFileSync(note, `${what} pid ${process.pid} on ${hostname()} since ${kst(c.ports.now()).full}\n`); } catch { /* the note is informational */ }
-    try { return await fn(); } finally { try { db.exec('COMMIT'); } catch { /* closing releases it too */ } }
+    try { return await fn(); } catch (e) {
+      if (!(e instanceof LedgerFailure)) throw e;
+      await c.ports.send('Cloud HQ ledger write failed. Check the VM and both ledgers before retrying.');
+      return 1;
+    } finally { try { db.exec('COMMIT'); } catch { /* closing releases it too */ } }
   } finally { db.close(); }
 }
 
@@ -430,7 +485,11 @@ export async function doorTick(c: Ctx, observe: () => DoorObservation): Promise<
     // DR-PHONE-TRIGGER failure path: a request file that exists but cannot be read is never «no request» in silence — set it aside
     // (so a new request can be made), record it and tell the crown. Nothing moves on an unreadable request.
     const path = stateFile(c, c.dp.files.request);
-    if (!existsSync(path)) return 0;
+    if (!existsSync(path)) {
+      const latest = newestDecision(homeIn(c.ports.home, c.lp.paths.decisionsDir), c.ports.now(), c.ports.readText.bind(c.ports));
+      c.out(`tick: no request · decision ${latest?.id ?? '-'} · ledger ${history(c)}`);
+      return 0;
+    }
     const aside = `failover-request.unreadable-${kst(c.ports.now()).compact}.json`;
     let moved = true;
     try { renameSync(path, stateFile(c, aside)); } catch { moved = false; }
@@ -553,21 +612,30 @@ export async function drFailoverDoorMain(argv: readonly string[], ports?: DoorPo
     out('usage: hq-failover status | start [--dry-run|--apply] [--reason ..] | request --reason .. | tick | watch [--follow <min>] | cancel --reason .. | liveness [--json] [--no-send]'); return 2;
   }
   if (argv.includes('--apply') && argv.includes('--dry-run')) { out('--apply and --dry-run are exclusive'); return 2; }
-  // The token's name lives in the door policy — that one read comes first; a tokenless apply then stops before the ladder policy,
-  // the config, any probe or any write (contract: no probe · no write · no VM call).
-  const read = ports ? (path: string) => ports.readText(path) : readUtf8;
-  const dp = loadDoorPolicy(arg(argv, '--door-policy') ?? DR_DOOR_POLICY, read);
+  // An alternate policy cannot override the bundled signature before authorization.
   const env = ports?.env ?? process.env;
-  if (sub === 'start' && argv.includes('--apply') && env[dp.confirm.env] !== dp.confirm.value) {
-    out(`apply refused: ${dp.confirm.env}=${dp.confirm.value} is required (no probe ran, nothing was written, no VM was touched)`); return 3;
+  const confirm = map(map(defaults, 'root').confirm, 'confirm');
+  const key = need(confirm.env, 'confirm.env');
+  const token = need(confirm.value, 'confirm.value');
+  if (sub === 'start' && argv.includes('--apply') && env[key] !== token) {
+    out(`apply refused: ${key}=${token} is required (no probe ran, nothing was written, no VM was touched)`); return 3;
+  }
+  // A broken door policy must still let liveness report it.
+  let dp: DoorPolicy;
+  try { dp = loadDoorPolicy(arg(argv, '--door-policy') ?? DR_DOOR_POLICY, ports && ((path) => ports.readText(path))); }
+  catch (error) {
+    if (sub !== 'liveness') throw error;
+    const lp = loadDrLadderPolicy(arg(argv, '--policy') ?? DR_LADDER_POLICY);
+    const p = ports ?? liveDoorPorts(arg(argv, '--config-dir') ?? getElanousConfigDir(), lp.telegram.channel);
+    return reportPolicyFailure(argv, p, lp, out);
   }
   const { c, configDir, observe } = doorContext(argv, ports, out, dp);
   const { lp, ports: p } = c;
-  if (sub === 'liveness') return drLivenessMain(argv, c, configDir, observe);
+  if (sub === 'liveness') return drLivenessMain(argv, c, configDir, observe, p.getMe);
   if (sub === 'tick') return withDoorLock(c, 'tick', () => doorTick(c, observe));
   if (sub === 'start') {
     const apply = argv.includes('--apply');
-    if (!apply) return (await doorStart(c, observe(), { apply: false, reason: 'dry-run' })).rc;
+    if (!apply) return withDoorLock(c, 'preview', async () => (await doorStart(c, observe(), { apply: false, reason: 'dry-run' })).rc);
     return withDoorLock(c, 'start', async () => (await doorStart(c, observe(), { apply: true, reason: arg(argv, '--reason') ?? 'control-host door (typed confirm)' })).rc);
   }
   if (sub === 'cancel') {
@@ -597,7 +665,7 @@ export async function drFailoverDoorMain(argv: readonly string[], ports?: DoorPo
   let last = '';
   for (;;) {
     const w = sub === 'watch' && last ? observe() : o;
-    const line = `${kst(w.at).hm} vm ${w.vm.status ?? '?'} · lease ${w.lease ? `${w.lease.holder} gen ${w.lease.generation}` : '?'} · ${w.target} ping ${word(w.lease?.holder === w.target ? w.hq.ping : null)} · decision ${w.latest?.id ?? '-'}`;
+    const line = `${kst(w.at).hm} vm ${w.vm.status ?? '?'} · lease ${w.lease ? `${w.lease.holder} gen ${w.lease.generation}` : '?'} · ${w.target} ping ${word(w.lease?.holder === w.target ? w.hq.ping : null)} · decision ${w.latest?.id ?? '-'} · ledger ${history(c)}`;
     if (line !== last) { out(line); last = line; }
     if (w.lease?.holder === w.target) { out(`lease is on ${w.target} — the cloud HQ holds writes`); return 0; }
     if (p.now() >= until) return 0;

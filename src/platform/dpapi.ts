@@ -1,5 +1,5 @@
 import { win32 } from 'node:path';
-import { dlopen, ptr, toArrayBuffer, type Pointer } from 'bun:ffi';
+import type { Pointer } from 'bun:ffi';
 
 export interface Dpapi {
   available(): boolean;
@@ -34,6 +34,7 @@ function loadBindings(): DpapiBindings | null {
   const windows = process.env.SystemRoot;
   if (!windows || !win32.isAbsolute(windows)) return null;
   const system = win32.join(windows, 'System32');
+  const { dlopen } = require('bun:ffi') as typeof import('bun:ffi');
   const kernel = dlopen(win32.join(system, 'kernel32.dll'), {
     LocalFree: { args: ['ptr'], returns: 'ptr' },
     GetLastError: { args: [], returns: 'u32' },
@@ -69,6 +70,7 @@ export function createDpapi(
   function transform(operation: 'CryptProtectData' | 'CryptUnprotectData', bytes: Uint8Array): Uint8Array {
     const api = native();
     if (!api) throw new Error('Windows DPAPI is unavailable');
+    const { ptr, toArrayBuffer } = require('bun:ffi') as typeof import('bun:ffi');
     if (bytes.byteLength > 0xffffffff) throw new Error('Windows DPAPI input exceeds DATA_BLOB capacity');
     // Store the input blob and its payload in the same FFI buffer so both stay alive during the call.
     const input = new Uint8Array(BLOB_SIZE + Math.max(1, bytes.byteLength));

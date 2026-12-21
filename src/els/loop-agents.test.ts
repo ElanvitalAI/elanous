@@ -172,8 +172,8 @@ describe('loop-tabs reconciler plan: «↻ loops (N)» ⊕ «⏱ triggers (M)» 
     expect(() => loopTabsTarget('SUP', [{ id: 'wop', name: 'OP' }])).toThrow('loop-tabs policy space «SUP» is not an els space (graphs/policies/loop-tabs.yaml tabs.space) — no loop tab changed');
   });
 
-  test('policy pack: the shipped file declares SUP · malformed packs are refused by field', () => {
-    expect(loadLoopTabsPolicy()).toEqual({ space: 'SUP' });
+  test('policy pack: the shipped file declares GRD (GRD-SPACE-ORG-RENAME · was SUP) · malformed packs are refused by field', () => {
+    expect(loadLoopTabsPolicy()).toEqual({ space: 'GRD' });
     expect(() => parseLoopTabsPolicy('version: 2\ntabs:\n  space: SUP\n')).toThrow('loop-tabs policy: version must be 1');
     expect(() => parseLoopTabsPolicy('version: 1\ntabs: {}\n')).toThrow('loop-tabs policy: tabs.space must name an els space (its id or name)');
     expect([isDeclaredLoopTabSpace('sup', 'SUP'), isDeclaredLoopTabSpace('OP', 'SUP'), isDeclaredLoopTabSpace('SUP', undefined)]).toEqual([true, false, false]);

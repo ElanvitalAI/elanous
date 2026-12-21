@@ -272,7 +272,7 @@ export function worldRows(input: WorldInput, p: WorldRowsPolicy): WorldRowsResul
       if (h.state !== 'active') continue;
       const seen = ageMin(h.lastSeenAt, now);
       const inLane = p.laneHealth.includes(h.health);
-      const leaseDown = (h.leaseState === 'stopped' || h.leaseState === 'failed') && !(h.lastSeenAt && h.leaseAt && Date.parse(h.lastSeenAt) > Date.parse(h.leaseAt) + 60_000);
+      const leaseDown = h.reachable !== true && (h.leaseState === 'stopped' || h.leaseState === 'failed') && !(h.lastSeenAt && h.leaseAt && Date.parse(h.lastSeenAt) > Date.parse(h.leaseAt) + 60_000);
       const unseen = h.probed && (seen === null || seen > p.hostSeenStaleMin);
       const ratio = h.load1 !== null && h.ncpu ? h.load1 / h.ncpu : null;
       let status = 'ok';

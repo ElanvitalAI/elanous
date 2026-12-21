@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SPOT-REPAIR-VIA-HQ-SHIP": {
+      "expect": "green",
+      "greenSince": "2026-12-21 SPOT-REPAIR-VIA-HQ-SHIP",
+      "reason": "An HQ batch bundles a repair for an idle spot. Its credential-free capsule tests locally and HQ updates only the unchanged PR. A moved head strands the local branch for retry."
+    }
+  }
+}

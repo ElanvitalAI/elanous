@@ -3,3 +3,5 @@ world: elan-organ
 scenarios:
   - id: ELAN-ORGAN-CROSS-HOST
     module: src/ux-sim/sim-world/elan-organ/elan-organ-cross-host.ts
+  - id: M5-CROSS-HOST-LEASE-RECLAIM
+    module: src/ux-sim/sim-world/elan-organ/elan-organ-cross-host.ts

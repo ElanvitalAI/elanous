@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-FIX-PR-DEDUPE-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21 MAIN-FIX-PR-DEDUPE",
+      "reason": "LAND reuses the repair branch and closes siblings on landing."
+    }
+  }
+}

@@ -151,6 +151,22 @@ const titleOf = (pr: number) => ({ title: `feat(sim): car ${pr}`, body: `Lands c
 function setupCar(o: Origin, pr: number, files: string[]): string { const h = sha(pr, 'c'); o.heads.set(pr, h); o.prFiles.set(pr, files); return h; }
 const pathOf = (w: World, pr: number) => w.calls.filter(c => c.pr === String(pr)).map(c => c.node);
 
+export async function runGuardGraph(ctx: SimWorldScenarioContext, repo: string, pr: number, head: string, signal = false) {
+  const u = universe(ctx, 'guard', pr, 'land-train');
+  const shell: ShellPort = (body, opts) => {
+    const node = opts.env.OPS_NODE;
+    if (node === 'stale-base-revert' && signal)
+      return Promise.resolve({ rc: null, signal: 'SIGTERM', timedOut: false, stdout: '', stderr: 'terminated' });
+    if (node === 'fetch-main' || node === 'stale-base-revert')
+      return liveShell(body, { ...opts, cwd: repo, env: { ...opts.env, HOME: u.root, NODE_PATH: join(REPO, 'node_modules') } });
+    if (node !== 'name-diff-base' && node !== 'base-main') throw Error(`Unexpected node ${node}`);
+    return Promise.resolve({ rc: 0, stdout: '', stderr: '', timedOut: false });
+  };
+  const run = await runGraph(GRAPH, { quiet: true, input: landInput(pr, head), deps: deps(u, { shell, calls: [], hooks: {} }) });
+  const mine = rows(u).filter(r => r.runId === run.runId) as unknown as DirectLandRow[];
+  return { ...directLandResult(mine, run.status), incidents: u.incidents, nodes: run.nodes };
+}
+
 export const simWorldScenarios: readonly SimWorldScenario[] = [
   {
     id: 'DIRECT-LAND-TRAIN-PARALLEL',
@@ -418,7 +434,7 @@ const EXIT_CONTRACT: ReadonlyArray<{ name: string; rules: Rule[]; rc: number; li
   // intended: the base comes from git ⊕ the snapshot (0 gh) — its only HOLD is the fetch lock race, not «GitHub unavailable»
   { name: 'base-hold', rules: [{ node: 'base-main', cmd: 'bun', rc: 75, err: 'HOLD cannot lock ref — requeue: git fetch failed\n' }], rc: 75, lines: ['HOLD base-unknown (GitHub unavailable · quota/cooldown) — requeue'], intended: 'base HOLD = fetch lock race (old: gh base lookup unavailable) · both HOLD 75' },
   { name: 'head-moved', rules: [{ node: 'base-main', cmd: 'bun', rc: 9, err: '현재 PR head(x) 와 기대 head(y) 가 다르다\n' }], rc: 7, lines: ['STOP merge rc=1'] },
-  { name: 'stale-base-revert', rules: [{ node: 'stale-base-revert', cmd: 'bun', arg: 'stale-base-revert.ts', rc: 2 }], rc: 11, lines: ['STOP stale-base-revert rc=2'] },
+  { name: 'stale-base-revert', rules: [{ node: 'stale-base-revert', cmd: 'bun', arg: 'stale-base-revert.ts', rc: 2 }], rc: 3, lines: ['HOLD stale-base-revert infra rc=2'] },
   { name: 'name-diff-main', rules: [{ node: 'name-diff-main', cmd: 'python3', rc: 1 }], rc: 8, lines: ['STOP baseline failure-name diff'] },
   { name: 'ratchet', rules: [{ node: 'ratchet-preflight', cmd: 'zsh', rc: 6 }], rc: 6, lines: ['STOP preflight rc=6'] },
   { name: 'ratchet-unmeasured', rules: [{ node: 'ratchet-preflight', cmd: 'zsh', rc: 124 }], rc: 6, lines: ['STOP preflight rc=124'] },

@@ -58,7 +58,8 @@ else if(process.env.FAULT !== 'unchanged') appendFileSync('README.md','// edited
       const r = spawnSync('agent', ['--config-dir', opts.configDir!, '--real-llm'], { cwd: opts.cwd, env: { ...actual, NODE_ENV: 'test' }, encoding: 'utf8' });
       if (r.status !== 0) failure = r.error?.message || r.stderr || (alias ? 'universe not derived' : fault === 'pty' && !opts.childEnv?.ELANOUS_HARNESS_ENTRANCE ? 'env dropped' : 'fake-llm');
       mark('A');
-      return { ok: true, transcript: failure || (fault === 'unchanged' ? budgetMarker : 'edited'), toolCalls: 1, reachedCompletion: true,
+      const completed = r.status === 0;
+      return { ok: true, transcript: failure || (fault === 'unchanged' ? budgetMarker : 'edited'), toolCalls: completed ? 1 : 0, reachedCompletion: completed,
         timedOut: false, exitReason: 'child-exit', exitCode: r.status, ptyId: goal.id! };
     } });
   writeFileSync(join(home!, 'bin/tsc'), `#!/bin/sh
@@ -121,7 +122,7 @@ export async function worker(goal: BatchGoal) {
   if (fault === 'killed') process.exit(255);
   const { result } = await driver.collect(ref, policy, 'done');
   const error = join(home!, 'launch-error');
-  const detail = !result?.ok && existsSync(error) ? readFileSync(error, 'utf8') : '';
-  const envelope = { id: goal.id, workerId: ref, left: [], state: result?.ok ? 'done' : 'failed', summary: [detail, result?.summary].filter(Boolean).join(' · ') };
+  const detail = existsSync(error) ? readFileSync(error, 'utf8') : '';
+  const envelope = { id: goal.id, workerId: ref, left: [], state: result?.ok && !detail ? 'done' : 'failed', summary: [detail, result?.summary].filter(Boolean).join(' · ') };
   console.log(JSON.stringify({ envelopes: [{ ...envelope, ...classifyCapsuleStage(envelope) }] }));
 }

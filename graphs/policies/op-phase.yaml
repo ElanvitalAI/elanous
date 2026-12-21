@@ -45,7 +45,7 @@ recovery:
 # row + one incident card (owner OP → crown ladder) · the phase is NOT set.
 budget_caps:
   or_usd_day:     { file: graphs/policies/llm/accounts.yaml,     path: [providers, openrouter, accounts, default, daily_credit_budget], unit: USD/일 }
-  vm_krw_month:   { file: graphs/policies/res-budget.yaml,       path: [monthly_cap_krw],                                               unit: KRW/월 }
+  vm_krw_month:   { file: graphs/policies/vm-budget.yaml,       path: [monthly_cap_krw],                                               unit: KRW/월 }
   hands_usd_day:  { file: graphs/policies/burst-actuators.yaml,  path: [hand_pool, budget_usd_per_day],                                 unit: USD/일 }
 
 # Observed ⊕ capacity (대표 21:3x «평소 각 담당자의 지금 용량이 쉽게 파악되게»): the shared kit writes, at the end of a subscriber's tick,

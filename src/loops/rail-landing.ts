@@ -1,3 +1,4 @@
+import { appendJsonl } from '../kit/homeostasis/ledger.js';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse } from 'yaml';
@@ -78,7 +79,7 @@ export function inspectLanding(repo: string, installed: string, main: string): L
   const pair = base + '..' + main;
   // Continuous arrivals must not postpone a decision past the lag alarm.
   const oldest = Math.min(...times);
-  const due = Math.min(Math.max(...times) + p.debounce_min * minute, oldest + p.lag_card_min * minute);
+  const due = oldest + p.spacing_min * minute;
   const value = { candidates, pair, batch: shas.length ? base + '..' + shas[0] : pair, shas, risks,
     docs: paths.length > 0 && !runtime.length, oldest, due };
   cache = { key, value };
@@ -87,7 +88,7 @@ export function inspectLanding(repo: string, installed: string, main: string): L
 
 export const receipts = (root: string) => join(root, 'loops/rail-on-condition.jsonl');
 export const decisions = (root: string) => join(root, 'loops/rail-on-landing.jsonl');
-interface Receipt { authorized?: boolean; at: string; urgent?: string; recovery?: string; batch: string; pair: string; decision?: string; card?: string; lag?: boolean; delivered?: boolean }
+interface Receipt { urgentMerge?: string; authorized?: boolean; at: string; urgent?: string; recovery?: string; batch: string; pair: string; decision?: string; card?: string; lag?: boolean; delivered?: boolean }
 function rows(path: string): Receipt[] {
   if (!existsSync(path)) return [];
   return readFileSync(path, 'utf8').split('\n').filter(Boolean).map(s => JSON.parse(s));
@@ -134,11 +135,14 @@ export function landingFacts(l: Landing, now: Date, root?: string, lastAt?: stri
     'rail.opsLagMin': lag, 'rail.risky': !!l.risks.length };
   if (!root) return facts;
   const history = rows(receipts(root));
-  const p = landingPolicy();
+  const p = landingPolicy(root);
   const last = Date.parse(lastAt ?? '');
-  const urgent = leverage(root, l, history, p);
-  if (ahead) facts['rail.opsDueAt'] = new Date(urgent ? urgent.at :
-    Math.max(l.due, Number.isFinite(last) ? last + p.spacing_min * minute : l.due)).toISOString();
+  // A stage breach still gets SLO tracking, but cannot pull an upgrade forward.
+  const interval = p.spacing_min * minute;
+  // After an idle interval the first pending landing starts a fresh window.
+  const due = last + interval >= l.oldest ? last + interval : l.oldest + interval;
+  if (ahead) facts['rail.opsDueAt'] = new Date(due).toISOString();
+  const urgent = +now >= due ? leverage(root, l, history, p) : undefined;
   const card = history.find(r => r.batch === l.batch && r.card)?.card;
   const decided = verdict(root, l);
   const undelivered = decided && decided !== 'reject' && decided !== 'skipped-docs-only'
@@ -151,12 +155,12 @@ export function landingFacts(l: Landing, now: Date, root?: string, lastAt?: stri
   }
   // Keep the prior authorization's deadline even if a newer batch is still awaiting council.
   const recovery = urgent && history.some(r => r.urgent === urgent.sha && r.delivered && r.authorized)
-    ? recoveryFacts(root, urgent, history, +now, p.install_slo_min * minute) : {};
+    ? recoveryFacts(root, { ...urgent, at: Math.max(urgent.at, due) }, history, +now, p.install_slo_min * minute) : {};
   const edge = l.pair + '/' + (card ?? 'initial') + (undelivered ? '/deliver' : '');
   const reported = history.some(r => (r.batch === l.batch && r.urgent) || (r.pair === l.pair && r.lag));
   return { ...facts, ...recovery, 'rail.urgent': urgent?.sha, 'rail.edge': edge + (recovery['rail.recovery'] ?? ''),
     'rail.installPending': (pending || !!undelivered) && ahead, 'rail.docsOnly': pending && l.docs,
-    'rail.lagDue': ahead && !reported && lag >= p.lag_card_min };
+    'rail.lagDue': ahead && !reported && lag >= p.lag_card_min && (+now > due || p.lag_card_min < p.spacing_min) };
 }
 
 export function landingRefusalOwner(): string {
@@ -175,8 +179,8 @@ export class LandingDecisionRefusal extends Error {
 }
 
 /** A decision authorizes its measured base and head only. Order by main, never by receipt time.
- * A later landing (even a risky one) cannot invalidate or extend an already approved prefix. */
-export function decidedMain(root: string, repo: string, installed: string, main: string): string {
+ * A fresh safe decision may include new arrivals. Risky tails stay behind the approved prefix. */
+export function decidedMain(root: string, repo: string, installed: string, main: string, urgentMerge?: string, batchRun = false): string {
   if (!/^[a-f0-9]{7,40}$/i.test(installed)) throw new Error('Unknown installed SHA');
   const base = git(repo, 'rev-parse', '--verify', installed).trim();
   git(repo, 'merge-base', '--is-ancestor', base, main);
@@ -192,6 +196,21 @@ export function decidedMain(root: string, repo: string, installed: string, main:
     if (!['auto', 'council-approve', 'council-timeout-default', 'reject', 'skipped-docs-only'].includes(row.decision ?? '')) continue;
     byHead.set(row.pair.slice(base.length + 2), { batch: row.batch, decision: row.decision! });
   }
+  // The immediate PR event arrives before the scheduled landing decision. Recheck
+  // first-parent membership after fetch and keep council holds and risky ranges intact.
+  const freshDecision = () => {
+    const range = inspectLanding(repo, base, main);
+    if (range.risks.length || verdict(root, range) === 'reject') return false;
+    appendJsonl(decisions(root), { at: new Date().toISOString(), pair: range.pair, batch: range.batch,
+      decision: 'auto', reason: urgentMerge ? 'urgent merge' : 'batch refresh' });
+    return true;
+  };
+  if (urgentMerge) {
+    const confirmed = history.some(row => row.urgentMerge === urgentMerge);
+    const pending = git(repo, 'rev-list', '--first-parent', base + '..' + main).trim().split('\n');
+    if (!confirmed || !pending.includes(urgentMerge)) throw new LandingDecisionRefusal(base, main, 'unverified urgent merge');
+    if (freshDecision()) return main;
+  }
   if (!byHead.size) throw new LandingDecisionRefusal(base, main, 'missing landing decision');
   try {
     for (const sha of git(repo, 'rev-list', '--first-parent', base + '..' + main).trim().split('\n')) {
@@ -203,7 +222,10 @@ export function decidedMain(root: string, repo: string, installed: string, main:
         if (receipt.decision === 'reject' || range.docs) heldBatch ??= range.batch;
         continue;
       }
-      if (!range.risks.length || receipt.decision !== 'auto') return sha;
+      if (!range.risks.length || receipt.decision !== 'auto') {
+        if (batchRun && sha !== main && !heldBatch && freshDecision()) return main;
+        return sha;
+      }
     }
     // A hold for an earlier batch cannot hide a missing decision on new operations.
     if (heldBatch && inspectLanding(repo, base, main).batch === heldBatch) return base;

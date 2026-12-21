@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SPOT-PULL-FLEET-CAPSULE": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "SPOT-DIRECT-BATCH-NO-HARVEST code goals on spots are placed as envelope rows via the spotHarvest door instead of stranded."
+    }
+  }
+}

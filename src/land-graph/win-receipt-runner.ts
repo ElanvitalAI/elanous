@@ -13,7 +13,7 @@ import { acquireLock, landHome, readLedger, type PrInfo } from './land-graph.js'
 import { winPolicy, type winStore } from './win-real-machine.js';
 import { baseSnapshot, guest, prlRun, prlVmLock, withSnapshot, type CarrierSh, type PrlRun } from './win-scenario-prlctl-transport.js';
 import { runnerPolicy, type Policy } from './win-receipt-runner-policy.js';
-import { pickTarget, x64Sensitive, type Host } from './win-receipt-runner-target.js';
+import { pickPrTarget, type Host } from './win-receipt-runner-target.js';
 
 // HOT-FILE-SPLIT-WIN-RECEIPT-RUNNER — the policy and target sections live in their own modules; this file keeps the run.
 export { prlTransportOptions, runnerPolicy } from './win-receipt-runner-policy.js';
@@ -319,7 +319,7 @@ async function execute(o: Input, pr: PrInfo, p: Policy): Promise<Outcome> {
     if ('reason' in planned) return { ...planned, handoff: p.handoff.ko };
     const work: Plan = planned;   // a plain Plan: the nested run() closure does not keep the narrowing
     if (!work.tests.length && !work.scenes.length) return { reason: 'no-tests' };
-    const target = pickTarget(o.hosts?.() ?? resourceFacts({ fresh: true }).hosts, p, x64Sensitive(pr, p));
+    const target = pickPrTarget(o.hosts?.() ?? resourceFacts({ fresh: true }).hosts, p, pr);
     if ('reason' in target) return { reason: target.reason };
     const host = target.host;
     const remote: Remote = o.remote ?? ((cmd, args, timeout) => spawnSync(cmd, args, { encoding: 'utf8', timeout }));
@@ -487,4 +487,16 @@ async function execute(o: Input, pr: PrInfo, p: Policy): Promise<Outcome> {
     if (local) rmSync(local, { recursive: true, force: true });
   }
   return outcome;
+}
+
+/** The bundle retains the measured head after landing, outside the open-PR snapshot. */
+export async function measureWindows(o: Input, items: import('./machine-bundles.js').Item[]) {
+  const results: Record<string, 'pass' | 'fail'> = {};
+  for (const item of items) {
+    const pr: PrInfo = { ...item, files: [...item.files], state: 'MERGED', draft: false, base: '', author: '' };
+    const prior = o.store.decide(pr);
+    const reason = prior === 'missing' ? (await execute(o, pr, runnerPolicy())).reason : prior.replace('receipt-', '');
+    if (reason === 'pass' || reason === 'fail') results[item.key] = reason;
+  }
+  return results;
 }

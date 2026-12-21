@@ -61,12 +61,17 @@ describe('guard error / host rotation', () => {
     expect(legacyGuardError('stale-base-revert', 'src/a.ts←79f1f2f709')).toBe(false);
   });
   test('nextHost skips the timed-out host · tsc hosts rotate per attempt · config list validated', () => {
-    expect(nextHost('msb1')).toBe('minim5');
-    expect(nextHost('minim5')).toBe('mbp');
-    expect(tscHostsFor(0, ['minim5', 'msb1', 'mbp'])).toBe('minim5 msb1 mbp');
-    expect(tscHostsFor(1, ['minim5', 'msb1', 'mbp'])).toBe('msb1 mbp minim5');
-    expect(retryHosts({}, 'minim5')).toEqual(['minim5', 'mbp', 'msb1', 'minih']);
-    expect(retryHosts({ retryHosts: ['a;rm', 'b'] })).toEqual(['minim5', 'mbp', 'msb1', 'minih']);
+    const hosts = ['gate-a', 'gate-b', 'gate-c'];
+    expect(nextHost('gate-c', hosts)).toBe('gate-a');
+    expect(nextHost('gate-a', hosts)).toBe('gate-b');
+    expect(tscHostsFor(0, hosts)).toBe('gate-a gate-b gate-c');
+    expect(tscHostsFor(1, hosts)).toBe('gate-b gate-c gate-a');
+    const facts = resolveFacts({ policy: null, actors: hosts.map(host => ({
+      id: 'host:' + host, kind: 'host', host, declaredState: 'live', state: 'live', reason: null,
+      meta: { roles: ['gate'], health: 'healthy', registryHealth: 'ready' },
+    })) });
+    expect(retryHosts({}, 'gate-b', facts)).toEqual(['gate-b', 'gate-a', 'gate-c']);
+    expect(retryHosts({ retryHosts: ['a;rm', 'gate-b'] }, undefined, facts)).toEqual(hosts);
     expect(classifyLandExit(10, 'STOP tsc-preflight rc=2 (land-enqueue …)')).toBe('tsc-timeout');
     expect(classifyLandExit(10, 'STOP tsc-preflight rc=1 (land-enqueue …)')).toBe('tsc');
   });

@@ -1,24 +1,21 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from 'bun:test';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { resolveSimKitPackRef } from '../../simkit/pack-ref.js';
 import { runSimWorlds } from '../kernel.js';
-import type { SimWorldExpectTable, SimWorldScenarioContext } from '../types.js';
+import type { SimWorldScenarioContext } from '../types.js';
 import {
-  CELL,
+  childHarnessEnvironment,
   runChildHarnessPregateScene,
-  type ChildHostName,
+  hostFacts,
 } from './child-harness-pregate-from-host.js';
 
 setDefaultTimeout(120_000);
 
-const hostName = (prefix: 'gcp' | 'aws', num: number): ChildHostName => `${prefix}${num}` as ChildHostName;
-const gcp4 = hostName('gcp', 4);
-const gcp3 = hostName('gcp', 3);
-const aws1 = hostName('aws', 1);
-const hqHost = ['ms', 'hq'].join('');
 const packFile = new URL('../../worlds/packs/land/child-harness-pregate-from-host.yaml', import.meta.url);
-const expectFile = new URL('../../worlds/expect/land/child-harness-pregate-from-host.json', import.meta.url);
+const scene = 'CHILD-HARNESS-PREGATE-FROM-HOST';
+const ref = `land/${scene}`;
 
 const tempRoots: string[] = [];
 afterEach(() => {
@@ -26,11 +23,30 @@ afterEach(() => {
 });
 
 describe('CHILD-HARNESS-PREGATE-FROM-HOST-2: host receipt and failure assertions', () => {
-  test('verifies host registration, per-host PR receipts, aws1 execution, SSH failure, and ledger-write failure across three seeds', async () => {
-    const expectedHosts: ChildHostName[] = [gcp4, gcp3, aws1];
-    const seeds = [1, 2, 3] as const;
+  test('sealed worker admission and repository paths stay outside the simulated controller', () => {
+    const parent = {
+      ...process.env,
+      ELANOUS_HQ_ELN: '/outer/hq-bin/eln',
+      RES_ADMITTED_HOSTS: 'outer-worker',
+      PREGATE_LOCAL_GIT: '/outer/repo.git',
+      PREGATE_OPEN_PR_SNAPSHOT: '/outer/prs.json',
+    };
+    const env = childHarnessEnvironment(parent);
+    expect(env.ELANOUS_HQ_ELN).toBeUndefined();
+    expect(env.RES_ADMITTED_HOSTS).toBeUndefined();
+    expect(env.PREGATE_LOCAL_GIT).toBeUndefined();
+    expect(env.PREGATE_OPEN_PR_SNAPSHOT).toBeUndefined();
+    expect(parent.RES_ADMITTED_HOSTS).toBe('outer-worker');
+  });
 
-    for (const seed of seeds) {
+  for (const [seed, expectedFailure] of [
+    [1, 'host-unreachable'],
+    [2, 'host-refused'],
+    [3, 'host-timed-out'],
+  ] as const) {
+    test(`seed ${seed} checks registration, local PR receipts, ${expectedFailure} and ledger failure`, async () => {
+      const { workers, mirrorWorker, forbidden } = hostFacts;
+      const expectedHosts = [...workers, mirrorWorker];
       const universeRoot = mkdtempSync(join(tmpdir(), `child-pregate-s${seed}-`));
       tempRoots.push(universeRoot);
       const events: Array<{ kind: string; data: unknown }> = [];
@@ -38,7 +54,7 @@ describe('CHILD-HARNESS-PREGATE-FROM-HOST-2: host receipt and failure assertions
         event: (kind: string, data?: unknown) => { events.push({ kind, data }); },
       } as unknown as SimWorldScenarioContext['recorder'];
       const result = await runChildHarnessPregateScene({ universeRoot, seed, recorder });
-      expect(result.ok).toBe(true);
+      expect(result.ok, result.ok ? undefined : result.diff ?? result.reason).toBe(true);
       const obs = result.observation;
       expect(obs).toBeDefined();
       if (!obs) throw new Error(`missing observation for seed ${seed}`);
@@ -54,12 +70,15 @@ describe('CHILD-HARNESS-PREGATE-FROM-HOST-2: host receipt and failure assertions
         expect(obs.registration.admitted).toContain(host);
         expect(obs.registration.resourceFactsPregate).toContain(host);
       }
-      expect(obs.registration.admitted).not.toContain(hqHost);
+      expect(obs.registration.admitted).not.toContain(forbidden);
 
       // Per-host PR receipt rows
       expect(obs.executions.map((row) => row.host)).toEqual(expectedHosts);
       expect(new Set(obs.executions.map((row) => row.pr)).size).toBe(expectedHosts.length);
-      for (const row of obs.executions) {
+      const basePr = 45000 + seed * 10;
+      for (const [index, row] of obs.executions.entries()) {
+        expect(row.pr).toBe(basePr + index + 1);
+        expect(row.argv.slice(2, 5)).toEqual([String(row.pr), '--host', expectedHosts[index]]);
         expect(row.exitCode).toBe(0);
         expect(row.outcome.state).toBe('ready');
         expect(row.prDraftAfter).toBe(false);
@@ -72,63 +91,75 @@ describe('CHILD-HARNESS-PREGATE-FROM-HOST-2: host receipt and failure assertions
       }
 
       // AWS child host execution specifics
-      const awsRow = obs.executions.find((row) => row.host === aws1);
+      const awsRow = obs.executions.find((row) => row.host === mirrorWorker);
       expect(awsRow).toBeDefined();
       expect(awsRow?.argv).toContain(String(awsRow?.pr));
-      expect(awsRow?.argv).toContain(aws1);
+      expect(awsRow?.argv).toContain(mirrorWorker);
       expect(awsRow?.gateStatus).toBe('LIGHT_PASS_NOT_FULL_GATE');
       expect(awsRow?.sshInvoked).toBe(false);
 
-      // Injected SSH failure fails closed without promoting or emitting a green receipt
-      expect(obs.sshFailure.kind).toBe('ssh-failure');
-      expect(obs.sshFailure.exitCode).not.toBe(0);
-      expect(obs.sshFailure.outcome.state).toBe('draft');
-      expect(obs.sshFailure.prDraftAfter).toBe(true);
-      expect(obs.sshFailure.greenReceiptExists).toBe(false);
-      expect(obs.sshFailure.sshInvoked).toBe(true);
-
-      // Injected ledger-write failure fails closed with RECEIPT_SYNC_RED and zero green receipts
-      expect(obs.ledgerWriteFailure.kind).toBe('ledger-write-failure');
-      expect(obs.ledgerWriteFailure.exitCode).not.toBe(0);
-      expect(obs.ledgerWriteFailure.outcome.state).toBe('draft');
-      expect(obs.ledgerWriteFailure.prDraftAfter).toBe(true);
-      expect(obs.ledgerWriteFailure.greenReceiptExists).toBe(false);
-      expect(obs.ledgerWriteFailure.gateStatus).toBe('RECEIPT_SYNC_RED');
+      const ssh = obs.sshFailure;
+      const ledger = obs.ledgerWriteFailure;
+      expect(ssh).toMatchObject({
+        kind: 'ssh-failure', pr: basePr + 8, host: workers[1], exitCode: 255, sshInvoked: true,
+      });
+      expect(ledger).toMatchObject({
+        kind: 'ledger-write-failure', pr: basePr + 9, host: workers[0], exitCode: 4, sshInvoked: false,
+        failureReason: 'lane-mkdir-FileExistsError',
+      });
+      for (const failure of [ssh, ledger]) {
+        expect(failure.gateStatus).toBe('RECEIPT_SYNC_RED');
+        expect(failure.outcome).toMatchObject({ state: 'draft', host: failure.host, status: 'RECEIPT_SYNC_RED' });
+        expect(failure.prDraftAfter).toBe(true);
+        expect(failure.greenReceiptExists).toBe(false);
+        expect(failure.redReceipt).toMatchObject({
+          status: 'ERROR', host: failure.host, pr: failure.pr, head: failure.head,
+        });
+      }
+      expect(ledger.redReceipt?.failure).toBe('receipt-sync-red:lane-mkdir-FileExistsError');
+      expect(ssh.redReceipt?.failure).toBe(expectedFailure);
       expect(events.some((ev) => ev.kind === 'host-registration')).toBe(true);
-    }
-  });
+    });
+  }
+});
 
-  test('land/CHILD-HARNESS-PREGATE-FROM-HOST pack and expect stay wired through runSimWorlds', async () => {
-    expect(existsSync(packFile)).toBe(true);
-    expect(existsSync(expectFile)).toBe(true);
-    expect(readFileSync(packFile, 'utf8')).toContain(`id: ${CELL}`);
-    const parsedExpect = JSON.parse(readFileSync(expectFile, 'utf8')) as SimWorldExpectTable;
-    expect(parsedExpect.entries[`land/${CELL}`]?.expect).toBe('green');
+describe('CHILD-HARNESS-PREGATE-FROM-HOST-3 land registration', () => {
+  test('the named scene and explicit shard run against the default expectations', async () => {
+    const named = resolveSimKitPackRef(ref);
+    // On a case-insensitive filesystem the ref also matches the shard file name; both forms name this one scene.
+    expect(named).toMatchObject({ world: 'land', scenes: [scene] });
+    // An implicit module/expect pair can still resolve when the YAML registration is missing.
+    expect(resolveSimKitPackRef(packFile.pathname)).toMatchObject({
+      world: named.world, kind: 'shard', scenes: named.scenes,
+    });
 
     const stateRoot = mkdtempSync(join(tmpdir(), 'child-pregate-kernel-'));
     tempRoots.push(stateRoot);
-    const packRoot = join(import.meta.dir, '../../worlds');
     const summary = await runSimWorlds({
-      worldId: 'land',
+      worldId: named.world,
+      only: named.scenes[0]!,
       seed: 1,
       engine: 'both',
-      only: CELL,
       expectBaseFile: null,
       runId: 'child-harness-pregate-from-host-sim',
       stateRoot,
-      packRoot,
-      expectFile: expectFile.pathname,
       isolate: 'inline',
     });
+    expect(summary.scenarios).toMatchObject(['legacy', 'graph'].map(engine => ({
+      scenario: scene, engine, expected: 'green', actual: 'pass', verdict: 'pass',
+    })));
     expect(summary.ok).toBe(true);
-    const persisted = JSON.parse(readFileSync(summary.summaryPath, 'utf8')) as {
-      ok: boolean;
-      scenarios: Array<{ scenario: string; engine: string; actual: string; verdict: string }>;
-    };
-    expect(persisted.ok).toBe(true);
-    expect(persisted.scenarios.map((row) => [row.scenario, row.engine, row.actual, row.verdict])).toEqual([
-      [CELL, 'legacy', 'pass', 'pass'],
-      [CELL, 'graph', 'pass', 'pass'],
-    ]);
+  });
+
+  test('renaming the registration leaves the old name unresolved', () => {
+    const packRoot = mkdtempSync(join(tmpdir(), 'child-pregate-pack-'));
+    tempRoots.push(packRoot);
+    const dir = join(packRoot, 'packs', 'land');
+    mkdirSync(dir, { recursive: true });
+    const renamed = `${scene}-RENAMED`;
+    // A shard file name unrelated to the scene ID keeps the lookup scene-based on every filesystem.
+    writeFileSync(join(dir, 'renamed-pregate-pack.yaml'), readFileSync(packFile, 'utf8').replace(scene, renamed));
+    expect(resolveSimKitPackRef(`land/${renamed}`, { packRoot }).scenes).toEqual([renamed]);
+    expect(() => resolveSimKitPackRef(ref, { packRoot })).toThrow(`land has no pack shard or scene named ${scene}`);
   });
 });

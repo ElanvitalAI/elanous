@@ -113,9 +113,16 @@ export function t(locale: BoothLocale, key: string, vars: Readonly<Record<string
     return Object.hasOwn(vars, name) ? String(vars[name]) : match;
   });
 }
-export function currentLocale(storage: LocaleStorage): BoothLocale {
+export function localizeStudioText(doc: Document, locale: BoothLocale, product: AtelierProduct = atelierProduct): void {
+  for (const el of doc.querySelectorAll<HTMLElement>('[data-i18n]')) el.textContent = t(locale, el.getAttribute('data-i18n')!, {}, product);
+}
+export function studioLaunchLocale(search: string): BoothLocale {
+  const locale = new URLSearchParams(search).get('locale');
+  return locale === 'en' || locale === 'ko' ? locale : boothStrings.default_locale;
+}
+export function currentLocale(storage: Pick<LocaleStorage, 'getItem'>, fallback = boothStrings.default_locale): BoothLocale {
   const saved = storage.getItem(storageKey);
-  return saved === 'en' || saved === 'ko' ? saved : boothStrings.default_locale;
+  return saved === 'en' || saved === 'ko' ? saved : fallback;
 }
 export function handleLocaleEvent(event: { type: string; locale: string }, storage: LocaleStorage): { ok: boolean; reason: string; notes: string[] } {
   if (event.type !== 'booth.locale.changed' || (event.locale !== 'en' && event.locale !== 'ko')) return { ok: false, reason: 'Invalid locale event', notes: ['Language was not changed'] };

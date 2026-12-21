@@ -11,9 +11,9 @@
       "reason": "A textual conflict is resolved hunk by hunk by the LLM brain with both sides kept, then verified and pushed.",
       "greenSince": "2026-12-04"
     },
-    "land/SMART-MERGE-UNRESOLVABLE-CARD": {
+    "land/SMART-MERGE-UNRESOLVABLE-ASIDE": {
       "expect": "green",
-      "reason": "A conflict no brain resolves (one side only) runs autopsy@1, writes one lesson and raises the author card; the branch is untouched.",
+      "reason": "A conflict no brain resolves (one side only) runs autopsy@1, writes one lesson and wakes the repair lane; the branch is untouched.",
       "greenSince": "2026-12-04"
     },
     "land/SMART-MERGE-STALE-BASE-REVERT": {
@@ -71,14 +71,14 @@
       "reason": "Supervisors silent past the bounded wait: the graph proceeds without intent and still resolves.",
       "greenSince": "2026-12-04"
     },
-    "land/SMART-MERGE-OWNER-MAIN-WINS": {
+    "land/SMART-MERGE-OWNER-DROP-ASIDE": {
       "expect": "green",
-      "reason": "The LLM keeps dropping main lines; the owning supervisor answers «main» and main wins only the conflicting hunks — no human card.",
+      "reason": "An owner verdict dropping PR lines still fails the guard and wakes repair.",
       "greenSince": "2026-12-04"
     },
-    "land/SMART-MERGE-OWNER-SILENT-CARD": {
+    "land/SMART-MERGE-OWNER-SILENT-ASIDE": {
       "expect": "green",
-      "reason": "The owner is asked before any card; silent owner → autopsy → the card is the last step.",
+      "reason": "The owner is asked before any card; silent owner → autopsy → the repair lane takes over.",
       "greenSince": "2026-12-04"
     },
     "land/SMART-MERGE-FIXUP": {
@@ -86,9 +86,9 @@
       "reason": "A red typecheck after a clean resolution gets one small follow-up edit and goes green without an LLM retry.",
       "greenSince": "2026-12-04"
     },
-    "land/SMART-MERGE-ARG-SKIP-OWNER": {
+    "land/SMART-MERGE-ARG-RESOLVE": {
       "expect": "green",
-      "reason": "When ARG skip-llm fires (the resolver keeps failing), the owning supervisor decides before any human card.",
+      "reason": "Low success still runs intent and the resolver.",
       "greenSince": "2026-12-04"
     },
     "land/SMART-MERGE-MAIN-MOVES-DISJOINT": {

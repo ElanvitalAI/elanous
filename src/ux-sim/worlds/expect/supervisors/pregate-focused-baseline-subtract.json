@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PREGATE-FOCUSED-BASELINE-SUBTRACT-PATHS": {
+      "expect": "green",
+      "greenSince": "0.4.23 PREGATE-FOCUSED-BASELINE-SUBTRACT-PATHS",
+      "reason": "The light receipt subtracts main failures and records the preexisting-only reason."
+    }
+  }
+}

@@ -38,10 +38,10 @@ const START_MS = Date.parse('2026-12-02T16:00:00.000Z');
 const CLAIM_TS = '2026-12-02T16:07:00.000Z';
 const CELL = 'SIM-HAND-CELL-1';
 /** A hand screen the real classifier (graphs/policies/hand-tab-screen.yaml) reads as healthy: no class matches. */
-const HEALTHY_SCREEN = '› eln 0.4.5 · seat HAND-T1 · host hosta\n  우편 0 · 일감 3\n  worktree 준비 완료\n';
+export const HEALTHY_SCREEN = '› eln 0.4.5 · seat HAND-T1 · host hosta\n  우편 0 · 일감 3\n  worktree 준비 완료\n';
 const CREDITS_SCREEN = 'Now using usage credits';
 
-/** The allowed hosts: `hosts:` is what preflight reads to decide a host is allowed. One seat already sits on hostb. */
+/** The workspace declaration. One seat already sits on hostb. */
 const FEDERATION = `# federation.yaml (sim scene)
 version: 1
 root: ~/sim-hq
@@ -110,7 +110,7 @@ function printfArg(script: string, marker: string): string | null {
 }
 
 /** One fake host ⊕ one fake HQ side (registry · federation.yaml · work ledger), both under ctx.universeRoot. */
-function fakeWorld(ctx: SimWorldScenarioContext, c: HostCase) {
+export function fakeWorld(ctx: SimWorldScenarioContext, c: HostCase) {
   const root = join(ctx.universeRoot, c.name);
   const home = join(root, 'host-home');          // the remote host's HOME
   const hq = join(root, 'hq');                   // HQ: the registry, federation.yaml and the work ledger live here
@@ -143,6 +143,7 @@ function fakeWorld(ctx: SimWorldScenarioContext, c: HostCase) {
   };
 
   const deps: SpawnDeps = {
+    elsTarget: host => host === c.host,
     run(argv: readonly string[], stdin?: string): RunResult {
       calls.push([...argv]);
       const bin = argv[0];
@@ -217,7 +218,7 @@ function fakeWorld(ctx: SimWorldScenarioContext, c: HostCase) {
   };
 
   return {
-    calls,
+    deps, calls,
     typed,
     closed,
     home,
@@ -307,10 +308,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
 
     ctx.recorder.step('refuse-undeclared-host');
     const e = fakeWorld(ctx, { name: 'terra-undeclared', host: 'elsewhere', paneKind: 'eln', shellKeyEnv: [], screen: HEALTHY_SCREEN, claimsOn: 'never' });
+    e.deps.elsTarget = () => false;
     const re = await e.openHand({ host: 'elsewhere', model: 'terra', account: 'crew', claimWaitMin: 0 });
-    check('a host federation.yaml does not declare is not an allowed host: refused, nothing opened',
+    check('a host without an els remote target: refused, nothing opened',
       re.outcome === 'refused' && re.refusals.length === 1
-      && re.refusals[0]! === 'host elsewhere is not declared in federation.yaml hosts — declare it (ssh name) first'
+      && re.refusals[0]! === 'host elsewhere is not registered as an els remote target'
       && e.elsNew().length === 0,
       { outcome: re.outcome, refusals: re.refusals, elsNew: e.elsNew().length });
 

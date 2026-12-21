@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: PREGATE-DETACHED-REMOTE-RUN
+    module: src/ux-sim/sim-world/ops/pregate-detached-remote-run.ts

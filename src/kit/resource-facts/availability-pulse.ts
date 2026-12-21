@@ -1,18 +1,36 @@
+import { factsSlaMin } from './availability.js';
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { debug } from '../../debug/log.js';
 import { hqNetworkDegraded, hqNetworkStatePath, liveAvailabilityPolicy, liveTailnetProbeError, type ProbeError, liveTransientPeer, type AvailabilityPolicy, type NetworkAvailabilityPolicy } from './availability.js';
-import { hostsFor } from './route.js';
+import { hostsFor, WORKER_ROLES } from './route.js';
 import { resourceFacts } from './facts.js';
 import { acquireLockSync } from '../../storage/file-lock.js';
 import { pulseProbeHosts } from './sweep-hosts.js';
 import type { HostFact } from './types.js';
 import { probeHost, writeHostFacts, type HostProbe, type ProbeDeps } from '../../guardian-agent/hosts.js';
 
+function probeFact(fact: HostFact, deps: ProbeDeps): HostProbe {
+  const windows = fact.tags?.some(tag => tag === 'os:windows' || tag === 'platform:windows');
+  return probeHost(fact.host, { ...deps, windows });
+}
+
+/** Standalone Guardian ticks use the same platform selection without the lease-only readiness sweep. */
+export function probeTickHosts(facts: readonly HostFact[], deps: ProbeDeps = {}): HostProbe[] {
+  const byHost = new Map(facts.map(f => [f.host, f]));
+  return pulseProbeHosts(facts).map(host => probeFact(byHost.get(host)!, deps));
+}
+
 export function probeLeaseHosts(facts: readonly HostFact[], deps: ProbeDeps = {}): HostProbe[] {
-  const windows = new Set(facts.filter(f => f.tags?.some(t => t === 'os:windows' || t === 'platform:windows')).map(f => f.host));
-  return pulseProbeHosts(facts).map(host => probeHost(host, { ...deps, windows: windows.has(host) }));
+  const byHost = new Map(facts.map(f => [f.host, f]));
+  const candidates = facts.filter(f => !f.paid || f.health !== 'reserved' || f.roles.some(role => WORKER_ROLES.includes(role)));
+  return pulseProbeHosts(candidates, { readiness: true }).map(host => {
+    const fact = byHost.get(host)!;
+    const probe = probeFact(fact, deps);
+    // Sample capacity without overwriting a reservation or offering a route.
+    return { ...probe, paid: fact.paid, ...(fact.paid && fact.health === 'reserved' ? { reserved: true, factsOnly: true } : {}) };
+  });
 }
 
 export type HqCheck = string | null | (ProbeError & { failure?: string });
@@ -48,10 +66,9 @@ function scanFacts(hosts: readonly HostFact[], answers: readonly HostProbe[], no
   const deadline = Date.now() + freshness.timeoutMs;
   for (const h of active) {
     if (!missing.has(h.host)) continue;
-    const windows = h.tags?.some(t => t === 'os:windows' || t === 'platform:windows');
     const timeoutMs = Math.max(1, Math.floor((deadline - Date.now()) / missing.size));
     missing.delete(h.host);
-    const probe = probeHost(h.host, { ...ports.probeDeps, windows, timeoutMs });
+    const probe = probeFact(h, { ...ports.probeDeps, timeoutMs });
     seen.set(h.host, probe);
     if (probe.reachable) extra.push({ ...probe, paid: h.paid, factsOnly: true });
   }
@@ -94,7 +111,7 @@ export function runHostAvailabilityPulse(
       .sort((a, b) => Date.parse(b) - Date.parse(a))[0];
     const last = prev.lastWrite ?? latest;
     const started = prev.started ?? at;
-    const silent = (now.getTime() - Date.parse(last ?? started)) / 60_000 >= freshness.noWriteMin;
+    const silent = (now.getTime() - Date.parse(last ?? started)) / 60_000 >= factsSlaMin(stateRoot);
     const stalled = active.length > 0 && (silent || count > freshness.staleShare * reachable.length);
     const incident = stalled ? prev.incident ?? at : undefined;
     let sent = stalled && prev.sent === true;
@@ -126,7 +143,7 @@ function reconcileNetwork(
   };
   // 12-08 16:20 KST: ~28 preempted/retired spot rows stayed in the probe set → 28/34 «failed» → a false hold froze every host's load
   // (room 1 per host · pregate 5 running with 43 queued). Only hosts that were in the pool can show a common-mode loss.
-  const counted = probes.filter(p => !ports.outBefore?.(p.host) && !ports.transientPeer?.(p.host));
+  const counted = probes.filter(p => !p.factsOnly && !ports.outBefore?.(p.host) && !ports.transientPeer?.(p.host));
   const failed = counted.filter(p => !p.reachable).length;
   const check = ports.checkHq(policy.hqProbeUrl);
   const hqFailure = typeof check === 'string' ? check : check?.failure ?? null;

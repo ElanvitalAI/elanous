@@ -1,11 +1,13 @@
 // S2 — the SSH device has eln and bun. The registry, door, verdict ledger and next world reading are real.
+import { liveWriteRows } from '../../../kit/host-readiness/live.js';
+import { resetResourceFactsCache } from '../../../kit/resource-facts/facts.js';
 import { join } from 'node:path';
 import { recordWorldEvents } from '../../../resource-ledger/resource-ledger.js';
 import { eligibility, resourceFacts, ROUTE_PURPOSES } from '../../../kit/resource-facts/index.js';
 import { liveOnboardKind, loadOnboardDone, onboardSpec, withOnboardCheck } from '../../../kit/onboard-done/index.js';
 import { calm } from '../../../kit/res-organs/world-scenes.js';
 import { runDoor, worldRows } from '../../../kit/res-organs/world-rows.js';
-import { liveHostViews, loadWorldRowsPolicy, recordOnboard } from '../../../kit/res-organs/world-rows-live.js';
+import { liveHostViews, loadWorldRowsPolicy } from '../../../kit/res-organs/world-rows-live.js';
 import { HOST_DOCTOR_CHECKS } from '../../../fleet/host-doctor.js';
 import { loadHandSpawnPolicy, preflight } from '../../../kit/hand-spawn/index.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
@@ -45,7 +47,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
           (argv[2] === 'bash -lc "eln hq heartbeat --json >/dev/null 2>&1; eln hq seen"' || argv[2] === 'bash -lc "command -v bun"');
         return { status: ok ? 0 : 127, out: ok ? 'seen' : 'unavailable' };
       });
-      recordOnboard(root, host, at, result.ok, result.failed);
+      liveWriteRows([{ host, row: { at, verdict: 'ready', failed: [],
+        passed: ['base', 'gate_runtime', 'root_disk', 'data_disk', 'tailnet_name', 'unheld', 'gate_role', 'gate_mirror', 'pty_spawn', 'impl_role', 'worker_identity', 'work_tree', 'git_identity', 'eln_version', 'gh', 'codex'] } }], ledger);
+      resetResourceFactsCache();
       const after = read();
       const doctor = HOST_DOCTOR_CHECKS.find(c => c.id === 'path.noninteractive')!;
       const checks: Record<string, boolean> = {

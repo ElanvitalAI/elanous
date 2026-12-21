@@ -252,24 +252,26 @@ async function runQueueRulesPreflight(input: { cwd: string; number: number; head
     const merge = command('git', ['-c', 'user.name=queue-preflight', '-c', 'user.email=queue-preflight@localhost', 'merge', '--no-ff', '--no-edit', input.head], worktree);
     if (merge.status !== 0) return { outcome: 'unmeasured', detail: `main ⊕ PR merge conflict: ${merge.stderr.trim() || merge.stdout.trim()}` };
     const commitSha = run(['-C', worktree, 'rev-parse', 'HEAD']);
-    const { runOnRemote, resolveGateRemoteSettings, realGateRemoteRunner } = await import('./gate-remote.js');
+    const { placementRemoteHosts, runOnRemote, resolveGateRemoteSettings, realGateRemoteRunner } = await import('./gate-remote.js');
     let gateConfig;
     try {
       const { getUserConfig } = await import('../user-config.js');
       gateConfig = getUserConfig().gateRemote;
     } catch { /* environment/default settings still require a remote preflight */ }
     const settings = resolveGateRemoteSettings(gateConfig);
+    const host = placementRemoteHosts('pregate', 'merge-preflight')[0];
+    if (!host) return { outcome: 'unmeasured', detail: 'no routable preflight host' };
     const result = runOnRemote({
-      repo: input.cwd, host: settings.host, mirror: settings.mirror, commit: commitSha, refs: [main],
+      repo: input.cwd, host, mirror: settings.mirror, commit: commitSha, refs: [main],
       argv: ['bun', 'test', 'test/rules-contract.test.ts'], hostCap: settings.hostCap,
       timeoutMs: 15 * 60_000,
     }, realGateRemoteRunner);
-    if (result.kind !== 'ran') return { outcome: 'unmeasured', detail: `remote ${settings.host}: ${result.kind === 'infra' ? result.reason : 'host busy'}` };
+    if (result.kind !== 'ran') return { outcome: 'unmeasured', detail: `remote ${host}: ${result.kind === 'infra' ? result.reason : 'host busy'}` };
     const output = `${result.stdout.toString('utf8')}\n${result.stderr.toString('utf8')}`.trim();
-    if (result.rc === 0) return { outcome: 'pass', detail: `host=${settings.host} main=${main} head=${input.head} integration=${commitSha}` };
+    if (result.rc === 0) return { outcome: 'pass', detail: `host=${host} main=${main} head=${input.head} integration=${commitSha}` };
     const lines = output.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
     const diagnostic = lines.filter((line) => /\(fail\)|\.test\.[cm]?[jt]sx?:\d+|\b(?:NUMGUARD|FAIL|error:)\b/i.test(line)).slice(0, 12);
-    return { outcome: 'fail', detail: `host=${settings.host} main=${main} head=${input.head}; ${diagnostic.join(' · ') || lines.slice(-8).join(' · ') || `exit ${result.rc}`}` };
+    return { outcome: 'fail', detail: `host=${host} main=${main} head=${input.head}; ${diagnostic.join(' · ') || lines.slice(-8).join(' · ') || `exit ${result.rc}`}` };
   } catch (error) {
     return { outcome: 'unmeasured', detail: error instanceof Error ? error.message : String(error) };
   } finally {

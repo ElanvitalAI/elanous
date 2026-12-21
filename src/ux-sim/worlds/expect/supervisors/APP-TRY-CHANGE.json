@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"supervisors/APP-TRY-CHANGE":{"expect":"green","greenSince":"2026-12-21","reason":"Synthetic change events exercise the real app-try-change entry point: drift refuses the quiet overwrite."}}}

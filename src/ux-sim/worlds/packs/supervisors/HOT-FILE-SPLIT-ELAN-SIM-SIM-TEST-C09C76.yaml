@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: HOT-FILE-SPLIT-ELAN-SIM-SIM-TEST-C09C76, module: src/ux-sim/sim-world/supervisors/HOT-FILE-SPLIT-ELAN-SIM-SIM-TEST-C09C76.ts }

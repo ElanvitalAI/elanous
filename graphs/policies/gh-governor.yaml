@@ -36,6 +36,13 @@ cooldown:
 # light pregate 가 Claude OP 패널 행위자(pane:…) 404/400 에 막혀 GITHUB_HOLD rc75. actor 400→1000 · seat 1200→2000 · op-land-chain 800→2000.
 # global 4000 유지(GitHub 5000 아래 1000 여유 · ledger 는 call 수라 GitHub 점수보다 크게 센다). REST 는 이 budget 밖 — rate_window(GitHub 카운터)가 따로 막는다.
 budget:
+  # Rolling GraphQL read attempts across seats and graph run IDs. Allow a refresh per TTL
+  # plus file batches, while leaving capacity for the train and other readers.
+  graphql_per_caller_per_hour:
+    pr-triage: 120
+    pr-steward: 120
+    feature-overlap: 120
+    land-graph: 600
   graphql_per_seat_per_hour: 2000  # outer ceiling: every non-lane actor of one seat together
   overrides: {}                    # seat → per-hour number (e.g. { OP: 600 })
   graphql_per_actor_per_hour: 1000 # inner cap: one actor — a runaway actor leaves the seat's other actors ≥ 1000/h

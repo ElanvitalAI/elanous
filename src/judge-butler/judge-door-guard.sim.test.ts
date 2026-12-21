@@ -59,6 +59,8 @@ function world(doorHoldMs: number) {
     judgeCriterion: async input => ({ trusted: true, policyVersion: 'sim', requirements: input.requirements.map(q => ({ id: q.id, classification: 'must' as const, fulfilled: true, evidenceIds: [input.evidence[0]!.id], reason: 'seeded' })) }),
     expireHolds: () => [], post: () => null, answerHand: () => null, escalateHand: () => null,
     simSummaries: () => summaries,
+    simSourceAt: (sha, path, pr) => sha === facts.get(pr)?.landedHead && path === 'src/ux-sim/sim-world/smart-merge/scenarios.ts'
+      ? readFileSync(join(import.meta.dir, '../../', path), 'utf8') : null,
   });
   const view = (): ButlerView => ({ now: new Date(nowMs), version: '0.4.2', cells: [...cells.values()], prFacts: facts, holds: [], blocks: [], hands: [] });
   const cases = (): Array<{ kind: string; subject: string; why: string }> =>

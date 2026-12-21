@@ -1,6 +1,11 @@
 {
   "schema": 1,
   "entries": {
+    "guardian/GOAL-SPOT-NEXUS-HQ-PORT-TAG-PATH-ALLOW-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-20",
+      "reason": "Direct spot peers are confined to HQ queries, mail, receipts and memory delivery at Nexus ingress."
+    },
     "guardian/input-flood-no-self-feedback": {
       "expect": "green",
       "greenSince": "GUARDIAN-INPUT-FLOOD-NO-SELF-FEEDBACK",

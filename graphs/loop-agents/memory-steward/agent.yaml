@@ -32,8 +32,7 @@ identity:
 rights: { profile: coordinator }
 supervisor:
   duty: escalation-parent
-# LOOP-AGENT-SPACE: a member of the SUP space (infra loop agent) · L0 = OP by duty
-space: SUP
+# space: derived — GRD-SPACE-ORG-RENAME (대표 12-21): liaison-map up: GUARDIAN → the GRD space (owners.ts upSpace) · L0 = OP by duty
 memory_steward:
   pack: memory-steward   # graphs/policies/memory-steward.yaml — seats · archive dir · lock file · card kind
 # v2 card fields that live only here — graphs/loop-agents/memory-steward/goal.yaml is GENERATED from this file

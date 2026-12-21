@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/JUDGE-BUTLER-THINK-LANE-STARVED": {
+      "expect": "green",
+      "greenSince": "JUDGE-BUTLER-THINK-LANE-STARVED",
+      "reason": "Judge-butler launches at 6/6 while an additional ordinary child still defers."
+    }
+  }
+}

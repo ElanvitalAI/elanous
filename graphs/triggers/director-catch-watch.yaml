@@ -1,0 +1,24 @@
+graph_id: director-catch-watch
+version: 1
+supervisors:
+  - { ref: 'loop:fed-auditor@1', role: primary, scope: run, authority: [repair] }
+loop:
+  title: Catch landing and federation incidents
+  root: FED-AUDITOR
+  managed_by: trigger-registry
+  owner: FED-AUDITOR
+  scope: hq
+  lane: reflex
+  description: FED-AUDITOR submits incident fingerprints to the RECOVERY desk and batches Director notifications.
+  trigger: { cron: '* * * * *', period_key: 'director-catch.yaml#period_min' }
+  goal: { kind: file-mtime, path: '{stateRoot}/loop-agents/fed-auditor/catch/ticks.jsonl' }
+  failure: { goal_deadline_min: 3, max_attempts: 1, backoff_sec: [60] }
+entry_node: detect
+terminal_nodes: [done, failed]
+terminal_status: { done: done, failed: failed }
+nodes:
+  - { node_id: detect, kind: decision, recipe: 'cmd:director-catch', max_visits: 1 }
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+edges:
+  - { from: detect, on: outcome, map: { ok: done, fail: failed, error: failed } }

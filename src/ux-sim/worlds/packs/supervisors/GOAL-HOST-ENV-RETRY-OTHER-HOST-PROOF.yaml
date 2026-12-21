@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-HOST-ENV-RETRY-OTHER-HOST-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-HOST-ENV-RETRY-OTHER-HOST-PROOF.ts

@@ -23,7 +23,7 @@ export type BodyDoor = 'main-thread' | 'harness-child' | 'subagent';
 export interface BodyDecl { readonly id: string; readonly door: BodyDoor; readonly lineage: string; readonly kinds: readonly PrescriptionKind[]; readonly stallMin: number }
 export interface ElanImplementPolicy {
   readonly actors: readonly string[]; readonly cellPrefix: string; readonly unpulledMin: number; readonly perTickMax: number;
-  readonly activeMax: number; readonly maxLeasesPerTask: number; readonly stallTicks: number; readonly leaseWallMin: number;
+  readonly activeMax: number; readonly maxLeasesPerTask: number; readonly maxFailuresPerBody: number; readonly stallTicks: number; readonly leaseWallMin: number;
   readonly successWindowH: number; readonly successPrior: number;
   readonly bodies: readonly BodyDecl[]; readonly brainDoors: readonly string[];
   readonly order: Readonly<Record<PrescriptionKind, readonly (readonly string[])[]>>;
@@ -61,8 +61,10 @@ export function parseElanImplementPolicy(text: string): ElanImplementPolicy {
   })) as unknown as Record<PrescriptionKind, string[][]>;
   const prior = y.success_prior;
   if (typeof prior !== 'number' || prior < 0 || prior > 1) bad('success_prior');
+  const maxLeasesPerTask = int('max_leases_per_task');
+  const maxFailuresPerBody = Math.min(maxLeasesPerTask, Math.max(1, int('max_failures_per_body', 0)));
   return { actors, cellPrefix, unpulledMin: int('unpulled_min', 0), perTickMax: int('per_tick_max'), activeMax: int('active_max'),
-    maxLeasesPerTask: int('max_leases_per_task'), stallTicks: int('stall_ticks'), leaseWallMin: int('lease_wall_min'),
+    maxLeasesPerTask, maxFailuresPerBody, stallTicks: int('stall_ticks'), leaseWallMin: int('lease_wall_min'),
     successWindowH: int('success_window_h'), successPrior: prior as number, bodies, brainDoors: names(y.brain_doors, 'brain_doors'), order };
 }
 export function loadElanImplementPolicy(path = ELAN_IMPLEMENT_POLICY): ElanImplementPolicy { return parseElanImplementPolicy(readFileSync(path, 'utf8')); }
@@ -81,6 +83,8 @@ export interface Lease {
   readonly tried: readonly string[]; readonly quietTicks: number;
   /** tab seats this Elan itself released from the task (a main thread it re-leased away) — their leftover hold is not «taken» */
   readonly released?: readonly string[];
+  /** One entry per failed run. A refused start only occupies a tried key. */
+  readonly failedBodies?: readonly string[];
   /** the previous body ended and the next body's door refused — no live run; the next tick leases the body after (no second stop) */
   readonly pending?: true;
 }
@@ -130,10 +134,12 @@ export const successRate = (rec: BodyRecord, body: string, prior: number): numbe
 /** The next body for a kind: the first tier with an untried body; inside it the best recent success rate (ties = written order).
  *  A subagent picks the best live pace weight among the brains its door can start and it has not tried (weight ≤ 0 / absent = not
  *  now · no weights = no subagent). Pure. */
-export function nextBody(p: ElanImplementPolicy, kind: PrescriptionKind, tried: readonly string[], weights: Readonly<Record<string, number>> | null, rec: BodyRecord): BodyPick | null {
+export function nextBody(p: ElanImplementPolicy, kind: PrescriptionKind, tried: readonly string[], weights: Readonly<Record<string, number>> | null, rec: BodyRecord,
+  failedBodies: readonly string[] = []): BodyPick | null {
   for (const tier of p.order[kind]) {
     const picks: { pick: BodyPick; rate: number; at: number }[] = [];
     tier.forEach((id, at) => {
+      if (failedBodies.filter(body => body === id).length >= p.maxFailuresPerBody) return;
       const b = p.bodies.find(x => x.id === id)!;
       if (b.door !== 'subagent') { if (!tried.includes(b.id)) picks.push({ pick: { body: b.id, door: b.door, key: b.id }, rate: successRate(rec, b.id, p.successPrior), at }); return; }
       const brain = p.brainDoors.map(x => ({ x, w: weights?.[x] ?? 0 })).filter(({ x, w }) => w > 0 && !tried.includes(`${b.id}:${x}`))
@@ -152,6 +158,9 @@ export interface TickInput {
   readonly weights: Readonly<Record<string, number>> | null; readonly record: BodyRecord; readonly now: Date; readonly policy: ElanImplementPolicy;
 }
 
+const failedAfter = (l: Lease): readonly string[] =>
+  l.pending ? l.failedBodies ?? [] : [...(l.failedBodies ?? []), l.body];
+
 /** Decide one lease's next step (the lease graph's `decide` node). Pure. */
 export function decideLease(l: Lease, cell: CellView | undefined, pr: PrView | undefined, o: BodyObservation, i: Pick<TickInput, 'weights' | 'record' | 'now' | 'policy'>): ElanImplementAction {
   const p = i.policy;
@@ -160,8 +169,10 @@ export function decideLease(l: Lease, cell: CellView | undefined, pr: PrView | u
   const holder = holderOf(cell).toUpperCase();
   const own = [l.holder ?? '', ...(l.released ?? [])].map(x => x.toUpperCase());
   if (holder && !own.includes(holder)) return { do: 'yield', ...base, why: `taken by ${holder}` };
+  const replacement = () => l.n >= p.maxLeasesPerTask ? null
+    : nextBody(p, l.kind, l.tried, i.weights, i.record, failedAfter(l));
   if (l.pending) {
-    const next = l.n >= p.maxLeasesPerTask ? null : nextBody(p, l.kind, l.tried, i.weights, i.record);
+    const next = replacement();
     return next ? { do: 'relet', ...base, kind: l.kind, pick: next, n: l.n + 1, tried: [...l.tried, next.key], why: 'the body before was refused' }
       : { do: 'giveup', ...base, why: l.n >= p.maxLeasesPerTask ? `max_leases_per_task ${p.maxLeasesPerTask}` : 'no body left' };
   }
@@ -176,7 +187,7 @@ export function decideLease(l: Lease, cell: CellView | undefined, pr: PrView | u
   const noCommitWindow = o.commits !== null && age > stallMin * 60_000;
   if (!overWall && !noCommitWindow && quiet < p.stallTicks) return { do: 'keep', ...base, why: ended ? `ended · quiet ${quiet}/${p.stallTicks}` : o.state };
   const why = overWall ? `wall ${p.leaseWallMin}m · 0 commits` : noCommitWindow ? `no commit in ${stallMin}m` : `${o.note ?? 'ended'} after a turn · 0 commits`;
-  const next = l.n >= p.maxLeasesPerTask ? null : nextBody(p, l.kind, l.tried, i.weights, i.record);
+  const next = replacement();
   if (!next) return { do: 'giveup', ...base, why: `${why} · ${l.n >= p.maxLeasesPerTask ? `max_leases_per_task ${p.maxLeasesPerTask}` : 'no body left'}` };
   return { do: 'relet', ...base, kind: l.kind, pick: next, n: l.n + 1, tried: [...l.tried, next.key], why };
 }
@@ -195,7 +206,7 @@ export function elanImplementTick(i: TickInput): ElanImplementAction[] {
     const refusedHere = (i.state.refused ?? []).filter(r => r.cell === t.cell && i.now.getTime() - Date.parse(r.at) < i.policy.leaseWallMin * 60_000).map(r => r.key);
     const pick = nextBody(i.policy, t.kind, refusedHere, i.weights, i.record);
     if (!pick) continue;   // no body now (every brain at its cap) — the task waits; nothing is closed
-    actions.push({ do: 'lease', cell: t.cell, pr: t.pr, kind: t.kind, pick, n: 1, tried: [pick.key] });
+    actions.push({ do: 'lease', cell: t.cell, pr: t.pr, kind: t.kind, pick, n: 1, tried: [...refusedHere, pick.key] });
     started++; alive++;
   }
   return actions;
@@ -220,13 +231,13 @@ export function applyActions(s: ElanImplementState, actions: readonly ElanImplem
       const r = started.get(a.cell);
       const startHead = a.do === 'relet' ? a.from.startHead : prs.get(a.pr)?.head ?? '';
       if (r && 'run' in r) {
-        leases.push({ cell: a.cell, pr: a.pr, kind: a.kind, body: a.pick.body, door: a.pick.door, ...(a.pick.brain ? { brain: a.pick.brain } : {}), run: r.run,
+        leases.push({ ...(a.do === 'relet' ? { failedBodies: failedAfter(a.from) } : {}), cell: a.cell, pr: a.pr, kind: a.kind, body: a.pick.body, door: a.pick.door, ...(a.pick.brain ? { brain: a.pick.brain } : {}), run: r.run,
           ...(r.holder ? { holder: r.holder } : {}), ...(released(a).length ? { released: released(a) } : {}), startHead, startedAt: at, n: a.n, tried: a.tried, quietTicks: 0 });
       } else if (a.do === 'lease') refused.push({ cell: a.cell, key: a.pick.key, at });
       else if (a.do === 'relet') {
         // the door refused this body: remembered as tried — the next tick leases the one after (the old run is already stopped)
         // n stays (a refused start is not a lease) · `released` keeps the old tab seat as the Elan's own
-        leases.push({ ...a.from, run: '', tried: a.tried, pending: true, ...(released(a).length ? { released: released(a) } : {}) });
+        leases.push({ ...a.from, failedBodies: failedAfter(a.from), run: '', tried: a.tried, pending: true, ...(released(a).length ? { released: released(a) } : {}) });
       }
     } else closed.push({ cell: a.cell, outcome: a.do, at });
   }

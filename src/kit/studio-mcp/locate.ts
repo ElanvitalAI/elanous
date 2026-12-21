@@ -3,7 +3,7 @@
 // (<resourcesPath>/studio-mcp/entry.cjs run by the app's own executable · ELECTRON_RUN_AS_NODE comes from studioServerSpec) ·
 // the development checkout (bun runs apps/desktop/src/studio-mcp/entry.ts, the stdio entry). None → the first expected path,
 // so the caller names it in one line (never a silent skip). No electron import here (root tsc): the caller passes the values.
-import { existsSync } from 'node:fs';
+import { existsSync, statSync } from 'node:fs';
 import { isAbsolute, join, win32 } from 'node:path';
 
 export interface StudioMcpLocateInput {
@@ -19,13 +19,22 @@ function pathOpsFor(base: string) {
   return /^[A-Za-z]:[\\/]|^\\\\/.test(base) ? win32 : { join, isAbsolute };
 }
 
+function bundledServerExists(path: string): boolean {
+  try {
+    const file = statSync(path);
+    return file.isFile() && file.size > 0;
+  } catch {
+    return false;
+  }
+}
+
 export function resolveStudioMcpServer(input: StudioMcpLocateInput): StudioMcpLocated {
   const exists = input.exists ?? existsSync;
   const tried: string[] = [];
   if (input.resourcesPath) {
     const ops = pathOpsFor(input.resourcesPath);
     const bundled = ops.join(input.resourcesPath, 'studio-mcp', 'entry.cjs');
-    if (exists(bundled)) return { command: input.execPath, entry: bundled };
+    if ((input.exists ?? bundledServerExists)(bundled)) return { command: input.execPath, entry: bundled };
     tried.push(bundled);
   }
   if (input.repoRoot) {

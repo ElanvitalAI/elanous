@@ -3,7 +3,7 @@
 // guardian-levers.yaml ranges, the shared runActDoor on a temp universe. Fakes: the ports (config · backpressure · ssh contexts · rail
 // ledger · review-loop state) and the clock. Literal expectations.
 //   REPLAY 12-17: #419157 · #419782 · #420088 · #420444 carried no ref → no door (the voice answered «실행한다» · act 0) — the same
-//          orders with `lever:<id>` refs map to the guardian's levers · an unknown `lever:` ref is answered «행동 문 없음» (never the voice)
+//          orders with `lever:<id>` refs map to the guardian's levers · an unknown `lever:` ref is answered «No action door» (never the voice)
 //          · harness.podPool pool-msb1@msb1:3 with msb1 pod-list-unavailable (the backpressure probe used the HQ-local context name on
 //          msb1 · OP 21:xx — the launch path was fine) → act 0: a measurement fault is not a cap problem and the member is never renamed
 //   EDGES  backpressure unreadable / partial → act 0 with the reason ·
@@ -53,13 +53,13 @@ describe('GUARDIAN-ACT-BODY · the order → the lever (doors)', () => {
     expect(m?.intent.id).toBe('review-bin-supply'); expect(m?.arg).toBe('grok');
     expect(m?.intent.run[0]!.argv.slice(0, 4)).toEqual(['eln', 'guardian', 'lever', 'review-bin-supply']);
   });
-  test('an unknown lever ref is answered «행동 문 없음» with the levers there are — never handed to the voice', () => {
+  test('an unknown lever ref is answered «No action door» with the levers there are — never handed to the voice', () => {
     const miss = unmappedRef(doors, { refs: ['lever:k3s-crashloop-heal'] });
     expect(miss?.ref).toBe('lever:k3s-crashloop-heal');
-    expect(miss?.reply).toContain('행동 문 없음');
+    expect(miss?.reply).toContain('No action door');
     expect(miss?.reply).toContain('lever:harness-pod-pool-resize');
     expect(miss?.reply).toContain('lever:review-bin-supply:<reviewer>');
-    expect(unmappedRef(doors, { refs: ['lever:review-bin-supply'] })?.reply).toContain('행동 문 없음'); // no reviewer named
+    expect(unmappedRef(doors, { refs: ['lever:review-bin-supply'] })?.reply).toContain('No action door'); // no reviewer named
     expect(unmappedRef(doors, { refs: ['res:status'] })).toBeNull();
   });
 });
@@ -333,12 +333,13 @@ describe('r1b must 1 · the TC reviewer-swap lever writes review-loop state only
 });
 
 describe('GUARDIAN-ACT-BODY · the real inbox entry (liveOwnInboxPass) answers an unknown lever ref without the voice', () => {
-  test('lever:k3s-crashloop-heal to GUARDIAN → «행동 문 없음» reply · voice 0', async () => {
+  test.each(['request', 'info'] as const)('%s with an unknown lever gets one No action door reply without the voice', async intent => {
     const root = mkdtempSync(join(tmpdir(), 'guardian-inbox-'));
     const dbPath = join(root, 'msg', 'messages.db');
     try {
       const seed = new MsgStore(dbPath);
-      const id = seed.post({ from: 'OP', to: 'GUARDIAN', kind: 'request', intent: 'request', body: 'k3s CrashLoop 수복', refs: ['lever:k3s-crashloop-heal'] }).id;
+      // #48459: an order (intent request) naming an unknown lever is rejected at the order door (no-act-door receipt) — plain mail also gets the same explanation
+      const id = seed.post({ from: 'OP', to: 'GUARDIAN', kind: intent, intent, body: 'Recover the workload', refs: ['lever:k3s-crashloop-heal'] }).id;
       seed.close();
       const voiced: string[] = [];
       await liveOwnInboxPass('guardian', { stateRoot: root, now: new Date(), voice: async m => { voiced.push(String(m.id)); return { reply: '실행한다', refs: [], folded: false }; },
@@ -348,7 +349,7 @@ describe('GUARDIAN-ACT-BODY · the real inbox entry (liveOwnInboxPass) answers a
         const rows = check.db.query('SELECT body FROM msg_messages WHERE reply_to = ? AND sender = ?').all(id, 'GUARDIAN') as Array<{ body: string }>;
         expect(voiced).toEqual([]);
         expect(rows).toHaveLength(1);
-        expect(rows[0]!.body).toContain('행동 문 없음');
+        expect(rows[0]!.body).toContain('No action door');
         expect(rows[0]!.body).toContain('lever:k3s-crashloop-heal');
       } finally { check.close(); }
     } finally { rmSync(root, { recursive: true, force: true }); }

@@ -324,7 +324,54 @@ const noneDoor: DoorFactory = async () => ({
 //    memory = the guardian's lessons / learned.md in the universe ───────────────────────────────────────────────────────────────
 const guardianWorld: DoorFactory = async (root, inject, t0) => (await import('../res-organs/world-chaos.js')).guardianWorldDoor(root, inject, t0);
 
+// Keep injected registry rows separate from any existing test triggers. Only the mail transport is simulated.
+const triggerRetry: DoorFactory = async (root, inject, t0) => {
+  const { openTriggerRegistry } = await import('../../loops/trigger-registry.js');
+  const { liveLoopDeps } = await import('../../loop-agent/bodies/loop-exceptions.js');
+  const state = join(root, 'chaos', 'trigger-retry');
+  const db = openTriggerRegistry(state);
+  const graphId = 'chaos-retry';
+  const owner = String(inject.owner);
+  const at = t0.toISOString();
+  const windows = Math.trunc(numOr(inject.windows, 0));
+  if (windows < 1 || windows > 100) { db.close(); throw Error('Invalid retry window count'); }
+  try {
+    db.transaction(() => {
+      db.run(`INSERT INTO graph_trigger_registry(graph_id,decl_json,decl_sha,stage,registered_at,updated_at)
+        VALUES (?,?,?,'live',?,?)`, [graphId, JSON.stringify({ graphId, owner, file: 'graphs/chaos-retry.yaml' }), 'chaos', at, at]);
+      for (let i = 0; i < windows; i++) {
+        db.run(`INSERT INTO graph_trigger_fires(graph_id,window,stage,status,attempt,error,updated_at)
+          VALUES (?,?,'live','retry-wait',1,'exit 1',?)`, [graphId, new Date(+t0 - i * 60_000).toISOString(), at]);
+      }
+    })();
+  } finally { db.close(); }
+  const posts: string[] = [];
+  const doctor = liveLoopDeps(state, (key, to) => {
+    if (posts.includes(key)) return null;
+    if (to !== owner) return false;
+    return posts.push(key);
+  });
+  return {
+    memoryFiles: [immuneMemoryFile(state)],
+    async tick(_t, now) {
+      const scan = doctor.faults(now);
+      const s = scan?.storms?.find(r => r.graphId === graphId);
+      return { detected: s?.doctor ?? null, healed: s?.outcome === 'signalled' && posts.length === 1 ? s.doctor : null,
+        note: s ? `${s.outcome} · memory ${s.memory} · receipts ${posts.length}` : scan?.stormError ?? 'No retry storm' };
+    },
+    rollback() {
+      const registry = openTriggerRegistry(state);
+      try {
+        registry.transaction(() => {
+          registry.run('DELETE FROM graph_trigger_fires WHERE graph_id=?', [graphId]);
+          registry.run('DELETE FROM graph_trigger_registry WHERE graph_id=?', [graphId]);
+        })();
+      } finally { registry.close(); }
+    },
+  };
+};
+
 export const DOORS: Readonly<Record<ChaosDoor, DoorFactory>> = {
-  'op-organ': opOrgan, 'trigger-tick-lock': triggerTickLock, liaison, heartbeat, 'guardian-pulse': guardianPulse, reap,
+  'trigger-retry': triggerRetry, 'op-organ': opOrgan, 'trigger-tick-lock': triggerTickLock, liaison, heartbeat, 'guardian-pulse': guardianPulse, reap,
   'immune-memory': immuneMemory, 'guardian-world': guardianWorld, extinction, none: noneDoor,
 };

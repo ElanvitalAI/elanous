@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MONEY-LEDGER-NEXUS-CRUD-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Synthetic CEO and agent writes exercise budget enforcement and audit history."
+    }
+  }
+}

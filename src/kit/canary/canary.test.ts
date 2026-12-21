@@ -21,12 +21,12 @@ const bad = (v: number): Reading => ({ ok: false, value: v, detail: `bad ${v}`, 
 const B = (sha: string, prev: string | null, ia: number | null) => ({ sha, previousSha: prev, previousDir: prev ? `versions/0.3.40-dev.0-${prev}` : null, installedAt: ia === null ? null : T(ia).toISOString() });
 
 describe('the shipped pack graphs/policies/rail-canary.yaml', () => {
-  test('parses clean · five probes in order · the doors are argv lists', () => {
+  test('parses clean · probes in order · the doors are argv lists', () => {
     const r = parseCanaryPack(readFileSync(join(REPO, 'graphs', 'policies', 'rail-canary.yaml'), 'utf8'));
     expect(r.errors).toEqual([]);
-    expect(r.pack!.probes.map(p => `${p.id}:${p.read.kind}`)).toEqual(['seat-panes:cmd', 'origin-slug:cmd', 'land-tick-age:file', 'op-gh-budget:sensor', 'fed-hands:file', 'guardian-lint:cmd']);
-    expect(r.pack!.probes.map(p => JSON.stringify(p.failIf))).toEqual(['{"dropPctOver":50}', '{"notMatch":"github\\\\.com[:/][^/\\\\s]+/[^/\\\\s]+"}', '{"over":25}', '{"over":95}', '{"under":1}', '{"exitNonzero":true}']);
-    expect(r.pack!.probes.map(p => p.onFail)).toEqual(['rollback', 'rollback', 'rollback', 'rollback', 'rollback', 'rollback']);
+    expect(r.pack!.probes.map(p => `${p.id}:${p.read.kind}`)).toEqual(['main-status-age:file', 'seat-panes:cmd', 'origin-slug:cmd', 'land-tick-age:file', 'op-gh-budget:sensor', 'fed-hands:file', 'guardian-lint:cmd']);
+    expect(r.pack!.probes.map(p => JSON.stringify(p.failIf))).toEqual(['{"over":0}', '{"dropPctOver":50}', '{"notMatch":"github\\\\.com[:/][^/\\\\s]+/[^/\\\\s]+"}', '{"over":25}', '{"over":95}', '{"under":1}', '{"exitNonzero":true}']);
+    expect(r.pack!.probes.map(p => p.onFail)).toEqual(['card', 'rollback', 'rollback', 'rollback', 'rollback', 'rollback', 'rollback']);
     expect(r.pack!.rollback).toEqual(['{eln}', 'self-update', '--rollback', '--json']);
     expect(r.pack!.undo).toEqual(['{eln}', 'self-update', '--rollback', '--json']);
     expect(r.pack!.restart.map(s => `${s.id}:${s.optional}:${s.argv.join(' ')}`)).toEqual(['els:false:launchctl kickstart -k gui/{uid}/dev.elanous.els', 'nexus:true:launchctl kickstart -k gui/{uid}/com.elanous.nexus']);

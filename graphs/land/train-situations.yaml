@@ -10,10 +10,10 @@
 #    Each change → one `train.adapt` ledger line { situation, knob, from, to, reason }.
 #
 # signals
-#   main_red_rate     train.main-red lines ÷ checks          (main itself red — big trains waste the most)
+#   main_red_rate     train.main-red lines ÷ checks          (diagnostic only)
 #   flaky_rate        train.flaky lines ÷ checks             (a red that was not the car's fault)
 #   unmeasured_rate   unmeasured checks ÷ checks             (no slot · transport · preempted shard)
-#   host_pass_rate    per host: green ÷ (green + red) shards  (a host whose shards fail moves out of placement)
+#   host_pass_rate    per host: green ÷ (green + unmeasured or infra) shards  (a host whose shards fail moves out of placement)
 # adjust ops: scale (× then round) · add · min · max — knobs: train.max_cars · classes.scene.max_cars · isolate.max_ejects ·
 #   train.target_green · check.avoid_host (host situations only).
 schema: 1
@@ -26,14 +26,6 @@ window_checks: 30
 window_min: 120
 signal_revision: running
 situations:
-  - id: main-red-spike
-    signal: main_red_rate
-    at_least: 0.15
-    min_samples: 4
-    reason: 'main itself was red in recent checks — shorter trains waste fewer checks while main is repaired'
-    adjust:
-      - { knob: train.max_cars, scale: 0.5, min: 2 }
-      - { knob: classes.scene.max_cars, scale: 0.5, min: 4 }
   - id: flaky-spike
     signal: flaky_rate
     at_least: 0.2
@@ -79,8 +71,8 @@ refusals:
   no_effect_after: 3          # 같은 상황 knob 이 창 안 이 횟수 움직였는데 신호가 안 내려가면 그 knob 중지 ⊕ hitl
   identity_repeat_max: 1      # 같은 PR ⊕ head|patch-id ⊕ 사유 코드가 창 안 이 수를 넘게 찍히면 재작업(KPI land_regate_same_identity)
   count:
-    events: [decision, refused, stall, receipt.unmeasured, receipt.security-repair, review-waiver-repair, train.check, train.shard, train.hold, train.review-blocked, train.conflict]
-    skip_actions: [land, skip]
+    events: [decision, refused, stall, receipt.unmeasured, receipt.security-repair, review-waiver-repair, train.check, train.shard, train.hold, train.review-blocked, train.conflict, train.car-left, train.intake-skip, train.green-intake-skip]
+    skip_actions: [land]
     verdicts: [unmeasured, red, timeout]
     host_token: host-unavailable   # 사유 문장 안 이 낱말 뒤 = 호스트(공백 split · 정규식 아님)
     # LAND-REFUSAL-TOPN: 적힌 코드만 · 적힌 값만 사유 문장의 key=value 낱말로 다듬는다(위 key 먼저) — tsc-timeout + runner=stale(…) →
@@ -97,7 +89,7 @@ refusals:
       # LANDING-REFUSAL-TABLE-GAPS: a ratchet that disagrees with the gate desk is the desk's row (ratchet-mismatch)
       codes: [receipt.unmeasured, receipt.security-repair, receipt-security-repair, focused-unreadable, no-receipt, stale-head, train.hold, ratchet-mismatch]
     judge:       # 판정
-      r: JUDGE-BUTLER
+      r: REVIEW-LOOP
       act: repair
       codes: [pregate-red, baseline-failing-focused, gate-red, decide-budget]
     host:        # 호스트 · 슬롯 (원장 health) — 그 호스트는 배치에서 뺀다
@@ -125,5 +117,5 @@ refusals:
   # 호스트 범주 코드가 이 수 이상의 호스트에서 동시에 나면 호스트 탓이 아니라 검사기 탓(12-06 슬롯 프로브 Linux 전용 · macOS 호스트 전부 unmeasured)
   multi_host: { at_least: 2, category: code }
   # LAND-REFUSAL-TOPN (12-06 실측: 1위만 처리 → 2위 tsc-timeout 12회/7PR 처방 없음): 상위 이만큼의 꼴을 동시에 — 각자 자기 범주 R 로
-  top_patterns: 3
+  top_patterns: 5
   act_prs_max: 12               # 행동 줄에 싣는 PR 수 — 착지 수리 기관(_organs/land-repair)의 조각이 된다

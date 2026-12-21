@@ -1,0 +1,7 @@
+# GUARDIAN owns lifecycle intent. Host identities live here, never in executable code.
+# Temporary rows require a completed purpose (requesterDone), stopped lease, or elapsed lease end.
+temporary_prefixes: [hq-drill-, hq-golden-builder-]
+standby_hosts: [elangram, mbpo]
+standby_prefixes: [hq-cloud]
+# Only the lease-stopped reflex is eligible for same-tick transport recovery.
+reflex_reason_tokens: ['임대 stopped — 모든 레인에서 뺀다', 'lease stopped — remove from all lanes']

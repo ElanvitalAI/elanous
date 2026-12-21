@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/WORKER-ASSIGNABLE-ALL-BODIES": {
+      "expect": "green",
+      "reason": "Four idle worker bodies receive distinct cells and writer leases. Busy workers and held cells stay unavailable.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

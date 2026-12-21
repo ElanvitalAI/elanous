@@ -120,12 +120,21 @@ export async function dispatchReview(argv: string[], env: NodeJS.ProcessEnv, roo
     await ssh(host, `rm -rf "${job}"`, {});
     return result;
   };
+  const fleetHost = env.ELANOUS_REVIEW_FLEET_HOST;
+  if (fleetHost) {
+    const { fleetRoom } = await import('../kit/review-loop/fleet.js');
+    const { liveRoom } = await import('../kit/gate-desk/live.js');
+    const hosts = ports.hosts;
+    policy = { ...policy, localSlots: {} };
+    ports = { ...ports, hosts: () => ({ localCap: 0, hosts: hosts().hosts.filter(h => h.host === fleetHost &&
+      fleetRoom(ports.now(), liveRoom('review', ports.now(), root)).includes(h.host)) }) };
+  }
   const code = await placeSelfReview({ localHost: ports.localHost, env, policy, brain: selection.brain, loopBody,
     prArgs: [arg], reviewArgv: [arg, ...options], remoteArgv: argsFor,
     ...(options.includes('--full') ? { takeStdout: (stdout: Buffer) => ports.out?.(stdout) }
       : { takeResults: (rows: readonly Record<string, unknown>[]) => ports.out?.(Buffer.from(JSON.stringify(rows) + '\n')) }),
     runLocal: brain => local(['self', 'review', ...argsFor(brain)], { ...env, [REVIEW_PLACED_ENV]: '1',
-      [REVIEW_BRAIN_ENV]: JSON.stringify(brain), ELANOUS_REVIEW_HOST: ports.localHost,
+      [REVIEW_BRAIN_ENV]: JSON.stringify(brain), ELANOUS_REVIEW_HOST: brain.pull?.host ?? ports.localHost,
       ELANOUS_REVIEW_OVERCAP_ALLOW: ports.overCapAllow()?.includes(pr) ? arg : '' }),
   }, { ...ports, ssh, sleep: async ms => {
     const left = remaining();
@@ -150,6 +159,10 @@ if (import.meta.main) {
   } catch (error) {
     console.error(String(error));
     console.log(JSON.stringify(placementUnavailableResult(Number(args[2]), undefined)));
+  }
+  if (code === EX_TEMPFAIL && process.env.ELANOUS_REVIEW_FLEET_HOST) {
+    const { recoverFleet } = await import('../kit/review-loop/fleet.js');
+    await recoverFleet(root, Date.now(), 'review', 'PR ' + args[2] + ' exhausted remote placement and mix fallback');
   }
   process.exitCode = code;
 }

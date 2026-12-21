@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-JUDGE-FRESHFACTS-CACHE-BYPASS-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21 JUDGE-FRESHFACTS-CACHE-BYPASS",
+      "reason": "Review appends invalidate the affected PR while fresh security reads and parallel metadata batches stay within budget."
+    }
+  }
+}

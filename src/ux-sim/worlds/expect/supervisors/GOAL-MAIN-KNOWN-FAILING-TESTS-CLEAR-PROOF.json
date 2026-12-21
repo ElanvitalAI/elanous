@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-KNOWN-FAILING-TESTS-CLEAR-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21 MAIN-KNOWN-FAILING-TESTS-CLEAR",
+      "reason": "LAND dispatches one repair per confirmed failing test and closes the row on its landing."
+    }
+  }
+}

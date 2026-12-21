@@ -33,12 +33,12 @@ const probeFor = (root: string) => loopBodyLive({ stateRoot: root, now: () => NO
 
 describe('TC-ORG-REPARENT — the real map', () => {
   test('the pipeline organs climb to TC · TC deputy = COS', () => {
-    for (const organ of ['TRAIN-MANAGER', 'REVIEW-LOOP', 'JUDGE-BUTLER', 'GATE-DESK']) expect(realMap.actors.get(organ)?.up).toBe('TC');
-    // ORG-SUPPLY-UNDER-TC (지시 12-18 13:2x · 13:3x): the supply organs ⊕ the doctor (TC's eyes) climb to TC too — one flow owner
-    for (const organ of ['BRD', 'DSP', 'RUN-DOCTOR', 'BOTTLENECK-DOCTOR']) expect(realMap.actors.get(organ)?.up).toBe('TC');
+    for (const organ of ['TRAIN-MANAGER', 'REVIEW-LOOP', 'GATE-DESK']) expect(realMap.actors.get(organ)?.up).toBe('TC');
+    // ORG-SUPPLY-UNDER-TC (지시 12-18 13:2x · 13:3x): the supply organs climb to TC too — one flow owner
+    for (const organ of ['BRD', 'DSP', 'RUN-DOCTOR']) expect(realMap.actors.get(organ)?.up).toBe('TC');
     expect(realMap.actors.get('RUN-DOCTOR')?.side).toContain('GUARDIAN');
     expect(realMap.actors.get('TC')?.deputy).toBe('COS');
-    expect(realMap.actors.get('TC')?.down).toEqual(['BRD', 'DSP', 'RUN-DOCTOR', 'BOTTLENECK-DOCTOR', 'UX', 'TRAIN-MANAGER', 'REVIEW-LOOP', 'JUDGE-BUTLER', 'GATE-DESK']);
+    expect(realMap.actors.get('TC')?.down).toEqual(['RELEASE-ROCKET', 'FLEET-LEAD', 'BRD', 'DSP', 'RUN-DOCTOR', 'UX', 'TRAIN-MANAGER', 'REVIEW-LOOP', 'GATE-DESK']);
     for (const organ of ['BRD', 'DSP', 'RUN-DOCTOR']) expect(realMap.actors.get('OP')?.down).not.toContain(organ);
     expect(escalationTo('TRAIN-MANAGER', 'TRAIN-MANAGER', 'alert')).toBe('TC');   // a self-escalation climbs one step = TC
   });
@@ -75,7 +75,7 @@ describe('TC-ORG-REPARENT — deputy flow (S11 deputy part)', () => {
     s.post({ from: 'JUDGE-BUTLER', to: 'TC', body: '[판정 정체] greens 0/h', kind: 'request', door: 'graph:judge-butler' });
     expect(s.list('TC', 0, 10, { includeAcked: true })).toHaveLength(0);
     const held = s.listReaderHeld({ owner: 'COS' });
-    expect(held.map(h => `${h.from}→${h.to}`).sort()).toEqual(["JUDGE-BUTLER→TC", "TRAIN-MANAGER→TC"]);
+    expect(held.map(h => `${h.from}→${h.to}`).sort()).toEqual(["REVIEW-LOOP→TC", "TRAIN-MANAGER→TC"]);
     const cos = s.list('COS', 0, 10, { includeAcked: true });
     expect(cos).toHaveLength(1);
     expect(cos[0]!.body).toContain('TC → 주인 COS');

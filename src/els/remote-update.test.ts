@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadHostRegistry, registeredHostAtExecution, type FederatedHost } from './hosts.js';
@@ -295,7 +295,7 @@ test('a silent remote host times out within the policy budget (named) instead of
   const dir = mkdtempSync(join(tmpdir(), 'els-remote-timeout-'));
   const fakeSsh = join(dir, 'ssh');
   writeFileSync(fakeSsh, '#!/bin/sh\nexec sleep 30\n', { mode: 0o755 });   // exec: no grandchild left holding the pipes after SIGKILL
-  const pin = join(dir, 'known_hosts'); writeFileSync(pin, '');
+  const pin = join(dir, 'known_hosts'); writeFileSync(pin, '', { mode: 0o600 });
   const host = { name: 'host-a', baseUrl: 'http://127.0.0.1:18793', update: { sshTarget: 'u@127.0.0.1', knownHostsFile: pin, catchUpSeat: 'TC' as const } };
   const started = Date.now();
   await expect(runRemoteUpdate(host, [{ address: 'host-a:w/t/p', host: 'host-a', reach: 'up', seat: 'HAND-01', state: 'working', cwd: '/tmp' }], 'a'.repeat(40),
@@ -310,4 +310,15 @@ test('the per-host remote budget stays under the rail update-all node cap with r
   const budget = loadUpdateAllPolicy().remoteUpdateTimeoutMs;
   expect(budget).toBe(480_000);
   expect(budget + MIGRATE_SLICE_MS).toBeLessThan(cap);
+});
+
+test('a stale 31-minute SSH override cannot outlive the rail node', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'els-timeout-policy-'));
+  try {
+    const path = join(dir, 'update-all.yaml');
+    writeFileSync(path, 'remote_update_timeout_ms: 1860000\n');
+    expect(loadUpdateAllPolicy(path).remoteUpdateTimeoutMs).toBe(480_000);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

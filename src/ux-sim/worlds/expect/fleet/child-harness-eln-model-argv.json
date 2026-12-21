@@ -1,6 +1,12 @@
 {
   "schema": 1,
   "entries": {
+    "fleet/CHILD-HARNESS-ELN-MODEL-ARGV-PACK": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Unnamed, named and relay-pinned goals preserve the selected receipt at child launch. Provider rejection remains incomplete.",
+      "redReason": "The launch lost the selected brain or accepted a rejected model."
+    },
     "fleet/CHILD-HARNESS-ELN-MODEL-ARGV": {
       "expect": "green",
       "greenSince": "2026-12-08",

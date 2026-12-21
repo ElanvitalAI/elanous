@@ -3,6 +3,9 @@
 # v1 = person to person (대표 12-06 20:0x) — the relay runs on the sharer's own machine. No space, no members server.
 version: 1
 
+# Conservative input byte + output token hold, including interrupted turns.
+spot_brain: { roles: [hand, review, fleet-goal, impl, mission, rail-canary], turns_per_hour: 60, concurrent: 4, max_output: 8192, timeout_ms: 990000, max_bytes: 8388608 }
+
 # Local, ephemeral Special code rehearsal. Never inherits the public relay overlay.
 rehearsal:
   bind: 127.0.0.1
@@ -220,3 +223,34 @@ provider_adapters:
 display:
   krw_per_usd: 1400 # ₩ shown next to $ (amounts given in won are converted at this rate)
   expiry_utc_offset_minutes: 540 # `--expires YYYY-MM-DD` on a key grant = 23:59:59 KST of that day
+
+# HQ supplies the account from STS and the pool from the launch offer.
+spot:
+  nonce_s: 60
+  expected_s: 900
+  ttl_s: 7200
+  lease_s: 14400
+  heartbeat_s: 30
+  misses: 3
+  hourly: { brainTokens: 100000, bundleBytes: 1073741824, resultBytes: 1073741824 }
+  # https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/regions-certs.html (DSA)
+  certificates:
+    ap-northeast-2: |
+      -----BEGIN CERTIFICATE-----
+      MIIC7TCCAq0CCQCWukjZ5V4aZzAJBgcqhkjOOAQDMFwxCzAJBgNVBAYTAlVTMRkw
+      FwYDVQQIExBXYXNoaW5ndG9uIFN0YXRlMRAwDgYDVQQHEwdTZWF0dGxlMSAwHgYD
+      VQQKExdBbWF6b24gV2ViIFNlcnZpY2VzIExMQzAeFw0xMjAxMDUxMjU2MTJaFw0z
+      ODAxMDUxMjU2MTJaMFwxCzAJBgNVBAYTAlVTMRkwFwYDVQQIExBXYXNoaW5ndG9u
+      IFN0YXRlMRAwDgYDVQQHEwdTZWF0dGxlMSAwHgYDVQQKExdBbWF6b24gV2ViIFNl
+      cnZpY2VzIExMQzCCAbcwggEsBgcqhkjOOAQBMIIBHwKBgQCjkvcS2bb1VQ4yt/5e
+      ih5OO6kK/n1Lzllr7D8ZwtQP8fOEpp5E2ng+D6Ud1Z1gYipr58Kj3nssSNpI6bX3
+      VyIQzK7wLclnd/YozqNNmgIyZecN7EglK9ITHJLP+x8FtUpt3QbyYXJdmVMegN6P
+      hviYt5JH/nYl4hh3Pa1HJdskgQIVALVJ3ER11+Ko4tP6nwvHwh6+ERYRAoGBAI1j
+      k+tkqMVHuAFcvAGKocTgsjJem6/5qomzJuKDmbJNu9Qxw3rAotXau8Qe+MBcJl/U
+      hhy1KHVpCGl9fueQ2s6IL0CaO/buycU1CiYQk40KNHCcHfNiZbdlx1E9rpUp7bnF
+      lRa2v1ntMX3caRVDdbtPEWmdxSCYsYFDk4mZrOLBA4GEAAKBgEbmeve5f8LIE/Gf
+      MNmP9CM5eovQOGx5ho8WqD+aTebs+k2tn92BBPqeZqpWRa5P/+jrdKml1qx4llHW
+      MXrs3IgIb6+hUIB+S8dz8/mmO0bpr76RoZVCXYab2CZedFut7qc3WUH9+EUAH5mw
+      vSeDCOUMYQR7R9LINYwouHIziqQYMAkGByqGSM44BAMDLwAwLAIUWXBlk40xTwSw
+      7HX32MxXYruse9ACFBNGmdX2ZBrVNGrN9N2f6ROk0k9K
+      -----END CERTIFICATE-----

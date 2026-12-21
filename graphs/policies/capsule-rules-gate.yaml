@@ -1,0 +1,10 @@
+# CAPSULE-RULES-GATE-BEFORE-PR (fleet 12-04: capsule PRs RED in pregate on rules-and-ratchets): before the capsule hands its
+# PR over (own · salvage draft), the parent runs `git diff --check <merge-base>` ⊕ test_argv with ELANOUS_GATE_BASE_SHA at the
+# PR head · mechanical reds → the land autofix fixers (src/land-graph/autofix.ts) → commit → rerun (≤ autofix_rounds) → plain
+# push only when green · still red → «rules-gate red: …» on the end · cannot run → «unmeasured» (never blocks).
+rules_gate:
+  remote: origin
+  main_ref: main
+  test_argv: [bun, test, test/rules-contract.test.ts]
+  timeout_min: 15        # one rules test run (pregate's rules step takes 2–6 min on a gate host)
+  autofix_rounds: 1      # the land autofix lane fixes in one pass; a second red is not mechanical

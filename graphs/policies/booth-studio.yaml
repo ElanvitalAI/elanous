@@ -78,7 +78,7 @@ export:
   views: [corner, front, top]
   view_file_name: booth-{w}x{d}m-{stamp}-{view}.png
   # Exports are saved in the product policy’s folder under the person's Downloads (no save dialog per picture · a taken
-  # name gets « (2)», « (3)» …). See app.save_folder in atelier-product.yaml.
+  # name gets « (2)», « (3)» …). See display in atelier-product.yaml.
 
 photocraft:
   version: '0.24.6'

@@ -18,3 +18,6 @@ wake_for: []                     # was [security-4, hold] — the JUD tab's wake
 wake_kind: request               # mail kind of the wake (seat-inbox wakes an idle seat on unread mail)
 escalate_to: OP                  # rota spent without a start → one card here (L0 of the federation)
 triage_fresh_min: 30             # green-triage trusts the butler's queue only while last-tick.json is this fresh
+
+# REVIEW owns judge scheduling; bodies supply receipts, decisions alone sign.
+value_order: [signature-only, evidence-needed, others]

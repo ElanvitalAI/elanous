@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-FIXED-VM-ONBOARD-HOSTLIST-LITERAL-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-FIXED-VM-ONBOARD-HOSTLIST-LITERAL-PROOF.ts }

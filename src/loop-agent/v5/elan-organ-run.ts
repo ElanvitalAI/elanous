@@ -127,6 +127,8 @@ export interface LiveOrganMission {
 }
 
 export interface LiveOrganPorts {
+  implementWorld?: import('../../kit/elan-implement/live.js').ElanImplementWorld;
+  repairSource?: import('../../kit/elan-organ/form-source.js').LandRepairFormDeps;
   stateRoot?: string;
   load?: typeof import('../../kit/elan-organ/spec.js').loadOrgans;
   decompose?: typeof captainDecompose;
@@ -143,8 +145,9 @@ export async function runLiveOrganCli(id: string, unitsFile: string | undefined,
   const { liveOrganDeps } = await import('../../kit/elan-organ/live-wiring.js');
   const stateRoot = ports.stateRoot ?? liveStateRoot();
   const startedAt = new Date().toISOString();
+  let implementation: Record<string, unknown> | undefined;
   const out = (report: Record<string, unknown>): void => {
-    const full = { organ: id, at: startedAt, endedAt: new Date().toISOString(), ...report };
+    const full = { organ: id, at: startedAt, endedAt: new Date().toISOString(), ...(implementation ? { implementation } : {}), ...report };
     try { writeLastRun(stateRoot, id, full); } catch (e) { console.error(`eln elan organs --run: last-run.json: ${(e as Error).message}`); }
     if (mission.onReport) mission.onReport(full);
     else if (json) console.log(JSON.stringify(full));
@@ -210,7 +213,7 @@ export async function runLiveOrganCli(id: string, unitsFile: string | undefined,
     const cells = new Map<string, import('../../kit/fleet-conductor/external-goal.js').RepairCellActivity>();
     try {
       repairPolicy = loadRepairCellPolicy();
-      const version = readBoardPointer();
+      const version = ports.repairSource ? null : readBoardPointer();
       if (version) {
         const board = listChecklist(version);
         const owners = new Map(board.items.filter(item => item.id.startsWith(repairPolicy.cell.idPrefix))
@@ -236,7 +239,7 @@ export async function runLiveOrganCli(id: string, unitsFile: string | undefined,
     const goals = readLedger({ dir: join(stateRoot, 'loop-agents', 'fleet-conductor') }).goals;
     const now = new Date();
     const repairProgressMin = organ.spec.form.repairProgressMin;
-    const f = await formLandRepairUnits(organ.spec, now, {
+    const f = await formLandRepairUnits(organ.spec, now, ports.repairSource ?? {
       needsNewHead: (cls) => repairPolicy.reviewClasses?.includes(cls) ?? false,
       existingRepair: (pr, head, current) => existingLandRepair(cells, goals, prefix, pr, head, {
         now, windowMin: repairProgressMin, headCommittedAt: current.headCommittedAt,
@@ -250,8 +253,29 @@ export async function runLiveOrganCli(id: string, unitsFile: string | undefined,
     });
     formed = { reason: f.reason, skipped: f.skipped, adopted: f.adopted };
     console.error(`${id}: ${f.form ? 'forms' : 'no run'} — ${f.reason}${f.skipped.length ? ` · skipped ${f.skipped.map(x => `#${x.pr} (${x.why})`).join(' · ')}` : ''}${f.adopted.length ? ` · ${f.adopted.map(x => `#${x.pr} (${x.why})`).join(' · ')}` : ''}`);
+    let remaining = [...f.units];
+    if (id === 'land-repair') {
+      const { liveElanImplementWorld, runElanImplementTick } = await import('../../kit/elan-implement/live.js');
+      const { loadElanImplementPolicy } = await import('../../kit/elan-implement/index.js');
+      const policy = loadElanImplementPolicy();
+      const actor = spec.members.find(m => m.role === 'convener' && m.kind === 'resident');
+      if (!actor?.agent) return fail(1, 'No repair convener');
+      const name = actor.agent.toUpperCase();
+      const world = ports.implementWorld ?? await liveElanImplementWorld(stateRoot, name);
+      const eligible = new Map((f.form ? f.units : []).map(u => [Number(u.id), u.head]));
+      const tick = await runElanImplementTick(stateRoot, name, world, policy, eligible);
+      const leases = tick.state.leases.map(({ pr, run, body }) => ({ pr, run, body }));
+      implementation = { runId: tick.runId, status: tick.status, lines: tick.lines, leases };
+      if (tick.status === 'failed' || (tick.status === 'unmeasured' && f.form)) return fail(1, tick.lines.join(' · '));
+      // A board repair belongs to the shared DSP lease graph, including retries after a refused door.
+      remaining = remaining.filter(u => !leases.some(l => l.pr === Number(u.id)) && !f.adopted.some(a => a.pr === Number(u.id)));
+      if (f.form && !remaining.length) {
+        out({ outcome: 'ok', formed: true, ...formed, units: f.units.map(u => u.id) });
+        return 0;
+      }
+    }
     if (!f.form) { out({ outcome: f.unreadable ? 'fail' : 'ok', formed: false, ...formed, units: f.units.map(u => u.id) }); return f.unreadable ? 1 : 0; }
-    units = [...f.units];
+    units = remaining;
     for (const u of f.units) heads.set(u.id, u.head);
   }
   const cwd = mission.context ? resolve(mission.context) : mission.stageRef ? mission.folder : (!unitsFile ? repo.root ?? undefined : undefined);
@@ -460,7 +484,7 @@ export function registerElanOrganCommands(elan: Command): void {
   elan.command('organs')
     .description('ELAN-ORGANS: declared organs (graphs/loop-agents/_organs — goal-scoped clusters of Elans) · members · verbs · phase · captain · last memory note')
     .option('--organ <id>', 'Only this organ')
-    .option('--tick', 'Run one tick per shadow organ on live facts first (decides and records only — no Elan is launched)')
+    .option('--tick', 'Trigger the named live organ work graph (--organ <id>)')
     .option('--json', 'JSON rows')
     .option('--run <id>', 'ELAN-ORGAN-LIVE-STARTELAN: run one live organ to dissolution on the units of --units — real task Elans through the assignment door (prints organ-event@1 lines · recording = <state>/elan/organs/<id>/events-g<n>.jsonl)')
     .option('--resume', 'With --run: explicitly continue the active generation')
@@ -476,16 +500,22 @@ export function registerElanOrganCommands(elan: Command): void {
       if (o.run === 'browser-swarm') { process.exitCode = await runBrowserSwarmCli(o.mission, o.json === true, o.profile, o.instance); return; }
       if (o.run) { process.exitCode = await runLiveOrganCli(o.run, o.units, o.maxTicks ? Number(o.maxTicks) : null, o.json === true, { ...(o.folder ? { folder: o.folder } : {}), ...(o.project ? { project: o.project } : {}), ...(o.mission ? { line: o.mission } : {}), ...(o.context ? { context: o.context } : {}), ...(o.profile ? { profile: o.profile } : {}), ...(o.resume ? { resume: true } : {}) }); return; }
       const { liveStateRoot } = await import('../live.js');
-      const { loadOrgans, liveOrganFacts, organViewLines, organViewRow, readOrganMemory, readOrganState, runOrganTick } = await import('../../kit/elan-organ/index.js');
+      const { loadOrgans, liveOrganFacts, organViewLines, organViewRow, readOrganMemory, readOrganState } = await import('../../kit/elan-organ/index.js');
       const stateRoot = liveStateRoot();
       const organs = loadOrgans().filter(x => !o.organ || x.name === o.organ);
       if (o.organ && !organs.length) { console.error(`eln elan organs: no organ ${o.organ}`); process.exitCode = 1; return; }
-      if (o.tick) for (const x of organs) {
-        if (!x.spec || x.spec.level !== 'shadow') continue; // live organs launch Elans — the live slice owns that tick
+      if (o.tick) {
+        const organ = organs[0];
+        if (!o.organ || !organ?.spec || organ.spec.level !== 'live') {
+          console.error(organ?.errors.join(' · ') || '--tick requires --organ <live organ id>');
+          process.exitCode = 1;
+          return;
+        }
+        const { triggerOrganWork } = await import('../../kit/elan-organ/trigger-work.js');
         const now = new Date();
-        const { elanDecide } = await import('../../kit/elan-resident/decide.js');
-        const r = await runOrganTick(x.spec, stateRoot, await liveOrganFacts(x.spec, stateRoot, now), now, { decide: (i) => elanDecide(i) });
-        if (!o.json) console.log(`tick ${x.name}: ${r.line} · moves ${r.moves.length}`);
+        const r = await triggerOrganWork(organ.spec, stateRoot, await liveOrganFacts(organ.spec, stateRoot, now), now);
+        if (!o.json) console.log(`tick ${organ.name}: ${r.line} · moves ${r.moves.length}`);
+        if (r.note?.unitsLeft.length || r.missing.length) process.exitCode = 1;
       }
       const rows = organs.map(x => organViewRow(x, readOrganState(stateRoot, x.name), readOrganMemory(stateRoot, x.name)));
       if (o.json) { console.log(JSON.stringify(rows)); return; }

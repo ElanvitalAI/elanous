@@ -1,0 +1,10 @@
+# M5-UNION-LIVE-RUN-5X2 · one organ verification goal, independent command members.
+min_members: 5
+min_hosts: 2
+test_timeout_ms: 60000
+checks:
+  - src/kit/hetero-body/contract.test.ts
+  - src/kit/elan-organ/elan-organ-aggregate.sim.test.ts
+  - src/kit/elan-organ/elan-organ-graph.sim.test.ts
+  - src/kit/elan-organ/weave-elan-union.sim.test.ts
+  - src/kit/elan-organ/retry-not-silence.test.ts

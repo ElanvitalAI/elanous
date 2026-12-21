@@ -1,0 +1,15 @@
+# RTCU-REVERSIBLE-COMPUTER (0.4.22 · P1): risky work (installs · setting changes · apps never seen before) runs inside a
+# VM snapshot first. Only the result and its receipt come out; a failed run is rolled back to the snapshot. The user's real
+# PC changes only after the user confirms. One source for these values — src/rtcu/reversible-computer.ts clamps them on read.
+version: 1
+# Extra host-tag terms on top of the mandatory `experiment:allowed` (empty = none). Hosts come from the world ledger only.
+selector: ""
+# Goal for «snapshot rollback finished» in milliseconds (clamped 500..120000). Slower rollbacks are flagged on the card.
+restore_target_ms: 5000
+# Task kinds that must take the sandbox door. Any other kind is not covered and stops for a person (fail-closed).
+risky_kinds:
+  - install
+  - config-change
+  - unknown-app
+# Longest one-line reason shown on a card (clamped 40..400).
+reason_max_chars: 160

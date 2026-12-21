@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/HAND-SPAWN-CANDIDATES-FROM-LEDGER": {
+      "expect": "green",
+      "greenSince": "2026-12-21 HAND-SPAWN-CANDIDATES-FROM-LEDGER",
+      "reason": "Spawn and converge select ledger hands. A retired declaration cannot admit a host, readiness holds explain explicit refusals, and a reachable new peer gets a valid remote seat."
+    }
+  }
+}

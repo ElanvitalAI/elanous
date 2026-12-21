@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync,
 import { join, relative, resolve } from 'node:path';
 import { parse } from 'yaml';
 import { parseCouncilPolicy, type StageRow } from '../kit/pipeline-council/index.js';
+import { STAGE_METER_LOG, stageMeterLogPath } from '../kit/stage-meter/paths.js';
 import { buildTerrain, councilHears, familyOf, type DoctorCheck, type RnrDomain, type Terrain, type TerrainInputs } from './terrain.js';
 import { computePressure, resolveTarget, type Pressure, type StageFacts, type StageOwner } from './pressure.js';
 
@@ -52,7 +53,7 @@ function lastJsonl(path: string, bytes = 262_144): Record<string, unknown> | nul
 export interface LiveRows { doctor: Record<string, unknown> | null; minutes: Record<string, unknown> | null }
 export function readLiveRows(stateRoot: string): LiveRows {
   return {
-    doctor: lastJsonl(join(stateRoot, 'loop-agents', 'bottleneck-doctor', 'observations.jsonl')),
+    doctor: lastJsonl(stageMeterLogPath(stateRoot)), // TC stage meter (대표 12-21 · absorbed the doctor's observation)
     minutes: lastJsonl(join(stateRoot, 'cos', 'council', 'minutes.jsonl'), 1_048_576),
   };
 }
@@ -76,7 +77,7 @@ export function loadTerrainInputs(root: string, live: LiveRows | null): TerrainI
     consumers: scanConsumers(root, tokens),
     ...(minutesMissing ? { unreadable: ['council-minutes'] } : {}),
     ...(metrics ? { emitted: metrics, doctor: { at: typeof live!.doctor!.at === 'string' ? live!.doctor!.at : null, metrics: live!.doctor!.metrics as Record<string, unknown>,
-      ref: `loop-agents/bottleneck-doctor/observations.jsonl#at=${String(live!.doctor!.at ?? '?')}` } } : {}), ...(table ? { lastTable: table } : {}), ...(unreadable ? { unreadable } : {}),
+      ref: `${STAGE_METER_LOG}#at=${String(live!.doctor!.at ?? '?')}` } } : {}), ...(table ? { lastTable: table } : {}), ...(unreadable ? { unreadable } : {}),
   };
 }
 
@@ -85,7 +86,7 @@ const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFi
 /** The doctor's last metrics → stage facts for the pressure calc (the same numbers the council reads · null stays null). */
 export function factsFromDoctor(metrics: Record<string, unknown>, at: string | null = null): StageFacts[] {
   const m = (k: string) => num(metrics[k]);
-  const ev = { source: 'doctor', measuredAt: at, ref: `loop-agents/bottleneck-doctor/observations.jsonl#at=${at ?? '?'}` };
+  const ev = { source: 'doctor', measuredAt: at, ref: `${STAGE_METER_LOG}#at=${at ?? '?'}` };
   const testQueued = m('test_run_queued'); const testRunning = m('test_run_running');
   return [
     { stage: 'ready', ratePerH: m('ready_to_claim_per_hour'), rateSignal: 'ready_to_claim_per_hour', ...ev },

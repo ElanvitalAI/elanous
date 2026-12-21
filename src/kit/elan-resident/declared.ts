@@ -18,6 +18,7 @@
 // 세 얼굴: 관측 = <home>/elan-contract.json ⊕ organs/capsule-scale.json ⊕ elan-brain.jsonl / 판단 근거 = agent.yaml elan.contract
 //   (organs · graph_organs) ⊕ kpis[].from / 수복과 인계 = a declined organ is a missing-organ row (`eln elan missing-organs`) naming the
 //   capsule failure class · self-check incident → the L0 (one card a day per cause) · the capsule fail-streak incident stays the run doctor's.
+import { kpiBreached } from '../kpi/index.js';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { AgentBody, BodyCtx, Observation, PlannedAction } from '../../loop-agent/runtime.js';
@@ -244,6 +245,11 @@ export async function runListedElan(o: {
   const p = contractKpiReadings([primary], o.home, nowMs, o.maxAgeMin)[0]!;
   const value = p.reading?.kind === 'value' ? p.reading.value : null;
   const d = declaredFacet({ contract: c, kpis: o.kpis, home: o.home, nowMs, maxAgeMin: o.maxAgeMin, skip: new Set([primary.name]) });
+  // The first dashboard KPI can be healthy while another declared organ needs a decision.
+  // Keep the card reading intact and use the breached contract reading for self-check only.
+  const breach = kpiBreached(primary, value) ? undefined
+    : d.kpis.find(k => k.reading?.kind === 'value' && kpiBreached(k, k.reading.value));
+  const focus = breach?.reading?.kind === 'value' ? { name: breach.name, value: breach.reading.value, dir: breach.dir, target: breach.target } : undefined;
   const dChoices = d.choices ?? [];
   const dPickResults = { ...(o.pickResults ?? {}), ...(d.pickResults ?? {}) };
   const pickActed = Object.fromEntries(Object.entries(dPickResults).filter(([, r]) => r.ok).map(([k]) => [k, at]));
@@ -286,7 +292,8 @@ export async function runListedElan(o: {
     value, ...(p.reading?.kind === 'unobservable' ? { unobservable: p.reading.reason } : {}),
     facts: combinedFacts,
     facet: {
-      demand: value ?? 0, demandLine: `${primary.name} ${value ?? '?'}`, choices: mergedChoices, organChoices, kpis: d.kpis, declined,
+      listed: true, ...(focus ? { kpi: focus } : {}),
+      demand: focus?.value ?? value ?? 0, demandLine: `${focus?.name ?? primary.name} ${focus?.value ?? value ?? '?'}`, choices: mergedChoices, organChoices, kpis: d.kpis, declined,
       ...(Object.keys(dPickResults).length ? { pickResults: dPickResults } : {}),
     },
     acted,

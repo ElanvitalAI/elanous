@@ -16,7 +16,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   async run(ctx) {
     const a = join(ctx.universeRoot, 'a');
     const b = join(ctx.universeRoot, 'b');
-    const workspaces = [{ id: 'wop', name: 'OP' }, { id: 'wsup', name: 'SUP' }];
+    const workspaces = [{ id: 'wop', name: 'OP' }, { id: 'wgrd', name: 'GRD' }];
     async function tick(state: string, hqHere: boolean, panes: ReturnType<typeof pane>[]) {
       mkdirSync(state, { recursive: true });
       const actions: string[][] = [];

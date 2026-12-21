@@ -13,7 +13,7 @@ describe('host tag schema', () => {
     expect(schema.writers).toContain('GUARDIAN');
     expect(schema.writers).toContain('CROWN');
     expect(schema.guardianOnlyFields).toEqual(expect.arrayContaining(['health', 'lastHeartbeatAt', 'lastHeartbeatSource', 'lastSanitizeAt', 'sanitizeVerdict', 'goldenImage', 'capacity']));
-    expect(schema.health).toEqual(['ready', 'degraded', 'down', 'sanitizing', 'onboarding', 'retired']);
+    expect(schema.health).toEqual(['ready', 'degraded', 'down', 'standby', 'sanitizing', 'onboarding', 'retired']);
     expect(schema.topics['codex-mirror']!.select).toBe('role:codex-mirror | role:hand');
     expect(schema.purposeTags.tsc).toBe('role:test-shard');
   });
@@ -21,6 +21,11 @@ describe('host tag schema', () => {
     const policy = readFileSync(hostRegistryPolicyPath(), 'utf8');
     expect(parseHostTagSchema(policy).reconcile.inventory).toEqual({
       providers: ['aws', 'gcp', 'azure', 'runpod'],
+      // SPOT-RETIRE-ONLY-WITHOUT-DEMAND: providers without a census adapter are declared out of scope, with the reason.
+      excluded: {
+        azure: 'GUARDIAN: census adapter not enabled; restore adapter before admitting supply',
+        runpod: 'GUARDIAN: census adapter not enabled; restore adapter before admitting supply',
+      },
       cloudOnlyDeadlineMin: 30, // CONTRACT C1 · graphs/policies/host-registry.yaml reconcile.inventory
       costReportEveryH: 24, // graphs/policies/host-registry.yaml reconcile.inventory
     });
@@ -120,6 +125,22 @@ describe('facts carry tags · state · registry health', () => {
       meta: { registryState: 'active', tags: [] } };
     const fOnboard = facts({}, [vmOnboard]);
     expect(fOnboard.hosts.find(h => h.host === 'spot-new')?.registryHealth).toBe('unmeasured');
+  });
+  test('readiness comes from the row actor (host:) over a stale vm: sibling in either order (READINESS-ROW-ACTOR)', () => {
+    const vmRow = { id: 'vm:aws-x', kind: 'vm', host: 'aws-x', declaredState: 'live', state: 'live', reason: null,
+      meta: { roles: ['gate'], registryState: 'active', tags: [], readiness: { verdict: 'ready', at: '2026-12-20T17:25:32Z', failed: [], kind: 'permanent', reason: 'old' } } };
+    const hostRow = { id: 'host:aws-x', kind: 'host', host: 'aws-x', declaredState: 'live', state: 'live', reason: null,
+      meta: { health: 'healthy', registryState: 'active', registryHealth: 'ready', registryHealthAt: '2026-12-20T23:27:11Z', tags: [],
+        readiness: { verdict: 'ready', at: '2026-12-20T23:46:58Z', failed: [], kind: 'permanent', reason: 'fresh' } } };
+    for (const actors of [[vmRow, hostRow], [hostRow, vmRow]]) {
+      const h = facts({}, actors).hosts.find(x => x.host === 'aws-x')!;
+      expect(h.readiness?.at).toBe('2026-12-20T23:46:58Z');
+      expect(h.registryHealthAt).toBe('2026-12-20T23:27:11Z');
+    }
+    // A VM owns its measurement until a host owner exists. Never admit the new owner on sibling history.
+    const bare = { ...hostRow, meta: { ...hostRow.meta, readiness: undefined } };
+    expect(facts({}, [vmRow, bare]).hosts.find(x => x.host === bare.host)!.readiness).toBeUndefined();
+    expect(facts({}, [vmRow]).hosts.find(x => x.host === vmRow.host)!.readiness?.at).toBe(vmRow.meta.readiness.at);
   });
   test('a guardian spot row keeps its policy tags over its registry row · a person\'s row does not (TEST-RUN-DESK-ZERO-RUN)', () => {
     const reg = (host: string, tags: string[]) => [

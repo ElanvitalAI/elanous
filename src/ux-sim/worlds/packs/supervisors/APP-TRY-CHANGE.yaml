@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: APP-TRY-CHANGE
+    module: src/ux-sim/sim-world/supervisors/APP-TRY-CHANGE.ts

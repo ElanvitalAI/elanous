@@ -12,6 +12,7 @@
 // 세 얼굴: 관측 = events-g<n>.jsonl (seq monotonic per generation) / 판단 근거 = the moves themselves / 수복과 인계 = a move kind with
 //          no visual type is a `signal.sent` line with its kind (never dropped).
 import type { OrganMemoryNote, OrganMove } from './tick.js';
+import type { CaptainPlacement } from './live.js';
 import type { OrganSpec } from './spec.js';
 
 export const ORGAN_EVENT_API = 'elanous/organ-event@1';
@@ -108,11 +109,11 @@ export function organEvents(moves: readonly OrganMove[], ctx: OrganEventContext)
 
 /** One live Elan fact (the driver's): started on a slot · ended · an artifact it produced · the memory note at dissolution. */
 export type ElanFact =
-  | { readonly kind: 'started'; readonly slot: string; readonly elan: string; readonly role: string; readonly units: readonly string[]; readonly brain: { readonly route: string; readonly family: string; readonly channel: string; readonly model: string } | null }
+  | { readonly kind: 'started'; readonly placement?: CaptainPlacement; readonly slot: string; readonly elan: string; readonly role: string; readonly units: readonly string[]; readonly brain: { readonly route: string; readonly family: string; readonly channel: string; readonly model: string } | null }
   | { readonly kind: 'ended'; readonly slot: string; readonly elan: string; readonly role: string; readonly units: readonly string[]; readonly verdict: 'done' | 'failed' | 'died'; readonly reason: string }
   | { readonly kind: 'artifact'; readonly slot: string; readonly role: string; readonly node: string; readonly artifact: import('./artifact.js').ArtifactEnvelope }
   | { readonly kind: 'refused'; readonly slot: string; readonly role: string; readonly by: 'brain' | 'door'; readonly why: string; /** the role's current Elan (null = none yet → the slot) */ readonly to?: string | null }
-  | { readonly kind: 'memory'; readonly note: OrganMemoryNote; readonly artifacts: number; readonly humanTouches: number };
+  | { readonly kind: 'memory'; readonly placements?: readonly CaptainPlacement[]; readonly note: OrganMemoryNote; readonly artifacts: number; readonly humanTouches: number };
 
 /** Pure: the driver's Elan facts → organ-event@1 lines. */
 export function elanEvents(facts: readonly ElanFact[], ctx: Pick<OrganEventContext, 'spec' | 'gen' | 'at' | 'seq0'>): OrganEventLine[] {
@@ -122,7 +123,7 @@ export function elanEvents(facts: readonly ElanFact[], ctx: Pick<OrganEventConte
   };
   for (const f of facts) {
     if (f.kind === 'started') {
-      for (const u of f.units) push('node.started', { node: u, dept: f.role, elan: f.elan, slot: f.slot, ...(f.brain ? { brain: f.brain } : {}) },
+      for (const u of f.units) push('node.started', { ...(f.placement ? { placement: f.placement } : {}), node: u, dept: f.role, elan: f.elan, slot: f.slot, ...(f.brain ? { brain: f.brain } : {}) },
         f.brain ? `${elanName(f.role)} starts ${u} on ${f.brain.route} (${f.brain.channel}).` : `${elanName(f.role)} starts ${u}.`);
     } else if (f.kind === 'ended') {
       for (const u of f.units) push(f.verdict === 'done' ? 'node.done' : 'node.failed', { node: u, dept: f.role, elan: f.elan, slot: f.slot, note: f.reason });
@@ -136,7 +137,7 @@ export function elanEvents(facts: readonly ElanFact[], ctx: Pick<OrganEventConte
       push('member.left', { member: f.slot, dept: f.role, why: f.why });
     } else {
       const n = f.note;
-      push('memory.saved', { lesson: n.lesson, stats: { elans: n.taskElans, artifacts: f.artifacts, humanTouches: f.humanTouches, selfFixes: n.resplits + n.reelections } }, 'The organ is gone — what it learned stays.');
+      push('memory.saved', { placements: f.placements, lesson: n.lesson, stats: { elans: n.taskElans, artifacts: f.artifacts, humanTouches: f.humanTouches, selfFixes: n.resplits + n.reelections } }, 'The organ is gone — what it learned stays.');
     }
   }
   return out;

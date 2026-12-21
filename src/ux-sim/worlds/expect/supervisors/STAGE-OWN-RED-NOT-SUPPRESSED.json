@@ -4,7 +4,7 @@
     "supervisors/STAGE-OWN-RED-NOT-SUPPRESSED": {
       "expect": "green",
       "greenSince": "2026-12-18 STAGE-OWN-RED-NOT-SUPPRESSED",
-      "reason": "12-18 09:26Z readings: the back-solved hands target 250 above 29 live hands is an information line judged against the live ceiling, TRAIN-MANAGER's own red train stage (10 < 56.6 · 25 queued) breaches instead of being suppressed behind hands, an unjudged KPI writes one held row per 15 min with its reason, and all live hands working never makes hands the front red on the 250 alone."
+      "reason": "12-18 09:26Z readings: the expansion-capped hands target 31 above 29 live hands is an information line judged against the live ceiling, TRAIN-MANAGER's own red train stage (10 < 56.6 · 25 queued) breaches instead of being suppressed behind hands, an unjudged KPI writes one held row per 15 min with its reason, and all live hands working never makes hands the front red on the 31 alone."
     }
   }
 }

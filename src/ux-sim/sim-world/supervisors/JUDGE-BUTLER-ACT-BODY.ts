@@ -11,7 +11,7 @@
 //                (judgeRequestWaits scope core) · #46499 left (no landed head)
 //            t5  core settling → judge-scene-request: one sim-scene desk job gate-host/APP-BUILD-DECLINE-NO-BYPASS-DEPLOY #41818@full sha
 //            t10 → judge-evidence-rerequest: one mail to DSP (the supply owner, not COS)
-//            t15 → judge-defect-bundle: ONE Rx row to TC for review-core (6 cells)
+//            t15 → judge-defect-bundle: ONE Rx row to TC for review-core (7 cells)
 //            t20 all settling → no lever → escalated TC → COS → OP
 //            t35 greens 5 → the core request verified
 //   EDGES    (r1 m1·m2·m4 · fail closed) a scene absent at its head · a reason with no head · a PR not landed · a ledger head that is
@@ -27,8 +27,8 @@ import { fileDeskStore } from '../../../kit/gate-desk/index.js';
 import { deskRoot } from '../../../kit/gate-desk/paths.js';
 import { loadElanLedgerPolicy, readRx, rxPath } from '../../../kit/elan-ledger/index.js';
 import { liveLevers } from '../../../kit/elan-organ/rx-levers-live.js';
-import { fromRxLever, selfBreachTick, type FlowRead } from '../../../kit/elan-organ/self-breach-act.js';
-import { judgeSelfLevers, landedReviewCoreLever, liveJudgePorts, packScenarios } from '../../../kit/elan-organ/self-levers-judge.js';
+import { fromRxLever, liveSelfLevers, selfBreachTick, type FlowRead } from '../../../kit/elan-organ/self-breach-act.js';
+import { judgeSceneRequestLever, landedReviewCoreLever, liveJudgePorts, packScenarios } from '../../../kit/elan-organ/self-levers-judge.js';
 import { judgeRequestWaits } from '../../../kit/review-loop/index.js';
 import { fileReviewLedgerStore, projectReviewLedger } from '../../../kit/stage-ledger/review.js';
 import type { SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome } from '../types.js';
@@ -65,7 +65,15 @@ const QUEUE = [
 function universe(ctx: SimWorldScenarioContext, name: string) {
   const root = join(ctx.universeRoot, name);
   mkdirSync(join(root, 'loop-agents', 'judge-butler'), { recursive: true }); mkdirSync(join(root, 'land-graph'), { recursive: true });
-  writeFileSync(join(root, 'loop-agents', 'judge-butler', 'last-tick.json'), JSON.stringify({ queue: QUEUE }));
+  // runTick keeps the full refusal but clips the queue summary before the actionable suffix.
+  const signRefused = QUEUE.filter(r => r.lane === 'evidence').map(({ cell, why }) => ({
+    cell, why: 'Pending evidence. '.repeat(15) + why,
+  }));
+  const queue = QUEUE.map(row => {
+    const refusal = signRefused.find(r => r.cell === row.cell);
+    return refusal ? { ...row, why: refusal.why.slice(0, 240) } : row;
+  });
+  writeFileSync(join(root, 'loop-agents', 'judge-butler', 'last-tick.json'), JSON.stringify({ queue, signRefused }));
   writeFileSync(join(root, 'land-graph', 'ledger.jsonl'), [
     { at: at(-400).toISOString(), mode: 'live', pr: 46403, head: H46403, event: 'landed' },
     { at: at(-350).toISOString(), mode: 'live', pr: 46410, head: H46410, event: 'landed' },
@@ -84,14 +92,19 @@ function universe(ctx: SimWorldScenarioContext, name: string) {
     if (head === H41818 && world === 'gate-host') return packScenarios([GATE_PACK]);
     return null;
   } };
-  const levers = judgeSelfLevers(ports, rerequest ? fromRxLever(rerequest) : undefined);
+  const levers = liveSelfLevers('JUDGE-BUTLER', root);
+  levers['judge-scene-request'] = judgeSceneRequestLever(ports);
+  if (rerequest) levers['judge-evidence-rerequest'] = fromRxLever(rerequest);
   const tick = (min: number, v: number) => selfBreachTick({ stateRoot: root, actor: 'JUDGE-BUTLER', now: at(min), flow: greens(v), levers });
   const reviews = () => { const r = fileReviewLedgerStore(root).read(); return r.ok ? projectReviewLedger(r.rows) : null; };
-  return { root, tick, mails, reviews, present };
+  return { root, tick, mails, reviews, present, levers };
 }
 
 function replay(ctx: SimWorldScenarioContext): SimWorldScenarioOutcome | null {
   const u = universe(ctx, 'replay');
+  const healthy = u.tick(-5, 10);
+  if (healthy.pulled.length || u.mails.length || u.present.length || judgeRequestWaits(u.reviews()!).length)
+    return fail('At target the supply doors must stay idle', healthy);
   const t0 = u.tick(0, 2);
   if (t0.pulled[0]?.lever !== 'landed-review-core-request') return fail('t0: the core re-review lever first', t0);
   const proj = u.reviews();
@@ -137,9 +150,13 @@ function eleven(ctx: SimWorldScenarioContext): SimWorldScenarioOutcome | null {
   const sha = (n: number) => `${n}`.padStart(12, '0') + 'f'.repeat(28);
   const prs = Array.from({ length: 11 }, (_, i) => 70001 + i);
   const asked: number[] = [];
+  const ambiguous = ev('CELL-AMB', 'missing core review clear on #70012@abcdefabcdef', -200);
   const ports = {
-    queue: () => prs.map((pr, i) => ev(`CELL-E${i + 1}`, `Complete review_core — missing r1 core review clear on #${pr}@${sha(pr).slice(0, 12)}`, -100 + i)),
-    landed: () => prs.map(pr => ({ pr, head: sha(pr), event: 'landed' })),
+    queue: () => [ambiguous, ...prs.map((pr, i) => ev(`CELL-E${i + 1}`, `Complete review_core — missing r1 core review clear on #${pr}@${sha(pr).slice(0, 12)}`, -100 + i))],
+    landed: () => [
+      ...prs.map(pr => ({ pr, head: sha(pr), event: 'landed' })),
+      ...['a', 'b'].map(c => ({ pr: 70012, head: 'abcdefabcdef' + c.repeat(28), event: 'landed' })),
+    ],
     requestCoreReview: ({ pr }: { pr: number }) => { if (pr <= 70010) return 'deduped' as const; asked.push(pr); return 'new' as const; },
     registryAt: () => null, submitScene: () => 'failed' as const, bundleRow: () => false,
   };
@@ -154,8 +171,20 @@ function eleven(ctx: SimWorldScenarioContext): SimWorldScenarioOutcome | null {
   return null;
 }
 
+function capped(ctx: SimWorldScenarioContext): SimWorldScenarioOutcome | null {
+  const u = universe(ctx, 'hourly');
+  const tick = selfBreachTick({
+    stateRoot: u.root, actor: 'JUDGE-BUTLER', now: at(0), flow: greens(2), levers: u.levers,
+    otherPulls: () => ({ count: 100, lastAt: at(-59).toISOString() }),
+  });
+  if (!tick.skipped.some(s => s.lever === 'landed-review-core-request' && /cap [1-9]\d*\/h reached/.test(s.why)) ||
+      tick.pulled.length || u.mails.length || u.present.length || judgeRequestWaits(u.reviews()!).length)
+    return fail('Shared hourly cap must prevent fresh requests', tick);
+  return null;
+}
+
 async function scene(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcome> {
-  for (const s of [replay, eleven, dedup]) { const r = s(ctx); if (r) return r; }
+  for (const s of [replay, eleven, dedup, capped]) { const r = s(ctx); if (r) return r; }
   return { ok: true };
 }
 

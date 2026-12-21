@@ -232,6 +232,7 @@ export interface PatrolRunDeps {
   /** GUARDIAN-RES-SPOT-KNOWN: VMs the guardian started that the VM ledger shows up (absent = none). */
   readonly guardianVms?: () => readonly GuardianVm[];
   readonly credentials: () => Promise<PatrolCredential[]>;
+  readonly renewalVaultDir?: () => string;
   readonly statePath: () => string;
   readonly applyReap: (plan: ChainPlan, rows: readonly ProcRow[]) => Promise<{ ok: boolean; detail: string }>;
   readonly runVmCommand: (command: string) => { status: number | null; output: string };
@@ -311,6 +312,12 @@ export async function runResPatrolWith(deps: PatrolRunDeps, opts: { dryRun?: boo
   };
   deps.simulationObserver?.(now, snapshot);
   const result = evaluatePatrol(snapshot, policy, prev, now);
+  if (mode === 'live' && !opts.dryRun && deps.renewalVaultDir) {
+    try {
+      const { renewExpiringHandles } = await import('./credential-renewal.js');
+      await renewExpiringHandles(deps.renewalVaultDir(), local, policy, now, deps.postCard);
+    } catch { unmeasured.push('credential renewal unavailable'); }
+  }
 
   const reaped: Array<{ sessionId: string | null; action: string; ok: boolean; detail: string }> = [];
   for (const plan of result.reap) {
@@ -408,6 +415,7 @@ export function defaultPatrolRunDeps(root = effectiveInstanceRoot()): PatrolRunD
       return snapshot.providers.some((provider) => provider.status === 'measured') ? snapshot.hosts : null;
     },
     credentials: liveCredentials,
+    renewalVaultDir: () => join(root, 'vault'),
     guardianVms: () => {
       const { seatStateRoot } = require('../loop-agent/bodies/run-lifecycle-shared.js') as typeof import('../loop-agent/bodies/run-lifecycle-shared.js');
       return readGuardianVms(seatStateRoot());

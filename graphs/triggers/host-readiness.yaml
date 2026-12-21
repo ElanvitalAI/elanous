@@ -4,7 +4,7 @@ version: 1
 # 12-18 밤: node 없는 스팟 8대가 pregate 풀에 들어가 가짜 RED 19 PR. 정책 = graphs/policies/host-readiness.yaml.
 # Every 5 min on the HQ: each active non-HQ worker host (registry ⊕ spot rows) is probed over one ssh with the pregate PATH
 # (tailnet · bun · node major · git · checkout · node_modules native load · disk · memory · clock) → meta.readiness on its registry row.
-# Nothing on a host is changed here — a host that is not ready is held out and named to OP (fixing it = EDGE HOST-READINESS-AUTO-REPAIR).
+# Apply worker kit and brain repairs once, then remeasure before publishing.
 # A verdict measured before the host's registry health last changed is void (OP 12-19) — the next probe decides.
 # The admission gate (resource-facts eligibility) admits only verdict ready into pregate · tsc shards · test-run · hand placement.
 # Node kinds: code (agent · cmd) = sweep · judge = verify · autopsy = a failed run's class ⊕ lesson. No shadow mode.
@@ -16,7 +16,7 @@ loop:
   lane: reflex
   managed_by: trigger-registry
   description: >-
-    Every 5 min on the HQ: probe every worker host's readiness and write the verdict the placement gate reads. Changes nothing on a host.
+    Every 5 min on the HQ: probe every worker host's readiness and write the verdict the placement gate reads. Repair approved VMs and verify the result.
   owner: GUARDIAN
   trigger:
     cron: '*/5 * * * *'

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-49205-PROOF": {
+      "expect": "green",
+      "reason": "Spot checks respect capacity and train intake reads the full matching head.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

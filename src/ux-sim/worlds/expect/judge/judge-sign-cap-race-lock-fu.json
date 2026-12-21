@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/JUDGE-SIGN-CAP-RACE-LOCK-FU": {
+      "expect": "green",
+      "greenSince": "2026-12-21 JUDGE-SIGN-CAP-RACE-LOCK-FU",
+      "reason": "With one hourly sign slot left, two overlapping runTick executions write exactly once, the rolling hour holds 500 signs, and a later tick signs nothing."
+    }
+  }
+}

@@ -24,7 +24,7 @@ import type { GitRun } from '../../git-fs/smart-run.js';
 import { mergeAppendOnly } from './append-merge.js';
 import { blockAppendUnion, unionModeFor } from './block-union.js';
 import { hasLadderConflictMarkers } from './conflict-markers.js';
-import { isRegistryFile, mergeRegistry } from './registry-merge.js';
+import { isRegistryFile, ledgerMaps, mergeRegistry } from './registry-merge.js';
 import { mergeJson, structuredPath, validStructured } from './structured-merge.js';
 import { validSyntax } from './syntax-check.js';
 
@@ -310,6 +310,8 @@ export function runLadderSync(git: GitRun, worktree: string): LadderResult {
         } else if (rm.semantic) { remaining.push({ path, text, hunks: [], clash: { keys: rm.keys, lines: rm.lines } }); continue; }
       }
     }
+    // Never let a hunk rule bypass an unverified ledger merge.
+    if (/\.ya?ml$/i.test(path) && ledgerMaps(path).length) { remaining.push({ path, text, hunks: [] }); continue; }
     // JSON is merged as complete Git index stages, never as comma-sensitive text hunks.
     if (/\.json$/i.test(path)) {
       const stages = [1, 2, 3].map(n => git(['show', `:${n}:${path}`]));

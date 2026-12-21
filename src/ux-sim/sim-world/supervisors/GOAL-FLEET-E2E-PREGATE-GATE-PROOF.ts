@@ -98,6 +98,25 @@ test('${name}', () => { require('node:fs').appendFileSync('ran', '${name}\\n'); 
     git('add', '-A'); git('commit', '-qm', 'change');
     const head = git('rev-parse', 'HEAD');
     symlinkSync(join(root, 'node_modules'), join(repo, 'node_modules'), 'dir');
+    // Feed the same synthetic PR to the detached Python worker's focused selector.
+    if (['policy', 'rename', 'unrelated', 'missing'].includes(event)) {
+      const probe = spawnSync('python3', ['-B', '-c', `
+import json, runpy, sys
+select = runpy.run_path(sys.argv[1])['required_scene_focus']
+receipt = {}
+tests = select('.', sys.argv[2], sys.argv[3], ['bun'], receipt, json.loads(sys.argv[4]))
+print(json.dumps([tests, receipt['requiredScenes']]))
+`, join(root, 'seat-state/RES/tools/pregate.py'), measuredMain, head,
+        JSON.stringify(event === 'rename' ? [chain] : [])], { cwd: repo, encoding: 'utf8' });
+      if (event === 'missing') {
+        assert.equal(probe.status, 1);
+        assert.match(probe.stderr, /REQUIRED_SCENES_RESOLVE_FAILED:Missing required scene/);
+      } else {
+        assert.equal(probe.status, 0, probe.stderr);
+        const expected = event === 'unrelated' ? [] : [chain, repair];
+        assert.deepEqual(JSON.parse(probe.stdout), [expected, expected]);
+      }
+    }
     const job = { schema: 1, key: 'fleet', kind: 'pregate-light', by: 'test', params: { pr: '1', head },
       status: 'running' as const, attempt: 1, submittedAt: '', queuedAt: '', updatedAt: '', host: 'test' };
     const result = runPregateLightJob(job, {

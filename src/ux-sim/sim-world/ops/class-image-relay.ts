@@ -31,6 +31,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const store = new GrantStore(':memory:', () => new Date(now()));
     try {
       const policy = loadGrantPolicy();
+      const surface = policy.llmKeys['openrouter-relay']!.surfaces.openai!;
+      assert.ok(surface.image);
+      const route = '/llm/openai/' + surface.image.path;
       const grant = store.createGrant({
         label: 'Class', provider: 'openrouter-relay', secretRef: 'fixture', allow: ['llm-key'],
         expiresAt: '2027-01-04T14:59:59Z', budgetMicros: 1_000_000, perSeatMicros: 39_000, runsPerHour: 0, concurrent: 0,
@@ -70,13 +73,13 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         params: { name: 'image', arguments: { prompt: '부스 배경 이미지 만들어줘' } } });
       assert.equal(calls.length, 1);
       const request = calls[0]!;
-      assert.equal(request.url, 'https://openrouter.ai/api/v1/images');
+      assert.equal(request.url, surface.upstream + '/' + surface.image.path);
       assert.equal(request.method, 'POST');
       assert.ok(request.headers.get('authorization') === 'Bearer fixture-provider-key');
       const body = await request.text();
       assert.ok(!JSON.stringify([request.url, [...request.headers], body]).includes(seat.token));
       assert.deepEqual(JSON.parse(body), {
-        prompt: '부스 배경 이미지 만들어줘', model: 'google/gemini-2.5-flash-image', n: 1, response_format: 'b64_json',
+        prompt: '부스 배경 이미지 만들어줘', model: surface.image.model, n: 1, response_format: 'b64_json',
       });
       const result = reply?.result as { structuredContent?: { png_path?: string } } | undefined;
       assert.equal(result?.structuredContent?.png_path, join(cwd, 'image.png'));
@@ -92,7 +95,18 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         assert.equal(error.message, message);
         assert.equal(calls.length, 1);
       };
-      const route = '/llm/openai/v1/images';
+      for (const method of ['GET', 'HEAD', 'PUT']) {
+        const response = await via(origin + route, { method, headers: { authorization: 'Bearer ' + seat.token } });
+        assert.equal(response.status, 404, method);
+        assert.equal(calls.length, 1);
+      }
+      await refuse(route + '?model=other', '', 404, 'path-not-allowed', 'Not available through the class relay.');
+      const secretPrompt = await via(origin + route, {
+        method: 'POST', headers: { authorization: 'Bearer ' + seat.token },
+        body: JSON.stringify({ prompt: 'draw ' + seat.token }),
+      });
+      assert.equal(secretPrompt.status, 400);
+      assert.equal(calls.length, 1);
       await refuse(route, 'other/image', 403, 'model-not-allowed', 'That model is not part of the class credit.');
       await refuse(route + '/edits', '', 404, 'path-not-allowed', 'Not available through the class relay.');
       keys[0]!.disabled = true;

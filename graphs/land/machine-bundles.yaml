@@ -1,0 +1,16 @@
+graph_id: land-machine-bundles
+version: 1
+supervisors:
+  - { ref: 'loop:train-manager@1', role: primary, scope: run, authority: [repair, hitl] }
+entry_node: publish
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: publish, kind: agent, recipe: 'handler:bundle-publish', max_visits: 1 }
+  - { node_id: measure, kind: agent, recipe: 'handler:bundle-measure', max_visits: 1 }
+  - { node_id: settle, kind: agent, recipe: 'handler:bundle-settle', max_visits: 1 }
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+edges:
+  - { from: publish, on: outcome, map: { ok: measure, fail: failed } }
+  - { from: measure, on: outcome, map: { ok: settle, fail: failed } }
+  - { from: settle, on: outcome, map: { ok: done, fail: failed } }

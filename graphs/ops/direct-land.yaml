@@ -64,7 +64,7 @@ nodes:
     recipe: 'cmd:ops-step'
     max_visits: 6
     # 11-25 P0 STALE-BASE-REVERT: main's own module (fetch-main archive) · PR body from the snapshot / commit log (0 gh calls).
-    input: { run: 'M=$(cat "$OPS_RUN_DIR/main") || exit 3; b="$OPS_RUN_DIR/pr-body.md"; bun "$OPS_RUNTIME"/src/land-guard/direct-land-git.ts meta "$OPS_IN_PR" "$OPS_IN_HEAD" --repo . --body-out "$b" >/dev/null || exit 3; g="$OPS_RUN_DIR/stale-base-revert-output"; bun "$OPS_RUN_DIR/main-src/src/land-guard/stale-base-revert.ts" "$M" "$OPS_IN_HEAD" --repo . --pr-body-file "$b" >"$g" 2>&1; rc=$?; cat "$g"; [ "$rc" -eq 0 ] && exit 0; if grep -q "^REFUSE stale-base-revert:" "$g"; then echo "STOP stale-base-revert rc=$rc"; exit 11; fi; echo "HOLD stale-base-revert infra rc=$rc"; exit 3', cwd: '{seatState}/../seats/OP', timeout_ms: 300000 }
+    input: { infra_hold: stale-base-revert, run: 'M=$(cat "$OPS_RUN_DIR/main") || exit 3; b="$OPS_RUN_DIR/pr-body.md"; bun "$OPS_RUNTIME"/src/land-guard/direct-land-git.ts meta "$OPS_IN_PR" "$OPS_IN_HEAD" --repo . --body-out "$b" >/dev/null || exit 3; g="$OPS_RUN_DIR/stale-base-revert-output"; bun "$OPS_RUN_DIR/main-src/src/land-guard/stale-base-revert.ts" "$M" "$OPS_IN_HEAD" --repo . --pr-body-file "$b" >"$g"; rc=$?; cat "$g"; echo; [ "$rc" -eq 0 ] && exit 0; if grep -q "^REFUSE stale-base-revert:" "$g"; then echo "STOP stale-base-revert rc=$rc"; exit 11; fi; echo "HOLD stale-base-revert infra rc=$rc"; exit 3', cwd: '{seatState}/../seats/OP', timeout_ms: 300000 }
   - node_id: name-diff-main
     kind: agent
     recipe: 'cmd:ops-step'
@@ -119,14 +119,14 @@ nodes:
     # `not-required` → rc 0 (no slowdown) · a FAIL / held / no clearing review outside the window → rc 3 «REFUSE review-gate …» STOP 5 ·
     # unreadable → STOP 5. Then: in force → the stamped waiver's approvedBy is the door's «APPROVED_BY …» line (built from the policy
     # row's id — op-waiver.sh's built-in 11-03 default never reaches a graph waiver; no such line → STOP 5) · not in force → --dry-run.
-    input: { run: 'A=$(bun "$OPS_RUNTIME"/src/land-guard/absence-delegation.ts state); arc=$?; printf "%s\n" "$A"; case $arc in 0|1) ;; *) echo "STOP waiver rc=2 (absence delegation policy unreadable)"; exit 5;; esac; G=$(bun "$OPS_RUNTIME"/bin/elanous.mjs land review-gate "$OPS_IN_PR" 2>&1); grc=$?; printf "%s\n" "$G" | tail -3; case $grc in 0) ;; 3) echo "REFUSE review-gate (a FAIL · a held mark · or no clearing review / waiver on this PR-own diff): $(printf "%s" "$G" | grep "^REVIEW-GATE" | tail -1 | cut -c1-200)"; echo "STOP waiver rc=7"; exit 5;; *) echo "REFUSE review-gate unreadable rc=$grc (fail closed)"; echo "STOP waiver rc=7"; exit 5;; esac; DRY=""; case $arc in 0) AB=$(printf "%s\n" "$A" | sed -n "s/^APPROVED_BY //p"); [ -n "$AB" ] || { echo "STOP waiver rc=2 (absence delegation approvedBy unreadable)"; exit 5; }; export OP_WAIVER_APPROVED_BY="$AB";; *) DRY=--dry-run;; esac; zsh "$OPS_SEAT_STATE/OP/tools/op-waiver.sh" "$OPS_IN_PR" "$OPS_IN_HEAD" "$OPS_IN_REASON" "$OPS_IN_EXTRA" $DRY; rc=$?; [ $rc -eq 75 ] && { echo "HOLD waiver rc=75 (GitHub 한도·조회 실패 — 거절 아님 · 줄에 다시)"; exit 75; }; [ $rc -eq 0 ] || { echo "STOP waiver rc=$rc"; exit 5; }', cwd: '{seatState}/../seats/OP', timeout_ms: 300000 }
+    input: { run: 'test ! -f "$OPS_RUN_DIR/fast-verified" || exit 0; A=$(bun "$OPS_RUNTIME"/src/land-guard/absence-delegation.ts state); arc=$?; printf "%s\n" "$A"; case $arc in 0|1) ;; *) echo "STOP waiver rc=2 (absence delegation policy unreadable)"; exit 5;; esac; G=$(bun "$OPS_RUNTIME"/bin/elanous.mjs land review-gate "$OPS_IN_PR" 2>&1); grc=$?; printf "%s\n" "$G" | tail -3; case $grc in 0) ;; 3) echo "REFUSE review-gate (a FAIL · a held mark · or no clearing review / waiver on this PR-own diff): $(printf "%s" "$G" | grep "^REVIEW-GATE" | tail -1 | cut -c1-200)"; echo "STOP waiver rc=7"; exit 5;; *) echo "REFUSE review-gate unreadable rc=$grc (fail closed)"; echo "STOP waiver rc=7"; exit 5;; esac; DRY=""; case $arc in 0) AB=$(printf "%s\n" "$A" | sed -n "s/^APPROVED_BY //p"); [ -n "$AB" ] || { echo "STOP waiver rc=2 (absence delegation approvedBy unreadable)"; exit 5; }; export OP_WAIVER_APPROVED_BY="$AB";; *) DRY=--dry-run;; esac; zsh "$OPS_SEAT_STATE/OP/tools/op-waiver.sh" "$OPS_IN_PR" "$OPS_IN_HEAD" "$OPS_IN_REASON" "$OPS_IN_EXTRA" $DRY; rc=$?; [ $rc -eq 75 ] && { echo "HOLD waiver rc=75 (GitHub 한도·조회 실패 — 거절 아님 · 줄에 다시)"; exit 75; }; [ $rc -eq 0 ] || { echo "STOP waiver rc=$rc"; exit 5; }', cwd: '{seatState}/../seats/OP', timeout_ms: 300000 }
   - node_id: hold-check
     kind: agent
     recipe: 'cmd:ops-step'
     max_visits: 6
     # JUD-RELAX(CEO 11-26): JUD keeps the veto — a JUD HOLD verdict file (hold-·jud-·judb-·jud3-·judb-security-) of this head, or of an
     # older head of the same change (DIRECT-LAND-IDENTITY · unmeasured = stop), stops the merge (rc 10).
-    input: { run: 'bun "$OPS_RUNTIME"/src/land-guard/direct-land-identity.ts hold "$HOME/.elanous/review-results" "$OPS_IN_PR" "$OPS_IN_HEAD" --repo .', cwd: '{seatState}/../seats/OP', timeout_ms: 120000 }
+    input: { run: 'test ! -f "$OPS_RUN_DIR/fast-verified" || exit 0; bun "$OPS_RUNTIME"/src/land-guard/direct-land-identity.ts hold "$HOME/.elanous/review-results" "$OPS_IN_PR" "$OPS_IN_HEAD" --repo .', cwd: '{seatState}/../seats/OP', timeout_ms: 120000 }
   # CUSTOMER-NAME-SCRUB (#44425): main's squash message is written here (PR title (#N) · one body line without a customer name · cell · PR)
   # by main's own module — the branch commit list never reaches main. Title/body from the open-PR snapshot (0 gh) · else one gh view each.
   - node_id: squash-message
@@ -154,7 +154,7 @@ nodes:
     recipe: 'cmd:ops-step'
     max_visits: 1
     input: { run: 'git fetch -q origin main && git log origin/main --oneline -1 || echo "WARN post-merge fetch failed (merge already done · rc=0)"; exit 0', cwd: '{seatState}/../seats/OP', timeout_ms: 120000 }
-  - { node_id: incident, kind: agent, recipe: 'cmd:ops-step', max_visits: 1, input: { builtin: incident, key: direct-land-stop, owner: TRAIN-MANAGER, severity: P1, detail: 'direct land STOP' } }
+  - { node_id: incident, kind: agent, recipe: 'cmd:ops-step', max_visits: 1, input: { builtin: incident, key: direct-land-stop, shared_hold: stale-base-revert, owner: TRAIN-MANAGER, severity: P1, detail: 'direct land STOP' } }
   - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
   - { node_id: stopped, kind: gate, recipe: none, max_visits: 1 }
 terminal_status: { done: done, stopped: failed }

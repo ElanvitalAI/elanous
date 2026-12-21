@@ -33,6 +33,7 @@ pull(){ if [ -n "${DR_STARTUP_PULL:-}" ]; then bash -c "$DR_STARTUP_PULL"; else
 DEC=$(pull); prc=$?
 [ $prc != 4 ] || out decision-unreadable 1 "newest decision file is empty"
 [ $prc = 0 ] || out pull-failed 1 "decision pull from $DREAM failed rc=$prc"
+[ "${DR_STARTUP_PROBE:-}" != 1 ] || [ -n "$DEC" ] || out pull-ok 0 "decision directory readable"
 [ -n "$DEC" ] || out noop-no-decision 0 "no decision file on $DREAM"
 v=$(printf '%s' "$DEC" | python3 -c 'import json,sys
 try: d=json.load(sys.stdin)
@@ -42,6 +43,7 @@ print("\t".join(str(x if x is not None else "") for x in (d.get("decision_id"),d
 [ "$v" != BAD ] || out decision-unreadable 1 "decision file is not valid JSON"
 IFS=$'\t' read -r ID SC AP TG <<<"$v"
 case "$ID" in DEC-[0-9]*-[0-9]*) ;; *) out decision-unreadable 1 "decision_id missing or malformed" ;; esac
+[ "${DR_STARTUP_PROBE:-}" != 1 ] || out pull-ok 0 "decision readable"
 [ "$SC" = B_CLOUD ] || out noop-scenario 0 "scenario=$SC (not B_CLOUD)" "$ID"
 case "$AP" in yes|auto) ;; *) out noop-approval 0 "approval.state=$AP" "$ID" ;; esac
 [ "$TG" = "$HOST" ] || out noop-target 0 "target=$TG ≠ host=$HOST" "$ID"

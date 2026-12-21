@@ -1,0 +1,16 @@
+graph_id: failure-inbox
+version: 1
+entry_node: classify
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: classify, kind: agent, recipe: 'handler:classify-llm', max_visits: 1 }
+  - { node_id: act, kind: agent, recipe: 'handler:act', max_visits: 1 }
+  - { node_id: watch, kind: observe, recipe: 'handler:watch', max_visits: 1 }
+  - { node_id: close-escalate, kind: agent, recipe: 'handler:finish', max_visits: 1 }
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+edges:
+  - { from: classify, on: outcome, map: { done: act, failed: failed } }
+  - { from: act, on: outcome, map: { done: watch, failed: failed } }
+  - { from: watch, on: outcome, map: { done: close-escalate, failed: failed } }
+  - { from: close-escalate, on: outcome, map: { done: done, failed: failed } }

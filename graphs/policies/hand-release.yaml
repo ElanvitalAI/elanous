@@ -5,7 +5,7 @@
 # S: a hand that finished a cell kept its worktree, child processes, borrowed coordinator tag, unread cell mail and session
 #    context — the next coordinator's cell started on top of the previous cell's leftovers.
 # A: on a completion event of a seat matching `seats`, kit releaseHand runs:
-#    ① claim release (writer cleared · owner → the cell's coordinator) ⊕ borrowed tags dropped (when the registry carries them)
+#    ① claim release (clear the hand’s writer and owner claims by compare-and-swap) ⊕ borrowed tags dropped (when the registry carries them)
 #    ② every worktree under the hand's seat folder: unpushed work kept on an archive branch, then the worktree removed
 #       (path ledger <state>/hand-release/rituals.jsonl)
 #    ③ session reset requested (fact · the runtime's own reset word below)

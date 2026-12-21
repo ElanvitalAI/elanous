@@ -56,6 +56,17 @@ export function runOpsValuesGate(opts: { cwd?: string; base?: string; log?: (m: 
   } catch { log('ops-values-yaml-only: no merge-base reachable — nothing to judge (pass)'); return 0; }
   let reg: OpsRegistry;
   try { reg = parseOpsRegistry(parse(readFileSync(join(cwd, REGISTRY), 'utf8'))); } catch (e) { log(`ops-values-yaml-only: ${REGISTRY} unreadable (${String(e).slice(0, 120)}) — fail`); return 1; }
+  // Removing a registration in the same PR must not hide a moved default.
+  if (git('ls-tree', '--name-only', base, '--', REGISTRY).trim()) {
+    try {
+      const previous = parseOpsRegistry(parse(git('show', `${base}:${REGISTRY}`)));
+      const patterns = new Set(reg.keys.map(k => k.pattern));
+      reg = { ...reg, keys: [...reg.keys, ...previous.keys.filter(k => !patterns.has(k.pattern))] };
+    } catch (e) {
+      log(`ops-values-yaml-only: cannot read base registry (${String(e).slice(0, 120)})`);
+      return 1;
+    }
+  }
   const files = [...new Set(reg.keys.map(k => k.file))];
   const changed = new Set(git('diff', '--name-only', base, '--', ...files.map(f => `graphs/policies/${f}`)).split('\n').filter(Boolean));
   const moved: Moved[] = [];

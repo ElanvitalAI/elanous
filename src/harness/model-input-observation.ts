@@ -35,3 +35,12 @@ export function observeModelInputTokens(
   } catch { /* Logging must not interrupt the node or tick. */ }
   return observation;
 }
+
+/** Observe the eln launch boundary without retaining the goal text or the rest of the environment. */
+export function observeChildModelInput(argv: readonly string[], env: Readonly<Record<string, string>>) {
+  return {
+    model: env.ELANOUS_LLM_MODEL ?? null,
+    command: argv.slice(-3, -1),
+    rootFlags: argv.slice(0, -1).filter(arg => /^--(provider|model)(=|$)/.test(arg)),
+  };
+}

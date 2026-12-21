@@ -15,7 +15,7 @@ loop:
     Condition-driven, not clock-driven: a new pregate receipt (PREGATE-GREEN changed) or a refreshed open-PR snapshot
     (gh-governor) wakes the count node; once a day at the latest (max_wait). count measures the three KPIs from
     graphs/policies/pr-aging.yaml triage.kpi — drafts with a same-head GREEN receipt (green_draft_prs) · heads unchanged
-    ≥ inactive_days (inactive_prs) · open PRs over open_prs_max — and fires run only when one breaches. run classifies each
+    ≥ inactive_days (inactive_prs) · open PRs over open_prs_max — and fires run on a breach or a parked head. PR-LEAD batches parked heads into read-only conductor goals within fresh fleet room and applies verified dispositions through the standing doors. run classifies each
     open PR exactly once in shards of at most 20, sharing snapshot-wide duplicate evidence and action limits.
     GREEN → queue (ready drafts first), fresh → Gate Desk pregate-light, conflicts → owner case.
     Same-patch duplicates, absorbed heads and stale PRs close with comments. Queued, GREEN, security and held
@@ -23,7 +23,7 @@ loop:
   owner: PR-LEAD # org duty «landing» — failure cards (goal deadline) go here
   trigger:
     condition:
-      predicate: { kind: state-changed, parts: [{ file: '{seatState}/RES/evidence/PREGATE-GREEN' }, { file: '{stateRoot}/gh-governor' }] }
+      predicate: { kind: state-changed, parts: [{ file: '{seatState}/RES/evidence/PREGATE-GREEN' }, { file: '{stateRoot}/gh-governor' }, { file: '{stateRoot}/land-graph/train.jsonl' }, { file: '{stateRoot}/loop-agents/fleet-conductor/ledger.json' }] }
       cooldown_min: 30
       max_wait_min: 1440
       on_max_wait: fire

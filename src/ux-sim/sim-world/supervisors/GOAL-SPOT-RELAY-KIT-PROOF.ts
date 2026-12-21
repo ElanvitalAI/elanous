@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { readKitRelayUrl, readRelayUrl, relayUrlHere, writeKitRelayUrl, writeRelayUrl } from '../../../llm/brain-relay/serve-facts.js';
 import type { SpotRelayKit } from '../../../res-graphs/spot-workers.js';
 import type { SimWorldScenario } from '../types.js';
+import { relayCli } from './spot-relay-cli.js';
 import { spotWorld } from '../fleet/guardian-spot-workers.js';
 
 const id = 'GOAL-SPOT-RELAY-KIT-PROOF';
@@ -23,7 +24,7 @@ const spotWorlds = async (universe: string, opts: { serving: boolean; token: boo
     writeUrl: async (host, url) => ({ ok: writeKitRelayUrl(url, spotFile(host)), detail: 'set-url' }),
     renew: async () => (opts.token ? { ok: true, detail: 'renewed' } : { ok: false, detail: 'brain-relay: refused (no lease source)' }),
     // `eln brain relay status` on the spot: no env — url from the kit file, token from the lease
-    status: async host => (!relayUrlHere({}, spotFile(host)) ? { ok: false, missing: 'url', detail: 'no url' } : !opts.token ? { ok: false, missing: 'token', detail: 'no token' } : { ok: true, detail: 'ok' }),
+    status: host => relayCli(join(universe, 'spots', host), ['status', '--json'], RELAY, opts.token),
   };
   const w = spotWorld(universe, { relay, lease: async () => ({ ok: true, detail: 'sim lease' }), gateMinutes: 9,
     stageSlots: () => ({ stages: { land: { blocked: 'host-room', cap: 1, kpi: { waitPerSlot: 12 } } } }) });

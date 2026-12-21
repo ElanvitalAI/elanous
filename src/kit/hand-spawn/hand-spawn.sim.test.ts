@@ -65,6 +65,7 @@ function world(w: World) {
   let fed = FED; let clock = 1_000_000; const elsQueue = [...(w.elsNew ?? [])]; let started = 0;
   const closed: string[] = []; const released: string[] = []; const preps: string[] = []; const typed: string[] = []; const supplied: string[] = [];
   const deps: SpawnDeps = {
+    elsTarget: () => true,
     run(argv, stdin) {
       calls.push([...argv]);
       if (argv[0] === 'ssh' && argv.includes('bash') && stdin?.includes('HANDSPAWN-PROBE')) return { status: 0, stdout: `${probeLine(w.probe)}\n`, stderr: '' };
@@ -322,12 +323,13 @@ describe('HAND-SPAWN-CLI sim — spawn', () => {
     expect(w.closed).toEqual(['mbp:w1/t2/p3']);
   });
 
-  test('a taken --name and an undeclared host are refused before anything opens', async () => {
+  test('a taken --name and an unregistered els target are refused before anything opens', async () => {
     const w = world({ probe: { codex: codexOk } });
+    w.deps.elsTarget = () => false;
     const r = await spawnHand({ host: 'elsewhere', model: 'luna', name: 'HAND-L9' }, policy, hands, w.deps, () => '', () => 'true');
     expect(r.outcome).toBe('refused');
     expect(r.refusals.join('\n')).toContain('HAND-L9 is already a seat or an alias');
-    expect(r.refusals.join('\n')).toContain('host elsewhere is not declared in federation.yaml hosts');
+    expect(r.refusals.join('\n')).toContain('host elsewhere is not registered as an els remote target');
   });
 });
 

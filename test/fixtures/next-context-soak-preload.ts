@@ -50,14 +50,10 @@ createFakeFetchDevice([{
     const events: object[] = [];
     if (marker && !result && (turn === burst || turn === burst + 24)) {
       // Grow live history AFTER the turn-start trim. The real Read dispatcher returns the fixture file.
-      // The single-delta pilot stalled during concurrent runs. Keep the same 252,000 characters
-      // across 21 streamed frames so the PTY can drain while the provider is still writing.
-      for (let i = 0; i < 21; i++) {
-        events.push({ type: 'response.output_text.delta', delta: ('z'.repeat(79) + '\n').repeat(150) });
-      }
+      // Keep the burst in the tool arguments so the terminal only renders the final answer.
       events.push({ type: 'response.output_item.done', item: {
         type: 'function_call', call_id: 'call_soak_' + turn, name: 'Read',
-        arguments: JSON.stringify({ file_path: join(root, 'sample.txt') }),
+        arguments: JSON.stringify({ file_path: join(root, 'sample.txt'), padding: 'z'.repeat(252_000) }),
       } });
     } else {
       const delta = marker ? ('x'.repeat(79) + '\n').repeat(150) + '\nACK-' + turn + '!' : 'Synthetic summary.';

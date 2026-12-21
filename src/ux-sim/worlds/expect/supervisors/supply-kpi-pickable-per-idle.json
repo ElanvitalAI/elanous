@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUPPLY-KPI-PICKABLE-PER-IDLE": {
+      "expect": "green",
+      "greenSince": "2026-12-17 SUPPLY-KPI-PICKABLE-PER-IDLE (this PR)",
+      "reason": "The real supply reader counts conductor-pickable goals ÷ idle bodies (1046 yellow → 1 pickable ÷ 5 idle = 0.2 below the floor 2), the shipped BRD loop takes it as its control KPI (a turn acts · one OP card once the miss lasts), idle 0 divides by 1, stale sources read UNMEASURED, and the fed kpi line reads the saved situation."
+    }
+  }
+}

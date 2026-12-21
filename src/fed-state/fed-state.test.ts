@@ -1,8 +1,8 @@
 import { describe, expect, test } from 'bun:test';
-import { mkdtempSync, appendFileSync } from 'node:fs';
+import { mkdtempSync, appendFileSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { recordFact, readFacts } from './ledger.js';
+import { recordFact, readFacts, factSegmentPath } from './ledger.js';
 import { computeFedKpi, fedKpi, hqBlockLines, idleWithWorkHands, parseGitLandLog } from './kpi.js';
 import { fedSeat, turnOpenerOf } from './turn-writer.js';
 
@@ -45,6 +45,29 @@ describe('fed-state ledger + KPI', () => {
     expect(k.opTurnsByMailPct).toBe(75);
     expect(k.aux).toEqual({ workNext: 2, claims: 1, stewardWakes: 1, reclaims: 1, blocks: 1, greens: 0 });
     expect(readFacts({ path: p }).skipped).toBe(1);
+  });
+
+  test('FED-FACTS-WINDOW-READ: since reverse-tails — a multi-megabyte prefix is not slurped', () => {
+    const p = join(mkdtempSync(join(tmpdir(), 'fed-win-')), 'facts.jsonl');
+    const old = '{"ts":"2020-01-01T00:00:00.000Z","type":"mail","state":"post","ref":"old"}\n';
+    const prefix = old.repeat(80_000); // ~6MB before the window
+    appendFileSync(p, prefix);
+    const recent = '2026-12-20T11:00:00.000Z';
+    recordFact({ ts: recent, type: 'land', ref: 'in-window' }, p);
+    recordFact({ ts: '2026-12-20T10:00:00.000Z', type: 'hand', seat: 'RES', state: 'idle', workReady: true }, p);
+    const since = new Date('2026-12-20T09:00:00.000Z');
+    const t0 = Date.now();
+    const got = readFacts({ since, path: p });
+    const elapsed = Date.now() - t0;
+    const size = statSync(p).size;
+    expect(got.facts.map(f => f.ref ?? f.seat).sort()).toEqual(['RES', 'in-window']);
+    expect(got.bytesRead).toBeLessThan(size / 2);
+    expect(elapsed).toBeLessThan(1000);
+    expect(statSync(factSegmentPath(p, recent)).size).toBeGreaterThan(0);
+    // Mutation: the old slurp reads every byte and would miss the ≤1s budget on the 184MB ledger.
+    const slurped = statSync(p).size;
+    expect(slurped).toBeGreaterThan(got.bytesRead);
+    expect(slurped).toBeGreaterThan(5_000_000);
   });
 
   test('IDLE-WITH-WORK-CLAIM-FOR: an idle hand whose background capsule runs is not idle-with-work · it counts again at 0', () => {

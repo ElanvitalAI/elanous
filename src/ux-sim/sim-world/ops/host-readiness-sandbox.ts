@@ -3,7 +3,7 @@
 // The real node / node-pty search and the ready judgement live in host-readiness-core.ts.
 import { spawn, spawnSync } from 'node:child_process';
 import { chmodSync, cpSync, existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { delimiter, join, resolve } from 'node:path';
+import { delimiter, dirname, join, resolve } from 'node:path';
 import { loadReadinessPolicy, parseReadinessPolicy, type ReadinessPolicy } from '../../../kit/host-readiness/index.js';
 import type { SshPort } from '../../../kit/host-readiness/live.js';
 import { hostsFor, type RoutePurpose } from '../../../kit/resource-facts/route.js';
@@ -47,6 +47,10 @@ export function makeHost(root: string, name: string, env: (m: Machine) => NodeJS
   mkdirSync(m.home, { recursive: true }); mkdirSync(m.stubs, { recursive: true }); mkdirSync(m.prefix, { recursive: true });
   exe(join(m.stubs, 'tailscale'), 'exit 0');   // the tailnet daemon answers (not what this scene measures)
   const co = checkout(m.home, 'source/elanous-agent');
+  // RESOURCE-READINESS-CONTRACT: a worker that commits has a git identity (the fleet lane asks · not what this scene measures)
+  for (const [k, v] of [['user.name', 'sim'], ['user.email', 'sim@example.invalid']]) spawnSync('git', ['-C', co, 'config', k!, v!]);
+  // …and the pregate runtime files the pregate lane asks for (gate_runtime · present, never on this scene's PATH)
+  for (const f of loadReadinessPolicy().gateRuntimeFiles) { mkdirSync(dirname(join(m.home, f)), { recursive: true }); writeFileSync(join(m.home, f), ''); }
   if (opts.deps) {
     const dependencies: Record<string, string> = {};
     for (const name of loadReadinessPolicy().native) {
@@ -77,7 +81,8 @@ export function scenePolicy(text: string, m: Machine): ReadinessPolicy {
 export const sandboxSsh = (machines: Record<string, Machine>, env: (m: Machine) => NodeJS.ProcessEnv): SshPort => (host, script, timeoutMs) => new Promise(res => {
   const startMs = Date.now(); const m = machines[host];
   if (!m) { res({ status: 255, stdout: '', stderr: `ssh: Could not resolve hostname ${host}`, startMs, endMs: Date.now() }); return; }
-  let stdout = ''; let stderr = '';
+  // This sandbox has one filesystem and no real tailnet, mirror or dispatcher.
+  let stdout = 'data_disk=ok\ntailnet_name=ok\nremote_peer=ok\ngate_mirror=ok\npty_spawn=ok\n'; let stderr = '';
   const c = spawn('bash', ['-c', script], { cwd: m.home, env: env(m) });
   const t = setTimeout(() => c.kill('SIGTERM'), timeoutMs);
   c.stdout.on('data', (b: Buffer) => { stdout += String(b); }); c.stderr.on('data', (b: Buffer) => { stderr += String(b); });

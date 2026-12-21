@@ -11,3 +11,5 @@ rollback:
   cooldown_min: 60          # Source: one rail interval apart (2-hourly rail ÷ 2) — a second rollback right after the first is a card
   verify_min: 10            # Source: rail-canary goal «실패 확인 후 10분 안에» — the next tick (10-min cron) must verify
   rail_source_pattern: 'rail-edge'   # install.json `source` of a rail install (the rail's work tree) — anything else = manual
+  timeout_backoff_min: 10   # One trigger interval before re-measuring an inconclusive host-load result
+  smoke_timeout_ms: 60000   # Existing smoke budget, now operator-controlled

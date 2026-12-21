@@ -1,5 +1,15 @@
+import { createHash } from 'node:crypto';
+import type { ScreenFrame } from '../../apps/desktop/src/computer-use-ledger.js';
+import type { RecipeStore, ScreenView } from '../graph-runner/capability-providers/computer-use-recipe.js';
+import type { RecipeRepairRow } from '../rtcu/recipe-weave.js';
+import type { OnboardingTopic } from '../kit/atelier-storyboard/shotlist.js';
+import type { winStore } from '../land-graph/win-real-machine.js';
+import { ffmpeg, probeDuration, run } from './recipes/ffmpeg.js';
+import motion from '../../graphs/policies/onboarding-motion.yaml';
+import delivery from '../../graphs/policies/release-showcase.yaml';
+
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { parse } from 'yaml';
@@ -170,4 +180,149 @@ export function assembleOnboarding(
   } finally {
     rmSync(staging, { recursive: true, force: true });
   }
+}
+
+type ObservationFrame = { view: ScreenView; frame: ScreenFrame } | { secureDesktop: true };
+export type OnboardingTake = { topic: OnboardingTopic; frames: ObservationFrame[] };
+type RecordingSet = {
+  runId: string; dir: string; storeDir: string; store: RecipeStore; app: string;
+  machine: { receipts: ReturnType<typeof winStore>; pr: number; head: string; host: string };
+  takes: OnboardingTake[];
+};
+const digest = (data: Buffer) => createHash('sha256').update(data).digest('hex');
+const clamp = (n: number, min: number, max: number) => Math.min(max, Math.max(min, n));
+
+export function inspectOnboarding(path: string, seconds: number) {
+  const { frames, fps } = probeDuration(path);
+  // Exclude the caption strip so a title cannot hide a black screen.
+  const scan = run(process.env.ELANOUS_FFMPEG_BIN || 'ffmpeg', ['-hide_banner', '-xerror', '-i', path,
+    '-vf', 'crop=iw:ih*4/5:0:0,blackframe=amount=98', '-af', 'volumedetect', '-f', 'null', '-']);
+  const mean = Number(/mean_volume: ([-.\d]+) dB/.exec(scan.err)?.[1]);
+  const peak = Number(/max_volume: ([-.\d]+) dB/.exec(scan.err)?.[1]);
+  const blackFrames = (scan.err.match(/pblack:/g) ?? []).length;
+  if (!scan.ok || !frames || !fps || frames !== seconds * fps || blackFrames ||
+      !(mean >= clamp(motion.min_mean_db, -80, 0) && peak <= clamp(motion.max_peak_db, -80, 0)))
+    throw Error('Onboarding QC failed: check duration, black frames and audio levels');
+  return { frames, seconds, blackFrames, mean, peak };
+}
+
+async function privateFile(bytes: Buffer, options: { acl: 'private'; type: string }, expiresIn: number) {
+  const bucket = process.env.SHOWCASE_PRIVATE_BUCKET;
+  if (!bucket) throw Error('Missing private bucket');
+  const file = new Bun.S3Client({ bucket }).file('onboarding/' + crypto.randomUUID() + '.mp4');
+  await file.write(bytes, options);
+  return file.presign({ method: 'GET', expiresIn });
+}
+
+// Recorded UIA observations only. No native input, raw screen recording or model fallback.
+export async function recordOnboardingSet(input: RecordingSet, upload = privateFile) {
+  // Loaded here, not at module top: scripts/video-pipeline.ts imports this module for probe and plan on hosts
+  // without sharp's native runtime or the libc the recipe store's lease module opens.
+  const { default: sharp } = await import('sharp');
+  const { redactScreenFrame, screenLedgerPolicy } = await import('../../apps/desktop/src/computer-use-ledger.js');
+  const { recipeKey, runWithRecipe } = await import('../graph-runner/capability-providers/computer-use-recipe.js');
+  const { RECIPE_REPAIRS_FILE } = await import('../rtcu/recipe-weave.js');
+  const { onboardingShots } = await import('../kit/atelier-storyboard/shotlist.js');
+  const { runId, dir, storeDir, app, store, machine } = input;
+  if (typeof runId !== 'string' || !/^[\w-]+$/.test(runId) || !app.trim()) throw Error('Invalid recording identity');
+  const root = join(dir, runId);
+  mkdirSync(dir, { recursive: true });
+  mkdirSync(root, { mode: 0o700 });
+  const masters = new Map<OnboardingTopic, Buffer>();
+  for (const [index, take] of input.takes.entries()) {
+    const { topic } = take;
+    if (!Object.hasOwn(motion.recipes, topic) || masters.has(topic)) throw Error('Unexpected onboarding take');
+    const request = { goal: topic, target_app: app };
+    const recipe = store.load(recipeKey(topic, app));
+    if (!recipe) throw Error('A signed onboarding recipe is required');
+    const views = take.frames.filter((f): f is Exclude<ObservationFrame, { secureDesktop: true }> => !('secureDesktop' in f));
+    const secure = take.frames.findIndex(f => 'secureDesktop' in f);
+    if (take.frames.length - views.length > 1) throw Error('Repeated secure desktop');
+    const shots = onboardingShots(topic, secure < 0 ? undefined : secure);
+    let cursor = 0;
+    const result = await runWithRecipe(request, { store, scenario: runId, now: Date.now,
+      planner: async () => ({ ok: false, reason: 'Repair the stored recipe' }),
+      driver: { mode: 'dry-run', async observe() { return views[cursor]!.view; }, async perform() { cursor++; } },
+    });
+    const masked = async (at: number, evidence = false) => {
+      const { frame } = views[at]!;
+      const safe = redactScreenFrame(frame, { policy: screenLedgerPolicy, allowedApps: [app] });
+      if ((!evidence && safe.blocked) || frame.app !== views[at]!.view.app) throw Error('Unexpected foreground app');
+      const { width, height } = frame;
+      return sharp(safe.frame.pixels, { raw: { width, height, channels: 4 } }).flatten().png().toBuffer();
+    };
+    if (result.mismatch) {
+      const at = result.mismatch.at;
+      const playId = runId + '-' + index;
+      const png = await masked(at, true);
+      const log = join(root, playId + '.json');
+      const row: RecipeRepairRow = { recipeId: recipe.id, revision: recipe.revision, key: recipe.key,
+        runId, playId, scenario: topic, step: at < recipe.steps.length ? at + 1 : null,
+        axis: 'node-fail', suggestion: 'Check the masked frame and re-record the failed step.' };
+      writeFileSync(log + '.png', png);
+      writeFileSync(log, JSON.stringify({ ...row, sha256: digest(png), reason: result.mismatch.why }));
+      const { pr, head, host, receipts } = machine;
+      receipts.write({ pr, head, host, result: 'fail', summary: at + ' pass · 1 fail', log });
+      appendFileSync(join(storeDir, RECIPE_REPAIRS_FILE), JSON.stringify(row) + '\n', { mode: 0o600 });
+      continue;
+    }
+    if (result.outcome !== 'done' || result.recipe?.id !== recipe.id || cursor + 1 !== views.length ||
+        shots.length !== take.frames.length) throw Error('Incomplete onboarding replay');
+    const work = join(root, topic);
+    mkdirSync(work);
+    const { fps, caption, width: maxWidth, height: maxHeight } = loadRecordingPolicy();
+    const width = clamp(views[0]!.frame.width, motion.min_width, maxWidth) & ~1;
+    const height = Math.round(width * maxHeight / maxWidth / 2) * 2;
+    let at = 0;
+    for (const [i, shot] of shots.entries()) {
+      const human = shot.status === 'needs-human';
+      const canvas = human ? sharp({ create: { width, height, channels: 3, background: '#23344c' } })
+        : sharp(await masked(at++)).resize(width, height, { fit: 'contain' });
+      const strip = Buffer.from(`<svg width="${width}" height="${Math.floor(height / 5)}">
+        <rect width="100%" height="100%" fill="#121a28"/>
+        <text x="50%" y="55%" text-anchor="middle" font-size="${caption.size}" fill="white">${shot.caption}</text></svg>`);
+      await canvas.composite([{ input: strip, gravity: human ? 'center' : 'south' }]).png().toFile(join(work, i + '.png'));
+    }
+    const seconds = shots.reduce((n, s) => n + s.seconds, 0);
+    const path = join(work, topic + '.mp4');
+    const audio = 'sine=frequency=' + clamp(motion.cue_hz, 100, 2000) + ':duration=0.45,afade=t=out:d=0.45,apad';
+    const rendered = ffmpeg(['-framerate', '1/' + shots[0]!.seconds, '-i', join(work, '%d.png'),
+      '-f', 'lavfi', '-i', audio, '-t', String(seconds), '-r', String(fps), '-pix_fmt', 'yuv420p',
+      '-c:v', 'libx264', '-preset', 'veryfast', '-c:a', 'aac', '-movflags', '+faststart', path]);
+    if (!rendered.ok) throw Error('Onboarding render failed: ' + rendered.err);
+    const qc = inspectOnboarding(path, seconds);
+    const bytes = readFileSync(path);
+    writeFileSync(join(work, 'provenance.json'), JSON.stringify({ runId, recipeId: recipe.id,
+      revision: recipe.revision, shots, qc, sha256: digest(bytes) }));
+    masters.set(topic, bytes);
+  }
+  if (masters.size !== Object.keys(motion.recipes).length) throw Error('Incomplete onboarding set');
+  const links = new Map<OnboardingTopic, string>();
+  for (const [topic, bytes] of masters) {
+    const link = await upload(bytes, { acl: 'private', type: 'video/mp4' }, clamp(delivery.link_seconds, 1, 86400));
+    if (!link || [...links.values()].includes(link)) throw Error('Missing private link');
+    links.set(topic, link);
+  }
+  return links;
+}
+
+export interface MotionStep {
+  start_ms: number;
+  end_ms: number;
+  frame: string;
+  width: number;
+  height: number;
+  reason: string;
+  sourceSeq: number;
+}
+
+export function writeMotionTracks(dir: string, runId: string, shotId: string, steps: MotionStep[], complete: boolean) {
+  const time = (ms: number) => new Date(ms).toISOString().slice(11, 23);
+  const cues = steps.map(step => {
+    const text = step.reason.replace(/\s+/g, ' ').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+    return `${time(step.start_ms)} --> ${time(step.end_ms)}\n${text}\n\n`;
+  });
+  const subtitles = 'reasons.vtt';
+  writeFileSync(join(dir, subtitles), 'WEBVTT\n\n' + cues.join(''), { flag: 'wx' });
+  writeFileSync(join(dir, 'timeline.json'), JSON.stringify({ runId, shotId, complete, subtitles, steps }), { flag: 'wx' });
 }

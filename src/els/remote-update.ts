@@ -122,7 +122,13 @@ export async function runRemoteUpdate(
   desired: string,
   progress?: (message: string) => void,
   actor?: string,
-  options?: { readonly transport?: RemoteUpdateTransport; /** tests: the per-host budget and the ssh binary */ readonly timeoutMs?: number; readonly sshCommand?: string },
+  options?: {
+    readonly transport?: RemoteUpdateTransport;
+    /** Tests can substitute the SSH executable, shorten a real wait or advance a virtual clock. */
+    readonly timeoutMs?: number;
+    readonly sshCommand?: string;
+    readonly schedule?: (fire: () => void, ms: number) => ReturnType<typeof setTimeout>;
+  },
 ): Promise<{
   result: UpdateResultRow['result']; detail: string; panes: UpdateResultRow[]; requested?: number;
 }> {
@@ -147,8 +153,14 @@ export async function runRemoteUpdate(
       // as a failed row and the wave goes on.
       const timeoutMs = options?.timeoutMs ?? loadUpdateAllPolicy().remoteUpdateTimeoutMs;
       // settle at the deadline itself — a grandchild still holding the pipes must not keep the wave waiting for 'close'
-      const timer = setTimeout(() => {
-        timedOut = true; child.kill('SIGKILL'); lines?.end();
+      const timer = (options?.schedule ?? setTimeout)(() => {
+        timedOut = true;
+        child.kill('SIGKILL');
+        // An inherited pipe can keep the node process alive even after the promise rejects.
+        child.stdin.destroy();
+        child.stdout.destroy();
+        child.stderr.destroy();
+        lines?.end();
         reject(new Error(`${host.name}: remote update timed out after ${Math.round(timeoutMs / 1000)}s (update-all.yaml remote_update_timeout_ms)`));
       }, timeoutMs);
       const append = (chunk: Buffer, channel: 'stdout' | 'stderr') => {

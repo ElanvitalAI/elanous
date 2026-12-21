@@ -971,7 +971,7 @@ describe('release checklist CLI', () => {
       const cmd = new Command(); registerReleaseCommands(cmd);
       const release = cmd.commands.find((c) => c.name() === 'release')!;
       // recover-landing is part of this PR's CLI surface; keep the registered command and its help discoverable.
-      expect(release.commands.map((c) => c.name())).toEqual(['status', 'critpath', 'graph', 'cadence', 'line', 'current', 'revision', 'gate-shards', 'schedule', 'place', 'rebalance', 'rollover-stranded', 'budget', 'pull-forward', 'checklist', 'prepare', 'yank', 'publish', 'tag', 'verify', 'notes', 'cut-branch', 'run', 'traffic-prep', 'preflight', 'light-rc', 'resume', 'recover', 'recover-landing', 'gate-history', 'rehearsal', 'auto-start']);
+      expect(release.commands.map((c) => c.name())).toEqual(['roster-reconcile', 'status', 'critpath', 'graph', 'cadence', 'line', 'current', 'revision', 'gate-shards', 'schedule', 'place', 'rebalance', 'rollover-stranded', 'budget', 'pull-forward', 'checklist', 'prepare', 'yank', 'publish', 'tag', 'verify', 'notes', 'cut-branch', 'run', 'traffic-prep', 'preflight', 'light-rc', 'resume', 'recover', 'recover-landing', 'gate-history', 'rehearsal', 'auto-start']);
       expect(release.commands.find((c) => c.name() === 'recover-landing')!.helpInformation()).toContain('착지 알림 수동 재생 입구');
       expect(release.commands.find((c) => c.name() === 'prepare')!.helpInformation()).toContain('네트워크 쓰기 없음');
       expect(release.commands.find((c) => c.name() === 'publish')!.helpInformation()).toContain('--notes-file <file>');
@@ -2668,7 +2668,7 @@ describe('release verify — 공개 주소로 끝까지', () => {
     }
   });
 
-  test('prepare installer failure includes its stderr tail in the node log and error', async () => {
+  test.each(['installer', 'Nexus'])('prepare %s failure preserves diagnostics in the node log and error', async (failure) => {
     const root = mkdtempSync(join(tmpdir(), 'release-prepare-installer-failure-'));
     const repoRoot = join(root, 'repo');
     const out = join(root, 'out');
@@ -2711,14 +2711,19 @@ describe('release verify — 공개 주소로 끝까지', () => {
         writeFileSync(join(distDir, 'SHA256SUMS'), files.map((file) => `${file.sha256}  ${file.name}`).join('\n') + '\n');
         return { status: 0, stdout: JSON.stringify({ files }), stderr: '' };
       }
-      if (command === 'bash' && args[0] === '-s') return { status: 1, stdout: '', stderr: `prefix${stderrTail}` };
+      if (command === 'bash' && args[0] === '-s') return { status: failure === 'installer' ? 1 : 0, stdout: '', stderr: `prefix${stderrTail}` };
       if (command === 'bash') return { status: 0, stdout: '', stderr: '' };
+      if (failure === 'Nexus' && args[0] === '--version') {
+        const commit = runner('git', ['rev-parse', 'HEAD'], join(out, 'public')).stdout.trim();
+        return { status: 0, stdout: `0.1.1 ${commit}`, stderr: '' };
+      }
+      if (String(args[0]).endsWith('nexus-first-run.ts')) return { status: 1, stdout: '{"ok":false,"error":"health timeout"}', stderr: '' };
       if (args[0] === '--version') return { status: 1, stdout: '', stderr: '' };
       return { status: 0, stdout: '', stderr: '' };
     };
     try {
       await expect(prepareRelease({ version: '0.1.1', source: 'HEAD', out, repoRoot, log: (line) => log.push(line) }, runner))
-        .rejects.toThrow(`설치 stderr tail «${stderrTail}»`);
+        .rejects.toThrow(failure === 'Nexus' ? '로컬 끝까지 실패 — A158 Nexus: health timeout' : `설치 stderr tail «${stderrTail}»`);
       expect(log.some((line) => line.includes(`설치 stderr tail «${stderrTail}»`))).toBe(true);
     } finally {
       rmSync(root, { recursive: true, force: true });

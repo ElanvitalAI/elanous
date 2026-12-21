@@ -106,6 +106,8 @@ describe('shard verdict carry', () => {
     const max = parseNoSpinPolicy(readFileSync(NO_SPIN_POLICY_FILE, 'utf8')).carry.maxBaseDiffFiles;
     const big = Array.from({ length: 1500 }, (_, i) => `src/other/f${i}.ts`);
     const git = (changed: string[]) => (args: readonly string[]) => args[0] === 'merge-base' || args[0] === 'rev-parse' ? { status: 0, stdout: `${M2}\n` }
+      : args.includes('ls-tree') ? { status: 0, stdout: [...big, 'src/x/a.ts', 'src/x/a.test.ts'].map(f => `100644 blob ${M1} 9\t${f}\0`).join('') }
+      : args.includes('cat-file') ? { status: 0, stdout: `${M1} blob 9\nexport {}\n` }
       : args.includes(M2) && args.at(-1) === NEW ? { status: 0, stdout: 'src/x/a.ts\0' } : { status: 0, stdout: changed.map((f) => `${f}\0`).join('') };
     expect(pregateCarryTouched(git(big), { base: M1, focused: ['src/x/a.test.ts'] }, NEW, 'origin/main', max)).toBeNull();
     // the real rule still drops it when main touched an own or focused file
@@ -139,7 +141,7 @@ describe('train check · shards carried and rehosted', () => {
       const car = (head: string): Car => ({ pr: 7, head, files: ['src/x/a.ts'], changedLines: 3, priorRefusals: 0, receipt: 'r' });
       const r1 = await runLandTrain([car(OLD)], ports, trainPolicy, { root: join(root, 'g1') });
       expect(r1.landed).toEqual([]);
-      expect(runs.filter((r) => r.startsWith('ratchet')).length).toBe(2 + (trainPolicy.check.unmeasuredKeepBundle ?? 0)); // rehosted once inside the check ⊕ TRAIN-BUNDLE-FIRST keep-bundle re-check (tsc · isolation carried)
+      expect(runs.filter((r) => r.startsWith('ratchet')).length).toBe(2 * (1 + (trainPolicy.check.unmeasuredKeepBundle ?? 0))); // Both hosts are tried on each new commit.
       expect(events.some((e) => e.event === 'train.shard-rehost')).toBe(true);
       const before = runs.length; const evBefore = events.length; ratchet = 'green';
       const r2 = await runLandTrain([car(NEW)], ports, trainPolicy, { root: join(root, 'g2') });

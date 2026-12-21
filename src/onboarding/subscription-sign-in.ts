@@ -1,3 +1,4 @@
+import { grokVersionReady, loadGrokCliPolicy } from '../grok/cli-policy.js';
 // SUB-ONBOARDING-ZERO-FRICTION (대표 12-03 17:0x) — a person with only a subscription (ChatGPT · Claude Pro/Max · Google AI) gets a
 // working brain from one browser sign-in: detect → (install the official CLI, asked once) → official sign-in → one real tiny turn →
 // save the brain. Policy values: graphs/policies/subscription-sign-in.yaml.
@@ -192,6 +193,7 @@ export interface VendorState {
   vendor: SubscriptionVendor;
   /** The CLI (claude · agy) is present — always true for codex (elanous signs in itself). */
   installed: boolean;
+  upgradeRequired?: boolean;
   /** This machine has no build of the CLI (agy on Linux ARM). */
   unsupported?: string;
   signedIn: boolean | null;
@@ -416,7 +418,10 @@ export async function detectVendor(vendor: SubscriptionVendor, deps: SignInDeps 
     const bin = (deps.binary ?? ((v) => vendorBinary(v, deps.env)))('grok');
     // The native grok path reads ~/.grok/auth.json itself, so a sign-in counts even before the CLI is (re)installed.
     const signedIn = await (deps.grokSignedIn ?? defaultGrokSignedIn)();
-    return { vendor, installed: bin !== null, signedIn };
+    const capture = deps.capture ?? ((command, args, timeoutMs) => defaultCapture(command, args, timeoutMs, deps.env));
+    const version = bin ? await capture(bin, ['--version'], policy.timeouts.status) : null;
+    const upgradeRequired = !!bin && (version?.status !== 0 || !grokVersionReady(version.stdout, loadGrokCliPolicy().minimumVersion));
+    return { vendor, installed: bin !== null, signedIn, upgradeRequired };
   }
   const platform = deps.platform ?? process.platform;
   const arch = deps.arch ?? process.arch;
@@ -493,6 +498,7 @@ export function cheapestPlanLines(policy: SubscriptionSignInPolicy): string[] {
 
 export function describeVendorState(s: VendorState): string {
   if (s.unsupported && !s.installed) return `${PRODUCT[s.vendor]}: not available on this machine (${s.unsupported})`;
+  if (s.upgradeRequired) return `${PRODUCT[s.vendor]}: CLI upgrade required — run onboarding sign-in`;
   if (!s.installed) return `${PRODUCT[s.vendor]}: not installed — installs on sign-in`;
   if (s.plan === 'api_key') return `${PRODUCT[s.vendor]}: signed in with an Anthropic Console account (API billing), not a Claude plan`;
   if (s.vendor === 'claude' && s.signedIn === true && !s.plan) return `${PRODUCT[s.vendor]}: signed in, but the plan is not confirmed`;
@@ -505,7 +511,7 @@ export function describeVendorState(s: VendorState): string {
 /** A state that is a working subscription right now. */
 export function ready(s: VendorState): boolean {
   // Claude: signed in to a confirmed plan · everyone else: signed in.
-  return s.signedIn === true && (s.vendor !== 'claude' || s.plan === 'subscription');
+  return !s.upgradeRequired && (s.vendor !== 'grok' || s.installed) && s.signedIn === true && (s.vendor !== 'claude' || s.plan === 'subscription');
 }
 
 export interface BrainModels { codexModel: string; refs: Readonly<Record<'claude' | 'agy', string>>; grokModel?: string; glmModel?: string; openrouterModel?: string }
@@ -575,13 +581,13 @@ export async function runSubscriptionSignIn(
   let state = byVendor(vendor);
 
   // 1) install the official CLI (claude · agy · grok) — show the exact command, ask once.
-  if ((vendor === 'claude' || vendor === 'agy' || vendor === 'grok') && !state.installed && !ready(state)) {
+  if ((vendor === 'claude' || vendor === 'agy' || vendor === 'grok') && (!state.installed || state.upgradeRequired) && !ready(state)) {
     if (vendor === 'agy' && state.unsupported) {
       print(`${state.unsupported}. Use ChatGPT or Claude on this machine (\`elanous onboarding sign-in chatgpt\` / \`claude\`).`);
       return { ok: false, states, reason: 'unsupported' };
     }
     const command = vendor === 'claude' ? policy.claude.install : vendor === 'agy' ? policy.agy.install : policy.grok.install;
-    print(`${PRODUCT[vendor]} needs its official command-line app. Install command:`);
+    print(state.upgradeRequired ? `${PRODUCT[vendor]} requires CLI ${loadGrokCliPolicy().minimumVersion} or newer. Upgrade command:` : `${PRODUCT[vendor]} needs its official command-line app. Install command:`);
     print(`  ${command}`);
     if (!interactive || !(await deps.confirm!('Install it now?'))) {
       print(`Not installed. Run the command above, then \`elanous onboarding sign-in ${vendor === 'agy' ? 'google' : vendor}\`.`);
@@ -593,6 +599,7 @@ export async function runSubscriptionSignIn(
       return { ok: false, states, reason: 'install-failed' };
     }
     state = await detectVendor(vendor, { ...deps, policy });
+    if (state.upgradeRequired) return { ok: false, states, reason: 'upgrade-required' };
   }
 
   // 2) sign in through the vendor's own flow (browser) · or a pasted key (GLM · OpenRouter).

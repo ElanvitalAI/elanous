@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/COEVO-MOTION-ONBOARDING-SET": {
+      "expect": "green",
+      "greenSince": "COEVO-MOTION-ONBOARDING-SET",
+      "reason": "Three private captioned replays and one matching failure receipt and repair."
+    }
+  }
+}

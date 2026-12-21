@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { parse } from 'yaml';
-import { BACKUP_POLICY_PATH, kstSec, loadDoorPolicy } from '../../hq/dr-failover-door.js';
+import { BACKUP_POLICY_PATH, kstSec } from '../../hq/dr-failover-door.js';
 import { standbyClaimNames } from '../../hq/dr-failover-liveness.js';
 import { loadDrLadderPolicy } from '../../hq/dr-ladder.js';
 import { gcloudRunner, tailscaleRunner, type GcloudRunner, type GcloudResult } from '../../res-graphs/service-host-gcp.js';
@@ -74,7 +74,8 @@ function tailnet(p: BoardPolicy, now: number, readers: DrReaders) {
 }
 
 function liveness(d: DrItem, p: BoardPolicy, now: number, readers: DrReaders) {
-  const path = join(loadDrLadderPolicy().paths.stateDir, loadDoorPolicy().liveness.ledger);
+  const { paths } = loadDrLadderPolicy();
+  const path = join(paths.stateDir, paths.livenessLedger);
   const lines = readers.ledger(path, p.historyRows, p.remoteTimeoutMs).trim().split('\n').slice(-p.historyRows).reverse();
   if (!lines[0] || !d.maxAgeMin) throw new Unreachable('missing liveness data or limit');
   // Walk back from the newest sample, retaining only rings broken throughout the run.

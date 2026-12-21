@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FU-RECOVERY-98F7731B2FC7D707F353-20": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Under review pressure, an unavailable fleet records a failure without blocking local slots; an available host starts one remote review."
+    }
+  }
+}

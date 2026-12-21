@@ -158,3 +158,84 @@ test('no source reason survives the remote runner and missing configuration is n
     } finally { rmSync(home, { recursive: true, force: true }); }
   }
 });
+
+// 12-21: a host whose fresh install silently dropped a locked optional package (node-pty · TMPDIR on another filesystem)
+// failed build-smoke with «Could not resolve» — the PR was judged RED on two hosts and GREEN on the rest.
+for (const locked of [true, false]) {
+  test(`fast build-smoke resolve failure of ${locked ? 'a locked package = host unmeasured' : 'an unlocked package = PR failed'}`, () => {
+    const home = mkdtempSync(join(tmpdir(), 'land-hostenv-'));
+    try {
+      const repo = join(home, 'source/elanous-ready');
+      mkdirSync(repo, { recursive: true });
+      writeFileSync(join(repo, 'bun.lock'), locked ? '{\n  "packages": {\n    "node-pty": ["node-pty@1.1.0", "", {}, "sha512-x"],\n  }\n}\n' : '{}\n');
+      const git = (...args: string[]) => {
+        const r = spawnSync('git', ['-C', repo, ...args], { encoding: 'utf8' });
+        if (r.status !== 0) throw new Error(r.stderr);
+        return r.stdout.trim();
+      };
+      git('init', '-q'); git('config', 'user.name', 'test'); git('config', 'user.email', 'test@example.invalid');
+      git('add', '.'); git('commit', '-qm', 'fixture');
+      const commit = git('rev-parse', 'HEAD');
+      mkdirSync(join(home, '.bun/bin'), { recursive: true });
+      writeFileSync(join(home, '.bun/bin/bun'), `#!/bin/bash
+if [[ "$1" = install ]]; then mkdir -p node_modules/typescript; echo '{}' > node_modules/typescript/package.json; exit 0; fi
+if [[ "$1" = build ]]; then echo 'error: Could not resolve: "node-pty". Maybe you need to "bun install"?'; exit 1; fi
+exit 0
+`, { mode: 0o755 });
+      const r = spawnSync('bash', [resolve('scripts/land/tsc-remote.sh'), '1', commit, commit, '-', 'fast'], {
+        env: { ...process.env, HOME: home, ELN_LAND_SRC_DIRS: dirs }, encoding: 'utf8', timeout: 20000,
+      });
+      if (locked) {
+        expect({ status: r.status, stdout: r.stdout }).toEqual({ status: 2, stdout: expect.stringContaining('TSC_PREFLIGHT result=unmeasured reason=host-install-incomplete:node-pty') });
+        expect(r.stdout).not.toContain('TSC_ERR');
+      } else {
+        expect({ status: r.status, stdout: r.stdout }).toEqual({ status: 1, stdout: expect.stringContaining('TSC_PREFLIGHT result=failed reason=build-smoke') });
+      }
+    } finally { rmSync(home, { recursive: true, force: true }); }
+  });
+}
+
+// TSC-FOCUSED-MAIN-BASELINE (MAIN-RED-NO-STALL · 대표 12-21): the fast focused step judges «new vs main» only. 11:00Z #49168·#49250 parked
+// «Infrastructure retry exhausted» on the RED main's own failing test. Scenes: main shares the failure → passes on to the next step;
+// a failure main lacks → failed; main unreadable → failed (never a guessed pass).
+for (const scene of ['shared', 'new', 'main-unmeasured'] as const) {
+  test(`fast focused failure vs main: ${scene}`, () => {
+    const home = mkdtempSync(join(tmpdir(), 'land-focused-base-'));
+    try {
+      const repo = join(home, 'source/elanous-ready');
+      mkdirSync(join(repo, 'test'), { recursive: true });
+      writeFileSync(join(repo, 'bun.lock'), '{}\n');
+      writeFileSync(join(repo, 'test/a.test.ts'), 'export {};\n');
+      const git = (...args: string[]) => {
+        const r = spawnSync('git', ['-C', repo, ...args], { encoding: 'utf8' });
+        if (r.status !== 0) throw new Error(r.stderr);
+        return r.stdout.trim();
+      };
+      git('init', '-q'); git('config', 'user.name', 'test'); git('config', 'user.email', 'test@example.invalid');
+      git('add', '.'); git('commit', '-qm', 'fixture');
+      const commit = git('rev-parse', 'HEAD');
+      mkdirSync(join(home, '.bun/bin'), { recursive: true });
+      writeFileSync(join(home, '.bun/bin/node'), '#!/bin/bash\nexit 0\n', { mode: 0o755 });
+      const head = scene === 'new' ? "printf '(fail) shared [1.00ms]\\n(fail) brand new [1.00ms]\\n'" : "printf '(fail) shared [1.00ms]\\n'";
+      const main = scene === 'main-unmeasured' ? 'echo killed' : "printf 'test/a.test.ts:\\n(fail) shared [3.00ms]\\n\\n 1 fail\\nRan 2 tests across 1 file.\\n'";
+      writeFileSync(join(home, '.bun/bin/bun'), `#!/bin/bash
+if [[ "$1" = install ]]; then mkdir -p node_modules/typescript; echo '{}' > node_modules/typescript/package.json; exit 0; fi
+if [[ "$1" = -e ]]; then printf 'test/a.test.ts' > "$FOCUSED_LIST"; ${head}; exit 1; fi
+if [[ "$1" = build ]]; then exit 0; fi
+if [[ "$1" = scripts/land/tsc-radius.ts ]]; then echo 'TSC_PREFLIGHT result=passed radius=fixture'; exit 0; fi
+if [[ "$1" = test && "$PWD" = *-focused ]]; then ${main}; exit 1; fi
+exit 0
+`, { mode: 0o755 });
+      const r = spawnSync('bash', [resolve('scripts/land/tsc-remote.sh'), '1', commit, commit, '-', 'fast'], {
+        env: { ...process.env, HOME: home, ELN_LAND_SRC_DIRS: dirs }, encoding: 'utf8', timeout: 20000,
+      });
+      if (scene === 'shared') {
+        expect({ status: r.status, stdout: r.stdout }).toEqual({ status: 0, stdout: expect.stringContaining('TSC_PREFLIGHT result=passed fast=complete') });
+        expect(r.stdout).toContain('TSC_NOTE focused preexisting-only: 1 failure(s) also on main');
+      } else {
+        expect({ status: r.status, stdout: r.stdout }).toEqual({ status: 1, stdout: expect.stringContaining('TSC_PREFLIGHT result=failed reason=focused') });
+        if (scene === 'new') expect(r.stdout).toContain('TSC_ERR FOCUSED_NEW (fail) brand new');
+      }
+    } finally { rmSync(home, { recursive: true, force: true }); }
+  });
+}

@@ -66,7 +66,7 @@ export function writeUserConfig(cfg: UserConfig): void {
   });
 }
 
-function nextGeneration(cfg: UserConfig): number {
+export function nextGeneration(cfg: UserConfig): number {
   const current = cfg.stateGeneration;
   if (typeof current !== 'number' || !Number.isSafeInteger(current) || current < 0) return 1;
   if (current === Number.MAX_SAFE_INTEGER) throw new Error('State generation exhausted');

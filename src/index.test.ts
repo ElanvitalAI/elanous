@@ -3860,10 +3860,11 @@ describe('self gate explicit remote CLI wiring', () => {
     }
   });
 
-  test('remote self-gate failures never invoke the local gate; automatic fallback remains visible for other tools; remote rc and host survive', async () => {
+  test('remote self-gate failures never invoke the local gate; remote rc and host survive', async () => {
     const remote = await import('./self-implement/gate-remote.js');
     const reservationRoot = mkdtempSync(join(tmpdir(), 'index-gate-reservation-'));
     mkdirSync(join(reservationRoot, 'release', 'gate-host-reservations'), { recursive: true });
+    const placement = spyOn(remote, 'placementRemoteHosts').mockReturnValue(['msb1']);
     const actualDispatch = remote.dispatchHeavyCheck;
     const dispatch = spyOn(remote, 'dispatchHeavyCheck').mockImplementation((opts) => {
       const runner: import('./self-implement/gate-remote.js').GateRemoteRunner = {
@@ -3913,10 +3914,10 @@ describe('self gate explicit remote CLI wiring', () => {
       expect(localCalls).toBe(0);
       expect(output.join('')).toBe('remote result\n');
       expect(errors.join('')).toContain('executed on minih (rc=3)');
-      expect(await invoke([])).toBe(7);
-      expect(localCalls).toBe(1);
-      expect(errors.join('')).toContain('fallback to local — self gate without --base');
-    } finally { dispatch.mockRestore(); await rm(reservationRoot, { recursive: true, force: true }); }
+      expect(await invoke([])).toBe(1);
+      expect(localCalls).toBe(0);
+      expect(errors.join('')).toContain('remote unmeasured on msb1 (stage=reproducibility, rc=unknown) — self gate without --base');
+    } finally { dispatch.mockRestore(); placement.mockRestore(); await rm(reservationRoot, { recursive: true, force: true }); }
   });
 
   test('dispatch setup exception refuses local execution for an explicit --remote', async () => {

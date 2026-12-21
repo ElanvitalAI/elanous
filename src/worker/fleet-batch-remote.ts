@@ -3,6 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { fleetCheckoutScript, remoteHomePath, shellQuote, shipGoalText, type FleetConductorPolicy } from '../kit/fleet-conductor/index.js';
+import { loadCapacityPolicy } from '../kit/resource-facts/capacity.js';
 import { capsuleLaunchEnv, liveCapsulePin, batchHostFromFact, loadFleetConductorPolicy, readLedger } from '../kit/fleet-conductor/graph-nodes.js';
 import { hostsByTag, newWorkHold, resourceFacts, type ResourceFacts } from '../kit/resource-facts/index.js';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
@@ -11,11 +12,15 @@ import { liveFleetIdentity } from './fleet-hq.js';
 import { loadFleetPoolPolicy } from './fleet-pool.js';
 import { loadRemoteUniversePolicy } from './remote-universe.js';
 import type { FleetCollect, FleetSpawnRequest } from './fleet.js';
-import { runFleetBatch, liveBatchHost, loadFleetBatchPolicy, type BatchFleet, type RunFleetBatchInput } from './fleet-batch.js';
+import { resolveBatchGoalBody, type BatchBodyKinds, runFleetBatch, liveBatchHost, loadFleetBatchPolicy, type BatchFleet, type RunFleetBatchInput } from './fleet-batch.js';
 import { collectChild, createLiveSubagentOverflow, type LiveOverflowOptions } from './subagent-overflow.js';
 import { createResultSpill, defaultArtifactRoot, spilledEnvelope } from './fleet-batch-remote-result.js';
 import { batchDispatchEnv } from './fleet-batch-run-record.js';
-import { finishSpotRepair, sendRepairBundle, type ReadPr } from './spot-repair.js';
+import { hostPath } from './host-layout.js';
+import { readSpotBase, spotBase, spotForge, type SpotApp } from './spot-source.js';
+import { isSpotHost } from '../kit/resource-facts/spot-host.js';
+import { isSpotFact } from '../kit/resource-facts/spot-fact.js';
+import { finishSpotImplementation, finishSpotRepair, sendRepairBundle, type ReadPr } from './spot-repair.js';
 import { realChildHarnessHost } from './fleet-child-harness.js';
 import { debug } from '../debug/log.js';
 
@@ -79,7 +84,7 @@ export function batchRemoteRoom(local: string, policy: FleetBatchPolicy, options
   const facts = options.facts ?? resourceFacts({ fresh: true, now });
   const root = options.stateRoot ?? process.env.ELANOUS_STATE_DIR ?? effectiveInstanceRoot();
   const holds = readLedger({ dir: join(root, 'loop-agents', 'fleet-conductor') }).hostHolds ?? {};
-  const cap = loadFleetConductorPolicy().placement.hostLoadPerCpuMax;
+  const cap = loadCapacityPolicy().maxLoadPerCpu;
   const hands = new Set(hostsByTag('role:hand', { facts }));
   const slots: Record<string, number> = Object.create(null);
   const skipped: string[] = [];
@@ -89,8 +94,8 @@ export function batchRemoteRoom(local: string, policy: FleetBatchPolicy, options
     if (!hands.has(host) || fact.source !== 'ledger' || fact.hq
       || host.toLowerCase().split('.')[0] === local.toLowerCase().split('.')[0]) continue;
     if (options.admit && !options.admit(host)) { skipped.push(`${host}: identity not verified distinct from HQ`); continue; }
-    if (fact.preemptible) spots.add(host);
-    if (options.prAccess && !options.repairViaHq && fact.preemptible === true) { skipped.push(`${host}: ${PR_ACCESS_GAP}`); continue; }
+    if (isSpotFact(fact)) spots.add(host);
+    if (options.prAccess && !options.repairViaHq && spots.has(host)) { skipped.push(`${host}: ${PR_ACCESS_GAP}`); continue; }
     const hold = holds[host];
     const unavailable = hold && Date.parse(hold.until) > now.getTime() ? `quarantined (${hold.why})`
       : newWorkHold(host, facts) ?? (fact.health !== 'healthy' ? `health ${fact.health}` : null);
@@ -229,10 +234,12 @@ export async function runRemoteFleetCapsule(
 
 /** Sim seams — absent = the ssh binary · `<nexus root>/<batch_result.artifact_dir>` · remote-universe.yaml batch_result. */
 export interface LiveBatchRemoteSeams {
+  readonly spotApp?: SpotApp;
   readonly exec?: (argv: readonly string[], signal?: AbortSignal) => ChildProcessWithoutNullStreams;
   readonly artifactRoot?: string;
   readonly policy?: FleetConductorPolicy;
   readonly readPr?: ReadPr;
+  readonly gh?: typeof import('../git-fs/gh-cli.js').runGhCliWithResult;
   readonly pin?: typeof liveCapsulePin;
   readonly repoDir?: string;
   readonly inlineMaxBytes?: number;
@@ -248,7 +255,7 @@ const spawnSsh = (argv: readonly string[], signal?: AbortSignal): ChildProcessWi
 /** `dispatch.runId` = the HQ batch run id (fleet-cli `contract.run`) — carried to the worker with a fresh attempt id per run;
  *  the worker runs a dispatched batch here only with both signal and run id (FLEET-BATCH-REMOTE-PLACEMENT r2). */
 export function liveBatchRemote(origin: string, timeoutMs: number, seams: LiveBatchRemoteSeams = {},
-  dispatch: { readonly implementBase?: string; readonly harvestAtHq?: boolean; readonly runId?: string; readonly repo?: string; readonly facts?: ResourceFacts } = {}): BatchRemoteDispatch {
+  dispatch: { readonly shipSpots?: boolean; readonly bodyKinds?: BatchBodyKinds | null; readonly implementBase?: string; readonly harvestAtHq?: boolean; readonly runId?: string; readonly repo?: string; readonly facts?: ResourceFacts } = {}): BatchRemoteDispatch {
   const { leaseTtlS, tickS } = loadFleetPoolPolicy();
   const { repoDir, meshProbeTimeoutS, batchResult } = loadRemoteUniversePolicy();
   const inlineMaxBytes = seams.inlineMaxBytes ?? batchResult.inlineMaxMb * MIB;
@@ -263,8 +270,8 @@ export function liveBatchRemote(origin: string, timeoutMs: number, seams: LiveBa
   const enterRepo = `${cdRepo} && ${checkOrigin}`;
   const notReady = new Map<string, string>();
   const workerHeads = new Map<string, string>();
-  const spot = (host: string) => dispatch.repo && (dispatch.facts ?? resourceFacts({ fresh: true })).hosts.some(
-    h => h.host.toLowerCase().split('.')[0] === host.toLowerCase().split('.')[0] && h.preemptible);
+  const spot = (host: string) => !!dispatch.repo && isSpotHost(host, (dispatch.facts ?? resourceFacts({ fresh: true })).hosts);
+  const shipsSpot = (host: string) => !!dispatch.shipSpots && spot(host);
   const ssh = (host: string, script: string, signal?: AbortSignal) => {
     if (!/^[a-z0-9][a-z0-9.-]*$/i.test(host)) throw new Error('Invalid batch host name');
     return (seams.exec ?? spawnSsh)(['-T', '-o', 'BatchMode=yes', '-o', `ConnectTimeout=${meshProbeTimeoutS}`,
@@ -289,7 +296,20 @@ export function liveBatchRemote(origin: string, timeoutMs: number, seams: LiveBa
     if (policy.placement.remoteRepo !== (seams.repoDir ?? repoDir)) {
       throw new BatchCheckoutError('fleet checkout: checkout path mismatch');
     }
-    const prepared = await run(fleetCheckoutScript(policy), policy.placement.launchTimeoutSec * 1000);
+    let prepare: string;
+    if (spot(host)) {
+      // Never run the generic clone/agent bootstrap on a spot. Use the detached golden.
+      if (!spotForge(origin)) throw new BatchCheckoutError('fleet checkout: unexpected spot origin');
+      const dest = remoteHomePath(policy.placement.remoteRepo);
+      prepare = `set -e
+export GIT_ALLOW_PROTOCOL=file GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+git clone -q --local --no-checkout ${remoteHomePath(hostPath('cache', { id: 'spot-golden' }))} ${dest}
+cd ${dest}
+git remote set-url origin ${shellQuote(origin)}
+git config remote.origin.pushurl disabled://gateway
+git checkout -q --detach HEAD`;
+    } else prepare = fleetCheckoutScript(policy);
+    const prepared = await run(prepare, policy.placement.launchTimeoutSec * 1000);
     if (prepared.code !== 0) {
       // Only the conductor's diagnostic is safe to relay. Git stderr may include credentials.
       const reason = prepared.stderr.split('\n').find(line => line.startsWith('fleet checkout:'));
@@ -302,6 +322,7 @@ export function liveBatchRemote(origin: string, timeoutMs: number, seams: LiveBa
   }
 
   return {
+    shipsSpot,
     harvestAtHq: dispatch.harvestAtHq,
     leaseMs,
     notReadyReason: host => notReady.get(host),
@@ -315,16 +336,24 @@ export function liveBatchRemote(origin: string, timeoutMs: number, seams: LiveBa
       // HQ owns the cell claim. The worker gets the goal without a second cell claim.
       const { cellId: _cellId, ...payload } = goal;
       // HQ harvest keeps the local commit on the worker for the caller's publication checks.
-      const preemptible = !!spot(host);
+      const preemptible = spot(host);
+      const body = resolveBatchGoalBody(goal, dispatch.bodyKinds);
+      const publish = preemptible && dispatch.shipSpots && body.ok && body.code && !dispatch.harvestAtHq;
       const policy = dispatch.harvestAtHq || preemptible ? seams.policy ?? loadFleetConductorPolicy() : null;
       const read = seams.readPr ?? realChildHarnessHost.prHead!;
       const env: Record<string, string> = {};
       let target: Awaited<ReturnType<typeof sendRepairBundle>> | undefined;
       try {
-        const base = dispatch.implementBase;
+        const base = dispatch.implementBase ?? (preemptible && dispatch.shipSpots && !goal.pr && body.ok && body.code
+          ? spotBase(dispatch.repo!, goal.base) : undefined);
         if (base) {
           if (!/^[a-f0-9]{40}$/.test(base)) throw Error('invalid implement base');
-          if (workerHeads.get(host) !== base) {
+          if (preemptible && workerHeads.get(host) !== base) {
+            const source = await readSpotBase(dispatch.repo!, origin, base, workerHeads.get(host),
+              script => ssh(host, `${enterRepo} || exit 43\n${script}`, signal),
+              policy!.placement.launchTimeoutSec * 1000, seams.spotApp);
+            debug.log('fleet-batch', 'spot-source', { host, base, source });
+          } else if (workerHeads.get(host) !== base) {
             const script = `${enterRepo} || exit 43\ngit fetch -q --no-tags --no-write-fetch-head origin ${base} || exit 84`;
             const fetch = await collectChild(ssh(host, script, signal), null, {
               timeoutMs: (policy ?? loadFleetConductorPolicy()).placement.launchTimeoutSec * 1000, capBytes: 64 * 1024,
@@ -348,9 +377,9 @@ export function liveBatchRemote(origin: string, timeoutMs: number, seams: LiveBa
               script => ssh(host, `${enterRepo} || exit 1\n${script}`, signal));
             env.ELANOUS_REPAIR_HEAD = target.head;
             if (target.comparison) env.ELANOUS_REPAIR_BASE = target.comparison;
-            payload.goal = shipGoalText(goal.goal, policy);
           }
-          Object.assign(env, capsuleLaunchEnv(policy, pin, !!target || !!dispatch.harvestAtHq));
+          if (target || publish) payload.goal = shipGoalText(goal.goal, policy);
+          Object.assign(env, capsuleLaunchEnv(policy, pin, !!target || !!publish || !!dispatch.harvestAtHq));
           if (Object.keys(env).some(key => !/^ELANOUS_[A-Z0-9_]+$/.test(key))) throw new Error('unsafe capsule environment');
         }
       } catch (error) {
@@ -365,6 +394,7 @@ export function liveBatchRemote(origin: string, timeoutMs: number, seams: LiveBa
       // Keep the SSH stdin open as an attempt lease. EOF or a missed renewal ends it.
       const script = [
         `${enterRepo} || exit 1`,
+        ...(preemptible ? ['unset "${!GH_@}" "${!GITHUB_@}"'] : []),
         `IFS= read -r -t ${leaseTtlS} goal || exit 255`,
         'set -m',
         // This worker owns the attempt even if its measured room disappears after placement.
@@ -411,8 +441,10 @@ export function liveBatchRemote(origin: string, timeoutMs: number, seams: LiveBa
         if (result.code === null || result.code === 255) return { state: 'lost', detail: 'worker connection closed' };
         const envelope = (JSON.parse(spill.text()) as { envelopes?: BatchEnvelope[] }).envelopes?.[0];
         if (envelope && envelope.id === goal.id && typeof envelope.summary === 'string' && Array.isArray(envelope.left)) {
-          if (target && (signal?.aborted || (renewClaim && !renewClaim()))) return failed('repair delivery cancelled or claim lost');
-          const completed = target && policy && !dispatch.harvestAtHq ? finishSpotRepair(dispatch.repo!, host, target, read, policy, envelope) : envelope;
+          if ((target || publish) && (signal?.aborted || (renewClaim && !renewClaim()))) return failed('HQ delivery cancelled or claim lost');
+          const completed = target && policy && !dispatch.harvestAtHq
+            ? finishSpotRepair(dispatch.repo!, host, target, read, policy, envelope)
+            : publish && policy ? finishSpotImplementation(dispatch.repo!, host, goal.goal, policy, envelope, seams.gh) : envelope;
           if (!spill.path) return { state: 'finished', envelope: completed };
           kept = true;
           return { state: 'finished', envelope: spilledEnvelope(completed, spill, inlineMaxBytes, batchResult.summaryTailChars) };

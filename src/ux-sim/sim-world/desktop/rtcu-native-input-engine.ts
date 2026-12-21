@@ -6,7 +6,7 @@ import { isDeepStrictEqual } from 'node:util';
 import Ajv2020 from 'ajv/dist/2020.js';
 import schema from '../../../../test/fixtures/freefall-protocol.v1.json';
 import {
-  EXECUTION_CLOSED, lineHelper, startHandSession, macosPendingHelper,
+  EXECUTION_CLOSED, launchNativeHand, lineHelper, startHandSession, macosPendingHelper,
   type BrainLink, type HandElement, type HandEngineOptions, type NativeHandHelper, type HandInputBackend, type Rect, type StopVia,
 } from '../../../../apps/desktop/src/computer-use-engine.js';
 import { simWorldFailure, type SimWorldScenario, type SimWorldScenarioOutcome } from '../types.js';
@@ -182,6 +182,47 @@ export async function runInputEngineScene(seed: () => number): Promise<SimWorldS
     const brain = replayBrain();
     const mac = await startHandSession(engineOptions({ helper: macosPendingHelper, backend, brain: brain.link }, { record }));
     same('macOS helper pending → refuse', mac.ok ? 'started' : mac.reason, 'no_target_app');
+  }
+
+  // The running helper's identity wins over a stale launch hint.
+  for (const signer of ['signer-b', null]) {
+    const hand = fakeHand(window);
+    const launched = await launchNativeHand('darwin', 'signer-a', 'signer-a', {
+      macHand: { packaged: true, resourcesPath: 'Fixture.app/Contents/Resources', env: {}, exists: () => true },
+      spawnMac: () => ({ ...hand.helper, platform: 'macos', signer: async () => signer }),
+    });
+    same('running signer ' + signer, await refusal({ helper: launched.helper, identity: launched.identity,
+      mode: 'background', permissions: granted, executionGate: openGate }, hand),
+      signer ? 'identity-mismatch:silent' : 'identity-unverified:silent');
+    same('identity checked before binding', hand.log, []);
+  }
+
+  // A watch acknowledgement can race an already latched process exit or a stop event.
+  for (const mode of ['dry-run', 'background'] as const) {
+    const options = { mode, permissions: granted, executionGate: openGate };
+    const exited = fakeHand(window);
+    exited.helper.onExit = listener => listener();
+    same(mode + ': exit before startup', await refusal(options, exited), 'stop-watch-unavailable:silent');
+    const stopped = fakeHand(window);
+    stopped.helper.watchStop = async listener => { listener('hotkey'); return true; };
+    same(mode + ': stop during watch', await refusal(options, stopped), 'stop-watch-unavailable:silent');
+  }
+
+  // Identical windows and focus do not prove this is still the bound process.
+  for (const change of [{ pid: 4243 }, { startedAt: 'restarted' }, { app: 'Replacement' }]) {
+    const hand = fakeHand(window);
+    const refresh = hand.helper.refresh;
+    hand.helper.refresh = async () => ({ ...await refresh(), ...change });
+    const { backend, applied } = fakeBackend();
+    const brain = replayBrain();
+    const started = await startHandSession(engineOptions({ helper: hand.helper, backend, brain: brain.link },
+      { record, mode: 'background', permissions: granted, executionGate: openGate }));
+    brain.play('computer.commands', { cmds: [
+      { cmd_id: 'point', line: `click ${inX} ${inX}` }, { cmd_id: 'key', line: 'type hi' },
+    ] });
+    await settle();
+    same('refuse changed ' + Object.keys(change)[0], [results(brain), applied, started.ok && started.session.binding.app],
+      [[['point', 'stale_target'], ['key', 'stale_target']], [], FIXTURE_APP]);
   }
 
   // U1 · background (fake backend only) → user Esc twice → stop event.

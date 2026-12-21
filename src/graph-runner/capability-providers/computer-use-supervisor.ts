@@ -100,12 +100,24 @@ function signature(run: SupervisorRun, kind: SupervisorStopKind): AntigenSignatu
 const PATTERN_KINDS: readonly SupervisorStopKind[] = ['repeat-frame', 'time-limit', 'out-of-target', 'unconfirmed-irreversible',
   'unclassifiable'];
 
+// Only the supervisor can issue a one-use delivery. Keep the judged snapshot private across async ledger I/O.
+type Delivery = { signal: AbortSignal; mode: string };
+const admitted = new WeakMap<object, Delivery & { app: string; snapshot: Record<string, unknown>; active: () => boolean }>();
+export function consumeDelivery(cmd: object, app: string, mode: string, signal: AbortSignal) {
+  const entry = admitted.get(cmd);
+  admitted.delete(cmd);
+  return entry && entry.app === app && entry.mode === mode && entry.signal === signal && entry.active()
+    ? entry.snapshot : undefined;
+}
+
 export function attachComputerUseSupervisor(run: SupervisorRun, deps: SupervisorDeps = {}) {
   const policy = loadSupervisorPolicy(deps.policyFile);
   const stateRoot = deps.stateRoot ?? effectiveInstanceRoot();
   const now = deps.now ?? Date.now;
   const startedAt = now();
   const frames = new Map<number, string>();
+  let closed = false;
+  let cleared = false;
   let latestFrame = '';
   let previousStep = '';
   let repeats = 0;
@@ -130,6 +142,7 @@ export function attachComputerUseSupervisor(run: SupervisorRun, deps: Supervisor
       const keys = new Map(PATTERN_KINDS.map(kind => [signatureKey(signature(run, kind)), kind]));
       const hit = readMemory(stateRoot).find(row => row.kind === 'b-memory' && keys.has(row.key)
         && row.body.status === 'open');
+      cleared = !hit;
       return hit ? stop('immune-preblock', `remembered ${keys.get(hit.key)} on this goal and app`) : undefined;
     },
     frame(seq: number | undefined, hash: string) {
@@ -142,14 +155,21 @@ export function attachComputerUseSupervisor(run: SupervisorRun, deps: Supervisor
     tick(): SupervisorVerdict | undefined {
       return deadline.aborted || now() - startedAt > policy.run_time_max_ms ? stop('time-limit', 'run time limit exceeded') : undefined;
     },
-    command(cmd: { line: string; frame_seq?: number }): SupervisorVerdict | undefined {
+    command(cmd: { line: string; frame_seq?: number }, delivery?: Delivery): SupervisorVerdict | undefined {
+      admitted.delete(cmd);
+      const snapshot = structuredClone(cmd);
+      const allow = () => {
+        if (delivery && cleared) admitted.set(cmd, { ...delivery, app: run.targetApp, snapshot,
+          active: () => !closed && !deadline.aborted });
+        return undefined;
+      };
       const late = this.tick();
       if (late) return late;
-      const tokens = words(cmd.line);
+      const tokens = words(snapshot.line);
       const verb = tokens[0] ?? '';
       // Only actions on the policy allowlist are classified. Anything else is not judged safe: blocked (fail-closed).
       if (!known.has(verb)) return stop('unclassifiable', 'command action is not on the policy allowlist');
-      const frame = (cmd.frame_seq !== undefined ? frames.get(cmd.frame_seq) : undefined) ?? latestFrame;
+      const frame = (snapshot.frame_seq !== undefined ? frames.get(snapshot.frame_seq) : undefined) ?? latestFrame;
       const step = `${frame}\u0000${tokens.join(' ')}`;
       repeats = step === previousStep ? repeats + 1 : 1;
       previousStep = step;
@@ -163,14 +183,15 @@ export function attachComputerUseSupervisor(run: SupervisorRun, deps: Supervisor
       pendingConfirm = '';
       if (policy.confirm_verbs.includes(verb)) {
         pendingConfirm = tokens.slice(1).join(' ');
-        return undefined;
+        return allow();
       }
       if (!approved && irreversible.some(phrase => contains(tokens, phrase)))
         return stop('unconfirmed-irreversible', 'irreversible step without confirmation of that action');
-      return undefined;
+      return allow();
     },
     /** Write the clocks, and for a stop the card and the immune memory. Throws on a ledger fault. */
     close(outcome: string, verdict?: SupervisorVerdict, reported: Partial<Record<SupervisorClock, number>> = {}) {
+      closed = true;
       for (const name of SIX_CLOCKS) {
         const ms = reported[name];
         if (clocks[name] === null && typeof ms === 'number') this.clock(name, ms);

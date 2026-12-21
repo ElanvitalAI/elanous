@@ -101,7 +101,7 @@ describe('SPOT-WATCH-RECLAIM-TIME-3 guardian scene drivers', () => {
     const at1345 = result.checks[0]!;
     expect(at1345.checkAt).toBe('2026-12-08T13:45:00.000Z');
     expect(at1345.holdBeforeLaunch).toBe('mass preemption (3 pools in 30분) — spot held to 2026-12-08T14:17:00.000Z');
-    expect(at1345.launchedOffers.map((o) => [o.offerId, o.market])).toEqual([['aws-od-r8g-2xl-b', 'on-demand']]);
+    expect(at1345.launchedOffers.map((o) => [o.offerId, o.market])).toEqual([]);
 
     const at1648 = result.checks[1]!;
     expect(at1648.checkAt).toBe('2026-12-08T16:48:00.000Z');
@@ -158,10 +158,10 @@ describe('SPOT-WATCH-RECLAIM-TIME-3 guardian scene drivers', () => {
 
     const at1648 = result.checks[0]!;
     expect(at1648.holdBeforeLaunch).toBe('mass preemption (2 pools in 30분) — spot held to 2026-12-08T17:30:00.000Z');
-    expect(at1648.launchedOffers.map((o) => [o.offerId, o.market])).toEqual([['aws-od-r8g-2xl-b', 'on-demand']]);
-    expect(at1648.skippedSpotReasons).toHaveLength(21);
-    expect(at1648.skippedSpotReasons[0]).toBe('aws-spot-m7g-2xl-a:mass preemption (2 pools in 30분) — spot held to 2026-12-08T17:30:00.000Z');
-    expect(at1648.skippedSpotReasons).toContain('aws-spot-r8g-2xl-c:mass preemption (2 pools in 30분) — spot held to 2026-12-08T17:30:00.000Z');
+    expect(at1648.launchedOffers.map((o) => [o.offerId, o.market])).toEqual([]);
+    const held = result.universe.policy.offers.filter(o => o.provider === 'aws' && o.market === 'spot');
+    expect(at1648.skippedSpotReasons).toEqual(held.map(o =>
+      `${o.id}:mass preemption (2 pools in 30분) — spot held to 2026-12-08T17:30:00.000Z · ${o.provider}/${o.region}`));
   });
 
   test('synthetic-event processing: guardian/SPOT-RECLAIM-TIME-EVENT SimKit scene passes both engines', async () => {
@@ -193,7 +193,7 @@ describe('SPOT-WATCH-RECLAIM-TIME-3 guardian scene drivers', () => {
         actual1648LaunchedOffer: 'aws-spot-r8g-2xl-c',
         actual1648LaunchedMarket: 'spot',
         seenFallback1648Hold: 'mass preemption (2 pools in 30분) — spot held to 2026-12-08T17:30:00.000Z',
-        seenFallback1648Market: 'on-demand',
+        seenFallback1648Market: null,
       });
     }
   });

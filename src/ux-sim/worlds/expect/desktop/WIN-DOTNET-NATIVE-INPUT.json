@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-DOTNET-NATIVE-INPUT": {
+      "expect": "green",
+      "greenSince": "WIN-DOTNET-NATIVE-INPUT",
+      "reason": "Managed API and stale target reply pinned. With PowerShell, synthetic signatures exercise the production loader and PID query. Signing and Windows verification remain pending."
+    }
+  }
+}

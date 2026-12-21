@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: VERB-EXECUTE-PRE-EFFECT-BARRIER-FU, module: src/ux-sim/sim-world/supervisors/VERB-EXECUTE-PRE-EFFECT-BARRIER-FU.ts }

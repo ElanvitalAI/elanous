@@ -33,7 +33,7 @@ export type CensusCounts = WorkerCounts;
 export interface WorkerKpi {
   /** Live workers (ended registry rows · hands without a pane are not counted). */
   readonly workers: number;
-  /** THE idle count — profile.ts isIdleWorker (a hand · an ACP harness child · idle · no cell · not stalled). The byBody /
+  /** THE idle count — profile.ts isIdleWorker (eligible body · idle · no cell · not stalled). The byBody /
    *  byBrain / byHost idle columns are the same predicate, so they always sum to this. */
   readonly idle: number;
   readonly working: number;
@@ -166,7 +166,7 @@ export function buildWorkerCensus(input: {
   const hands = foldDiscovered(input.hands, input.discovery);
   const profiles = workerProfiles({ hands, registry: input.registry, policy: input.policy, now: input.now });
   const unobserved = (input.discovery?.unobserved ?? []).filter((u) => !hands.some((h) => up(h.seat) === u.seat && h.state !== 'no-pane'));
-  // idle since: a hand's pane state change · a registry worker's (ACP harness child) last write — the moment it went idle.
+  // idle since: a hand's pane state change · a registry worker's last write — the moment it went idle.
   const since = new Map<string, number>(profiles.filter((p) => p.body !== 'hand' && p.heartbeatAt !== null).map((p) => [p.id, p.heartbeatAt!] as const));
   for (const h of hands) if (h.since !== undefined) since.set(up(h.seat), h.since);
   return {
@@ -229,7 +229,7 @@ export function formatKpiLine(k: WorkerKpi): string {
 
 /**
  * «일하는 손 비율» (대표 CROWN-20261203-1700 · A = DSP · C = RUN-DOCTOR · GUARDIAN) — over the workers that can take a cell
- * (profile.assignable bodies: hands · ACP harness children):
+ * (profile.assignable bodies):
  *   ratio = working / (working + idle-with-ready-work + stalled)
  * idle-with-ready-work = min(idle, ready cells) — an idle hand with nothing ready is not a loss. A stalled hand is in the
  * denominator: it is a hand that should be working (the run doctor's share of the loss). The loss is split by cause so each

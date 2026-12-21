@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "graph/GOAL-HETERO-M1-LIVE-VERB-RUNS-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "The M1 view folds hand runtimes into 14 cells, names the missing cell and ignores dry runs."
+    }
+  }
+}

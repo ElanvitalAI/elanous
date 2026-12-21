@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, rmSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parse as parseYaml } from "yaml";
-import { projectHostReadiness } from "./host-readiness.js";
+import { heartbeatDiagnostics as projectHostReadiness } from "./host-readiness.js";
 import { collectHostReadinessTick } from "./host-readiness-collector.js";
 import { readResourceLedger, recordHostReadinessHeartbeat, type HostReadinessHeartbeat, type ResourceLedgerEvent } from "./resource-ledger.js";
 

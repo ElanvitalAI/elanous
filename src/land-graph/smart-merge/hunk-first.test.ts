@@ -1,5 +1,5 @@
 // SMART-MERGE-HUNK-FIRST (12-17) — the smart-merge door brain resolves block by block at the policy threshold, falls back to the
-// whole file when a block answer keeps markers (r1 m1), and the ARG skip-llm guard keeps working on the new resolver tag.
+// whole file when a block answer keeps markers (r1 m1), and the ARG observe-llm guard keeps working on the new resolver tag.
 import { expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -11,8 +11,8 @@ const filler = (p: string, n: number) => Array.from({ length: n }, (_, i) => `ex
 const big = [filler('mainOnly', 120), '<<<<<<< HEAD', 'export const shared = "pr";', '=======', 'export const shared = "main";', '>>>>>>> origin/main', filler('tail', 20), ''].join('\n');
 const resolved = big.replace(/<<<<<<< HEAD\n[\s\S]*?>>>>>>> origin\/main/, 'export const shared = "pr+main";');
 
-test('policy: hunk-1 resolver · block-first threshold is a policy value under the file sizes that failed', () => {
-  expect(policy.llm.resolver).toBe('hunk-1');
+test('policy: hunk-2 resolver · block-first threshold is a policy value under the file sizes that failed', () => {
+  expect(policy.llm.resolver).toBe('hunk-2');
   expect(Number.isSafeInteger(policy.llm.hunkFirstMinChars)).toBe(true);
   expect(big.length).toBeGreaterThan(policy.llm.hunkFirstMinChars);
 });
@@ -44,9 +44,9 @@ test('door: a small file below the threshold keeps the whole-file prompt', async
   expect(systems[0]).toContain('complete resolved file');
 });
 
-test('ARG: hunk-1 failures still latch skip-llm · intent-1 failures (the dead whole-file window) do not', () => {
+test('ARG: hunk-2 failures still trigger observe-llm · intent-1 failures (the dead whole-file window) do not', () => {
   const now = Date.parse('2026-12-17T03:00:00Z');
   const row = (resolver: string): LedgerRow => ({ at: now - 10 * 60_000, pr: 1, outcome: 'card', conflictFiles: [], resolutions: [{ type: 'llm', ok: false }], resolver });
-  expect(adaptPlan(Array.from({ length: 6 }, () => row('hunk-1')), policy, [], now).skipLlm).toBe(true);
-  expect(adaptPlan(Array.from({ length: 30 }, () => row('intent-1')), policy, [], now).skipLlm).toBe(false);
+  expect(adaptPlan(Array.from({ length: 6 }, () => row('hunk-2')), policy, [], now).lowLlmSuccess).toBe(true);
+  expect(adaptPlan(Array.from({ length: 30 }, () => row('intent-1')), policy, [], now).lowLlmSuccess).toBe(false);
 });

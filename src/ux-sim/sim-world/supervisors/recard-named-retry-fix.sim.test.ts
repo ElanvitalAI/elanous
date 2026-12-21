@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path';
 import type { SimWorldScenarioContext } from '../types.js';
 import { simWorldScenarios } from './recard-named-retry-fix.js';
 
-test('supervisors/RECARD-NAMED-RETRY-FIX sim scenario passes and matches shard', async () => {
+test('supervisors/RECARD-NAMED-RETRY-FIX recard_per_tick sim scenario passes and matches shard', async () => {
   const root = resolve(import.meta.dir, '../../../..');
   expect(readFileSync(join(root, 'src/ux-sim/worlds/packs/supervisors/recard-named-retry-fix.yaml'), 'utf8')).toContain('id: RECARD-NAMED-RETRY-FIX');
   const doc = JSON.parse(readFileSync(join(root, 'src/ux-sim/worlds/expect/supervisors/recard-named-retry-fix.json'), 'utf8')) as { entries?: Record<string, { expect?: string }> };

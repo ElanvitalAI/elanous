@@ -1,0 +1,10 @@
+interval_min: 5
+disk_passes: 3
+pane_timeout_ms: 15000
+max_age_min: 90
+pinned_hours: 2
+pinned_cpu: 90
+idle_min: 15
+watch_min: 30
+# GATE-MIRROR-SEED-DOOR: bounded bundle transfer and real receive verification.
+mirror_seed_timeout_ms: 300000

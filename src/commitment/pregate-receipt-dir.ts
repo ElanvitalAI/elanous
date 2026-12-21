@@ -144,11 +144,9 @@ export function isLedgerHostReachable(host: string, ledgerPath: string, now: Dat
     if (actor.meta.reachable === false || UNREACHABLE_HEALTH_STATES.has(health) || UNREACHABLE_HEALTH_STATES.has(regHealth)) return false;
     if (typeof actor.reason === 'string' && /\bunreachable\b/i.test(actor.reason)) return false;
   }
-  const readiness = projectHostReadiness(events as ResourceLedgerEvent[], now).find((r) => r.host.toLowerCase() === target);
-  if (readiness) {
-    if (readiness.failed.includes('ssh-unavailable') || readiness.failed.includes('heartbeat-down')) return false;
-    if (readiness.reason === 'ssh-unavailable' || readiness.reason === 'heartbeat-down') return false;
-  }
+  const readiness = projectHostReadiness(events as ResourceLedgerEvent[], now, [], undefined, view.actors)
+    .find(r => r.host.toLowerCase() === target);
+  if (readiness && readiness.verdict !== 'READY') return false;
   let latestVmState: string | null = null;
   let latestVmAt = Number.NEGATIVE_INFINITY;
   for (const event of events) {

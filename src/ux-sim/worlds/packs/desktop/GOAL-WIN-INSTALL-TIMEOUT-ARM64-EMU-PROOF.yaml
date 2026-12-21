@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: GOAL-WIN-INSTALL-TIMEOUT-ARM64-EMU-PROOF
+    module: src/ux-sim/sim-world/desktop/GOAL-WIN-INSTALL-TIMEOUT-ARM64-EMU-PROOF.ts

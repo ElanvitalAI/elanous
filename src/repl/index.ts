@@ -1598,6 +1598,10 @@ async function runOneTurn(
     },
     });
   } finally {
+    if (nextTui) {
+      try { await (await import('../tool-runtime/browser-runtime.js')).closeBrowserRuntime(); }
+      catch (error) { debug.log('browser', 'turn-close-failed', { error: String(error) }); }
+    }
     if (coreTurnDecision) logTuiCoreTurnRoute(coreTurnDecision, replToolSpecs?.some(spec => spec.name === 'WebSearch') ?? false, planCalls);
     stopShellSnapshotListener?.();
     stopPushNowListener?.();
@@ -2222,7 +2226,9 @@ export async function runRepl(opts: ReplOpts): Promise<number> {
       if (usageFrame) {
         process.stdout.write(`${JSON.stringify(usageFrame)}\n`);
       }
-      console.log(JSON.stringify(out));
+      // Keep the final JSONL frame on the same writer as streamed deltas. A separate
+      // console write can lose the frame under pipe backpressure after a large tool turn.
+      process.stdout.write(`${JSON.stringify(out)}\n`);
     }    backgroundBridge?.dispose();
     selfHealthTracker?.dispose();
     return 0;

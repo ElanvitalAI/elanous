@@ -114,11 +114,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         const host = HOSTS[(seed + 1) % HOSTS.length]!; const ran: string[] = [];
         const base = { stateRoot: root, host, terminal: { tty: false, user: 'cron' }, err: () => {}, incident: () => {} };
         const view = (): { lastByKind: Record<string, { rc: number | null; actor: string | null }> } => { let j = ''; railLedgerView({ json: true }, { stateRoot: root, out: l => { j = l; } }); return JSON.parse(j); };
-        const rcA = await railLedgerRun(['zsh', 'rail-next-template.sh', `r${seed}`], { ...base, env: { ELANOUS_ACTOR: 'cron:rail-regular-2h' }, spawn: a => { ran.push(a.join(' ')); return 78; } });
+        const rcA = await railLedgerRun(['zsh', 'rail-next-template.sh', `r${seed}`], { ...base, env: { ELANOUS_ACTOR: 'cron:rail-regular-2h' }, spawn: a => { ran.push(a.join(' ')); return 78; } }, { pin: 'a'.repeat(40) });
         if (rcA !== 78 || view().lastByKind.rail!.rc !== 78) return fail('rc-78', `seed ${seed}: ${rcA} ${JSON.stringify(view().lastByKind.rail)}`);
-        const rcB = await railLedgerRun(['zsh', 'rail-next-template.sh', `r${seed}b`], { ...base, env: { ELANOUS_ACTOR: 'OP' }, spawn: a => { ran.push(a.join(' ')); return 0; } });
+        const rcB = await railLedgerRun(['zsh', 'rail-next-template.sh', `r${seed}b`], { ...base, env: { ELANOUS_ACTOR: 'OP' }, spawn: a => { ran.push(a.join(' ')); return 0; } }, { useDesired: true });
         if (rcB !== 0 || !same(view().lastByKind.rail, { ...view().lastByKind.rail, rc: 0, actor: 'OP' })) return fail('rc-0', `seed ${seed}: ${rcB} ${JSON.stringify(view().lastByKind.rail)}`);
-        const rcC = await railLedgerRun(['zsh', 'rail-next-template.sh', 'x'], { ...base, env: {}, spawn: a => { ran.push(a.join(' ')); return 0; } });
+        const rcC = await railLedgerRun(['zsh', 'rail-next-template.sh', 'x'], { ...base, env: {}, spawn: a => { ran.push(a.join(' ')); return 0; } }, { useDesired: true });
         if (rcC !== 78 || ran.length !== 2 || view().lastByKind.rail!.actor !== null) return fail('no-actor-ran', `seed ${seed}: rc ${rcC} ran ${ran.length}`);
         const dir = join(root, 'snapshots'); mkdirSync(dir, { recursive: true });
         writeSituation(root, { now: '2026-11-30T20:00:00Z', targets: { landsPerH: 20, greensPerH: 10 }, landsLastHour: 3, greensLastHour: 1, land: null, hands: null, frozen: null, readyCells: 4, awaitingPregate: null }, dir);

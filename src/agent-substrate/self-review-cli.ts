@@ -166,6 +166,7 @@ export function apiReviewModelFromRoleSpec(spec: RoleLlmSpec | undefined): strin
 }
 
 export interface SelfReviewCliOpts extends ReviewerContextOptions {
+  body?: string;
   /** Explicit opt-in addresses; never infer a reviewer or sender from a model lane. */
   classificationFrom?: string;
   classificationTo?: string;
@@ -220,6 +221,7 @@ export interface SelfReviewCliOpts extends ReviewerContextOptions {
 
 /** 셸/네트워크/로그 경계 — 테스트는 전부 대역으로 채운다. */
 export interface SelfReviewCliDeps {
+  bodyDoor?: import('../graph-runner/body-handler.js').BodyDoor;
   /** REVIEW-ROUNDS-6COURSE: board port (tests / sim) · default = the live board (kit/review-rounds/live.ts liveBoard). */
   reviewRoundsBoard?: BoardPort;
   /** REVIEW-ROUNDS-6COURSE: direction-required mail port (tests / sim) · default = the live msg store. */
@@ -3424,7 +3426,9 @@ export function sameHeadStoredFails(dir: string, pr: string | number, head: stri
     try { saved = JSON.parse(readFileSync(join(dir, file), 'utf8')) as Record<string, unknown>; } catch { continue; }
     if (!saved || typeof saved !== 'object' || saved.reviewed !== true || typeof saved.headCommit !== 'string'
       || saved.headCommit.toLowerCase() !== head.toLowerCase() || String(saved.verdict ?? '').toLowerCase() !== 'fail'
-      || isCarriedForwardRow(saved) || savedReviewCountUnknown(saved)) continue;
+      || isCarriedForwardRow(saved)) continue;
+    // A missing count cannot invalidate an explicit open core. Keep unclassified parse failures retryable.
+    if (savedReviewCountUnknown(saved) && !readReviewProof(saved).findings) continue;
     const open = sameHeadOpenMusts(saved);
     if (open.length) out.push({ file, open });
   }
@@ -3453,7 +3457,7 @@ export async function persistReviewedResult(input: {
   enriched: Record<string, unknown>; pinnedHead: string; pr: string | number; canonicalResultPath: string;
   normalized: { result: Record<string, unknown>; count: number };
   /** Optional stage ledger binding so `review-results/pr-*` shares `ledgerId` and `reviewId` with `stage-ledger/review.jsonl`. */
-  stageReview?: { reviewer: string; fallback?: string; resultsDir?: string };
+  stageReview?: { runId?: string; reviewer: string; fallback?: string; resultsDir?: string };
   ledgerId?: string;
   /** r16 — Terra r15b ①: 원장 상태 디렉터리 주입(없으면 제품 기본값) — 통합 시험 격리용 seam. */
   lessonOptions?: TurnSignalAsyncOptions;
@@ -3517,6 +3521,7 @@ async function publishReviewedResult(input: Parameters<typeof persistReviewedRes
       normalized.result,
       stageReview.fallback,
       stageReview.resultsDir ?? dirname(canonicalResultPath),
+      stageReview.runId,
     )
     : undefined;
   // REVIEW-RESULT-LEDGER-WRITE-GAP: a row that could not be written is named on the saved verdict and on stderr — never silent.
@@ -3759,6 +3764,11 @@ export async function runSelfReviewCliCommand(
   const capAttempt: ReviewCapAttempt = {};
   try {
     // REVIEW-SAME-HEAD-SCOPED-NO-OVERWRITE: a bad --scope is refused before any route (the mix pre-checks included).
+    if (opts.body !== undefined && (!opts.body.trim() || opts.placedBrain || opts.model || opts.acp || opts.acpBackend || opts.acpModel)) {
+      const failureReason = 'Specify one review body without model or ACP overrides';
+      deps.error(failureReason);
+      return { results: [{ reviewed: false, verdict: null, failureReason }], failed: 1 };
+    }
     const scopeWhy = reviewScopeRefusal(opts);
     if (scopeWhy) {
       deps.error(scopeWhy);
@@ -3792,7 +3802,7 @@ export async function runSelfReviewCliCommand(
     // The route is chosen outside the existing single-review pipeline so explicit CLI flags retain
     // their exact behavior. A failed reviewer is retried on the same pinned PR diff by the next lane.
     if (placed?.fallback || placed?.decision || placed?.relay) opts = { ...opts, model: undefined, acp: false, acpBackend: undefined, acpModel: undefined };
-    if ((!opts.sinceReview || (policyMix && !placed)) && !opts.full && (policyMix || reviewerMix) && (opts.save === undefined || /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(opts.save)) &&
+    if (!opts.body && (!opts.sinceReview || (policyMix && !placed)) && !opts.full && (policyMix || reviewerMix) && (opts.save === undefined || /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(opts.save)) &&
         !opts.model?.trim() && !opts.acp && !opts.acpBackend && !opts.acpModel && (placed?.fallback || placed?.decision || placed?.relay || !deps.envModel())) {
       const results: Array<Record<string, unknown>> = [];
       let failed = 0;
@@ -4223,7 +4233,7 @@ async function runSelfReviewCliCommandPinned(
   }
   // ⭐ Reviewer selection source. An explicit flag always wins byte-for-byte; only without one does
   //    `roleLlm.reviewer` (the harness's reviewer row) pick the ACP lane. Worst case = today's API review.
-  const explicitReviewerFlag = opts.acp === true || Boolean(opts.acpBackend) || Boolean(opts.acpModel?.trim()) || Boolean(opts.model?.trim());
+  const explicitReviewerFlag = !!opts.body || opts.acp === true || Boolean(opts.acpBackend) || Boolean(opts.acpModel?.trim()) || Boolean(opts.model?.trim());
   const reviewerSource: 'cli' | 'role-config' | 'default' = explicitReviewerFlag ? 'cli' : opts.roleReviewer ? 'role-config' : 'default';
   // SUBSCRIPTION-EXHAUST-REROUTE (0.2.24): when `roleLlm.reviewer` is configured but its lane is unavailable
   //   (10-11 prod: «Claude subscription usage unavailable or at harness cap (60%)»), the API fallback was the codex
@@ -4244,7 +4254,7 @@ async function runSelfReviewCliCommandPinned(
   const configuredReviewModel = opts.configuredReviewModel?.trim() || undefined;
   // REVIEW-MODEL-ALIAS-PROVIDER: provider pinning needs GLM's OpenRouter model id, not the bare alias.
   const explicitApiModel = requestedModel?.toLowerCase() === 'glm' ? ROLE_REVIEWER_FALLBACK_MODEL : opts.model;
-  const model = useAcp ? `acp:${acpBackend}${acpModel ? `/${acpModel}` : ''}` : (explicitApiModel || envModel || configuredReviewModel || roleFallbackModel || tierModel('better'));
+  const model = opts.body ? `body:${opts.body}` : useAcp ? `acp:${acpBackend}${acpModel ? `/${acpModel}` : ''}` : (explicitApiModel || envModel || configuredReviewModel || roleFallbackModel || tierModel('better'));
   const configuredReviewSelected = !opts.model?.trim() && !envModel && Boolean(configuredReviewModel);
   let roleReviewer: { llm: (prompt: string, images?: readonly ReviewImage[]) => Promise<string>; model: string } | undefined;
   let roleReviewerUnavailableReason: string | undefined;
@@ -5384,7 +5394,22 @@ async function runSelfReviewCliCommandPinned(
       ...(opts.nativeSubscriptionProvider ? { providerName: opts.nativeSubscriptionProvider as LLMProviderName, subscriptionOnly: true } : {}),
       onResolved: (provider, respondedModel) => { responded.provider = provider; responded.model = respondedModel; },
     });
-    const llmReview = prRoleReviewer ? undefined : (prAcpReviewLLM ?? makeApi());
+    const bodyRunId = opts.body ? randomUUID() : undefined;
+    const placedPull = opts.placedBrain?.pull, relay = opts.placedBrain?.relay;
+    const llmReview = placedPull && relay ? async (prompt: string, images?: readonly unknown[]) => {
+      if (images?.length) throw Error('Spot review requires text evidence');
+      const { queueWork } = await import('../kit/compute-grant/spot-work.js');
+      const queued = queueWork({ ...placedPull, kind: 'review', repo: process.cwd(), head: diffRead.headCommit,
+        steps: [{ backend: relay.backend, prompt }] });
+      if (!queued) throw Error('Spot review placement lost');
+      const response = queued.outcome(await queued.wait());
+      if (response.rc) throw Error('Spot review unavailable');
+      responded.provider = HQ_RELAY_PROVIDER_NAME;
+      responded.model = response.resolved;
+      return response.stdout.toString();
+    } : opts.body && bodyRunId
+      ? (await import('./body-reviewer.js')).bodyReviewer(opts.body, bodyRunId, deps.bodyDoor)
+      : prRoleReviewer ? undefined : (prAcpReviewLLM ?? makeApi());
     // ⛔ evidenceNote 는 **별도 채널**이다 — phaseIntent 에 섞으면 의도 채널이 오염된다(실측: 그렇게
     //   했다가 intent 배선 테스트 3개가 즉시 깨졌다).
     // ⛔ 사람 `--intent`(phaseIntent) 와 골 acceptance 는 다른 인자 — 충돌하지 않고, 충돌해도 intent 가 이긴다.
@@ -5438,9 +5463,9 @@ async function runSelfReviewCliCommandPinned(
     let fallbackAttempted = false;
     let fallbackBackend: string | undefined;
     let fallbackTriggerReason: string | undefined;
-    let fallbackNotAttemptedReason: 'explicit-acp' | 'primary-review-succeeded' | 'explicit-model' | undefined;
+    let fallbackNotAttemptedReason: 'explicit-acp' | 'primary-review-succeeded' | 'explicit-model' | 'explicit-body' | undefined;
     const fallbackFailures: Array<{ backend: string; reason: string }> = [];
-    if (!review.inputTooLarge && !opts.placedBrain && !useAcp && !roleReview && !opts.acpModel?.trim() && (!requestedModel || Boolean(opts.acpBackend)) && review.reviewed !== true) {
+    if (!opts.body && !review.inputTooLarge && !opts.placedBrain && !useAcp && !roleReview && !opts.acpModel?.trim() && (!requestedModel || Boolean(opts.acpBackend)) && review.reviewed !== true) {
       fallbackAttempted = true;
       fallbackTriggerReason = safeLogText(review.failureReason || 'reviewed=false', 400);
       for (const backend of fallbackAcpBackends) {
@@ -5746,7 +5771,8 @@ async function runSelfReviewCliCommandPinned(
     const engineValidity = review.reviewed === true && landingGateAdmitted
       ? assessReviewEngineValidity({
           // #38365 Terra mustFix 2 — only the responder's own report; the route is never passed as an observation.
-          requested: landingGateRequest?.value ?? primaryModel, respondedModel, landingGateState: landingGate?.state,
+          // A body selects a worker, never a model. Leave the underlying engine unmeasured.
+          requested: opts.body ? undefined : landingGateRequest?.value ?? primaryModel, respondedModel, landingGateState: landingGate?.state,
           requestSource, ...(answeredByFallback && !explicitReviewerFlag ? { allowedFallbackModels: allowedReviewFallbackModels({ fallbackBackend, model: selectedModel, reviewerSource }) } : {}),
         })
       : undefined;
@@ -5772,10 +5798,10 @@ async function runSelfReviewCliCommandPinned(
     } : {};
     const reviewInvalid = engineValidity?.invalid === true;
     if (!fallbackAttempted) {
-      fallbackNotAttemptedReason = useAcp ? 'explicit-acp' : requestedModel && review.reviewed !== true ? 'explicit-model' : 'primary-review-succeeded';
+      fallbackNotAttemptedReason = opts.body ? 'explicit-body' : useAcp ? 'explicit-acp' : requestedModel && review.reviewed !== true ? 'explicit-model' : 'primary-review-succeeded';
     }
     const reviewProvenance = {
-      reviewRoute,
+      reviewRoute: opts.body ? 'body' as const : reviewRoute,
       fallbackAttempted,
       ...(requestedModel ? { requestedModel } : {}),
       ...(fallbackBackend ? { fallbackBackend } : {}),
@@ -5796,6 +5822,7 @@ async function runSelfReviewCliCommandPinned(
       && !respondedModel ? { respondedModelState: 'unmeasured' as const } : {};
     // ⚠️ `buildReviewObservation` drops unknown keys — the selection rides next to it, not inside it.
     const reviewerSelection = {
+      ...(bodyRunId ? { reviewer: selectedModel, bodyRunId } : {}),
       ...reviewerSourceObservation(),
       ...(roleReviewerFallbackReason !== undefined ? { roleReviewerFallbackReason } : {}),
       ...(opts.reviewerMixPrimaryLane ? { reviewerMixPrimaryLane: opts.reviewerMixPrimaryLane,
@@ -5857,10 +5884,16 @@ async function runSelfReviewCliCommandPinned(
     if (review.reviewed !== true && landingGateAdmitted && !('refusal' in review && review.refusal) && review.failureReason !== 'waiver-needed'
       && diffRead.headCommitState === 'known' && !diffRead.stale && COMMIT_OID.test(diffRead.headCommit)) {
       const failedRow = recordSavedReviewStage(pr, diffRead.headCommit, opts.placedBrain?.reviewer ?? selectedModel,
-        { ...review, ...respondedOutput, ...relayRefusal }, opts.placedBrain?.fallback, undefined, opts.placedBrain?.runId);
+        { ...review, ...respondedOutput, ...relayRefusal }, opts.placedBrain?.fallback, undefined, bodyRunId ?? opts.placedBrain?.runId);
       if ('gap' in failedRow) deps.log('review.stage-ledger-gap', { pr, head: diffRead.headCommit, gap: failedRow.gap }, { level: 'warn' });
     }
     // --acp 는 대표가 명시 요청한 리뷰 — fail-soft(reviewed=false)면 조용히 pass 하지 말고 표면화(관측=acp-review).
+    if (bodyRunId && !review.reviewed) {
+      results.push({ pr, model, ...review, verdict: null, ...reviewProvenance, ...reviewerSelection, ...provenance });
+      if (!opts.json) deps.error(review.failureReason || 'Review body returned no verdict');
+      failed += 1;
+      continue;
+    }
     if (useAcp && review.reviewed === false) {
       const missingExecutable = review.failureReason?.startsWith('reviewer-bin-missing:') === true;
       const err = missingExecutable ? 'Claude review executable not found' : 'ACP 리뷰 실행 실패(reviewed=false) — 관측: elanous logs --category acp-review';
@@ -6078,7 +6111,7 @@ async function runSelfReviewCliCommandPinned(
         const saved = await persistReviewedResult({ enriched: resultOutput, pinnedHead: diffRead.headCommit, pr,
           canonicalResultPath: path, normalized,
           stageReview: {
-            reviewer: placedBrain?.reviewer ?? selectedModel,
+            reviewer: placedBrain?.reviewer ?? selectedModel, runId: bodyRunId,
             fallback: placedBrain?.fallback,
             resultsDir: dirname(path),
           },
@@ -6104,7 +6137,7 @@ async function runSelfReviewCliCommandPinned(
     // one PR comment naming the rejected (over-strict) edges of the r1 evaluation — best effort, never a verdict.
     // (A reviewer-mix lane returns its row to the mix, which saves it and observes it there — once.)
     if (r1Pol && review.reviewed === true && landingGateAdmitted && !reviewInvalid && !opts.reviewerMixPrimaryLane) {
-      const seen = observeR1Round({ root: effectiveInstanceRoot(), row: resultOutput, pr, head: diffRead.headCommit, now: new Date(deps.now()), gh: deps.gh }, r1Pol);
+      const seen = observeR1Round({ root: effectiveInstanceRoot(), row: resultOutput, pr, head: diffRead.headCommit, now: new Date(deps.now()), gh: opts.body ? undefined : deps.gh }, r1Pol);
       if (seen.error || seen.commented !== undefined) deps.log('review.r1-observed', { pr, head: diffRead.headCommit, ...seen }, { level: seen.error || (seen.commented ?? 0) !== 0 ? 'warn' : 'info' });
     }
     if (roundsPlan && roundsRowSaved && review.reviewed === true && landingGateAdmitted && !reviewInvalid && !opts.reviewerMixPrimaryLane) {
@@ -6188,7 +6221,7 @@ async function runSelfReviewCliCommandPinned(
           await persistReviewedResult({ enriched: rawResult, pinnedHead: diffRead.headCommit, pr,
             canonicalResultPath, normalized,
             stageReview: {
-              reviewer: placedBrain?.reviewer ?? selectedModel,
+              reviewer: placedBrain?.reviewer ?? selectedModel, runId: bodyRunId,
               fallback: placedBrain?.fallback,
               resultsDir: dirname(canonicalResultPath),
             },

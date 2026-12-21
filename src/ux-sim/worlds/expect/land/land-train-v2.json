@@ -28,7 +28,7 @@
     },
     "land/LAND-TRAIN-V2-ARG-SHRINK": {
       "expect": "green",
-      "reason": "Main-red in the run ledger makes the train manager halve the train size, logged with its reason.",
+      "reason": "Main-red history leaves train size unchanged and all eight cars land.",
       "greenSince": "2026-12-04"
     },
     "land/LAND-TRAIN-V2-ARG-HOST": {

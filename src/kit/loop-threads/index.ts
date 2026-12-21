@@ -169,8 +169,9 @@ export function stallIncident(s: LoopStall): ThreadIncident {
     detail: `${s.agent} main tick stalled for ${s.ageMin ?? '?'} min (threshold ${s.stallAfterMin} min). Check whether the tick has restarted.` };
 }
 
-/** RUN-DOCTOR cannot open its own stop (the main tick is what stopped). SUP is the independent watcher. */
-export const RUN_DOCTOR_SELF_STALL_OWNER = 'SUP';
+/** RUN-DOCTOR cannot open its own stop (the main tick is what stopped). WATCH (FED-AUDITOR · coordinator vitals in the GRD space) is the
+ *  independent watcher — GRD-SPACE-ORG-RENAME: was the space name «SUP», which no actor reads. */
+export const RUN_DOCTOR_SELF_STALL_OWNER = 'FED-AUDITOR';
 
 export interface RunDoctorWatch {
   readonly stalled: boolean;
@@ -181,7 +182,7 @@ export interface RunDoctorWatch {
 
 /**
  * Independent of the run-doctor tick. A missing or fresh tick is not a stop. A tick older than the agent's own
- * stall_after_min opens exactly one incident key (`loop-stalled:run-doctor`) for SUP — callers merge repeats.
+ * stall_after_min opens exactly one incident key (`loop-stalled:run-doctor`) for WATCH (FED-AUDITOR) — callers merge repeats.
  */
 export function watchRunDoctor(stateRoot: string, defsRoot: string, nowMs: number, ageOf?: (agent: string) => number | null): RunDoctorWatch {
   const decl = readLoopThreads('run-doctor', defsRoot);

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CEO-MARK-PREPUSH-CHECK-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21 CEO-MARK-PREPUSH-CHECK",
+      "reason": "Local push and capsule ship refuse marked heads with line diagnostics. Only the repaired head reaches the remote."
+    }
+  }
+}

@@ -56,7 +56,7 @@ test('execution modes consult the screen ledger gate and stay closed without one
   expect(stopped).toMatchObject({ evidence: { stopReason: expect.stringContaining('screen ledger not writable') } });
   const ready = await invoke({ ...host, ...parts, screenLedger: { canWrite: () => true } }, { mode: 'drive' });
   expect(ready).toMatchObject({ outcome: 'rejected',
-    evidence: { stopReason: 'execution path arrives with RTCU-NATIVE-EXECUTE-THROUGH-GATE' } });
+    evidence: { stopReason: 'native execution unavailable' } });
   expect(calls).toEqual([]);
 });
 
@@ -261,4 +261,15 @@ test('admitted commands reach the executor one by one; a session without an exec
   const refused = fakeBrain();
   refused.session.execute = async () => ({ ok: false });
   expect(await invoke(refused.host)).toMatchObject({ outcome: 'failed', evidence: { stopReason: 'command failed' } });
+});
+
+test('parallel standard nodes in one graph run both execute', async () => {
+  const { host, executed } = fakeBrain();
+  const provider = createComputerUseProvider(host);
+  const results = await Promise.all(['left', 'right'].map(nodeId => provider({
+    graphId: 'fixture', nodeId, runId: 'parallel', outputs: {},
+    input: { goal: 'Preview', target_app: 'FixtureApp', irreversible: ['submit'] },
+  })));
+  expect(results.map(result => result.outcome)).toEqual(['done', 'done']);
+  expect(executed).toEqual(['click 12 34', 'click 12 34']);
 });

@@ -1,0 +1,7 @@
+schema: 1
+world: project
+scenarios:
+  - id: project-chat-delayed-tasks
+    module: src/ux-sim/sim-world/project/project-chat-delayed-tasks.ts
+  - id: project-chat-delayed-tasks-edge
+    module: src/ux-sim/sim-world/project/project-chat-delayed-tasks.ts

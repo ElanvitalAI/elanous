@@ -38,7 +38,8 @@ mail_route:
   machine_senders:
     - { sender: LAND-GRAPH, lane: TRAIN-MANAGER }          # 착지 사건 = 열차 관리자
     - { sender: GRAPH-TRIGGER, lane: trigger-owner }             # 트리거 예외 = 본문의 Owner supervisor
-    - { sender: JUDGE-BUTLER, lane: cell-owner }                 # 판정 반송 = 그 칸의 주인(판정 원장)
+    # The store merges judge mail into REVIEW-LOOP. Only evidence returns inherit this lane there.
+    - { sender: JUDGE-BUTLER, lane: cell-owner, canonical_ref_prefix: "evidence-command-missing:" }                 # 판정 반송 = 그 칸의 주인(판정 원장)
     - { sender: RUN-DOCTOR, lane: RUN-DOCTOR }                 # 멈춘 손 = 런 닥터
     - { sender: GUARDIAN, lane: GUARDIAN }                           # 몸·호스트 = 수호자
   # TC-MAIL-MACHINE-SENDERS-FROM-REGISTRY (OP 12-17): the rows above are lane overrides only — every liaison-map actor of these kinds
@@ -104,6 +105,15 @@ mail_route:
         msg:424012와 supply-hole:APP-WEB-DRIVE 사건 원장 및 0.4.19 칸의 현재 상태와
         주인·배정·선행 조건을 확인하고 DSP supply-refill과 협력해 미배정 및 자극의 원인을 조사한다.
         필요한 일을 실제 배정·수행하여 공급을 정상화하고 변경 전후 관측과 증거로 원인 정상화를 확인한 뒤에만
+        권한 있는 사건 원장 resolve를 실행한다. 이미 해결된 사건은 상태와 증거만 확인한다.
+        접근·권한 또는 정상화 증거가 없으면 누락 근거, 책임자와 다음 단계를 남기고 미결로 유지한다.
+        접수나 위임만으로 해결을 주장하지 않는다.
+    - sender: WORK-STIMULUS-PULL
+      body_pattern: '^\[사건 supply-hole:SOLAR-OPTIMIZE · P1\]'
+      text: >-
+        msg:424015와 supply-hole:SOLAR-OPTIMIZE 사건 원장 및 0.4.22 칸의 현재 상태와
+        주인·배정·선행 조건을 확인하고 DSP supply-refill과 협력해 미배정 및 자극의 원인을 조사한다.
+        필요한 일을 실제 배정·수행하여 SOLAR 영역의 공급을 정상화하고, 변경 전후 관측과 증거로 원인 정상화를 확인한 뒤에만
         권한 있는 사건 원장 resolve를 실행한다. 이미 해결된 사건은 상태와 증거만 확인한다.
         접근·권한 또는 정상화 증거가 없으면 누락 근거, 책임자와 다음 단계를 남기고 미결로 유지한다.
         접수나 위임만으로 해결을 주장하지 않는다.

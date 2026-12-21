@@ -82,7 +82,7 @@ export type WorldOnDemandReviewEvent = {
  *  the guardian's own probe · a world sweep scope). Observers only append these; the guardian's tick folds them into the one
  *  registry health write (src/kit/host-liveness/observations.ts · graphs/policies/host-liveness.yaml `observations:`).
  *  Not folded by foldWorld (not in WorldLedgerEvent) — read by the guardian tick only. */
-export const HOST_OBSERVATION_SIGNALS = ['ssh', 'push', 'tailnet', 'probe', 'sweep'] as const;
+export const HOST_OBSERVATION_SIGNALS = ['ssh', 'push', 'tailnet', 'probe', 'sweep', 'train-shard'] as const;
 export type HostObservationSignal = typeof HOST_OBSERVATION_SIGNALS[number];
 export type WorldHostObservationEvent = {
   event: 'world-host-observation'; at: string; by: string; host: string; signal: HostObservationSignal; ok: boolean; source: string;

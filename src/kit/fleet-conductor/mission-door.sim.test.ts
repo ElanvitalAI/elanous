@@ -10,6 +10,7 @@ import { fleetConductorPolicyPath, loadFleetConductorPolicy, nodeHarvest, nodePl
 import { missionDoorFor, relayPreparationFor, type MissionLaunch } from './mission-door.js';
 
 const scenarios = [
+  { name: 'leased subagent overrides capsule preference', native: true, repair: true, missionAgent: 'fixture-brain', door: 'native', reason: 'Codex and GitHub authenticated' },
   { name: 'fixed worker ships through HQ', door: 'relay', reason: 'worker supports HQ relay and HQ is serving' },
   { name: 'authenticated worker uses Codex', native: true, door: 'native', reason: 'Codex and GitHub authenticated' },
   { name: 'missing relay falls back once across ticks', relayDown: true, reason: 'HQ relay is not serving' },
@@ -32,9 +33,10 @@ for (const scenario of scenarios) test(scenario.name, async () => {
     const loaded = loadFleetConductorPolicy();
     // forcedCapsule true = the capsule fallback these door scenes pin (FLEET-ROUTE-MISSION-FIRST turns it off in policy — the held
     // goal is that cell's scene: src/ux-sim/sim-world/fleet/fleet-route-mission-first.ts)
-    const policy = { ...loaded, yield: { ...loaded.yield, explorationShare: 0, relayMissionsMax: 1, forcedCapsule: true, ...('relayOff' in scenario ? { missionRelay: false } : {}) } };
+    const policy = { ...loaded, yield: { ...loaded.yield, explorationShare: 0, relayMissionsMax: 1, forcedCapsule: true, missionRelay: !('relayOff' in scenario) } };
     const repair = 'repair' in scenario;
     const goal: GoalRow = {
+      ...('missionAgent' in scenario ? { missionAgent: scenario.missionAgent } : {}),
       id: repair ? 'LAND-REPAIR-38' : 'EDIT', title: 'Edit', version: 'sim',
       kind: repair ? 'land-repair' : 'implement', world: 'ops', priority: 'P0', route: 'goal',
       done: '', why: '', status: 'verified', attempts: 0, at, triedHosts: [], // source: R-TST36, initial goal row in nodeRoute
@@ -48,7 +50,7 @@ for (const scenario of scenarios) test(scenario.name, async () => {
       goals: { [goal.id]: goal }, batches: 'quota' in scenario ? { busy: placedRelay } : {},
     }));
     writeFileSync(join(dir, 'execution.json'), JSON.stringify({
-      run: 'sim-run', paths: { local: {}, spot: {}, [hostClass]: { [goal.kind]: 'mission' } }, limited: {},
+      run: 'sim-run', paths: { local: {}, spot: {}, [hostClass]: { [goal.kind]: goal.missionAgent ? 'capsule' : 'mission' } }, limited: {},
     }));
 
     const relayUrl = 'http://relay.example';
@@ -95,7 +97,7 @@ for (const scenario of scenarios) test(scenario.name, async () => {
       expect(capsuleLaunches).toHaveLength(0);
       if (scenario.door === 'native') {
         expect(launched).toEqual({
-          launch: { agent: 'codex' },
+          launch: { agent: 'missionAgent' in scenario ? scenario.missionAgent : 'codex' },
           goalText: expect.stringContaining(repair ? 'Repair PR #38.' : 'git push -u origin edit'),
           repairPr: repair ? 38 : null,
         });
@@ -140,6 +142,7 @@ for (const scenario of scenarios) test(scenario.name, async () => {
         writeFileSync(join(dir, 'ledger.json'), JSON.stringify(ledger));
         expect(nodePlace({ ...d, now: new Date('2026-12-07T00:26:00Z') }).outcome).toBe('placed');
         expect(capsuleLaunches).toHaveLength(2);
+        expect(readLedger(d).missionDoors?.hosts[host]).toEqual({ door: 'none', why: scenario.reason });
         expect(leases).toBe('leaseRefused' in scenario ? 1 : 0);
       }
     }

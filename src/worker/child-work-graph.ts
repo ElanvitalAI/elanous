@@ -56,12 +56,17 @@ export function pickWorkGraph(c: HeteroBodyContract, goal: { completion?: string
   return { ok: false, refused: `work graph ${choice.path} is missing and completion ${choice.completion} has no default composition` };
 }
 
-/** The graph-run input envelope every work unit reads ({ask, context, prior} — task-hand's graph-run launch shape). */
-export function workGraphInput(goal: string, ctx: { workdir: string; artifacts: string; goalFile: string; handoffIn: string | null; handoffRef?: HandoffReference | null }): string {
-  return JSON.stringify({ ask: goal, context: { workdir: ctx.workdir, artifacts: ctx.artifacts, goal_file: ctx.goalFile, ...(ctx.handoffIn ? { handoff_in: ctx.handoffIn, handoff_ref: ctx.handoffRef ?? undefined } : {}) }, prior: {} });
+/** Same envelope as hand-tab: body paths are defaults; explicit context and prior survive the child door. */
+export function workGraphInput(goal: string, ctx: { workdir: string; artifacts: string; goalFile: string; handoffIn: string | null; handoffRef?: HandoffReference | null; context?: unknown; prior?: unknown }): string {
+  for (const key of ['context', 'prior'] as const) {
+    const value = ctx[key];
+    if (value !== undefined && (!value || typeof value !== 'object' || Array.isArray(value)))
+      throw new Error(`child-harness ${key} must be an object`);
+  }
+  return JSON.stringify({ ask: goal, context: { workdir: ctx.workdir, artifacts: ctx.artifacts, goal_file: ctx.goalFile, ...(ctx.handoffIn ? { handoff_in: ctx.handoffIn, handoff_ref: ctx.handoffRef ?? undefined } : {}), ...(ctx.context as Record<string, unknown> | undefined) }, prior: ctx.prior ?? {} });
 }
 
-/** CHILD-HARNESS-VERB-UNITS: a verb unit reads only its declared inputs (research = [ask]) — the envelope is cut to them. */
+/** CHILD-HARNESS-VERB-UNITS: a verb unit reads only its declared envelope inputs — the envelope is cut to them. */
 export function verbUnitInput(input: string, inputs: readonly string[]): string {
   const all = JSON.parse(input) as Record<string, unknown>;
   return JSON.stringify(Object.fromEntries(inputs.filter((k) => Object.hasOwn(all, k)).map((k) => [k, all[k]])));

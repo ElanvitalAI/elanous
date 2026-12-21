@@ -187,7 +187,8 @@ edges:
     on: outcome
   - { from: release-post-publish-join, on: outcome, map: { ok: verify, fail: traffic-failed-restore, error: traffic-failed-restore } }
   - { from: verify, on: outcome, map: { ok: desktop-build, fail: traffic-failed-restore, error: traffic-failed-restore } }
-  - { from: desktop-build, on: outcome, map: { ok: desktop-win-sign, fail: traffic-failed-restore, error: traffic-failed-restore } }
+  # Windows signs the verified cut even when notarization failed. Combined upload still requires a valid Mac receipt.
+  - { from: desktop-build, on: outcome, map: { ok: desktop-win-sign, fail: desktop-win-sign, error: desktop-win-sign } }
   # DESKTOP-WIN-SIGN-RAIL: signed installer upload requires crown approval; fallback/rejection/timeout continues with unsigned assets.
   - { from: desktop-win-sign, on: outcome, map: { ok: desktop-win-feed-stage, partial: desktop-assets-upload, fail: desktop-assets-upload, error: desktop-assets-upload } }
   - { from: desktop-win-feed-stage, on: outcome, map: { ok: desktop-feed-publish, partial: approve-win-signed-upload, fail: approve-win-signed-upload, error: approve-win-signed-upload } }

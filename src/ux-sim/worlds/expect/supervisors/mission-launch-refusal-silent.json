@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MISSION-LAUNCH-REFUSAL-SILENT-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-20 MISSION-LAUNCH-REFUSAL-SILENT",
+      "reason": "The CLI distinguishes a refused launch from a running mission with lifecycle advice."
+    }
+  }
+}

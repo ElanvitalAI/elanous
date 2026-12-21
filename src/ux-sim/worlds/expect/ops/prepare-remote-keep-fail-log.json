@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/PREPARE-REMOTE-KEEP-FAIL-LOG": {
+      "expect": "green",
+      "greenSince": "2026-12-19",
+      "reason": "Both failed hosts retain complete HQ logs after cleanup and a duplicate cut."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-REPAIR-45700-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-20 REPAIR-45700",
+      "reason": "pipeline-check preserves unknown capsule/mission totals when the conductor ledger is missing or has missing/corrupt batches."
+    }
+  }
+}

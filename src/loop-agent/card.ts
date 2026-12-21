@@ -8,6 +8,7 @@
 // A: `graphs/loop-agents/<id>/goal.yaml` with `runtime: v2` (machine card: soul fields · subject · goal · KPI · done-when ·
 //    rights · wake · heartbeat · voice) ⊕ optional `soul.md` (free text put first in every voice turn). Bespoke agents
 //    (judge-butler · guardian) keep their own loaders — a goal.yaml without `runtime: v2` is not listed here.
+import { loopDirectoryId } from './organ-id.js';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parse } from 'yaml';
@@ -116,6 +117,7 @@ export function parseCard(goalYaml: string, soulText = '', where = 'card'): Agen
 }
 
 export function loadCard(id: string, root = cardsRoot()): AgentCard {
+  id = loopDirectoryId(id);
   if (!CARD_ID_RE.test(id)) throw new Error(`bad loop agent id ${JSON.stringify(id)}`);
   const dir = join(root, id);
   const goalPath = join(dir, 'goal.yaml');

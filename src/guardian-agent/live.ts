@@ -8,11 +8,15 @@ import { appendOnce } from '../msg/hand-raise-ladder.js';
 import { defaultMsgStorePath, openMsgStore, type MsgStore } from '../msg/msg-store.js';
 import { fileMemory } from '../judge-butler/memory.js';
 import { GUARDIAN_DEMOTERS, GUARDIAN_ID, GUARDIAN_SEAT, GUARDIAN_SUPERVISOR, type GuardianPorts, type GuardianView, type HandIn } from './body.js';
-import { probeHost, type HostProbe } from './hosts.js';
-import { pulseProbeHosts, resourceFacts, sanitizeHosts } from '../kit/resource-facts/index.js';
+import { opsNumber } from '../kit/ops-values/reader.js';
+import { inboxLiveness, seatInboxAlivePath } from '../loops/inbox-liveness.js';
+import { resolveSeatStateRoot } from '../loops/msg-wake.js';
+import { probeTickHosts } from '../kit/resource-facts/availability-pulse.js';
+import type { HostProbe } from './hosts.js';
+import { resourceFacts, sanitizeHosts } from '../kit/resource-facts/index.js';
 import { liveHandScaleHosts } from '../kit/hand-pool-scale/live.js';
 import { reachableForSweep } from '../kit/resource-facts/route.js';
-import { reapHostGitLocks, auditReap, killExact, recentReaps, withReapLock, listProcs, readLocalRegistry, remoteRegistry, type Proc, type Registration } from '../kit/reap/index.js';
+import { runShell, reapHostGitLocks, auditReap, killExact, recentReaps, withReapLock, listProcs, readLocalRegistry, remoteRegistry, type Proc, type Registration } from '../kit/reap/index.js';
 
 export const routePath = (stateRoot: string): string => join(stateRoot, 'res', 'route.json');
 export const ROUTE_FRESH_MS = 15 * 60_000;
@@ -36,7 +40,7 @@ export function guardianLive(now: Date = new Date(), pulseProbes?: readonly Host
   // CLOUD-HQ-FORMAL: probe and sanitize sets come from resource facts (capacity hosts ⊕ the HQ) — no office host list.
   const facts = resourceFacts({ now }).hosts;
   const reserved = new Set(facts.filter(f => f.health === 'reserved').map(f => f.host));
-  const probes = (pulseProbes ?? pulseProbeHosts(facts).map(h => probeHost(h)))
+  const probes = (pulseProbes ?? probeTickHosts(facts))
     .map(probe => reserved.has(probe.host) ? { ...probe, reserved: true } : probe);
   const procs = new Map<string, readonly Proc[] | null>();
   const registry = new Map<string, readonly Registration[]>();
@@ -58,13 +62,21 @@ export function guardianLive(now: Date = new Date(), pulseProbes?: readonly Host
       ready = { total: free.length, p0: free.filter(i => i.priority === 'P0').length };
     }
   } catch { ready = null; }
+  const identity = (seat: string) => {
+    try {
+      const beat = JSON.parse(readFileSync(seatInboxAlivePath(resolveSeatStateRoot(), seat), 'utf8'));
+      if (inboxLiveness(beat, { host: beat.host }, +now).state === 'live')
+        return { host: beat.host.split('.')[0].toLowerCase() as string, pid: Number(beat.pid) };
+    } catch { /* no fresh identity, no attribution */ }
+    return { host: null };
+  };
   // hands — the latest fed snapshot's hand rows
   let hands: HandIn[] | null = null;
   try {
     const p = join(stateRoot, 'fed-state', 'snapshots', 'latest.json');
     if (existsSync(p)) {
       const snap = JSON.parse(readFileSync(p, 'utf8')) as { seats?: Array<{ seat: string; since?: string | null; hand?: { state?: string } | null }> };
-      hands = (snap.seats ?? []).filter(s => s.hand).map(s => ({ seat: s.seat, host: null, state: (s.hand!.state === 'working' ? 'working' : s.hand!.state === 'idle' || s.hand!.state === 'holding' ? 'idle' : 'no-pane') as HandIn['state'],
+      hands = (snap.seats ?? []).filter(s => s.hand).map(s => ({ seat: s.seat, ...identity(s.seat), state: (s.hand!.state === 'working' ? 'working' : s.hand!.state === 'idle' || s.hand!.state === 'holding' ? 'idle' : 'no-pane') as HandIn['state'],
         idleMs: s.since ? Math.max(0, now.getTime() - Date.parse(s.since)) : 0 }));
     }
   } catch { hands = null; }
@@ -72,6 +84,7 @@ export function guardianLive(now: Date = new Date(), pulseProbes?: readonly Host
   const memory = fileMemory(stateRoot, { agent: GUARDIAN_ID, supervisor: GUARDIAN_SUPERVISOR, demoters: GUARDIAN_DEMOTERS });
   const ports: GuardianPorts = {
     memory,
+    browserShell: runShell,
     reapGitLocks: host => reapHostGitLocks(host, stateRoot, GUARDIAN_SEAT, true),
     kill: (host, cands) => killExact(host, cands),
     writeRoute: (route) => { try { mkdirSync(dirname(routePath(stateRoot)), { recursive: true }); writeFileSync(routePath(stateRoot), JSON.stringify(route)); } catch { /* fail-open */ } },
@@ -89,5 +102,7 @@ export function guardianLive(now: Date = new Date(), pulseProbes?: readonly Host
   const cases = (() => { try { const u = (require('../kit/case-ledger/index.js') as typeof import('../kit/case-ledger/index.js')).unnormalizedCases(stateRoot, now); return u ? { open: u.open, overdue: u.overdue } : null; } catch { return null; } })();
   let scaleHosts: ReadonlySet<string> | undefined;
   const handScaleHosts = () => (scaleHosts ??= liveHandScaleHosts(now));
-  return { view: { now, probes, procs, registry, ready, hands, self, cases, handScaleHosts }, ports, store, stateRoot, close: () => store.close() };
+  let idleCpuTarget: number | undefined;
+  try { idleCpuTarget = opsNumber('hand-idle.yaml#cpu_percent', stateRoot); } catch { /* retain measured CPU */ }
+  return { view: { now, probes, procs, registry, ready, hands, self, cases, handScaleHosts, idleCpuTarget }, ports, store, stateRoot, close: () => store.close() };
 }

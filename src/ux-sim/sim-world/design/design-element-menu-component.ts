@@ -57,7 +57,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       let box = { ...fixture.box };
       element.getBoundingClientRect = () => new dom.window.DOMRect(box.x, box.y, box.width, box.height);
       Object.defineProperty(element, 'innerText', { value: element.textContent });
-      const tab = {} as Tab;
+      const tab = { view: { webContents: { isDestroyed: () => false } } } as Tab;
       const notes: string[] = [];
       const clips: unknown[] = [];
       let pending: Promise<string> | undefined;

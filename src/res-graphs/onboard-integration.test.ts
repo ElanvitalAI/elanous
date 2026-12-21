@@ -7,7 +7,7 @@ import { registerGuardianCommands } from '../guardian-agent/guardian-cli';
 import { runNode } from './res-nodes';
 import { OnboardSimulation } from './onboard-simulation';
 
-const host = { detection: { os: 'linux', cpus: 16, ramBytes: 42000000000, container: 'docker' as const, wsl: false }, sanitizePass: true, pregatePass: true, podPass: true };
+const host = { detection: { os: 'linux', cpus: 16, ramBytes: 56000000000, container: 'docker' as const, wsl: false }, sanitizePass: true, pregatePass: true, podPass: true };
 describe('isolated onboarding integration', () => {
   test('node requires explicit isolation and failure never populates any registry', () => {
     expect(runNode('onboard-simulate', { nodeInput: { message: 'res:onboard:lan-x' } })).toMatchObject({ outcome: 'error' });

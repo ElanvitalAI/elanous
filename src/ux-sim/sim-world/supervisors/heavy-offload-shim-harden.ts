@@ -20,6 +20,7 @@ async function handCheck(home: string): Promise<string | null> {
   let exists = true; let failPolicy = false;
   const logs: string[] = [];
   const deps: SpawnDeps = {
+    elsTarget: () => true,
     run: (argv) => argv.includes('test') ? { status: exists ? 0 : 1, stdout: '', stderr: '' } : { status: 0, stderr: '', stdout: `HANDSPAWN-PROBE ${JSON.stringify({ platform: 'linux', home, cores: Math.ceil(handPolicy.hostCap.max / handPolicy.hostCap.perCore), memMb: Math.ceil(handPolicy.memoryMb.eln / handPolicy.hostCap.memoryShare), eln: true, shellKeyEnv: [] })}\n` },
     sleep: async () => {}, now: () => Date.now(), log: (line) => logs.push(line), elsBin: '', elnBin: '',
     hqSsh: () => host, gateDomain: () => undefined, hqSeatsRoot: () => home,

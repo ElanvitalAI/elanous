@@ -27,6 +27,7 @@ identity:
 # profile allows (graphs/policies/agent-rights/coordinator.yaml · argv · backup · ledger) instead of «권한 밖 → L0» · its deny list
 # (money · security · irreversible) → one L0 card. `also` = this agent's own rows, added on top (never narrower).
 rights: { profile: coordinator }
+doors: [graphs/policies/doors/landing.yaml]
 supervisor:
   # SELF-ESCALATION-GUARD (LANDING-HEAL-LOOP-DEAD-SELF-ESCALATE · 12-04 · #292299): the duty above this line named this agent itself
   # (org duty → its own address) so its KPI-breach card went to itself — L0 = one step up graphs/policies/liaison-map.yaml
@@ -198,6 +199,7 @@ soul:   # 영혼 (LOOP-AGENT-V3-SMART-2 · lint requires it) — plan and voice 
 # loop-agents/land-steward) and is fired ONLY by the land-graph trigger; this agent's own tick (train-manager-agent) observes and
 # pins — it never runs the land body (one land tick at a time · the tick lock). Old address LAND-STEWARD → TRAIN-MANAGER.
 supervises:
+  - { graph: four-hour-clear-sweep, kpis: [main_red_minutes_per_day] }
   - { graph: land-graph, kpis: [lands_per_hour, landable_ratio, needs_finisher_wait_p50, refusals_without_next] }   # KPI-OWNERS: land-steward's four KPIs — one owner
   # REVIEW-WAIVER-OWN-TICK (대표 12-06): the review waiver's own tick and its stale watch — one KPI: the last waiver decision's age.
   - { graph: review-waiver, kpis: [review_waiver_decision_age_min] }
@@ -213,9 +215,9 @@ wake:
   registered_as: train-manager-agent
   trigger:
     condition:
-      predicate: {"kind":"state-changed","parts":[{"file":"{stateRoot}/land-graph/ledger.jsonl"},{"file":"{seatState}/RES/evidence/PREGATE-GREEN"}]}
+      predicate: {"kind":"state-changed","parts":[{"file":"{stateRoot}/land-graph/ledger.jsonl"},{"file":"{stateRoot}/land-rail/main-status.json"},{"file":"{seatState}/RES/evidence/PREGATE-GREEN"}]}
       cooldown_min: 2
-      max_wait_min: 15
+      max_wait_min: main-red.yaml#period_min
       on_max_wait: fire
   failure: { goal_deadline_min: 30, max_attempts: 2, backoff_sec: [60] }   # the registry's goal deadline · attempts · backoff (was graphs/triggers/train-manager-agent.yaml)
 body:   # tier ① routing — observe outcome → steps (ok · breach · unknown → act; off · error → finish)

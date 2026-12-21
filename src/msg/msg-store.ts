@@ -210,7 +210,8 @@ export interface UnreadRecipient {
 
 import { canonicalSeatId, canonicalMessageAddress, canonicalGroupAddress, derivedOrigin, deriveMessageFromKind } from './msg-address.js';
 export { SEAT_ALIASES, setSeatAliasReader, canonicalSeatId, deriveMessageFromKind, LOOP_AGENT_SEATS, canonicalMessageAddress } from './msg-address.js';
-import { validateMessageEnvelope, validateTaskResult } from './msg-validation.js';
+import { loadJudgeStandards } from '../kit/judge-standards/index.js';
+import { judgeOrderCell, validateMessageEnvelope, validateTaskResult } from './msg-validation.js';
 export { validateMessageEnvelope } from './msg-validation.js';
 
 function validCursor(cursor: number): number {
@@ -825,14 +826,16 @@ export class MsgStore {
     return null;
   }
 
-  // A sender that pins the refused head can reuse its receipt immediately. Without a head
-  // the butler compares the full evidence key at intake. Never fold across senders or newer outcomes.
+  // An explicit refusal code or matching head identifies a retry. Unqualified requests
+  // still need the butler's full evidence check. Never fold across senders or newer outcomes.
   private repeatSignOrder(message: MessageEnvelope, now: Date): Message | null {
-    if (message.to !== 'JUDGE-BUTLER' || message.kind !== 'request' || !this.dedupeWindowMs) return null;
+    if (message.kind !== 'request' || !message.refs?.includes('act:judge-sign')
+        || message.to !== canonicalMessageAddress('JUDGE-BUTLER') || !this.dedupeWindowMs) return null;
     const refs = message.refs ?? [];
     const cell = refs.find(ref => ref.startsWith('cell:'));
     const head = refs.find(ref => /^head:[a-f0-9]{40}$/iu.test(ref));
-    if (!refs.includes('act:judge-sign') || !cell || !head) return null;
+    const requestedCode = refs.find(ref => ref.startsWith('code:'));
+    if (!cell || (!head && !requestedCode)) return null;
     const last = this.db.query(`SELECT m.id, m.sender, r.state, r.reason, r.evidence
       FROM msg_messages m LEFT JOIN msg_receipts r ON r.message_id = m.id AND r.recipient = m.recipient
       WHERE m.recipient = ? AND m.kind = 'request' AND m.created_at >= ?
@@ -840,8 +843,8 @@ export class MsgStore {
         AND EXISTS (SELECT 1 FROM json_each(m.refs_json) WHERE value = ?)
       ORDER BY m.id DESC, r.id DESC LIMIT 1`).get(message.to, new Date(now.getTime() - this.dedupeWindowMs).toISOString(), cell) as
       { id: number; sender: string; state: string; reason: string; evidence: string } | null;
-    if (last?.sender !== message.from || last.state !== 'rejected' || last.evidence !== head) return null;
-    const code = refs.find(ref => ref.startsWith('code:')) ?? last.reason?.split(' ')[0];
+    if (last?.sender !== message.from || last.state !== 'rejected' || (head && last.evidence !== head)) return null;
+    const code = requestedCode ?? last.reason?.split(' ')[0];
     if (!code?.startsWith('code:') || last.reason !== `${code} ${cell.slice(5)}`) return null;
     const original = this.getMessage(last.id);
     if (!original) return null;
@@ -1408,6 +1411,14 @@ export class MsgStore {
    */
   recordReceipt(input: ReceiptInput): ReceiptRecordOutcome {
     const recipient = canonicalMessageAddress(input.recipient);
+    if (input.state === 'rejected' && recipient === canonicalMessageAddress('JUDGE-BUTLER')) {
+      const order = this.getMessage(input.messageId);
+      if (order?.kind === 'request' && order.refs?.includes('act:judge-sign')) {
+        const cell = judgeOrderCell(order.refs, order.body) ?? 'unknown';
+        if (!loadJudgeStandards().signRefusal?.codes.some(([key]) => input.reason === `code:${key} ${cell}`))
+          throw new Error('Judge sign refusal requires a policy reason code and cell');
+      }
+    }
     if (input.state !== 'posted' && (recipient === 'ALL' || recipient.startsWith('group:'))) throw new Error('receipt recipient must be one seat');
     if (input.state !== 'posted' && this.getMessage(input.messageId) !== null && this.messageStatus(recipient, input.messageId) === null)
       throw new Error(`message #${input.messageId} is not addressed to ${recipient}`);

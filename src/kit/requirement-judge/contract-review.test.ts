@@ -73,8 +73,8 @@ test('judge signing and PR card both require a security result for that PR and h
     cells: [cell], security: () => [],
     contractReview: (number, sha) => contractReviewEvidence(root, number, sha, receipt),
   });
-  const tick = () => runTick({ now, version: '9.9.9', cells: [cell], prFacts: facts(), holds: [], blocks: [], hands: [] }, {
-    memory: fileMemory(root), merged: new Set([pr]), freshFacts: facts, readCell: () => cell,
+  const tick = (read = facts) => runTick({ now, version: '9.9.9', cells: [cell], prFacts: read(), holds: [], blocks: [], hands: [] }, {
+    memory: fileMemory(root), merged: new Set(read().keys()), freshFacts: read, readCell: () => cell,
     sign: (_id, evidence) => { cell = { ...cell, status: 'green', updatedBy: 'JUDGE-BUTLER', evidence }; },
     expireHolds: () => [], post: () => null, answerHand: () => null, escalateHand: () => null,
     simSourceAt: gitSceneSourceAt(process.cwd()), simSummaries: () => simSummariesInText(body), doorHoldMs: 0,
@@ -84,7 +84,7 @@ test('judge signing and PR card both require a security result for that PR and h
   const id = 'ta-security-result';
   writeTaskCards(taskStatePath, [{ id, status: 'landed', createdAt: now.toISOString(), text: cellId, history: [], pr }]);
   const reads: NonNullable<TasksCliDeps['cardSettlementReads']> = {
-    stateRoot: root, prNow: async () => status, receipt: () => receipt, security: () => [],
+    stateRoot: root, repo: process.cwd(), prNow: async () => status, receipt: () => receipt, security: () => [],
   };
   const show = async (json = false) => {
     const lines: string[] = [];
@@ -93,9 +93,21 @@ test('judge signing and PR card both require a security result for that PR and h
     await cli.parseAsync(['tasks', 'show', id, ...(json ? ['--json'] : [])], { from: 'user' });
     return lines;
   };
+  // A later PR needs scene supply even when the first three exhaust the diagnostic preview.
+  const group = facts();
+  const source = group.get(pr)!;
+  for (const n of [pr, pr + 1, pr + 2, pr + 3]) {
+    group.set(n, { ...source, pr: n, reviewCoreClear: false, reviewCarriedFrom: 'b'.repeat(40),
+      ...(n === pr + 3 ? { reviewSceneAbsent: ['GHOST-SCENE'] } : {}) });
+  }
+  cell = { ...cell, evidence: [...group.keys()].map(n => `#${n}`).join('\n') };
+  const missing = await tick(() => group);
+  expect(missing.signRefused[0]?.why).toContain(`#${pr + 3} 장면 부재 GHOST-SCENE`);
+  expect(missing.signRefused[0]?.wait).toBeUndefined();
+  cell = { ...cell, evidence: `#${pr}` };
   const refused = await tick();
   expect(refused.signed).toEqual([]);
-  expect(refused.signRefused).toContainEqual({ cell: cellId, why: `Complete security review — missing security review clear on #${pr}@${head.slice(0, 12)}` });
+  expect(refused.signRefused).toContainEqual({ cell: cellId, wait: 'review', why: `Complete security review — missing security review clear on #${pr}@${head.slice(0, 12)}` });
   expect(await show()).toContain('Next: Complete security review');
   expect(JSON.parse((await show(true))[0]!).settlement).toEqual({
     settled: false, missing: ['security'], next: 'Complete security review',

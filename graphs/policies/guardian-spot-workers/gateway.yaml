@@ -1,0 +1,22 @@
+# Flip transport via ops-value after the pull and brain cells land. Existing rows keep their transport.
+# Use a clean image with eln installed, sshd disabled and no tailnet software or saved credentials.
+# Set admin to the private relay SSH alias and group to a dedicated no-ingress SG.
+# Prefix lists are HTTPS destinations maintained by ops. Missing values refuse launch.
+gateway:
+  transport: tailnet
+  hosts: {}
+  admin: ''
+  family: ''
+  group: ''
+  prefixes: { relay: '', github: '', npm: '', bun: '', gcs: '' }
+  # Dedicated no-ingress SG containing ONLY the relay and GCS prefix lists.
+  isolated_group: ''
+  max_cells: 2
+  class_max_cells: 1
+  class_start: '2026-12-21T00:00:00+09:00'
+  class_end: '2027-01-06T00:00:00+09:00'
+  egress:
+    github: [github.com, api.github.com, codeload.github.com, objects.githubusercontent.com]
+    packages: [registry.npmjs.org, registry.yarnpkg.com, bun.sh]
+    derp: [controlplane.tailscale.com, login.tailscale.com, derp3.tailscale.com, derp20.tailscale.com]
+    gcs: [storage.googleapis.com]

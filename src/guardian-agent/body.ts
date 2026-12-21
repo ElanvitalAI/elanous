@@ -11,6 +11,7 @@
 //    RES; idle hands > 4 h → propose scale-down; no local headroom → escalate a paid VM start to OP (never started here).
 import { dirname } from 'node:path';
 import { pickHost, ratio, isPaid, type HostProbe } from './hosts.js';
+import { browserPlan, reapBrowser, type BrowserShell, type Candidate } from '../kit/reap/browser.js';
 import { gp } from './def.js';
 import { countCard, dayCount, loadPaidVmCardGate, sustained, type PaidVmCardGate } from '../kit/paid-vm-card-gate/index.js';
 import { planReap, type reapHostGitLocks, type Proc, type ReapCandidate, type Registration } from '../kit/reap/index.js';
@@ -27,7 +28,7 @@ export const GUARDIAN_DEMOTERS = new Set(['RES', 'OP', 'CLAUDE-OP', 'CEO']);
 // GUARDIAN-V3-SMART: every number below is an agent.yaml policy (graphs/loop-agents/guardian · def.ts gp()) — scale_ratio ·
 // scale_headroom · idle_hand_scale_down_h · proposal_every_min · digest_every_min · host_load_per_cpu_max. No copy here.
 
-export interface HandIn { readonly seat: string; readonly host: string | null; readonly state: 'idle' | 'working' | 'no-pane'; readonly idleMs: number }
+export interface HandIn { readonly pid?: number; readonly seat: string; readonly host: string | null; readonly state: 'idle' | 'working' | 'no-pane'; readonly idleMs: number }
 export interface GuardianView {
   readonly now: Date;
   readonly probes: readonly HostProbe[];
@@ -39,6 +40,7 @@ export interface GuardianView {
   /** ready (yellow, unowned) cells in the target release, by difficulty */
   readonly ready: { readonly total: number; readonly p0: number } | null;
   readonly hands: readonly HandIn[] | null;
+  readonly idleCpuTarget?: number;
   /** pids this tick must never touch, per host (itself and its parents) */
   readonly self?: ReadonlyMap<string, ReadonlySet<number>>;
   /** RES thresholds (YAML/code defaults when policy doc is missing · LAND-REPAIR-40385-2) */
@@ -56,6 +58,7 @@ export interface GuardianView {
 export interface GuardianPorts {
   readonly memory: ButlerMemory;
   kill(host: string, cands: readonly ReapCandidate[]): { killed: number[]; skipped: number[] };
+  browserShell?: BrowserShell;
   reapGitLocks?(host: string): ReturnType<typeof reapHostGitLocks>;
   writeRoute(route: { host: string | null; why: string; ranked: Array<{ host: string; ratio: number }>; at: string }): void;
   /** number = mail id · `bus:<id>` = a notice that went to the bus (kit/bus-post) · null = already sent. */
@@ -68,10 +71,11 @@ export interface GuardianPorts {
 }
 
 export interface GuardianPlan {
-  readonly reap: Map<string, ReapCandidate[]>;
+  readonly reap: Map<string, Candidate[]>;
   readonly route: ReturnType<typeof pickHost>;
   readonly scaleUp: { readonly hosts: string[]; readonly count: number; readonly tier: 'high' | 'mid'; readonly why: string } | null;
   readonly scaleDown: string[];
+  readonly idlePressure: string[];
   readonly paidEscalation: string | null;
   /** idle hands > gate.idleHandsMax with ready demand and no local room = an assignment problem (DSP), never a VM card. */
   readonly assignSignal?: string | null;
@@ -86,10 +90,25 @@ const loadKpi = (target: number): KpiTarget => ({ target, dir: 'at_most' });
 export function planGuardian(view: GuardianView): GuardianPlan {
   const nowMs = view.now.getTime();
   const pol = view.policy ?? guardianPolicyDefaults();
-  const reap = new Map<string, ReapCandidate[]>();
-  for (const [host, procs] of view.procs) if (procs) reap.set(host, planReap(procs, view.registry.get(host) ?? [], nowMs, { self: view.self?.get(host) ?? new Set() }));
-  const route = pickHost(view.probes);
-  const measured = view.probes.filter(p => p.reachable && p.load1 !== null && p.ncpu);
+  const reap = new Map<string, Candidate[]>();
+  for (const [host, procs] of view.procs) if (procs) {
+    const registry = view.registry.get(host) ?? [];
+    const self = view.self?.get(host) ?? new Set<number>();
+    reap.set(host, browserPlan(procs, registry, nowMs, self, planReap(procs, registry, nowMs, { self })));
+  }
+  const idlePressure: string[] = [];
+  const probes = view.probes.map(p => {
+    if (!p.reachable || !p.ncpu || p.load1 === null) return p;
+    const ids = new Set(view.hands?.filter(h => h.host === p.host && h.state === 'idle').map(h => h.pid));
+    const rows = view.procs.get(p.host) ?? [];
+    const idle = rows.reduce((sum, r) => sum + (ids.has(r.pid) && r.cpu >= (view.idleCpuTarget ?? 0) && /\belanous\.mjs\b/u.test(r.command) ? r.cpu / 100 : 0), 0);
+    // Load already includes runnable hands. Use observed CPU as a floor, never subtract it twice.
+    const load1 = Math.max(p.load1, idle);
+    if (idle > load1 / 2) idlePressure.push(`${p.host}: idle hands ${idle.toFixed(2)} cores, effective free ${(p.ncpu - load1).toFixed(2)}`);
+    return { ...p, load1 };
+  });
+  const route = pickHost(probes);
+  const measured = probes.filter(p => p.reachable && p.load1 !== null && p.ncpu);
   const LOAD_KPI = loadKpi(pol.headroom);
   const overloaded = measured.filter(p => kpiBreached(LOAD_KPI, ratio(p)) === true).map(p => p.host); // raw ratio vs target (kit/kpi)
   const maxRatio = measured.length ? Math.max(...measured.map(ratio)) : null;
@@ -117,7 +136,7 @@ export function planGuardian(view: GuardianView): GuardianPlan {
     if (conflict.winner === 'budget') { budgetHold = conflict.why; scaleUp = null; paidEscalation = null; }
   }
   const scaleDown = (view.hands ?? []).filter(h => h.state === 'idle' && h.idleMs >= IDLE_HAND_SCALE_DOWN_MS).map(h => h.seat);
-  return { reap, route, scaleUp, scaleDown, paidEscalation, ...(assignSignal ? { assignSignal } : {}), ...(budgetHold ? { budgetHold } : {}), kpi: { maxRatio, overloaded, orphansOver2h, ...(view.cases !== undefined ? { unnormalized: view.cases?.open ?? null } : {}) } };
+  return { reap, route, scaleUp, scaleDown, idlePressure, paidEscalation, ...(assignSignal ? { assignSignal } : {}), ...(budgetHold ? { budgetHold } : {}), kpi: { maxRatio, overloaded, orphansOver2h, ...(view.cases !== undefined ? { unnormalized: view.cases?.open ?? null } : {}) } };
 }
 
 export interface GuardianReport {
@@ -146,7 +165,7 @@ export function runGuardian(view: GuardianView, ports: GuardianPorts, steps: Rea
   if (level === 'off' || level === 'shadow') return report;
   const state = mem.readState();
   // ① sanitize — exact PID, re-verified, audited
-  for (const [host, cands] of steps.has('sanitize') ? plan.reap : new Map<string, ReapCandidate[]>()) {
+  for (const [host, cands] of steps.has('sanitize') ? plan.reap : new Map<string, Candidate[]>()) {
     if (!cands.length) continue;
     let already = 0;
     const res = (ports.reapLock ?? (<T,>(fn: () => T) => fn()))(() => {
@@ -155,8 +174,14 @@ export function runGuardian(view: GuardianView, ports: GuardianPorts, steps: Rea
       const recent = ports.recentReaps?.(now.getTime()) ?? new Set<string>();
       const todo = cands.filter(c => !recent.has(`${host}:${c.pid}`));
       already = cands.length - todo.length;
-      const r = todo.length ? ports.kill(host, todo) : { killed: [] as number[], skipped: [] as number[] };
-      for (const c of todo) if (r.killed.includes(c.pid)) ports.audit({ at: now.toISOString(), host, pid: c.pid, pgid: c.pgid, ageH: Math.round(c.ageMs / 3_600_000), cpu: c.cpu, why: c.why, command: c.command.slice(0, 120), by: GUARDIAN_SEAT });
+      const exact = todo.filter(c => !c.userDataDir);
+      const r = exact.length ? ports.kill(host, exact) : { killed: [] as number[], skipped: [] as number[] };
+      for (const c of todo) if (c.userDataDir) {
+        const gone = ports.browserShell && reapBrowser(host, c, ports.browserShell);
+        (gone ? r.killed : r.skipped).push(c.pid);
+        if (!gone) report.escalations.push(`Browser group ${host}/${c.pgid} skipped or still present. Inspect before retrying.`);
+      }
+      for (const c of todo) if (r.killed.includes(c.pid)) ports.audit({ at: now.toISOString(), host, pid: c.pid, pgid: c.pgid, ageH: Math.round(c.ageMs / 3_600_000), cpu: c.cpu, why: c.why, ...(c.userDataDir ? { userDataDir: c.userDataDir, ageMs: c.ageMs } : { command: c.command.slice(0, 120) }), by: GUARDIAN_SEAT });
       return { killed: r.killed, skipped: [...r.skipped, ...cands.filter(c => recent.has(`${host}:${c.pid}`)).map(c => c.pid)] };
     });
     report.reaped[host] = res.killed.length; report.skipped[host] = res.skipped.length;
@@ -179,6 +204,11 @@ export function runGuardian(view: GuardianView, ports: GuardianPorts, steps: Rea
   // ③ hand-scale (proposals within rights · paid VM escalated)
   const PROPOSAL_EVERY_MS = gp('proposal_every_min') * 60_000; const IDLE_H = gp('idle_hand_scale_down_h');
   const hourly = (key: string) => { const at = state.sent[key]; return !at || nowMs - Date.parse(at) >= PROPOSAL_EVERY_MS; };
+  if (steps.has('scale') && plan.idlePressure.length && hourly('idle-pressure')) {
+    const id = ports.post('idle-pressure:' + now.toISOString().slice(0, 13), GUARDIAN_SUPERVISOR,
+      '[WATCH] Idle hand CPU dominates host load. Check seat parking and active leases. ' + plan.idlePressure.join(' · '), 'incident');
+    if (id !== null) { state.sent['idle-pressure'] = now.toISOString(); report.escalations.push('idle-pressure#' + id); }
+  }
   if (steps.has('scale') && plan.scaleUp && hourly('scale-up')) {
     const s = plan.scaleUp;
     const body = `[수호자 · 손 늘리기 제안] ${s.why}. 원격 손 탭 ${s.count}개: ${s.hosts.join(', ')} · 모델 등급 ${s.tier}(P0 칸 있으면 high). 절차 = 새너타이즈(eln res reap --apply --host <h>) → 실제 작업 1회 PASS → 편입(memory resource-onboard-verify-first). 수호자는 제안만 — 탭 기동은 RES.`;

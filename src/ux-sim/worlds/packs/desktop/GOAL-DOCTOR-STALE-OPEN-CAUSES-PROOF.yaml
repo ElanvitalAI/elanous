@@ -1,0 +1,4 @@
+schema: 1
+world: desktop
+scenarios:
+  - { id: GOAL-DOCTOR-STALE-OPEN-CAUSES-PROOF, module: src/ux-sim/sim-world/desktop/GOAL-DOCTOR-STALE-OPEN-CAUSES-PROOF.ts }

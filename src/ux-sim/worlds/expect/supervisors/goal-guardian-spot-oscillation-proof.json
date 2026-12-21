@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-GUARDIAN-SPOT-OSCILLATION-PROOF": {
+      "expect": "green",
+      "reason": "Scheduled and deferred pregates warm the real spot graph once and idle workers retire in bounded waves.",
+      "greenSince": "2026-12-20"
+    }
+  }
+}

@@ -1,3 +1,8 @@
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { loadClaudeHandsPolicy, reviewAccounts } from '../claude-hands/index.js';
+import { liveAdaptivePolicy, reviewSupplyLedgerPath } from './live.js';
 // REVIEW-SUPPLY-ADAPTIVE scenes (대표 12-17 02:2x~02:5x): the review split follows each subscription's headroom ÷ hours to reset — rich ·
 // one side spent · all tight · all blocked (the review waits) · an account spent → the same provider's other account · a new login
 // joins on the next reading · grok in the split under its 70 % review cap · never GLM.
@@ -88,4 +93,40 @@ describe('REVIEW-SUPPLY-ADAPTIVE · the split follows the supply', () => {
     expect(out.policy.mix['claude-acp']).toBeGreaterThan(0); // 출처: #47055 review.yaml adaptive / scene value
     expect(sum(out.policy.mix)).toBe(100);
   });
+});
+
+test('the next placement tick records only the replacement login and counts its aliases once', () => {
+  const root = mkdtempSync(join(tmpdir(), 'switch-supply-'));
+  try {
+    const policy = loadReviewMixPolicy();
+    const hands = loadClaudeHandsPolicy();
+    const [primary, alias] = reviewAccounts(hands);
+    const used = 0.3;
+    const hours = 10;
+    let probes = 0;
+    const tick = (at: number, spent: boolean) => {
+      liveAdaptivePolicy(policy, root, at, {
+        hands, loggedIn: () => true, door: null, failing: () => ({}), geminiBlocked: () => null,
+        paceRows: () => [], codexLevel: () => 'L0', grokUsable: () => true,
+        identity: () => ({ email: 'fixture@example.test', orgId: String(spent) }),
+        probe: account => {
+          probes++;
+          const status = spent ? 'rejected' : 'allowed';
+          return { account, at, status, overage: spent,
+            windows: { seven_day: { used: spent ? 1 : used, resetsAt: at + hours * H, status } } };
+        },
+      });
+      const raw = readFileSync(reviewSupplyLedgerPath(root), 'utf8');
+      expect(raw).not.toContain('@');
+      const entry = JSON.parse(raw.trim().split('\n').at(-1)!);
+      expect(entry.at).toBe(new Date(at).toISOString());
+      return entry.rows.find((r: { reviewer: string }) => r.reviewer === 'claude-acp');
+    };
+    expect(tick(NOW, true).pace).toBe(0);
+    const row = tick(NOW + 1, false);
+    expect(row.account).toBe(primary);
+    expect(row.pace).toBeCloseTo((hands.fuel.stopAt - used) / hours * 100 * policy.mix['claude-acp']);
+    expect(row.accounts.find((a: { account: string }) => a.account === alias)?.why).toContain(`same account as ${primary}`);
+    expect(probes).toBe(2);
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });

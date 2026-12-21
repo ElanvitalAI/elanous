@@ -14,7 +14,13 @@ import { filterPlacementCandidates } from '../guardian/placement-shadow.js';
 
 const up = (host: string, load1: number, ncpu: number): HostProbe => ({ host, reachable: true, load1, ncpu });
 const down = (host: string): HostProbe => ({ host, reachable: false, load1: null, ncpu: null, why: 'ssh: connect timed out' });
-const routed = (path: string, at: Date) => hostsFor('pregate', { probe: host => ({ ...up(host, 1, 4), diskFreeMb: 30_000 }), facts: resolveFacts({ actors: foldWorld(readResourceLedger(path), at).actors, policy: null, now: at }) });
+function routed(path: string, at: Date) {
+  const { actors } = foldWorld(readResourceLedger(path), at);
+  const hosts = Object.fromEntries(actors.map(a => [a.host, { roles: ['gate'] }]));
+  const facts = resolveFacts({ actors, policy: { hosts }, now: at });
+  return hostsFor('pregate', { facts, nowMs: +at, probe: host => ({ ...up(host, 1, 4), diskFreeMb: 30_000 }) })
+    .filter(host => Object.hasOwn(hosts, host)).sort();
+}
 
 describe('임대관 host facts', () => {
   test('one probe → resource-facts schema (health · healthNote · load · ncpu · leases) — never roles', () => {
@@ -47,9 +53,9 @@ describe('임대관 host facts', () => {
     const path = join(mkdtempSync(join(tmpdir(), 'host-facts-')), 'events.jsonl'); writeFileSync(path, '');
     const t0 = new Date('2026-11-27T10:00:00.000Z'); const t1 = new Date('2026-11-27T10:06:00.000Z');
     expect(writeHostFacts([up('minim5', 2, 16), down('msb1'), up('mbp', 3, 18), up('minih', 1, 14)], t0, path)).toBe(4);
-    expect(routed(path, t0)).toEqual(['minim5', 'mbp', 'minih']);
+    expect(routed(path, t0)).toEqual(['mbp', 'minih', 'minim5']);
     expect(writeHostFacts([up('minim5', 2, 16), up('msb1', 4, 32), up('mbp', 3, 18), up('minih', 1, 14)], t1, path)).toBe(4);
-    expect(routed(path, t1)).toEqual(['minim5', 'mbp', 'msb1', 'minih']);
+    expect(routed(path, t1)).toEqual(['mbp', 'minih', 'minim5', 'msb1']);
   });
 
   test('a facts write that cannot land returns 0 and never throws', () => {

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HOT-FILE-SPLIT-SUPPLY-SIM-TEST-02CEE8": {
+      "expect": "green",
+      "reason": "Independent supply suites retain behavior and overlap is measured only after seven days.",
+      "greenSince": "SCENE-AUTHOR-F41A7D2CA04A9D09EEA01110"
+    }
+  }
+}

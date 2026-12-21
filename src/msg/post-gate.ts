@@ -3,6 +3,7 @@
  * E shape → F destination → G back-pressure. Pure decision ⊕ injected side effects (tests and the sim use the same code).
  * Policy tables: `post-discipline.ts` · side ledgers: `diverted-mail.ts`.
  */
+import { organMailMember, postOrganContext, type OrganContextReceipt } from './organ-context.js';
 import { randomUUID } from 'node:crypto';
 import { debug } from '../debug/log.js';
 import { assessSeatSurge, SEAT_SURGE_WINDOW_MS, type SeatSurgeEvent } from './seat-surge-monitor.js';
@@ -22,6 +23,9 @@ import { doorsFor, orderRef } from './order-doors.js';
 import { readPrescriptionMailPolicy, requestDuty, type PrescriptionMailPolicy } from '../kit/mail-door/prescription-mail.js';
 
 export interface PostGateDeps {
+  /** Durable context delivery to a declared organ; null means a regular seat. */
+  isOrgan?(to: string): boolean;
+  organContext?(envelope: MessageEnvelope, refused: boolean): OrganContextReceipt | null;
   /** Receiver's unacked passive mail ⊕ unread folded entries. */
   pendingPassive(to: string): number;
   /** Receiver's MAIL-OPENED turns in the last hour (null = unknown · self-wakes and goal-drive turns excluded). */
@@ -66,6 +70,7 @@ export interface GateShape { kind: string; cls: MsgPostKind; needsReply: boolean
 
 export type PostGateOutcome =
   | { action: 'refuse'; error: string }
+  | { action: 'context'; receipt: OrganContextReceipt }
   | { action: 'post'; envelope: MessageEnvelope; shape: GateShape; urgent: boolean; warning?: string; lane?: string;
       /** CLAUDE-OP-PROXY-LANE — release the reserved lane slot when the row is NOT written (call only on a failed store). */
       laneCancel?: () => void;
@@ -74,6 +79,8 @@ export type PostGateOutcome =
   | { action: 'divert'; ledger: DivertedLedger; wakeId?: string; line: string; shape: GateShape; urgent: boolean };
 
 const isSeatAddress = (to: string): boolean => to !== 'ALL' && !to.startsWith('group:');
+
+export const handBlockReport = (body: string) => /stuck|frozen|launchd|session-dead|rate.limit|duplicate claim|lease.conflict|waiting.peer|path.mismatch|deadline.missed|No user exists for uid|OSStatus.*-26276|막힘|no reply|unresponsive|missed deadline|응답 없|무응답|멈춤/i.test(body);
 
 export function gatePost(input: PostGateInput, deps: PostGateDeps): PostGateOutcome {
   // CLAUDE-OP-PROXY-LANE — the lane ref is stamped only by this gate: a sender-written one is dropped.
@@ -88,6 +95,14 @@ export function gatePost(input: PostGateInput, deps: PostGateDeps): PostGateOutc
   };
   const resolved = resolvePostShape(shapeIn, input.entrance);
   if (!resolved.ok) { log('msg.post.refused', { from: env.from, to: env.to, entrance: input.entrance }); return { action: 'refuse', error: resolved.error }; }
+  // Information is context, even when the sender's prescription policy normally promotes coord to an ask.
+  if ((resolved.cls === 'info' || resolved.cls === 'coord') && env.intent !== 'request') {
+    const receipt = deps.organContext?.(env, false);
+    if (receipt) {
+      log('msg.post.context', { from: env.from, to: env.to, ...receipt });
+      return { action: 'context', receipt };
+    }
+  }
   // PRESCRIPTION-TO-OWNER-KPI ②: an ask from a prescription sender (OP) is never stored as information — reply duty ⊕ deadline
   // (an explicit «no reply needed» or a sender's own deadline still wins · graphs/policies/prescription-mail.yaml)
   const duty = requestDuty({ from: env.from, to: env.to, cls: resolved.cls, intent: env.intent ?? null, explicitNeedsReply: input.needsReply ?? env.needsAck ?? null,
@@ -98,16 +113,21 @@ export function gatePost(input: PostGateInput, deps: PostGateDeps): PostGateOutc
     log('msg.post.request-duty', { from: env.from, to: env.to, kind: resolved.kind, deadlineAt: duty.deadlineAt });
   }
   if (resolved.cls === 'request' || env.intent === 'request') {
+    if (env.to === 'RUN-DOCTOR' && ['OP', 'COS'].includes(env.from) && /\bHAND-[A-Z0-9-]+\b/.test(env.body) &&
+        handBlockReport(env.body) && !env.refs?.some(r => /^(act|lever):/.test(r)))
+      env = { ...env, refs: [...(env.refs ?? []), 'act:stuck-hand-reap'] };
     const ref = orderRef(env.to, env.refs ?? []);
     const doors = doorsFor(env.to);
     const strict = (deps.prescription !== undefined ? deps.prescription : readPrescriptionMailPolicy())?.requestDuty.senders.includes(env.from.trim().toUpperCase());
-    if (ref ? !ref.owned : strict && doors) {
+    if (ref ? !ref.owned : (strict && doors) || (env.intent === 'request' && deps.prescription !== null && deps.isOrgan?.(env.to))) {
       const list = [...(doors ?? [])].sort().join(', ');
       const error = ref
         ? `no-act-door: ${env.to} has no door ${ref.id} · doors: ${list}`
         : `no-act-door: ${env.to} acts only through doors [${list}] — add --ref act:<id>, or send it as --intent info / to a seat`;
       log('msg.post.refused', { from: env.from, to: env.to, entrance: input.entrance, reason: 'no-act-door' });
-      return { action: 'refuse', error };
+      const receipt = deps.organContext?.(env0, true);
+      if (receipt) log('msg.post.refusal-context', { from: env.from, to: env.to, ...receipt });
+      return { action: 'refuse', error: receipt ? `${error} · saved as bus commitment ${receipt.id} in ${receipt.space} for ${env.to}` : error };
     }
   }
   const shape: GateShape = { kind: resolved.kind, cls: resolved.cls, needsReply: duty ? true : resolved.needsReply, rule: resolved.rule };
@@ -205,8 +225,10 @@ export function gatePost(input: PostGateInput, deps: PostGateDeps): PostGateOutc
 }
 
 /** The receiver-load probes on a real ledger: unacked passive rows ⊕ unread folded entries · turn stamps. */
-export function storeGateDeps(store: { unreadCount(to: string): number; actionableUnreadCount(to: string): number; db?: Parameters<typeof ledgerDelegationFacts>[0] }, root: string = divertedRoot()): PostGateDeps {
+export function storeGateDeps(store: { unreadCount(to: string): number; actionableUnreadCount(to: string): number; storePath?: string; db?: Parameters<typeof ledgerDelegationFacts>[0] }, root: string = divertedRoot()): PostGateDeps {
   return {
+    isOrgan: to => organMailMember(to) !== null,
+    organContext: (env, refused) => postOrganContext(store.storePath && store.storePath !== ':memory:' ? dirname(dirname(store.storePath)) : dirname(dirname(root)), env, refused),
     ...(store.db ? { delegation: ledgerDelegationFacts(store.db), pairLoop: (from: string, to: string, now: number) => {
       const rows = store.db!.query(`SELECT sender, recipient, created_at FROM msg_messages WHERE ((sender = ? AND recipient = ?) OR (sender = ? AND recipient = ?)) AND created_at >= ? AND created_at <= ? ORDER BY created_at, id`)
         .all(from, to, to, from, new Date(now - SEAT_SURGE_WINDOW_MS).toISOString(), new Date(now).toISOString()) as Array<{ sender: string; recipient: string; created_at: string }>;

@@ -562,7 +562,7 @@ export function registerGraphCommands(program: Command, runsDeps: {
         const savedInput = saved?.input && typeof saved.input === 'object' && !Array.isArray(saved.input)
           ? saved.input as Record<string, unknown> : undefined;
         const verifiedOwnerId = opts.dryRun ? undefined : await resolveGraphCliVerifiedOwner(file, savedInput ?? input, runsDeps.ownerDeps);
-        const memoryIdentity = !opts.dryRun && isRememberUnit(file)
+        const memoryIdentity = !opts.dryRun && verifiedOwnerId && isRememberUnit(file)
           ? rememberIdentity(verifiedOwnerId, runsDeps.root ?? effectiveInstanceRoot()) : undefined;
         if (memoryIdentity && opts.resume && (input || opts.useCurrentGraph))
           throw new Error('Remember resumes only the saved lesson and graph snapshot');
@@ -958,6 +958,19 @@ export function registerGraphCommands(program: Command, runsDeps: {
       }
     });
   const runs = graph.command('runs').description('List and inspect persisted graph runs');
+  runs.command('verb-matrix')
+    .description('Count completed verb runs by body, hand runtime and observed brain')
+    .option('--json', 'Print all cells and receipt diagnostics as JSON')
+    .option('--m1', 'Fold hand runtimes into the M1 view: 7 verbs × hand tab and child harness, with missing cells')
+    .action(async (opts: { json?: boolean; m1?: boolean }, command: Command) => {
+      const { verbBodyMatrix, renderVerbBodyMatrix, m1VerbBodyView, renderM1VerbBodyView } = await import('./verb-body-matrix.js');
+      const matrix = verbBodyMatrix(runsDeps.root ?? effectiveInstanceRoot());
+      const view = opts.m1 ? m1VerbBodyView(matrix) : null;
+      const text = view ? (opts.json ? JSON.stringify(view) : renderM1VerbBodyView(view))
+        : opts.json ? JSON.stringify(matrix) : renderVerbBodyMatrix(matrix);
+      command.configureOutput().writeOut!(text + '\n');
+      if (view && !view.complete) process.exitCode = 1;
+    });
   const alive = (state: GraphRunState) => graphRunAlive(state, runsDeps.processStartMs);
   const row = (state: GraphRunState) => ({
     runId: state.runId, graphId: state.graphId, status: state.status,

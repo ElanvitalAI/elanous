@@ -76,6 +76,7 @@ function hangingHost(pushed: string[], prUrl: string, failPush = false): ChildHa
       const child = new EventEmitter() as EventEmitter & { stdout: EventEmitter; stderr: EventEmitter; kill: () => boolean };
       child.stdout = new EventEmitter(); child.stderr = new EventEmitter();
       child.kill = () => { setTimeout(() => child.emit('close', 143), 1); return true; };
+      queueMicrotask(() => child.emit('spawn'));
       return child as unknown as ChildProcess;
     },
     rssBytes: () => null,
@@ -89,7 +90,7 @@ test('T3 real driver: a goal-timeout stop salvages the dirty tree to a draft PR 
   try {
     const policy = loadWorkerFleetPolicy().drivers['child-harness']!;
     const pushed: string[] = [];
-    const d = createChildHarnessFleetDriver(hangingHost(pushed, 'https://github.com/o/r/pull/50003'), { afterDone: null });
+    const d = createChildHarnessFleetDriver(hangingHost(pushed, 'https://github.com/o/r/pull/50003'), { afterDone: null, stopGraceMs: 1 });
     const s = await d.spawn({ goal: 'finish the lane scene', owner: 'sim', params: { repo, runtime: 'eln' } }, policy, () => {});
     await d.stop(s.ref, 'goal timeout: over 90 min');
     const e = d.end(s.ref)!;
@@ -99,7 +100,7 @@ test('T3 real driver: a goal-timeout stop salvages the dirty tree to a draft PR 
     expect((await d.collect(s.ref, policy, 'failed')).result).toMatchObject({ ok: false, outputPr: `${repo}#50003` });
 
     const pushed2: string[] = [];
-    const d2 = createChildHarnessFleetDriver(hangingHost(pushed2, 'https://github.com/o/r/pull/50004'), { afterDone: null });
+    const d2 = createChildHarnessFleetDriver(hangingHost(pushed2, 'https://github.com/o/r/pull/50004'), { afterDone: null, stopGraceMs: 1 });
     const s2 = await d2.spawn({ goal: 'finish the lane scene', owner: 'sim', params: { repo, runtime: 'eln' } }, policy, () => {});
     await d2.stop(s2.ref, 'batch stopped');
     expect(d2.end(s2.ref)!.reason).toBe('stopped: batch stopped');
@@ -107,7 +108,7 @@ test('T3 real driver: a goal-timeout stop salvages the dirty tree to a draft PR 
     expect((await d2.collect(s2.ref, policy, 'failed')).result?.outputPr).toBeUndefined();
 
     const pushed3: string[] = [];
-    const d3 = createChildHarnessFleetDriver(hangingHost(pushed3, 'https://github.com/o/r/pull/50005', true), { afterDone: null });
+    const d3 = createChildHarnessFleetDriver(hangingHost(pushed3, 'https://github.com/o/r/pull/50005', true), { afterDone: null, stopGraceMs: 1 });
     const s3 = await d3.spawn({ goal: 'finish the lane scene', owner: 'sim', params: { repo, runtime: 'eln' } }, policy, () => {});
     await d3.stop(s3.ref, 'goal timeout: over 90 min');
     const failed = d3.end(s3.ref)!;

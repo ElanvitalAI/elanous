@@ -1,5 +1,6 @@
 import { JSDOM } from 'jsdom';
 import { expect, test } from 'bun:test';
+import { pickPrTarget } from './win-receipt-runner-target.js';
 import { parseEvidence, runnerPolicy } from './win-receipt-runner.js';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -92,4 +93,14 @@ test('a PR can print passing counts and green JSON then exit zero without a JUni
     expect(existsSync(xml)).toBe(false);
     expect(parseEvidence(result.stdout, true, 1)).toBeNull();
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('PR routing applies the supplied policy to both sensitivity and host eligibility', () => {
+  const p = runnerPolicy();
+  const policy = { ...p, host_role: p.prl.vm_tag, prl: { ...p.prl, x64_sensitive: { paths: [], labels: [p.host_role], markers: [] } } };
+  const pr = { title: '', files: [], labels: [p.host_role] };
+  const host = { host: p.host_role, tags: [p.host_tag, 'role:' + policy.host_role], roles: [], health: 'healthy' as const,
+    hq: false, paid: false, paidApproved: false };
+  expect(pickPrTarget([host], policy, pr)).toEqual({ reason: 'x64-wait' });
+  expect(pickPrTarget([host], policy, { ...pr, labels: [] })).toEqual({ kind: 'ssh', host: host.host, arch: null });
 });

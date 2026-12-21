@@ -5,6 +5,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parse } from 'yaml';
+import { isInsideOpsRoot } from '../instance/test-write-guard';
 import { spotWorkerScenarios } from '../ux-sim/sim-world/fleet/guardian-spot-workers';
 import { simWorldScenarios } from '../ux-sim/sim-world/fleet/spot-onboard-spot-hosts';
 import { simWorldScenarios as quarantineScenarios } from '../ux-sim/sim-world/fleet/spot-quarantine-autostop';
@@ -31,7 +32,9 @@ test('pack yaml ⊕ expect fragment list every scene green', () => {
 
 for (const seed of [1, 2, 3]) {
   test(`SPOT-ONBOARD-SPOT-HOSTS seed ${seed}`, async () => {
-    const universeRoot = mkdtempSync(join(tmpdir(), 'spot-onboard-sim-'));
+    // Mission TMPDIR can be inside the operational tree, where the registry refuses test writes.
+    const scratch = isInsideOpsRoot(tmpdir()) ? '/tmp' : tmpdir();
+    const universeRoot = mkdtempSync(join(scratch, 'spot-onboard-sim-'));
     dirs.push(universeRoot);
     const ctx = { world: 'fleet', scenarioId: 'SPOT-ONBOARD-SPOT-HOSTS', seed, engine: 'graph',
       universeRoot, recorder: { event: () => {} } } as unknown as SimWorldScenarioContext;

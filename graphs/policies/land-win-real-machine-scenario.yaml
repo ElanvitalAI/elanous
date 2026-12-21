@@ -39,3 +39,12 @@ scenario:
     check: 15
     doctor: 180
     atelier: 90
+  # WIN-INSTALL-TIMEOUT-ARM64-EMU (12-18 16:40): signed install on arm64 Win11 under x64 emulation
+  # measured 137s, above the flat install ceiling. Ceilings are ledger values per architecture.
+  # x86_64 stays the flat 120. arm64 = max(flat, ceil(measured_sec * 3/2)) so the sample is strictly
+  # under the ceiling (the runner times out when ms >= ceiling*1000). Unknown or both arch tags keep 120.
+  timeout_by_arch:
+    install:
+      measured_sec: 137
+      x86_64: 120
+      arm64: 206

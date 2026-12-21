@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: CLASS-CODEX-DIRECT-TERRA-RESERVATION
+    module: src/ux-sim/sim-world/ops/class-codex-402-maxtokens.ts

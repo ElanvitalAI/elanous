@@ -36,8 +36,7 @@ identity:
 rights: { profile: coordinator }
 supervisor:
   duty: escalation-parent
-# LOOP-AGENT-SPACE: a member of the OP space (the ADMIN tab sat there) · L0 = OP by duty
-space: SUP
+# space: derived — GRD-SPACE-ORG-RENAME (대표 12-21): liaison-map up: GUARDIAN → the GRD space (owners.ts upSpace) · L0 = OP by duty
 workers: { kind: [pane-agent, cli, shell, inline-agent], state: [needs-approval], door: card, act: overdue-card, after_min: 5760 }
 obligations:
   pack: admin-obligations   # graphs/policies/admin-obligations.yaml — card kind · status words · the instance setting key of the ledger

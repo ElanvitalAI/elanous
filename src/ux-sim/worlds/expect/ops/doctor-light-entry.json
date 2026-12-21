@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/DOCTOR-LIGHT-ENTRY": {
+      "expect": "green",
+      "greenSince": "2026-12-20",
+      "reason": "Real CLI import traces exclude diagnostics on help, version and offline remedy catalog paths."
+    }
+  }
+}

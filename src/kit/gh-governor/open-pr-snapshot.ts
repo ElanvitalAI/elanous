@@ -17,7 +17,7 @@ import { memoizeGit } from '../hq-git-offload/index.js';
 
 export interface OpenPrRecord {
   readonly number: number; readonly headRefOid: string; readonly headRefName?: string; readonly baseRefName?: string;
-  readonly title?: string; readonly body?: string; readonly isDraft?: boolean; readonly state?: string;
+  readonly changedFiles?: number; readonly title?: string; readonly body?: string; readonly isDraft?: boolean; readonly state?: string;
   readonly createdAt?: string; readonly updatedAt?: string; readonly author?: { login?: string };
   readonly isCrossRepository?: boolean; readonly labels?: ReadonlyArray<{ name: string }>;
   readonly files: ReadonlyArray<{ path: string }>;
@@ -57,7 +57,7 @@ export interface SnapshotRead {
 }
 
 /** The fields the list asks for — no `files` (heavy: files(first:100) per PR) — every reader's needs, nothing else. */
-export const LIST_FIELDS = 'number,headRefOid,headRefName,baseRefName,isDraft,state,title,author,isCrossRepository,createdAt,updatedAt,body,labels';
+export const LIST_FIELDS = 'number,changedFiles,headRefOid,headRefName,baseRefName,isDraft,state,title,author,isCrossRepository,createdAt,updatedAt,body,labels';
 
 const repoKey = (t: SnapshotTarget): string => (t.slug ?? 'cwd').replace(/[^A-Za-z0-9._-]/g, '_');
 export const snapshotPath = (stateRoot: string, t: SnapshotTarget): string => join(governorHome(stateRoot), `open-prs-${repoKey(t)}.json`);

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/RTCU-ELAN-ORGAN-SUPERVISOR": {
+      "expect": "green",
+      "greenSince": "2026-12-18 RTCU-ELAN-SUPERVISOR",
+      "reason": "The real computer-use provider stops unsafe runs with a needs-human card, leaves normal runs alone, fails closed and pre-blocks remembered failures."
+    }
+  }
+}

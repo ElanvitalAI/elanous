@@ -26,7 +26,7 @@ identity:
   soul: soul.md
 supervisor:
   liaison: up   # UX = TC(CTO) sub-coordinator (B안 · OP 12-09 17:2x) — one step up liaison-map (UX up: TC) · L0 above TC = OP
-space: TC   # 대표 12-17 08:0x «TC 스페이스 안에 서브 조율자들 모두 배치» (TC 소속 · ORG-OP-VS-TC)
+space: UX   # Separate view space, still reports to TC
 goal: "UX 칸이 아직 컷 안 된 판에서 기다리지 않는다 — UX 기관(_organs/ux)이 가장 오래 기다린 칸에 처방(주인 · 문 · 기한 · 검증)을 붙여 손·함대·하니스로 보낸다"
 policies:
   scope_assignments: 1   # scale-out leases only cells this seat owns (COORD-TEMPLATE-MK-UX)

@@ -118,7 +118,7 @@ export interface PreflightInput {
   readonly plan: ModelPlan;
   /** codex: candidate accounts in order (codexAccountCandidates) · claude: the account (default or named) · others: ignored. */
   readonly accounts: readonly string[];
-  /** The host is declared in federation.yaml hosts (or is this HQ's own reach). */
+  /** The same remote target resolver used by els new --host. */
   readonly hostDeclared: boolean;
   /** Seat names already used (registry addresses ⊕ aliases ⊕ federation seats) — a spawn never takes over a seat. */
   readonly taken: ReadonlySet<string>;
@@ -151,7 +151,7 @@ export function preflight(input: PreflightInput, policy: HandSpawnPolicy): Prefl
   if (!validSeat(input.seat)) refusals.push(`seat ${input.seat}: a hand seat is HAND-<A-Z0-9…>`);
   else if (input.taken.has(input.seat)) refusals.push(`seat ${input.seat} is already a seat or an alias (registry · federation.yaml) — pick another --name or let spawn name it`);
   if (!validHost(input.host)) refusals.push(`host ${input.host}: not a host name`);
-  else if (!input.hostDeclared) refusals.push(`host ${input.host} is not declared in federation.yaml hosts — declare it (ssh name) first`);
+  else if (!input.hostDeclared) refusals.push(`host ${input.host} is not registered as an els remote target`);
   if (!facts) { refusals.push(`host ${input.host} probe failed${input.probeError ? `: ${input.probeError}` : ''} — ssh / python3 on the host`); return { ok: false, refusals, notes }; }
   if (!facts.eln) refusals.push(`host ${input.host}: no installed eln (~/.local/share/elanous/bin/eln) — the HQ wrapper needs it · install it first`);
   const cap = hostCap(input.host, facts, input.hands, plan.runtime, policy);

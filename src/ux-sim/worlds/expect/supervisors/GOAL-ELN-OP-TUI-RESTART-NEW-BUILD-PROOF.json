@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-ELN-OP-TUI-RESTART-NEW-BUILD-PROOF": {
+      "expect": "green",
+      "reason": "DIRECTOR waits for queued input, resumes the same conversation and restores its draft and notices once.",
+      "greenSince": "SCENE-AUTHOR-0CA0D07A4EEC272842D67182"
+    }
+  }
+}

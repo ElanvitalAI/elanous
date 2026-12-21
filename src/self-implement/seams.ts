@@ -718,9 +718,13 @@ export function commitWorktree(cwd: string, message: string): { ok: boolean; out
 // Keep a single test invocation here so baseline replays cannot restart the wallclock.
 async function repairGate(cwd: string, marker: string, run: RunCmd = defaultRunCmd) {
   const started = Date.now();
-  const { base, capMs } = JSON.parse(readFileSync(marker, 'utf8'));
+  const { base, capMs: requested } = JSON.parse(readFileSync(marker, 'utf8'));
   const fail = (log: string) => ({ passed: false, testStepExecuted: false, log });
-  if (!Number.isSafeInteger(capMs) || capMs <= 0 || !/^[a-f0-9]{40}$/.test(base)) return fail('Invalid repair gate scope');
+  if (!Number.isSafeInteger(requested) || requested <= 0 || !/^[a-f0-9]{40}$/.test(base)) return fail('Invalid repair gate scope');
+  // A stale capsule marker may shorten the current policy limit, never extend it.
+  const { loadRepairTargetPolicy } = await import('../worker/capsule-repair-target.js');
+  const { workerFleetPolicyPath } = await import('../worker/fleet-policy.js');
+  const capMs = Math.min(requested, loadRepairTargetPolicy(workerFleetPolicyPath()).focusedTestMs);
   const delta = prOwnChangedFiles(cwd, gitAt(cwd), base);
   if (!delta.files) return fail(delta.reason);
   const tracked = git(cwd, ['ls-files', '-z']);

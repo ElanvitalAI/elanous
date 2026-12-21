@@ -41,10 +41,11 @@ export function contractPolicy(agent: string, address: string): Policy | null {
 }
 
 function sensitive(item: ChecklistItem, refs: readonly string[]) {
-  const text = [item.title, item.body, item.doneCriterion, ...(item.refs ?? [])].join(' ');
-  return item.contract?.core.some(row => row.security4 !== 'none')
+  const text = [item.title, item.body, item.doneCriterion, ...(item.refs ?? []), ...refs].join(' ');
+  return item.contract?.core.some(row => row.security4 !== 'none' && row.security4 !== 'unknown')
     || refs.some(ref => /^security4(?:$|:(?!none$))/iu.test(ref))
     || /\bsecurity4\b(?!["']?\s*[:=]\s*["']?none\b)/iu.test(text)
+    || security4Hits(item.dataPointer?.paths ?? []).length > 0
     || security4Hits(text.match(/[\w.-]+(?:\/[\w.-]+)+/gu) ?? []).length > 0;
 }
 
@@ -80,7 +81,7 @@ export function contractMail(agent: string, address: string, root: string, now: 
   };
   if (!sameInstanceRoot(root, releaseLedgerRoot())) return log('refused', 'board root mismatch');
   if (!p.senders.includes(mail.from) || (mail.intent ?? mail.kind) !== 'request') return log('refused', 'sender or intent');
-  if (refs.some(r => r.startsWith(p.undo + ':')) && (!undo || refs.includes('needs-contract') || version || cell))
+  if (refs.some(r => r.startsWith(p.undo + ':')) && (!undo || refs.includes('needs-contract') || refs.some(r => /^(version|cell):/u.test(r))))
     return log('refused', 'ambiguous undo');
   if (undo) {
     const prior = rows().find(r => r.kind === 'undo' && r.receipt === undo);
@@ -110,7 +111,12 @@ export function contractMail(agent: string, address: string, root: string, now: 
         const since = now.getTime() - 3_600_000; // not-policy: hour in ms
         const used = history.filter(r => r.kind === 'undo' && Date.parse(r.at) > since);
         if (used.length >= p.per_hour_max) throw Error('hourly cap');
-        draft = { ...elanGoalContract(cell, item.doneCriterion || item.title), goal: cell };
+        // The external-goal template assumes clearance. Board mail follows the
+        // registration door and preserves uncertainty for post-land review.
+        const template = elanGoalContract(cell, item.doneCriterion || item.title);
+        draft = { ...template, goal: cell, core: template.core.map(row => ({
+          ...row, security4: refs.includes('security4:none') ? 'none' : 'unknown',
+        })) };
         cellDoor({ ...item, contract: draft, existingCard: true }, 'set');
         log('undo', p.undo, draft);
         item.contract = draft;

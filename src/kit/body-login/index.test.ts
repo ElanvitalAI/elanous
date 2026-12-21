@@ -175,13 +175,14 @@ describe('body login — pure parts', () => {
     expect(s).toContain(`|| export DISPLAY=':99'`);
   });
   test('aside script carries the policy and its verdict parses', () => {
-    const js = asideApproveScript({ url: AUTH, account: 'a@example.com', policy });
+    const pad = Buffer.alloc(CB.length);
+    const js = asideApproveScript({ pad, url: AUTH, account: 'a@example.com', policy });
     expect(js).toContain('"Sign in"');
     expect(js).not.toMatch(/\x08/u); // a backspace means a regex lost its escape
     expect(js).toContain('blIsCb(blCur.url())'); // a popup that lands on the loopback counts too
-    expect(js).toContain("blPops[id].on('request'");
-    expect(parseAsideResult(`x\nBODY-LOGIN-RESULT {"kind":"callback","url":"${CB}"}\n[ok]`, 0)).toEqual({ kind: 'callback', url: CB });
-    expect(parseAsideResult('error: Aside is not running', 1).kind).toBe('unavailable');
+    expect(js).toContain("blPage.on('popup'");
+    expect(parseAsideResult(`x\nBODY-LOGIN-RESULT {"kind":"callback","masked":[${Array.from(Buffer.from(CB))}]}\n[ok]`, 0, pad)).toEqual({ kind: 'callback', url: CB });
+    expect(parseAsideResult('error: Aside is not running', 1, pad).kind).toBe('unavailable');
   });
   test('the registry schema accepts the tags the door writes', () => {
     const schema = loadHostTagSchema();

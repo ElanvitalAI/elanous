@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/JUDGE-THROUGHPUT-CADENCE": {
+      "expect": "green",
+      "greenSince": "JUDGE-THROUGHPUT-CADENCE",
+      "reason": "Classify respects the thread budget and E4 reopens only for changed inputs within the hour."
+    }
+  }
+}

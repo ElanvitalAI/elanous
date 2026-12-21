@@ -46,5 +46,5 @@ test('H3 the door: filters and an adapter swap — readers see the same host@1 r
   expect(hostList({ all: true }).some((r) => r.id === 'vm-sold')).toBe(true);
   expect(hostList({ ledgerOnly: true }).some((r) => r.id === 'vm-seed')).toBe(false);
   expect(hostGet('vm-pod')?.lifecycle).toBe('pod');
-  expect(filterHosts(LEDGER, { role: 'review' }).map((r) => r.id)).toEqual(['vm-review']);
+  expect(filterHosts(LEDGER, { role: 'review' })).toEqual([]);  // grant alone is insufficient
 });

@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: VERB-RESEARCH-STUCK-RUN
+    module: src/ux-sim/sim-world/ops/verb-research-stuck-run.ts

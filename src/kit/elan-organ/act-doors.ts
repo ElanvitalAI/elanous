@@ -16,6 +16,7 @@
 //   is a row with ok false and its reason (the child's own stderr line) · REFUSAL-MEMORY (12-17 13:1x · OP P0 «같은 거절 무한 재시도»):
 //   an item the door refused in the last hour is not tried again that hour, and a door that refused per_hour_max items in the last
 //   hour stops for the hour (breaker) — 12-17 02:10–04:10Z TC ran 2,798 mail-drain acts, every one refused, the same 4 cells 48 times.
+import { organId } from '../../loop-agent/organ-id.js';
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { dirname, join } from 'node:path';
@@ -50,7 +51,7 @@ export function loadActDoors(organ: string, path = AUTHORITY, scope = organ, dem
       throw new Error(`coordinator-authority.yaml organs.${organ}.decisions.${id}: an act door needs door · per_hour_max · undo · a machine verify`);
     // TRAIN-MANAGER-ACT-BODY: organs.<organ>.decisions also holds the act doors its sub-coordinators own (self-breach levers ·
     // owner TRAIN-MANAGER / JUDGE-BUTLER) — validated here alike, but the organ runs only the doors it owns itself
-    if (typeof d.owner === 'string' && d.owner.toUpperCase() !== organ.toUpperCase()) continue;
+    if (typeof d.owner === 'string' && organId(d.owner) !== organId(organ)) continue;
     let cap = per;
     if (demand !== undefined) {
       if (!Number.isSafeInteger(d.floor) || !Number.isFinite(d.per_fail) || !Number.isSafeInteger(per)) throw new Error(`Invalid demand cap for ${id}`);

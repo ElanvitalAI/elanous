@@ -76,7 +76,7 @@ function hasInvalidSshTarget(h: SshHost): boolean {
   return !host || !target || target.startsWith('-') || host.startsWith('-') || Boolean(h.user?.trim().startsWith('-'));
 }
 
-function sshBaseArgv(tool: 'ssh' | 'scp', deps: SshFsDeps): string[] {
+export function sshBaseArgv(tool: 'ssh' | 'scp', deps: SshFsDeps): string[] {
   // Windows OpenSSH lacks Unix-socket ControlMaster multiplexing; POSIX keeps ~/.ssh/config ControlPath pooling intact.
   const winOnlyOpts = (deps.platform ?? process.platform) === 'win32' ? ['-o', 'ControlPath=none'] : [];
   return [tool, '-o', 'BatchMode=yes', ...winOnlyOpts, '--'];
@@ -88,7 +88,7 @@ interface ExecOutput {
   exitCode: number;
 }
 
-function execSsh(
+export function execSsh(
   argv: readonly string[],
   deps: SshFsDeps,
   stdin?: string,
@@ -122,6 +122,7 @@ function execSsh(
       clearTimeout(timer);
       resolve({ stdout, stderr, exitCode: code ?? 0 });
     });
+    child.stdin?.on('error', () => { /* Early SSH disconnect. The close event carries the exit status. */ });
     if (typeof stdin === 'string') {
       try { child.stdin?.end(stdin); }
       catch { /* already closed */ }

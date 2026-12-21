@@ -66,16 +66,26 @@ export function scene(root: string, flapDuringProbe = false) {
   const bounceDown = tick(15, false);
   const bounce = tick(20, true);
   const transitions = [down, first, bounceDown, bounce].map(r => r.applied.find(t => t.host === host)?.to);
-  const ok = transitions.join() === [health.downHealth, health.readyHealth, health.downHealth, health.readyHealth].join()
+  const ordinaryFlap = transitions.join() === [health.downHealth, health.readyHealth, health.downHealth, health.readyHealth].join()
     && voidBefore && ready && measured && unmeasuredHosts(root).has(peer)
     && calls.join() === ['ssh ' + host, 'ps ' + host, 'live admitted=true'].join()
     && bounce.recoverySteps?.includes(host + ' debounced');
-  return { ok, currentAfterProbe: readinessCurrent(afterProbe), probeAt: afterProbe.readiness?.at, transitions, voidBefore, ready, measured, calls, first: first.recoverySteps, bounce: bounce.recoverySteps };
+  // A periodic reaper pass can put the worker back on hold during the debounce window.
+  const heldDown = tick(25, false);
+  writeJsonAtomic(unmeasuredPath(root), { [host]: mark, [peer]: mark });
+  const beforeReturn = calls.length;
+  const retry = tick(30, true);
+  const retryCalls = calls.slice(beforeReturn);
+  const ok = ordinaryFlap && heldDown.applied.some(t => t.host === host && t.to === health.downHealth)
+    && retry.applied.some(t => t.host === host && t.to === health.readyHealth)
+    && retryCalls.join() === ['ssh ' + host, 'ps ' + host, 'live admitted=true'].join()
+    && admitted() && unmeasuredHosts(root).has(peer);
+  return { ok, retry: retry.recoverySteps, currentAfterProbe: readinessCurrent(afterProbe), probeAt: afterProbe.readiness?.at, transitions, voidBefore, ready, measured, calls, first: first.recoverySteps, bounce: bounce.recoverySteps };
 }
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'GOAL-READINESS-RECOVERY-CHAIN-SLOW-PROOF',
-  title: 'A recovered worker is measured before the first slot evaluation and a flap is debounced',
+  title: 'A recovered worker is measured before the first slot evaluation and a renewed reaper hold overrides flap debounce',
   async run(ctx) {
     const root = mkdtempSync(join(ctx.universeRoot, 'recovery-'));
     try {

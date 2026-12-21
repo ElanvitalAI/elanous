@@ -55,6 +55,7 @@ function scene(o: { hosts: PlacementHost[]; signedIn: Record<string, boolean>; r
     : { ok: false, role: 'review', host, refused: `not signed in on ${host}`, skipped: [], allOut: true };
   const outs: string[] = [];
   const deps: PlacementRunDeps = {
+    place: ({ candidates }) => candidates.map(c => c.host),
     out: (b: Buffer) => { outs.push(b.toString('utf8')); },
     hosts: () => ({ localCap: 0, hosts: o.hosts }),
     isHq: () => true,

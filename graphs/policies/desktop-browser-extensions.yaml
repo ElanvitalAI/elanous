@@ -35,3 +35,13 @@ extensions:
   chrome_version: "142.0.0.0"
   # A downloaded / chosen .crx bigger than this is refused.
   max_bytes: 52428800
+  # BROWSER-EXTENSIONS-ELECTRON (0.4.23) — a store id is installable only when it is on this list.
+  # Rank 1 is uBlock Origin Lite (MV3). Anything else, including a valid CRX of an unlisted id, is refused.
+  allow:
+    - id: ddjkkbikgjnorjijocjicgkkkfmnkocp
+      name: uBlock Origin Lite
+      rank: 1
+    # Fixture id the ELANOUS-BROWSER-EXTENSIONS scene installs from a store page (not a real store listing).
+    - id: abcdefghijklmnopabcdefghijklmnop
+      name: Grammar Helper
+      rank: 2

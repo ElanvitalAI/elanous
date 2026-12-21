@@ -29,6 +29,10 @@ pane:
   # Schemes the page may navigate to. Anything else (mailto:, zoommtg:, file:, custom app links) is blocked, not opened.
   allowed_schemes: [http, https, about]
 agent:
+  # The initial agent page or person-shared tab grants its origin. Additional exact origins only.
+  navigation_origins: []
+  # V8 throwOnSideEffect remains mandatory. Downloads and executable actions require handoff.
+  allow_readonly_evaluate: true
   # The loopback bridge between the daemon's desktop_browser_* tools and this app.
   # Discovery file base; each instance adds its PID and a random suffix (0600 · removed on quit).
   bridge_file: browser-bridge.json
@@ -110,6 +114,10 @@ spaces:
     outline_px: 1
     layer: 2147483647
 handoff:
+  door_remote_timeout_ms: 180000
+  screen_probe_ms: 3000
+  door_poll_ms: 1500
+  door_wait_ms: 300000
   # A frame or page whose URL contains one of these is a CAPTCHA → the agent stops and hands the tab to the person.
   captcha_url_parts: [google.com/recaptcha, recaptcha.net, hcaptcha.com, challenges.cloudflare.com, arkoselabs.com, funcaptcha.com]
   # A frame or page whose URL contains one of these is a sign-in provider → hand off (no password field needed to see it).
@@ -121,11 +129,16 @@ handoff:
   popup_height_px: 680
 # BROWSER-SECRET-INJECT (0.4.5) — saved site sign-ins from the `eln secret` vault, filled by the app (the agent never sees them).
 credentials:
+  # Exact HTTPS grants, one per {url, operation: fill|capture, name, selector}.
+  # name = site:<hostname>:<field>. Only password grants can fill.
+  # A configured origin uses a fresh, read-restricted agent tab. Empty denies all.
+  handles: []
   # Vault ids: <id_prefix><host><username_suffix> and <id_prefix><host><password_suffix>, e.g. site:example.com:password
   # (save with `eln secret set site:example.com:password` — hidden input).
   id_prefix: "site:"
   username_suffix: ":username"
   password_suffix: ":password"
+  totp_suffix: ":totp" # Base32 seed provisioned with the hidden prompt of eln secret set site:<host>:totp
   # Plain http pages get a saved sign-in only on these hosts (local dev servers); everywhere else https only.
   http_hosts: [localhost, 127.0.0.1]
   # «Always allow for <host>» answers live in ~/.elanous/desktop/<this> (0600). Delete a line to be asked again.
@@ -317,3 +330,8 @@ context_menu:
   takeover_message: Take over this agent tab before using the page menu?
   takeover_buttons: [Cancel, Take over]
   ask_prefix: "Ask Elanous about this: "
+
+credential_recipe:
+  handoff_wait_ms: 300000
+  poll_ms: 1000
+  max_steps: 32

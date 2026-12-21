@@ -159,7 +159,7 @@ function hostFindings(policy: ResPolicy, host: PatrolHost, ending: { chains: num
   return out;
 }
 
-function credentialFindings(policy: ResPolicy, now: Date, credential: PatrolCredential): PatrolFinding[] {
+export function credentialFindings(policy: ResPolicy, now: Date, credential: PatrolCredential): PatrolFinding[] {
   const subject = `${credential.provider}/${credential.account}`;
   if (credential.error) return [{ key: `credential-error:${subject}`, rule: 'credential-error', subject, severity: 'warn', detail: credential.error }];
   const out: PatrolFinding[] = [];

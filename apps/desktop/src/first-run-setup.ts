@@ -542,7 +542,8 @@ export interface SetupDeps {
   openApp: (baseUrl: string) => void;
   /** Redeem an invitation / event code (credit-redeem/code-benefits.ts): the benefit is applied by its handler; `line` is the
    *  result line built from what the server named (grant · until). Absent = the «connect your AI» step offers no code. */
-  redeemCode?: (input: string) => Promise<{ ok: true; line: string; badge?: { from: string; left?: string; until: string }; practice?: { code: string; pending?: string[] } } | { ok: false; message: string }>;
+  redeemCode?: (input: string) => Promise<{ ok: true; line: string; badge?: { from: string; left?: string; until: string }; practice?: { code: string; pending?: string[] } } | { ok: false; message: string; practice?: { code: string }; incomplete?: string[] }>;
+  showPractice?: (code: string, details: NonNullable<import('./credit-redeem/grant-screen-window.js').GrantNavigation['practice']>) => void;
   /** DESKTOP-FIRSTRUN-CODE-NO-FEEDBACK: [Continue] after a practice code → the Codex practice step (main.ts: open the Codex app ·
    *  code-default-relay PracticeOption.openCodex). Absent = Continue only finishes setup. */
   openPractice?: () => Promise<{ ok: boolean; detail?: string }>;
@@ -1042,8 +1043,9 @@ export class FirstRunSetup {
     if (!this.deps.redeemCode || this.codeOutcome || this.view.code?.busy) return;
     this.view.code = { offered: true, busy: true };
     this.changed();
-    let r: { ok: true; line: string } | { ok: false; message: string };
+    let r: Awaited<ReturnType<NonNullable<SetupDeps['redeemCode']>>>;
     try { r = await this.deps.redeemCode(input); } catch (e) { r = { ok: false, message: String((e as Error)?.message ?? e) }; }
+    this.presentPractice(r);
     if (!r.ok) { this.view.code = { offered: true, error: r.message }; this.changed(); return; }
     this.view.code = { offered: true, result: r.line };
     this.addLog(`[setup] connected with a code: ${r.line}`);
@@ -2144,9 +2146,11 @@ export class FirstRunSetup {
           withCodeApplied(list, this.codeApplied);
           this.changed();
         }
+        this.presentPractice(w);
         this.codeRefresh = this.refreshAiList({}, () => !!this.view.aiList && !this.view.aiList.busy);
         return;
       }
+      this.presentPractice(w);
       await this.refreshAiList({ error: { id: 'code', message: sanitizeLine(w.message) || 'The code was not accepted.' } });
       return;
     }
@@ -2160,6 +2164,29 @@ export class FirstRunSetup {
 
   /** What the last applied code gave (DESKTOP-FIRSTRUN-CODE-NO-FEEDBACK) — kept across later list reads. */
   private codeApplied: CodeApplied | null = null;
+  private practiceCode?: string;
+
+  private presentPractice(result: Awaited<ReturnType<NonNullable<SetupDeps['redeemCode']>>>): void {
+    if (result.ok) this.practiceCode = result.practice?.code;
+    if (!result.practice) return;
+    const { code } = result.practice;
+    if (result.ok) {
+      this.deps.showPractice?.(code, { left: result.badge?.left, pending: result.practice.pending });
+    } else if (result.incomplete?.length) {
+      this.deps.showPractice?.(code, { failure: { reason: sanitizeLine(result.message), incomplete: result.incomplete } });
+    }
+  }
+
+  practiceDisconnected(code: string): void {
+    if (code !== this.practiceCode || !this.view.aiList) return;
+    this.practiceCode = undefined;
+    this.codeApplied = null;
+    const list = this.view.aiList;
+    delete list.codeApplied;
+    list.code = { connected: false, where: '' };
+    this.changed();
+    this.codeRefresh = this.refreshAiList();
+  }
   /** The background list read after an applied code (scenes wait on it). */
   codeRefresh: Promise<void> = Promise.resolve();
 

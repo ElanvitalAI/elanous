@@ -1,6 +1,11 @@
 {
   "schema": 1,
   "entries": {
+    "desktop/DOCTOR-REMEDY-CHAOS": {
+      "expect": "green",
+      "greenSince": "SCENE-AUTHOR-F315C05F8A18DC9C9316B4DC",
+      "reason": "The updater and wired remedy ports pass every chaos case, including concurrent checks and explicit restart consent."
+    },
     "desktop/DRC-AU-NET-ALL-BLOCKED": {
       "expect": "green",
       "greenSince": "DOCTOR-REMEDY-CHAOS",

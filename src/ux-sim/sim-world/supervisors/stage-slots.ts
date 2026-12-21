@@ -88,6 +88,7 @@ export class StageSlotsWorld {
     const lane = { open: open.map((h) => ({ host: h, room: 4 })), room: open.length * 4, roomAll: open.length * 4, closed: [], dropped: [] };
     const off = { wired: false, waitP50Min: null } as const;
     this.snapshot = { at: iso(this.now), line: '', stages: { review: off, release: off, impl: off, test: off, author: off,
+      judge: off, repair: off, 'cheap-check': off, cleanup: off, gate: off, rail: off,
       land: { waitP50Min: null, cap, prev: cap, delta: 0, blocked: null, why: 'seed', changedAt: null, lastGoodCap: cap, silence: { min: 0, incident: false, owner: 'TRAIN-MANAGER', severity: 'P2' },
         kpi: { waitP50: null, waitPerSlot: null, conflictRate: null }, lane, ratchetHosts: [] } } };
   }

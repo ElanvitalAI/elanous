@@ -68,7 +68,7 @@ export type Predicate =
   | { kind: 'idle-with-open-cell'; status: 'yellow' | 'red'; idleMin: number; readyFrom?: 'fed-kpi'; exclude?: string[] }
   /** Material change of structured state since the last fire: always met; the key is the digest. */
   | { kind: 'folder-changed'; path: string; glob: string }
-  | { kind: 'state-changed'; parts: Array<'landed-count' | 'idle-seats' | 'hands-up-count' | { file: string }> }
+  | { kind: 'state-changed'; parts: Array<'landed-count' | 'idle-seats' | 'hands-up-count' | { file: string } | { federation_view: string }> }
   /** The registry publishes this version (npm dist-tag / GitHub release). */
   | { kind: 'version-published'; version: string }
   /** The installed runtime is at this version. */
@@ -350,6 +350,7 @@ export function parsePredicate(raw: unknown, at = 'condition'): Predicate {
       const parts = p.parts.map((part, i) => {
         if (part === 'landed-count' || part === 'idle-seats' || part === 'hands-up-count') return part;
         if (part && typeof part === 'object' && typeof (part as { file?: unknown }).file === 'string') return { file: (part as { file: string }).file };
+        if (part?.federation_view === 'hand-triage.yaml#period_min') return { federation_view: part.federation_view as string };
         throw new Error(`${at}.parts[${i}] must be landed-count|idle-seats|hands-up-count|{file}`);
       });
       return { kind: 'state-changed', parts };
@@ -1199,6 +1200,10 @@ export async function evaluatePredicate(pred: Predicate, probes: ConditionProbes
         if (part === 'landed-count') values.push(`landed=${await probes.landedCount()}`);
         else if (part === 'idle-seats') values.push(`idle=${(await probes.idleSeats()).map(s => s.seat.toUpperCase()).sort().join(',')}`);
         else if (part === 'hands-up-count') values.push(`hands=${await probes.handsUpCount()}`);
+        else if ('federation_view' in part) {
+          const { triageWindow } = await import('../kit/stall-elan/triage-policy.js');
+          values.push('federation-view=' + triageWindow(now.getTime()));
+        }
         else { const path = opts.expand(part.file); values.push(`file=${path}@${probes.mtimeMs(path) ?? 'missing'}`); }
       }
       return { met: true, key: `state:${sha(values.join('|'))}`, evidence: values.join(' · ') };

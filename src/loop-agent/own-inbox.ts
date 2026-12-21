@@ -94,6 +94,8 @@ export interface OwnInboxDeps {
   readonly answerHeadFirst?: boolean;
   /** The agent's bus digest for this tick (readOwnBus) — rides each voice turn as read-only context, like a tab's turn. */
   readonly context?: string | null;
+  /** Explain an unowned order without invoking any executable door. */
+  rejectionReply?(m: Message): DoorReply | null;
   /** GUARDIAN-CAPACITY-DOOR: the agent's declared doors (kit/mail-act-door) — a mail carrying a door ref is executed and answered
    *  here, before (and instead of) the voice · null = not a door mail (the voice answers). */
   door?(m: Message): Promise<DoorReply | null>;
@@ -354,18 +356,18 @@ async function answerOne(d: OwnInboxDeps, m: Message, out: OwnInboxReport): Prom
   out.read += 1;
   let dr: DoorReply | null = null;
   const ref = requestDoor(m);
-  try { dr = d.door && ref?.owned !== false ? await d.door(m) : null; }
+  try { dr = ref?.owned === false ? d.rejectionReply?.(m) ?? null : await d.door?.(m) ?? null; }
   catch { if (ref) { out.failed.push(m.id); return; } }
   if (!tickHasTime()) { out.deferred = true; return; }
   if (dr?.retry) { out.failed.push(m.id); return; }
-  // Only an unowned order ends at the rejection receipt.
-  if (ref?.owned === false) {
+  // Without a namespace-specific explanation the rejection receipt stands alone.
+  if (ref?.owned === false && !dr) {
     receipt(d.store, m.id, m.to, 'delivered');
     if (receipt(d.store, m.id, m.to, 'seen')) out.seen += 1;
     return;
   }
   const postReply = (reply: MessageEnvelope) => {
-    if (ref?.owned) {
+    if (ref) {
       const result = d.store.postOrderReply(reply, inboxReceipts(d.store, m.id, m.to));
       if (result.seen) out.seen += 1;
       return result.reply;

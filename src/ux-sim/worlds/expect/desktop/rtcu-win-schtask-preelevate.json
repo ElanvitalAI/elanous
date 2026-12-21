@@ -3,8 +3,8 @@
   "entries": {
     "desktop/rtcu-win-schtask-preelevate": {
       "expect": "green",
-      "greenSince": "RTCU-WIN-SCHTASK-PREELEVATE",
-      "reason": "Windows doctor and elevated setup agree on the registered task, fallback and rejected requests."
+      "reason": "A fake schtasks boundary shows one UAC to register the allowlisted setup task, zero UAC on the next run, a signature mismatch blocked with a doctor row, a deleted task offered re-registration, unknown tasks and injected arguments denied; disabling the signature check or the allowlist is RED.",
+      "greenSince": "2026-12-21"
     }
   }
 }

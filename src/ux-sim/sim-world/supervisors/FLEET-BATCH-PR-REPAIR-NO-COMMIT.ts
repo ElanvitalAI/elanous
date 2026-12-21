@@ -75,7 +75,7 @@ export interface RepairWorld {
 
 /** A bare remote · the repo the capsules branch from · one PR branch per number · a fake `eln self implement` child that leaves the
  *  repair uncommitted in its own self-impl checkout (the 12-15 shape) and prints the run's end JSON. */
-export function repairWorld(root: string, prs: readonly number[]): RepairWorld {
+export function repairWorld(root: string, prs: readonly number[], brainEnv?: Record<string, string>): RepairWorld {
   const remote = join(root, 'remote.git'); const repo = join(root, 'repo'); const owner = join(root, 'owner');
   execFileSync('git', ['init', '-q', '--bare', '-b', 'main', remote]);
   execFileSync('git', ['clone', '-q', remote, repo], { stdio: 'ignore' });
@@ -124,7 +124,7 @@ export function repairWorld(root: string, prs: readonly number[]): RepairWorld {
       starts++;
       argvSeen = argv;
       const b = argv.indexOf('--base'); const base = b >= 0 ? argv[b + 1]! : '';
-      const pr = Number(/sim-pr-(\d+)/.exec(base)?.[1] ?? 0);
+      const pr = Number(env.ELANOUS_REPAIR_PR ?? 0);
       const child = new EventEmitter() as EventEmitter & { stdout: EventEmitter; stderr: EventEmitter; kill: () => boolean; pid: number };
       child.stdout = new EventEmitter(); child.stderr = new EventEmitter(); child.kill = () => true; child.pid = 0;
       setTimeout(() => {
@@ -140,7 +140,7 @@ export function repairWorld(root: string, prs: readonly number[]): RepairWorld {
           // self implement: its own checkout `<capsule>.worktrees/self-impl-…` on a self-impl/ branch from the PR head · the repair
           // left uncommitted (one new file staged · one PR file modified) — exactly what minim5 kept for 45910 and 45857
           const at = `${cwd}.worktrees/self-impl-this-capsule-repairs-open-pr-${pr}`;
-          git(cwd, 'worktree', 'add', '-q', '-b', `self-impl/this-capsule-repairs-open-pr-${pr}-sim`, at, heads.get(pr)!);
+          git(cwd, 'worktree', 'add', '-q', '-b', `self-impl/this-capsule-repairs-open-pr-${pr}-sim`, at, base);
           if (typeof mode === 'function') {
             void mode(at, heads.get(pr)!).then(result => {
               child.stdout.emit('data', Buffer.from(JSON.stringify(result) + '\n'));
@@ -174,7 +174,8 @@ export function repairWorld(root: string, prs: readonly number[]): RepairWorld {
       return child as unknown as ChildProcess;
     },
   };
-  const d = createChildHarnessFleetDriver(host, { afterDone: null, recoverySource: host => {
+  // This world pushes to its own bare remote, even when the host ships capsules through HQ.
+  const d = createChildHarnessFleetDriver(host, { afterDone: null, shipToHqPolicy: null, recoverySource: host => {
     const path = workers.get(host);
     if (!path) throw new Error('Unknown fixture host ' + host);
     return path;
@@ -195,7 +196,7 @@ export function repairWorld(root: string, prs: readonly number[]): RepairWorld {
       if (m === 'push-refused') workers.set('hand-free', worker);
       mode = m;
       const s = await d.spawn({ goal: pr ? `LAND-REPAIR-${pr} — fix the r1 core findings` : 'SIM-PLAIN-GOAL — a goal without a pr field', owner: 'sim',
-        params: { repo: worker, recovery, goalId: pr ? `LAND-REPAIR-${pr}` : 'SIM-PLAIN-GOAL', ...(pr ? { repairPr: pr } : {}) } }, policy, () => {});
+        params: { repo: worker, recovery, brainEnv, goalId: pr ? `LAND-REPAIR-${pr}` : 'SIM-PLAIN-GOAL', ...(pr ? { repairPr: pr } : {}) } }, policy, () => {});
       await d.cleanup!(s.ref, policy);
       const e = d.end(s.ref)!;
       return { state: e.state, reason: e.reason, last: e.reply.split('\n').at(-1) ?? '', argv: argvSeen };

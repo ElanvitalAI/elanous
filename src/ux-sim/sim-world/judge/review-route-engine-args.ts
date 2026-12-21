@@ -24,7 +24,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const expected: Record<string, string[]> = {
       'agy-claude-acp': ['--acp', '--acp-backend', 'agy', '--acp-model', claude],
       'gemini-neon-acp': ['--acp', '--acp-backend', 'agy', '--acp-model', neon],
-      'claude-acp': ['--acp', '--acp-backend', 'claude', '--acp-model', 'opus'],
+      'claude-acp': ['--acp', '--acp-backend', 'claude', '--acp-model', catalogRouteModelId('claude-acp')],
       'gemini-acp': ['--acp', '--acp-backend', 'agy', '--acp-model', hydrogen],
       'terra-third': ['--model', terra],
       grok: ['--model', grok],

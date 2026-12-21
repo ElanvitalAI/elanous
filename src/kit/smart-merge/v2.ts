@@ -1,3 +1,4 @@
+import { landOverlap } from '../land-overlap/index.js';
 // kit/smart-merge/v2 — SMART-MERGE-V2 (0.4.5 P1 OP · 대표 11-29 22:5x).
 //
 // Five unified mechanisms over the existing smart-merge & security-4 contracts (every threshold lives in policy.yaml `v2:`):
@@ -1134,22 +1135,19 @@ export function runSmartMergeV2(
   }
 
   // Step 4: Assemble speculative candidate, verify on real candidateHead, write & land disjoint bundle PRs
-  const usedBundleFiles = new Set<string>();
   const batchGroups: WorkingDelta[][] = [];
   let curGroup: WorkingDelta[] = [];
   for (const d of bundleEligible) {
-    const overlapsBatch = d.files.some((f) => usedBundleFiles.has(f));
+    const overlapsBatch = curGroup.some(peer => landOverlap(d, peer, ports.git).verdict !== 'disjoint');
     if (overlapsBatch) {
       serialLane.push(d);
       serialTrainPrs.push(d.pr);
       continue;
     }
     curGroup.push(d);
-    for (const f of d.files) usedBundleFiles.add(f);
     if (curGroup.length >= policy.maxBundleDeltas) {
       batchGroups.push(curGroup);
       curGroup = [];
-      usedBundleFiles.clear();
     }
   }
   if (curGroup.length) batchGroups.push(curGroup);

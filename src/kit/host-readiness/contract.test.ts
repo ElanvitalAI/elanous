@@ -1,0 +1,161 @@
+import { describe, expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import { laneBlocks, laneRequires, parseReadinessContract, PROBES, readinessContractPath, semver } from './contract.js';
+import { judgeReadiness, loadReadinessPolicy, readinessBlocks, readinessRemedy, readinessReplaceOf, type ReadinessHostFact } from './index.js';
+
+const shipped = parseReadinessContract(readFileSync(readinessContractPath(), 'utf8'));
+
+describe('RESOURCE-READINESS-CONTRACT', () => {
+  test('the shipped contract parses and names only registered probe functions for enforced kinds', () => {
+    expect(shipped.errors).toEqual([]);
+    const c = shipped.contract!;
+    for (const lane of ['release-prepare', 'ta-launch', 'hand-placement', 'pregate']) expect(laneRequires(c, lane).has('base')).toBe(true);
+    for (const required of c.lanes.values()) for (const id of required) expect(PROBES[c.checks.get(id)!]).toBeDefined();
+    expect([...laneRequires(c, 'release-prepare')].sort()).toEqual(['base', 'gh', 'git_identity', 'work_tree']);
+  });
+
+  test('missing gh closes only the roles that require it, even with no lane contract supplied', () => {
+    expect(policy.roleChecks).toEqual(shipped.contract!.roles);
+    const f = host({ ...baseLines, gh: 'missing', work_tree: 'true', git_name: 'w', git_email: 'w@x', eln_version: '0.4.22' });
+    for (const contract of [shipped.contract, null]) {
+      for (const lane of ['hand-placement', 'review', 'release-prepare']) expect(readinessBlocks(f, lane, policy, null, contract)).toContain('gh');
+      for (const lane of ['test-run', 'ta-launch']) expect(readinessBlocks(f, lane, policy, null, contract)).toBeNull();
+    }
+  });
+
+  test('all placement profiles refer to readiness lanes and reject an invalid concentration limit', () => {
+    const c = shipped.contract!;
+    const actions = c.placement!.actions;
+    expect(Object.keys(actions).sort()).toEqual(['fleet-goal', 'gate-pregate', 'hand-tab', 'mission', 'rail', 'release-prepare', 'review', 'test-shard']);
+    for (const profile of Object.values(actions)) expect(laneRequires(c, profile.runtime).has('base')).toBe(true);
+    const text = readFileSync(readinessContractPath(), 'utf8');
+    expect(parseReadinessContract(text.replace(/max_lead: .+/, 'max_lead: 0')).contract).toBeNull();
+  });
+
+  test('an enforced kind whose check has no probe function is refused (no declared-only gate)', () => {
+    const text = 'checks: { x: { probe: probeNothing } }\neln_version: { max_patch_lag: 1 }\nkinds: { k: { enforced: true, requires: [x], lanes: [ta-launch] } }';
+    expect(parseReadinessContract(text).errors.join(' ')).toContain('no probe function');
+    expect(parseReadinessContract(text.replace('probeNothing', "'git config user.name'")).errors.join(' ')).toContain('no shell');
+  });
+
+  test('semver reads the installed build line', () => {
+    expect(semver('0.4.22-dev.0 261221_0718 3dd07c29')).toEqual([0, 4, 22]);
+    expect(semver('')).toBeNull();
+  });
+
+  const policy = loadReadinessPolicy();
+  const baseLines = { root_free_kb: '209715200', tailnet_name: 'ok', unheld: 'ok', gate_role: 'ok', gate_mirror: 'ok',
+    impl_role: 'ok', worker_identity: 'ok', pty_spawn: 'ok', gh_auth: 'ok', brain_login: 'ok', gate_runtime: 'ok', gh: 'ok', codex: 'ok', epoch: '1', tailnet: 'ok', bun: '1.3', node: 'v26.1.0', git: 'git 2', repo: '/r', head_epoch: '1', modules: '/r', native: 'ok', disk_free_kb: String(200 * 1048576), mem_total_kb: String(32 * 1048576) };
+  const role = { hqVersion: '0.4.22-dev.0', maxPatchLag: shipped.contract!.maxPatchLag };
+  const host = (lines: Record<string, string>): ReadinessHostFact => {
+    const j = judgeReadiness(lines, policy, 1, 1, role);
+    return { host: 'h', readiness: { verdict: j.verdict, at: new Date().toISOString(), failed: j.failed, passed: j.passed } };
+  };
+  const block = (f: ReadinessHostFact, lane: string) => readinessBlocks(f, lane, policy, null, shipped.contract);
+
+  test('a new spot without git identity is out of release-prepare and fleet lanes, still a gate candidate', () => {
+    const f = host({ ...baseLines, work_tree: 'true', eln_version: '0.4.22' });
+    expect(f.readiness!.verdict).toBe('ready');
+    expect(block(f, 'release-prepare')).toContain('git_identity');
+    expect(block(f, 'ta-launch')).toContain('git_identity');
+    expect(block(f, 'pregate')).toBeNull();
+  });
+
+  test('every check passed → candidate in every lane', () => {
+    const f = host({ ...baseLines, work_tree: 'true', git_name: 'w', git_email: 'w@x', eln_version: '0.4.21' });
+    for (const lane of ['release-prepare', 'ta-launch', 'hand-placement', 'pregate', 'test-run']) expect(block(f, lane)).toBeNull();
+  });
+
+  test('an installed version behind the HQ beyond the lag is out of the hand lane', () => {
+    const f = host({ ...baseLines, work_tree: 'true', git_name: 'w', git_email: 'w@x', eln_version: '0.4.19' });
+    expect(block(f, 'ta-launch')).toBeNull();
+    expect(block(f, 'hand-placement')).toContain('eln_version');
+    expect(block(f, 'release-prepare')).toBeNull();
+  });
+
+  test('an unmeasured role check (HQ version unknown) holds like a failed one', () => {
+    const unknownHq = { hqVersion: null, maxPatchLag: role.maxPatchLag };
+    const j = judgeReadiness({ ...baseLines, work_tree: 'true', git_name: 'w', git_email: 'w@x', eln_version: '0.4.22' }, policy, 1, 1, unknownHq);
+    expect(laneBlocks({ passed: j.passed }, 'hand-placement', shipped.contract)).toContain('eln_version');
+    // a transition row (written before the contract · no passed) is left to the base gate until the next sweep rewrites it
+    expect(laneBlocks({}, 'hand-placement', shipped.contract)).toBeNull();
+  });
+
+  test('12-21 gate host: the official pregate guard missing → out of pregate only (OFFICIAL_GUARD_MISSING)', () => {
+    const f = host({ ...baseLines, gate_runtime: 'missing:elanous-hq/seat-state/OP/tools/hq-find-guard/bin/bun', work_tree: 'true', git_name: 'w', git_email: 'w@x', eln_version: '0.4.22' });
+    expect(block(f, 'pregate')).toContain('gate_runtime');
+    for (const lane of ['test-run', 'tsc', 'release-prepare', 'ta-launch']) expect(block(f, lane)).toBeNull();
+  });
+
+  test('a base not-ready host is out of a contract lane even outside gate.purposes', () => {
+    const f = host({ ...baseLines, node: '', work_tree: 'true', git_name: 'w', git_email: 'w@x', eln_version: '0.4.22' });
+    expect(block(f, 'release-prepare')).toContain('readiness not-ready');
+  });
+});
+
+// SPOT-FIXED-READINESS-DIFF (대표 12-21 09:2x «스팟과 고정 VM 의 레디니스 차이»): spot = short trust · reclaim voids · replace;
+// fixed-vm = long trust · repair first, replacement through the machine life graph.
+describe('SPOT-FIXED-READINESS-DIFF', () => {
+  const c = shipped.contract!;
+  const policy = loadReadinessPolicy();
+  const now = Date.parse('2026-12-21T10:00:00Z');
+  const ago = (s: number) => new Date(now - s * 1000).toISOString();
+  const ready = (at: string) => ({ verdict: 'ready' as const, at, failed: [], passed: ['base', 'gate_runtime', 'gate_role', 'gate_mirror', 'pty_spawn', 'root_disk', 'data_disk', 'unheld', 'tailnet_name'] });
+  const spot = (at: string, registryHealth?: string): ReadinessHostFact => ({ host: 'spot-a', preemptible: true, readiness: ready(at), ...(registryHealth ? { registryHealth } : {}) });
+  const fixed = (at: string): ReadinessHostFact => ({ host: 'vm-fixed', preemptible: false, paid: true, readiness: ready(at) });
+
+  test('the shipped kinds differ: spot trusts a verdict far shorter than a fixed VM and replaces instead of repairing', () => {
+    const s = c.lifecycle!.get('spot-vm')!; const f = c.lifecycle!.get('fixed-vm')!;
+    expect(s.verdictMaxAgeS).toBeLessThan(f.verdictMaxAgeS);
+    expect(s.onNotReady).toBe('replace');
+    expect(f.onNotReady).toBe('repair');
+    expect(f.replaceVia).toBe('machine-life');
+  });
+
+  test('scene: a preempted spot\'s old ready verdict expires → out of the candidates; a fixed VM with the same age stays', () => {
+    const age = c.lifecycle!.get('spot-vm')!.verdictMaxAgeS + 60;
+    expect(readinessBlocks(spot(ago(age)), 'pregate', policy, null, c, now)).toContain('readiness stale (spot-vm');
+    expect(readinessBlocks(fixed(ago(age)), 'pregate', policy, null, c, now)).toBeNull();
+    expect(readinessBlocks(spot(ago(60)), 'pregate', policy, null, c, now)).toBeNull();
+    // a fixed VM is still bounded — past its own (long) age it waits for a fresh sweep too
+    expect(readinessBlocks(fixed(ago(c.lifecycle!.get('fixed-vm')!.verdictMaxAgeS + 1)), 'pregate', policy, null, c, now)).toContain('readiness stale (fixed-vm');
+  });
+
+  test('scene: a reclaim signal (registry health down) voids a fresh spot verdict at once', () => {
+    expect(readinessBlocks(spot(ago(30), 'down'), 'pregate', policy, null, c, now)).toContain('readiness void (spot-vm registry health down');
+  });
+
+  test('scene: spot not-ready → replace · fixed VM not-ready → repair (then machine life) · plain host → repair', () => {
+    expect(readinessRemedy({ host: 'spot-a', preemptible: true }, null, c)).toEqual({ kind: 'spot-vm', remedy: 'replace' });
+    expect(readinessRemedy({ host: 'vm-fixed', paid: true }, null, c)).toEqual({ kind: 'fixed-vm', remedy: 'repair', via: 'machine-life' });
+    expect(readinessRemedy({ host: 'msb-like' }, null, c).remedy).toBe('repair');
+    expect(readinessRemedy({ host: 'spot-a', preemptible: true }, null, null)).toEqual({ kind: 'spot-vm', remedy: 'repair' });
+  });
+
+  test('a lifecycle with a bad age or remedy is refused (never a silently open gate)', () => {
+    const base = 'checks: { base: { probe: probeHostBase } }\neln_version: { max_patch_lag: 1 }\nkinds: { spot-vm: { enforced: true, requires: [base], lanes: [pregate], lifecycle: LC } }';
+    expect(parseReadinessContract(base.replace('LC', '{ verdict_max_age_s: 5, on_not_ready: replace }')).errors.join(' ')).toContain('verdict_max_age_s');
+    expect(parseReadinessContract(base.replace('LC', '{ verdict_max_age_s: 900, on_not_ready: reboot }')).errors.join(' ')).toContain('on_not_ready');
+    expect(parseReadinessContract(base.replace('LC', '{ verdict_max_age_s: 900, on_not_ready: replace }')).errors).toEqual([]);
+  });
+});
+
+describe('SPOT-READINESS-REPLACE', () => {
+  const c = shipped.contract!;
+  const now = Date.parse('2026-12-21T10:00:00Z');
+  const ago = (m: number) => new Date(now - m * 60_000).toISOString();
+  const notReady = (at: string) => ({ verdict: 'not-ready' as const, at, failed: ['node'], passed: [] });
+  const after = c.lifecycle!.get('spot-vm')!.replaceAfterMin!;
+
+  test('scene: a spot not-ready past replace_after_min → replace · a fresh not-ready waits · a fixed VM never (repair) · reclaim health → replace', () => {
+    const r = readinessReplaceOf([
+      { host: 'spot-old', preemptible: true, readiness: notReady(ago(after + 1)) },
+      { host: 'spot-new', preemptible: true, readiness: notReady(ago(1)) },
+      { host: 'vm-fixed', paid: true, readiness: notReady(ago(after * 10)) },
+      { host: 'spot-gone', preemptible: true, registryHealth: 'down', readiness: { verdict: 'ready', at: ago(1), failed: [], passed: ['base'] } },
+    ], null, c, now);
+    expect(Object.keys(r).sort()).toEqual(['spot-gone', 'spot-old']);
+    expect(r['spot-old']).toContain('not-ready');
+    expect(readinessReplaceOf([{ host: 'spot-old', preemptible: true, readiness: notReady(ago(after + 1)) }], null, null, now)).toEqual({});
+  });
+});

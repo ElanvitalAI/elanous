@@ -5,7 +5,7 @@ import type { AntigenSignature, Evidence, MemoryRow, Treatment } from './types.j
 import { loadMemoryPolicy, readMemory, recall, type MemoryPolicy } from './memory-ledger.js';
 import { moveCase, openCase, readCases } from '../case-ledger/index.js';
 import { fileQueueStore, landTrainQueuePath, parseQueue } from '../../land-graph/train/queue.js';
-import { checkTreatment, type TregContext } from './treg.js';
+import { checkTreatment, type TregContext, type TregOwnerSignal } from './treg.js';
 import { replayVerifier } from './vaccine.js';
 
 export function judgeQueueObservation(input: {
@@ -16,7 +16,7 @@ export function judgeQueueObservation(input: {
   current: { queued: ReadonlySet<number>; inFlight: ReadonlySet<number> | null; completionRows: readonly string[] | null };
   now: number;
   treg: TregContext;
-}): { kind: 'approved'; treatment: Treatment; evidence: Evidence } | { kind: 'refused'; reason: string } {
+}): { kind: 'approved'; treatment: Treatment; evidence: Evidence } | { kind: 'refused'; reason: string; signal?: TregOwnerSignal } {
   const { signature, evidence } = input.observation;
   const target = Number(signature.target);
   const source = observeRequeuedCar({ line: evidence.line, door: evidence.door, queued: new Set(), inFlight: new Set() }, target);
@@ -54,7 +54,7 @@ export function judgeQueueObservation(input: {
   if (signature.zone !== 'queue' || memory.row.body.treatment.action !== 'requeue') return { kind: 'refused', reason: 'wrong-treatment' };
   const treatment: Treatment = { ...memory.row.body.treatment, target: signature.target, grade: 'auto' };
   const verdict = checkTreatment(treatment, input.treg);
-  return verdict.allow ? { kind: 'approved', treatment, evidence } : { kind: 'refused', reason: verdict.reason };
+  return verdict.allow ? { kind: 'approved', treatment, evidence } : { kind: 'refused', reason: verdict.reason, ...(verdict.signal && { signal: verdict.signal }) };
 }
 
 export interface QueuePatrolObservation {
@@ -97,6 +97,8 @@ export interface QueueImmunePorts {
   queueFile?: string;
   trainLedger?: string;
   policyDir?: string;
+  alert?: (key: string, owner: string, body: string) => void;
+  supervisor?: string;
   verifyReplay?: (sha: string) => boolean;
 }
 
@@ -166,6 +168,14 @@ export function runQueueImmunePatrol(p: QueueImmunePorts): QueueImmuneResult {
   const nowMs = p.now.getTime(); const sinceMs = nowMs - qp.lookback_min * 60_000;
   const cases = readCases(p.stateRoot, CASE_DOMAIN);
   const caseIds = new Set(cases.map(c => c.id));
+  // Count attempts, including failed writes. Refusals and lock races never reached treatment.
+  const attempts = cases.flatMap(c => {
+    const at = Date.parse(c.detectedAt);
+    const treatment = c.meta.treatment as Partial<Treatment> | undefined;
+    if ((c.meta.outcome !== 'success' && c.meta.outcome !== 'failure') ||
+        !(at >= sinceMs && at <= nowMs) || treatment?.action !== 'requeue' || typeof treatment.target !== 'string') return [];
+    return [{ target: treatment.target, action: treatment.action }];
+  });
   const treated = new Set(cases.filter(c => c.meta.outcome === 'success').map(c => c.id));
   // the latest serve-done naming each car is a candidate when it requeued it · a source already treated is re-judged (a later
   // landing records one refusal · it is never treated twice)
@@ -207,17 +217,22 @@ export function runQueueImmunePatrol(p: QueueImmunePorts): QueueImmuneResult {
     // any later train row naming the car (an intake skip · a park · a stack move) = the train owns it: not lost
     if (!already && later.some(r => r && prsOf(r).has(pr))) continue;
     const completionRows = lines.filter((_, k) => rows[k]?.event === 'train.serve-done' || rows[k]?.event === 'landed');
-    const prior = cases.filter(c => c.meta.outcome === 'success' && (c.meta.signature as { target?: unknown } | undefined)?.target === String(pr)
-      && Date.parse(c.detectedAt) >= sinceMs).map(() => ({ target: String(pr), action: 'requeue' }));
     const verdict = judgeQueueObservation({
       observation, memory, memoryPolicy, verifyReplay, now: nowMs,
       current: { queued, inFlight, completionRows },
-      treg: { ...treg, target: { id: String(pr), classes: ['train-car'] }, action: { id: 'requeue', destructive: false }, priorInWindow: prior, priorInTick: inTick },
+      treg: { ...treg, target: { id: String(pr), classes: ['train-car'] }, action: { id: 'requeue', destructive: false }, priorInWindow: attempts, priorInTick: inTick },
     });
     if (verdict.kind === 'refused') {
       if (already && verdict.reason !== 'subsequently-landed' && verdict.reason !== 'superseded-completion') continue;
       res.refused.push({ pr, reason: verdict.reason });
-      write(`${id}:refused:${verdict.reason}`, `PR #${pr} 재투입 거절`, verdict.reason, { signature: observation.signature, evidence: observation.evidence, decision: 'refused', reason: verdict.reason });
+      const refusalId = `${id}:refused:${verdict.reason}`;
+      const { signal } = verdict;
+      const fresh = !caseIds.has(refusalId);
+      write(refusalId, `PR #${pr} requeue refused`, verdict.reason, {
+        signature: observation.signature, evidence: observation.evidence, decision: 'refused', reason: verdict.reason,
+        ...(signal && { signal }),
+      });
+      if (fresh && signal) p.alert?.(refusalId, signal.owner, `Treg blocked requeue for PR #${pr}: ${signal.reason}`);
       continue;
     }
     if (already) continue; // one recovery per source row
@@ -237,6 +252,9 @@ export function runQueueImmunePatrol(p: QueueImmunePorts): QueueImmuneResult {
       requeueReceipt: { verified, pr, line: queueLine, queue: queueFile, ...(failure ? { error: failure } : {}) },
     };
     write(verified ? id : `${id}:failure:${p.now.toISOString()}`, `PR #${pr} 큐 재투입`, verified ? `requeued · read back ${queueLine}` : `requeue not verified${failure ? ` (${failure})` : ''}`, meta);
+    if (!verified && p.supervisor && !cases.some(c => c.meta.eventId === id && c.meta.outcome === 'failure')) {
+      p.alert?.(`${id}:failure`, p.supervisor, `Guardian could not verify requeue for PR #${pr}. Inspect the immune-queue receipt.`);
+    }
     if (verified) res.recovered.push(pr); else res.refused.push({ pr, reason: 'requeue-unverified' });
   }
   return res;

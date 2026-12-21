@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-OP-CEO-TICK-DECIDE-RC1-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21 OP-CEO-TICK-DECIDE-RC1",
+      "reason": "An unrouteable CEO order stays visible in one tick row. Other mail failures still fail verification."
+    }
+  }
+}

@@ -15,7 +15,7 @@
 // 세 얼굴: 관측 = 호스트별 시도 줄(PREPARE_REMOTE host=… outcome=…) / 판단 근거 = 원장 호스트 순서 ⊕ 미러에 컷이 있나 /
 //          수복과 인계 = 다음 호스트 → 인프라 소진 시 OP 경보 후 HQ 실행.
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir, userInfo } from 'node:os';
 import { dirname, join } from 'node:path';
 
@@ -52,10 +52,13 @@ export function remotePrepareScript(o: { mirror: string; sha: string; version: s
     // otherwise bites test fixtures that spell ~/… (0.4.22 prepare: 97 false hits on every linux host)
     ...(o.leakHomeUser && /^[A-Za-z0-9._-]+$/u.test(o.leakHomeUser) ? [`export ELANOUS_LEAK_HOME_USER=${q(o.leakHomeUser)}`] : []),
     ...(o.redactionsB64 ? [`(umask 077; printf '%s' ${q(o.redactionsB64)} | base64 --decode > "$D/export-redactions.tsv")`, 'export ELANOUS_EXPORT_REDACTIONS="$D/export-redactions.tsv"'] : []),
+    'set -o pipefail',
+    '{',
     'git -C "$M" worktree add -q --detach "$D/src" "$S"',
     'cd "$D/src" && bun install --frozen-lockfile >/dev/null',
     'bun bin/elanous.mjs release prepare --version "$V" --source "$S" --out "$D/prep"',
     'test -s "$D/prep/release.json"',
+    '} 2>&1 | tee "$D/full.log"',
     'echo "PREPARE_REMOTE_OK=$D/prep"',
   ].join('\n') + '\n';
 }
@@ -97,22 +100,36 @@ export function prepareRemote(o: { version: string; sha: string; out: string; ho
     const text = `${r.stdout}\n${r.stderr}`;
     const dir = /PREPARE_REMOTE_DIR=(\S+)/u.exec(text)?.[1];
     const cleanup = () => { if (dir) exec('ssh', [...SSH, host, 'bash', '-s'], `M=${o.mirror.startsWith('~/') ? `"$HOME/${o.mirror.slice(2)}"` : q(o.mirror)}; git -C "$M" worktree remove --force ${q(`${dir}/src`)} 2>/dev/null; rm -rf ${q(dir)}\n`); };
-    const tail = text.trim().split('\n').slice(-4).join(' | ').slice(0, 400);
+    // Keep diagnostics outside the prepared tree, including across a retry of the same cut.
+    const failureDetail = () => {
+      mkdirSync(dirname(o.out), { recursive: true });
+      const local = mkdtempSync(`${o.out}.failure-${host.replace(/[^a-zA-Z0-9_.-]/gu, '_')}-`);
+      const file = join(local, 'full.log');
+      const pull = dir && exec('rsync', ['-t', '-e', `ssh ${SSH.join(' ')}`, `${host}:${dir}/full.log`, file]);
+      if (pull && pull.status === 0 && statSync(file, { throwIfNoEntry: false })?.size) return `log=${file}`;
+      // SSH may have failed before the log was created. Keep whatever the transport saw.
+      const transcript = join(local, 'ssh.log');
+      writeFileSync(transcript, text, { mode: 0o600 });
+      return `full.log unavailable, transcript=${transcript}`;
+    };
     if (/PREPARE_REMOTE_MIRROR_STALE/u.test(text)) { attempts.push({ host, outcome: 'mirror-stale', detail: 'cut not in the host mirror (release/<v> fetch failed)' }); log(`PREPARE_REMOTE host=${host} outcome=mirror-stale`); continue; }
     const prepDir = /PREPARE_REMOTE_OK=(\S+)/u.exec(text)?.[1];
-    if (r.status === 255 || r.status === null || (r.status !== 0 && /unshallow|shallow update not allowed/iu.test(text))) {
-      attempts.push({ host, outcome: 'infra-failed', detail: `rc ${r.status} · ${tail}` });
-      log(`PREPARE_REMOTE host=${host} outcome=infra-failed`);
+    const infra = r.status === 255 || r.status === null || (r.status !== 0 && /unshallow|shallow update not allowed/iu.test(text));
+    if (r.status !== 0 || !prepDir) {
+      const outcome = infra ? 'infra-failed' : 'prepare-failed';
+      const detail = `rc ${r.status} · ${failureDetail()}`;
+      attempts.push({ host, outcome, detail });
+      log(`PREPARE_REMOTE host=${host} outcome=${outcome} ${detail}`);
       cleanup();
       continue;
     }
-    if (r.status !== 0 || !prepDir) { attempts.push({ host, outcome: 'prepare-failed', detail: `rc ${r.status} · ${tail}` }); log(`PREPARE_REMOTE host=${host} outcome=prepare-failed rc=${r.status}`); cleanup(); continue; }
     const incoming = `${o.out}.incoming`;
     rmSync(incoming, { recursive: true, force: true }); mkdirSync(dirname(o.out), { recursive: true });
     const pull = exec('rsync', ['-a', '--delete', '--exclude', 'e2e-home', '--exclude', 'e2e-prefix', '--exclude', 'e2e-release', '--exclude', 'node_modules',
       '-e', `ssh ${SSH.join(' ')}`, `${host}:${prepDir}/`, `${incoming}/`]);
     if (pull.status !== 0 || !existsSync(join(incoming, 'release.json'))) {
-      attempts.push({ host, outcome: 'pull-failed', detail: `rsync rc ${pull.status} · ${pull.stderr.trim().slice(-200)}` }); log(`PREPARE_REMOTE host=${host} outcome=pull-failed`);
+      const detail = `rsync rc ${pull.status} · ${failureDetail()} · ${pull.stderr.trim().slice(-200)}`;
+      attempts.push({ host, outcome: 'pull-failed', detail }); log(`PREPARE_REMOTE host=${host} outcome=pull-failed ${detail}`);
       rmSync(incoming, { recursive: true, force: true }); cleanup(); continue;
     }
     relocateManifest(incoming, o.out);
@@ -134,9 +151,12 @@ if (import.meta.main) {
   const arg = (k: string) => { const i = process.argv.indexOf(`--${k}`); return i > 0 ? process.argv[i + 1] : undefined; };
   const version = arg('version') ?? ''; const sha = (arg('cut') ?? '').trim().toLowerCase(); const out = arg('out') ?? '';
   try {
-    const { hostsFor } = await import('../../src/kit/resource-facts/route.js');
+    const { hostsFor, laneHosts } = await import('../../src/kit/resource-facts/route.js');
     const { GATE_REMOTE_DEFAULTS } = await import('../../src/self-implement/gate-remote.js');
-    const hosts = arg('hosts')?.split(',').filter(Boolean) ?? hostsFor('full-gate');
+    // RESOURCE-READINESS-CONTRACT: candidates (ledger or a given --hosts) pass the release-prepare lane (base ⊕ work tree ⊕ git identity)
+    const lane = laneHosts('release-prepare', arg('hosts')?.split(',').filter(Boolean) ?? hostsFor('full-gate'));
+    for (const [h, why] of Object.entries(lane.refused)) process.stderr.write(`PREPARE_REMOTE host=${h} outcome=not-ready why=${why}\n`);
+    const hosts = lane.ok;
     // the export's private redaction table is this (HQ) host's — the one public-export reads here (ELANOUS_EXPORT_REDACTIONS or ~/.elanous)
     const table = process.env.ELANOUS_EXPORT_REDACTIONS?.trim() || join(homedir(), '.elanous', 'export-redactions.tsv');
     const r = prepareRemote({ version, sha, out, hosts, mirror: arg('mirror') ?? GATE_REMOTE_DEFAULTS.mirror, repo: arg('repo') ?? process.cwd(),

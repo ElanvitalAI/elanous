@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: MSB1-REMOTE-FETCH-RC255
+    module: src/ux-sim/sim-world/supervisors/MSB1-REMOTE-FETCH-RC255.ts

@@ -44,7 +44,7 @@ hosts:
   purpose: ta-launch            # Source: graphs/policies/fleet-conductor.yaml placement.purpose
   ssh_argv: [ssh, -n, -o, ConnectTimeout=8, -o, BatchMode=yes]
   ssh_timeout_sec: 15           # per host · all hosts in parallel · a dead host (guardian health down) is never dialled
-  load_per_cpu_max: 0.8         # Source: graphs/policies/fleet-conductor.yaml placement.host_load_per_cpu_max — a hotter host is not «idle»
+  load_per_cpu_max: 0.8         # Pipeline idle threshold — a hotter host is not «idle»
   # process patterns (the [x] bracket keeps the remote shell from matching its own command line)
   batch_pattern: 'elanous.mjs [f]leet batch'
   capsule_pattern: 'elanous.mjs [s]elf implement'

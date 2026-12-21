@@ -8,7 +8,11 @@
 # --simulate writes a sim notice (goneBy = now + 120 s) and exits — the live drill (대표 «언제든지 종료될 수 있는 VM»).
 set -u
 host=${1:?host}; prov=${2:?provider}; mode=${3:-}
-D=$HOME/.elanous/spot; mkdir -p "$D"; POLL=${SPOT_NOTICE_POLL_SEC:-5}
+D=$HOME/.elanous/spot; mkdir -p "$D"; POLL=${4:-1}; repo=${5:-}
+notify_hq() {
+  [[ -n $repo ]] || return 1
+  PATH="$HOME/.bun/bin:$HOME/.local/bin:$PATH" bun "$repo/src/worker/spot-notify.ts" "$host" "$1" "$2" "$prov"
+}
 iso() { date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -r "$1" +%Y-%m-%dT%H:%M:%SZ; }
 write() { # reason source goneByEpoch
   local now; now=$(date +%s); local t="$D/notice.json.$$"
@@ -18,19 +22,28 @@ write() { # reason source goneByEpoch
 }
 if [[ $mode == --simulate ]]; then write spot-preempt sim $(( $(date +%s) + 120 )); exit 0; fi
 while :; do
-  [[ -s $D/notice.json ]] && { sleep 30; continue; }   # one notice per life — the machine is going away
+  if [[ -s $D/notice.json ]]; then
+    if [[ ! -e $D/ack ]] && notify_hq interrupt "$(jq -r .goneBy "$D/notice.json")"; then touch "$D/ack"; fi
+    sleep "$POLL"; continue
+  fi   # one notice per life — the machine is going away
   case $prov in
     gcp)
       p=$(curl -fs -m 3 -H 'Metadata-Flavor: Google' http://metadata.google.internal/computeMetadata/v1/instance/preempted 2>/dev/null)
       [[ $p == TRUE ]] && write spot-preempt gcp-metadata $(( $(date +%s) + 30 ))
+      if [[ -s $D/notice.json ]]; then continue; fi
       m=$(curl -fs -m 3 -H 'Metadata-Flavor: Google' http://metadata.google.internal/computeMetadata/v1/instance/maintenance-event 2>/dev/null)
-      [[ -n $m && $m != NONE && $m != MIGRATE_ON_HOST_MAINTENANCE ]] && write maintenance gcp-metadata $(( $(date +%s) + 60 )) ;;
+      [[ -n $m && $m != NONE && $m != MIGRATE_ON_HOST_MAINTENANCE ]] && write maintenance gcp-metadata $(( $(date +%s) + 60 ))
+      if [[ -s $D/notice.json ]]; then continue; fi ;;
     aws)
-      tok=$(curl -fs -m 3 -X PUT -H 'X-aws-ec2-metadata-token-ttl-seconds: 300' http://169.254.169.254/latest/api/token 2>/dev/null)
-      a=$(curl -fs -m 3 -H "X-aws-ec2-metadata-token: $tok" http://169.254.169.254/latest/meta-data/spot/instance-action 2>/dev/null)
-      if [[ -n $a ]]; then
-        t=$(sed -n 's/.*"time" *: *"\([^"]*\)".*/\1/p' <<<"$a"); e=$(date -u -d "$t" +%s 2>/dev/null || echo $(( $(date +%s) + 120 )))
+      tok=$(curl -fs -m 1 -X PUT -H 'X-aws-ec2-metadata-token-ttl-seconds: 300' http://169.254.169.254/latest/api/token) || { sleep "$POLL"; continue; }
+      metadata() { curl -fs -m 1 -H "X-aws-ec2-metadata-token: $tok" "http://169.254.169.254/latest/meta-data/$1"; }
+      a=$(metadata spot/instance-action)
+      if t=$(jq -er 'select(.action == "terminate" or .action == "stop" or .action == "hibernate") | .time | strings' <<<"$a") && e=$(date -u -d "$t" +%s); then
         write spot-preempt aws-instance-action "$e"
+        notify_hq interrupt "$t" && touch "$D/ack"
+      elif [[ ! -e $D/warned ]] && t=$(metadata events/recommendations/rebalance | jq -er '.noticeTime | strings') && date -d "$t" >/dev/null; then
+        : > "$D/draining"
+        notify_hq rebalance "$t" && touch "$D/warned"
       fi ;;
   esac
   sleep "$POLL"

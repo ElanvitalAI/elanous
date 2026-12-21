@@ -171,6 +171,6 @@ describe('HOST-SCHEDULE-RUN-RECIPE — cmd:host-schedule-run', () => {
   }, 30_000);
 });
 
-test('deployed fail-to-done YAML records a failed launch, retries, and cards GUARDIAN once', async () => {
+test('deployed fail-to-done YAML records a failed launch, retries, and escalates once', async () => {
   await verifyHostScheduleFailure(dir);
 }, 30_000);

@@ -1,0 +1,105 @@
+import { spotScratch, releaseSpotScratch, spotRuntimePath } from './spot-heal.js';
+import { spawn } from 'node:child_process';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { executeDetachedEnvelopeLocally, makePullReceiptUpload, type PregatePullEnvelope } from '../gate-desk/pull.js';
+import { gitText, bundleHash } from './spot-hq.js';
+import type { WorkerHooks } from './spot-fleet.js';
+import { loadGrantPolicy } from './policy.js';
+import { pullPolicy, type SpotJob } from './spot-jobs.js';
+
+type BundleFetch = (url: string, init: RequestInit) => Promise<Response>;
+export type Assignment = SpotJob & { main: string; lease: string; heartbeatMs: number; brainToken?: string };
+export async function receiveBundle(url: string, path: string, hash: string, signal: AbortSignal, get: BundleFetch = fetch) {
+  if (new URL(url).protocol !== 'https:') throw Error('Insecure bundle URL');
+  const download = await get(url, { redirect: 'error', signal });
+  if (!download.ok || !download.body) throw Error('Bundle download failed');
+  await Bun.write(path, download);
+  if (bundleHash(path) !== hash) throw Error('Invalid bundle digest');
+}
+
+export async function runAssignment(job: Assignment, signal: AbortSignal, post: (body: object) => Promise<void>, hooks?: WorkerHooks,
+  get: BundleFetch = fetch) {
+  if (job.kind === 'review' && !job.bundle_url) {
+    const { backend, prompt } = job.steps[0] as { backend: string; prompt: string };
+    if (!job.brainToken || !hooks || !prompt || !backend) throw Error('Invalid review assignment');
+    const { makeHqRelayProvider } = await import('../../llm/brain-relay/client.js');
+    const { REVIEW_RELAY_CAPSULE_PREFIX } = await import('../../llm/brain-relay/policy.js');
+    const provider = makeHqRelayProvider(backend, { capsuleBase: () => REVIEW_RELAY_CAPSULE_PREFIX + job.id, token: () => job.brainToken, url: () => hooks.base + '/v1/spot/brain',
+      fetch: get as typeof fetch, fallback: async () => null });
+    let stdout = '', resolved = '';
+    for await (const text of provider.chat([{ role: 'user', content: prompt }], { signal, onResolvedProvider: (_, ref) => { resolved = ref; } })) stdout += text;
+    return post({ receipt: { id: job.id, head: job.head, steps: [{ rc: stdout ? 0 : 1, stdout, stderr: '', resolved }] } });
+  }
+  if (['review', 'test-shard', 'judge', 'heal-recipe'].includes(job.kind)) {
+    const result = await runSteps(job, signal, get, hooks);
+    signal.throwIfAborted();
+    return post({ receipt: result });
+  }
+  if (['fleet-goal', 'land-repair', 'mission', 'rail-canary'].includes(job.kind) && hooks) {
+    const { runFleetAssignment } = await import('./spot-fleet.js');
+    return post(await runFleetAssignment(job, signal, hooks, get));
+  }
+  if (!/^[a-f0-9]{32}$/.test(job.id) || job.kind !== 'pregate') throw Error('Unknown assignment');
+  const mirror = join(homedir(), '.cache/elanous/spot', job.id);
+  const file = join(mirror, 'input.bundle');
+  mkdirSync(mirror, { mode: 0o700, recursive: true });
+  try {
+    await receiveBundle(job.bundle_url, file, job.sha256, signal);
+    gitText(mirror, ['init', '--bare']);
+    const refs = [...new Set([job.head, job.main])].map(h => 'refs/spot/' + job.id + '/' + h + ':refs/elanous/gate/' + h);
+    gitText(mirror, ['fetch', '--no-tags', file, ...refs]);
+    signal.throwIfAborted();
+    const step = job.steps[0] as PregatePullEnvelope;
+    const result = await executeDetachedEnvelopeLocally({ ...step, leaseUntilMs: job.deadline });
+    signal.throwIfAborted();
+    await post({ receipt: makePullReceiptUpload(step, result) });
+    result.markCollectedLocal();
+  } finally { rmSync(mirror, { recursive: true, force: true }); }
+}
+
+// Review and test-shard steps are HQ-supplied argument vectors. No shell interpolation or worker GitHub credentials.
+async function runSteps(job: Assignment, signal: AbortSignal, get: BundleFetch, hooks?: WorkerHooks) {
+  const base = hooks?.base;
+  const dir = spotScratch();
+  const repo = join(dir, 'repo'), file = join(dir, 'source.bundle');
+  const token = '/run/elanous/brain-token';
+  let installed = false;
+  try {
+    if (job.kind !== 'heal-recipe') {
+      await receiveBundle(job.bundle_url, file, job.sha256, signal, get);
+      gitText(dir, ['init', repo]);
+      gitText(repo, ['fetch', '--no-tags', file, 'refs/spot/' + job.id + '/' + job.head]);
+      if (gitText(repo, ['rev-parse', 'FETCH_HEAD']) !== job.head) throw Error('Unexpected spot head');
+      gitText(repo, ['checkout', '--detach', job.head]);
+    } else mkdirSync(repo);
+    const env: NodeJS.ProcessEnv = { HOME: homedir(), PATH: spotRuntimePath(), GIT_ALLOW_PROTOCOL: 'file', GIT_TERMINAL_PROMPT: '0' };
+    if (job.kind === 'review') {
+      if (!base || !job.brainToken || !/^ebt_[a-f0-9]{64}$/.test(job.brainToken)) throw Error('Missing review brain');
+      writeFileSync(token, job.brainToken, { mode: 0o600, flag: 'wx' });
+      installed = true;
+      env.ELANOUS_BRAIN_RELAY_URL = base + '/v1/spot/brain';
+    }
+    const { tail } = pullPolicy(loadGrantPolicy().spot!);
+    const steps = [];
+    for (const step of job.steps) {
+      const argv = (step as { argv: string[] }).argv;
+      if (!Array.isArray(argv) || !argv[0] || !argv.every(arg => typeof arg === 'string')) throw Error('Invalid spot step');
+      signal.throwIfAborted();
+      const child = spawn(argv[0], argv.slice(1), { cwd: repo, env, signal, stdio: ['ignore', 'pipe', 'pipe'] });
+      let stdout = '', stderr = '';
+      child.stdout.setEncoding('utf8').on('data', chunk => { stdout = (stdout + chunk).slice(-tail); });
+      child.stderr.setEncoding('utf8').on('data', chunk => { stderr = (stderr + chunk).slice(-tail); });
+      const rc = await new Promise<number>((resolve, reject) =>
+        child.once('error', reject).once('close', code => resolve(code ?? 1)));
+      steps.push({ rc, stdout, stderr });
+      hooks?.step?.(rc);
+      if (rc) break;
+    }
+    return { id: job.id, head: job.head, steps };
+  } finally {
+    if (installed) rmSync(token, { force: true });
+    releaseSpotScratch(dir);
+  }
+}

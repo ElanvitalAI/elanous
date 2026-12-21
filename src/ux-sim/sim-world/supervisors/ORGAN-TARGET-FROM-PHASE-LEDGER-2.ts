@@ -1,0 +1,88 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { butlerHome, fileMemory } from '../../../judge-butler/memory.js';
+import { liveDeskPhase } from '../../../kit/gate-desk/live.js';
+import { situationDir, writeSituation } from '../../../kit/liaison/live.js';
+import { readRx, run } from '../../../kit/elan-ledger/index.js';
+import { openPrescription, prescriptionFile } from '../../../kit/mail-door/cos-prescriptions.js';
+import { decideSet } from '../../../kit/op-phase/index.js';
+import { appendRow, liveCaps, livePhasePolicy, phaseTickBegin, standingTargets } from '../../../kit/op-phase/live.js';
+import { loadCard } from '../../../loop-agent/card.js';
+import { judgeButlerTickWith, liveJudgeButlerIo } from '../../../loop-agent/v3/kind-runners.js';
+import { listedRow } from '../../../loop-agent/v3/listed.js';
+import { phaseCard } from '../../../loop-agent/v3/supervisor.js';
+import { coordinatorTickRecord } from '../../../loop-agent/v3/tick-kpi.js';
+import type { SimWorldScenario } from '../types.js';
+
+export const simWorldScenarios: readonly SimWorldScenario[] = [{
+  id: 'ORGAN-TARGET-FROM-PHASE-LEDGER-2',
+  title: 'The judge measures signed greens against the active phase and overdue COS prescriptions advance once',
+  async run(ctx) {
+    const root = join(ctx.universeRoot, 'phase-judge');
+    const now = new Date('2026-12-21T04:05:00Z');
+    const fail = (reason: string, data: unknown) => ({ ok: false as const, reason, diff: JSON.stringify(data) });
+    const io = await liveJudgeButlerIo();
+    const compiled = io.compiled();
+    if (!compiled) return fail('Judge definition refused', null);
+    const memory = fileMemory(root);
+    for (let i = 0; i < 12; i++) memory.appendCase({ at: now.toISOString(), kind: 'sign', subject: `cell-${i}`,
+      why: 'Synthetic green', decidedBy: compiled.address, supervisedBy: io.l0() });
+    const tick = async () => {
+      await judgeButlerTickWith({
+        ...io, nowMs: () => now.getTime(), processStartMs: () => now.getTime(),
+        phaseBegin: (base, stateRoot) => phaseTickBegin(compiled.address, base, { stateRoot, now }),
+        liveContext: () => ({
+          view: { now, version: '0.4.23', cells: [], prFacts: new Map(), holds: [], blocks: [], hands: [], signDeadlineMs: null },
+          ports: { memory, merged: new Set(), clockMs: () => now.getTime(), expireHolds: () => [], post: () => null },
+          stateRoot: root, inbox: null, store: null, close() {},
+        }) as never,
+        voiceLlm: () => null, recovery: () => null, smart: async () => null,
+        inboxPass: async () => null, beat() {}, liveWaitCells: async () => null, journalRollup: async () => {},
+      })({ stateRoot: root });
+      return JSON.parse(readFileSync(join(butlerHome(root), 'last-tick.json'), 'utf8'));
+    };
+    const base = await tick();
+    if (!base.kpiLine.startsWith(`greens_per_hour 12 /h (target ≥ ${standingTargets().greensPerHour})`)) return fail('Standing target missing', base.kpiLine);
+    const policy = livePhasePolicy();
+    const set = decideSet({ phase: 'ACCEL', green: 15, budgets: {}, by: 'OP', why: 'Raise green throughput' },
+      policy, standingTargets(), liveCaps(policy), now);
+    if (!set.ok) return fail('Phase refused', set);
+    appendRow(root, set.row);
+    const card = loadCard('dsp');
+    const dsp = phaseTickBegin(card.address, card.policies ?? {}, { stateRoot: root, now });
+    const cap = phaseCard(card, dsp.policies, null).rights.maxPerTick;
+    const slots = liveDeskPhase(root, now.getTime()).scaleSlotsMax;
+    const judge = await tick();
+    const reading = listedRow(compiled, root, 'OP', now.getTime()).kpis[0];
+    const observed = { cap, slots, line: judge.kpiLine, ok: judge.kpiOk, reading };
+    ctx.recorder.event('phase.targets', observed);
+    if (cap !== 10 || slots !== 27) return fail('ACCEL must reach DSP and GATE-DESK', observed);
+    if (!judge.kpiLine.startsWith('greens_per_hour 12 /h (target ≥ 15)') || judge.kpiOk !== false || reading?.ok !== false)
+      return fail('Twelve signed greens miss the active target of fifteen', observed);
+
+    // Keep the former ops scene's independent check of the liaison board projection.
+    writeSituation(root, { now: now.toISOString(), targets: { landsPerH: 50, greensPerH: 10 },
+      landsLastHour: 8, greensLastHour: 12, land: null, hands: null, frozen: null, readyCells: null, awaitingPregate: null },
+      situationDir(root), { resourceLedger: join(root, 'empty-resource.jsonl') });
+    const control = { kpiOk: true, kpiLine: 'control' };
+    const board = await coordinatorTickRecord(compiled.id, compiled.address, root, now, async () => control);
+    if (board.kpiLine !== 'greens_per_hour 12 /h (target ≥ 15)' || board.kpiOk !== false)
+      return fail('Coordinator and judge must agree on the shortfall', board);
+
+    const file = prescriptionFile(root);
+    const due = new Date('2026-12-21T04:06:00Z');
+    openPrescription(file, { id: 'green-shortfall', owner: compiled.address, deputy: 'TC', dueAt: due.toISOString(), verify: 'greens_per_hour >= 15' }, now);
+    const sweep = (at: Date) => run({ universeRoot: root, family: 'op', now: at, triage: [],
+      read: key => key === 'greens_per_hour' ? reading.value : null });
+    const boundary = await sweep(due);
+    if (boundary.steps.length || readRx(file)[0]?.step !== 0) return fail('Deadline has not passed', boundary);
+    const late = new Date(due.getTime() + 1);
+    const after = await sweep(late);
+    const replay = await sweep(late);
+    const [stored] = readRx(file);
+    ctx.recorder.event('cos.handoff', { stored, steps: after.steps });
+    if (after.steps.length !== 1 || replay.steps.length || stored?.actor !== 'TC' || stored.step !== 1 || stored.status !== 'handoff')
+      return fail('Overdue prescription must advance exactly once', { after, replay, stored });
+    return { ok: true };
+  },
+}];

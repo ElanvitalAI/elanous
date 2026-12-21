@@ -178,7 +178,7 @@ describe('silence-watch card', () => {
   test('graph body card loads (LOOP-AGENT-DEMOTE · no identity · escalation seat = trigger owner)', () => {
     const c = graphCard('silence-watch-agent');
     expect(c).toMatchObject({ id: 'silence-watch', address: 'SILENCE-WATCH', supervisor: 'OP', kpi: { name: 'unanswered_mail_past_sla', target: 0, dir: 'at_most' } });
-    expect(c.rights.actions).toEqual(['succession-cards', 'redeliver', 'bounce', 'reroute', 'settle', 'close-notice', 'reopen-notice']);
+    expect(c.rights.actions).toEqual(['main-verify', 'succession-cards', 'redeliver', 'bounce', 'reroute', 'settle', 'close-notice', 'reopen-notice']);
     expect(c.soulText).toBe('');
     expect(c.voice.perHourMax).toBe(0);
   });

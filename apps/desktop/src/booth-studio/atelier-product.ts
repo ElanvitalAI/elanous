@@ -35,9 +35,6 @@ export function parseAtelierProduct(raw: unknown) {
   const appId = text(app.app_id, 'app.app_id');
   const artifactBase = text(app.artifact_base, 'app.artifact_base');
   const feedKey = text(app.feed_key, 'app.feed_key');
-  const saveFolder = text(app.save_folder, 'app.save_folder');
-  if (/[\\/:*?"<>|]|^\.+$/u.test(saveFolder)) invalid('app.save_folder', 'must be one plain folder name');
-
   if (!Array.isArray(root.packs) || !root.packs.length) invalid('packs', 'must be a non-empty list');
   const seen = new Set<string>();
   const packs = root.packs.map((rawPack, index) => {
@@ -71,6 +68,16 @@ export function parseAtelierProduct(raw: unknown) {
     invalid('pack_shape.parts', 'must contain weave-template and elan-bundle');
   }
 
+  // The display name is also a directory component. Validate both languages before opening a window.
+  const displayName = (locale: AtelierLocale) => display.replace(/\{(app|pack)\}/gu, (_, field) => (
+    field === 'app' ? appNames[locale] : defaultPack.name[locale]
+  ));
+  for (const locale of ['en', 'ko'] as const) {
+    if (/[\\/:*?"<>|\x00-\x1f]|[. ]$/u.test(displayName(locale))) {
+      invalid(`display.${locale}`, 'must be one plain folder name');
+    }
+  }
+
   return {
     core,
     packs,
@@ -81,13 +88,11 @@ export function parseAtelierProduct(raw: unknown) {
       if (!pack) invalid('packs.id', `has no pack named ${id}`);
       return pack.name[locale];
     },
-    displayName: (locale: AtelierLocale) => display.replace(/\{(app|pack)\}/gu, (_, field) => (
-      field === 'app' ? appNames[locale] : defaultPack.name[locale]
-    )),
+    displayName,
     appId: () => appId,
     artifactBase: () => artifactBase,
     feedKey: () => feedKey,
-    saveFolder: () => saveFolder,
+    saveFolder: (locale: AtelierLocale = 'en') => displayName(locale),
   };
 }
 

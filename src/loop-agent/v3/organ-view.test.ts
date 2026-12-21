@@ -35,6 +35,7 @@ function world(): { repo: string; state: string } {
   for (const a of ['steward-mail', 'bottleneck-doctor', 'fed-auditor', 'run-doctor']) { mkdirSync(join(repo, 'graphs', 'loop-agents', a), { recursive: true }); writeFileSync(join(repo, 'graphs', 'loop-agents', a, 'agent.yaml'), 'id: x\n'); }
   mkdirSync(join(repo, 'graphs', 'triggers'), { recursive: true });
   writeFileSync(join(repo, 'graphs', 'triggers', 'op-landing-auditor.yaml'), 'id: op-landing-auditor\n');
+  writeFileSync(join(repo, 'graphs', 'triggers', 'stage-meter.yaml'), 'graph_id: stage-meter\n'); // the doctor feed reads TC's stage meter (대표 12-21)
   // op-ceo-tick.yaml and op-inspector are NOT in the tree → «아직 착지 전»
   const w = (p: string, rows: unknown[]): void => { mkdirSync(join(state, p, '..'), { recursive: true }); writeFileSync(join(state, p), rows.map(r => JSON.stringify(r)).join('\n') + '\n'); };
   w('cos/intake.jsonl', [
@@ -45,7 +46,8 @@ function world(): { repo: string; state: string } {
   writeFileSync(join(state, 'loop-agents', 'steward-mail', 'last-tick.json'), JSON.stringify({ at: t('12:17') }));
   const obs = (at: string, outcome: string, lands: number, greens: number, health: number) => ({ at: t(at), outcome, cause: 'review_tick_health',
     metrics: { review_tick_health: health, lands_per_hour: lands, greens_per_hour: greens, 'target:lands_per_hour': 50, 'target:greens_per_hour': 10 } });
-  w('loop-agents/bottleneck-doctor/observations.jsonl', [obs('11:58', 'prescribed', 15, 8, 66), obs('12:04', 'ongoing', 11, 9, 70), obs('12:08', 'ongoing', 11, 9, 72), obs('12:16', 'ongoing', 11, 9, 74)]);
+  mkdirSync(join(state, 'loop-agents', 'bottleneck-doctor'), { recursive: true });
+  w('stage-meter/observations.jsonl', [obs('11:58', 'prescribed', 15, 8, 66), obs('12:04', 'ongoing', 11, 9, 70), obs('12:08', 'ongoing', 11, 9, 72), obs('12:16', 'ongoing', 11, 9, 74)]);
   writeFileSync(join(state, 'loop-agents', 'bottleneck-doctor', 'state.json'), JSON.stringify({ episodes: [
     { stage: 'review', metric: 'review_tick_health', owner: 'REVIEW-LOOP', action: 'Recover the review tick and clear backoff', due_at: t('12:28'), verify: 'review_tick_health==0', opened: Date.parse(t('11:58')), failures: 1, state: 'ongoing' },
     { stage: 'supply', metric: 'ready_to_claim_per_hour', owner: 'BRD', action: 'old', opened: Date.parse(t('10:00')), state: 'verified' },
@@ -81,14 +83,14 @@ describe('OP-ELAN-VIEW — the OP organ in the elan tab layout', () => {
     const { repo, state } = world();
     const s = collectOrganView({ repo, stateRoot: state, now: NOW, decl: op, unread: () => 2, timeZone: 'Asia/Seoul', git: () => ({ branch: 'master', dirty: true }) });
     expect(s.state).toBe('alive');
-    expect(s.members.map(m => `${m.label}:${m.state}`)).toEqual(['COS:alive', 'Org:alive', '착지감사:alive', 'CEO틱:unlanded', '감독:unlanded']);
+    expect(s.members.map(m => `${m.label}:${m.state}`)).toEqual(['COS:alive', '착지감사:alive', 'CEO틱:unlanded', '감독:unlanded']); // GRD-SPACE-ORG-RENAME: WATCH (fed-auditor · Org) climbs to GUARDIAN — OP borrows it as a door, not a member
     const head = organHeader(s, 150);
     expect(head).toEqual([
-      '● OP * master · COO · 멤버 3/3 살아 있음 (+2 착지 전) [● 살아 있음]',
+      '● OP * master · COO · 멤버 2/2 살아 있음 (+2 착지 전) [● 살아 있음]',
       '  캡틴 COS · 공간 OP · 대화 = COS 접수 (crown 우편은 Director) · 정의 graphs/loop-agents/_organs/op/organ.yaml',
       '  KPI [✕ 착지/h 11 (목표 ≥50)] [✕ 초록/h 9 (목표 ≥10)] [✕ 미답 2 (목표 =0)] [✕ 열린 막힘 1 (목표 =0)]',
       '  ✕ 가장 앞 빨강 = review · review_tick_health 74 · 주인 REVIEW-LOOP · 처방 Recover the review tick and clear backoff · 기한 12:28 · 실패 1 · 확인 re…',
-      '  멤버 ● COS 3분 · ● Org 1분 · ● 착지감사 12분 · [아직 착지 전 · CEO틱 OP-ELAN-THINK-LAYER] · [아직 착지 전 · 감독 OP-ELAN-INSPECTOR]',
+      '  멤버 ● COS 3분 · ● 착지감사 12분 · [아직 착지 전 · CEO틱 OP-ELAN-THINK-LAYER] · [아직 착지 전 · 감독 OP-ELAN-INSPECTOR]',
     ]);
     // r1 must 1: the doctor's feed is READ (KPI chips · «지금 가장 중요한 것» above) but it is not an OP member (no chip · not counted)
     expect(op.feeds.find(f => f.id === 'doctor')?.read).toBe(true);
@@ -103,11 +105,11 @@ describe('OP-ELAN-VIEW — the OP organ in the elan tab layout', () => {
       undefined, { head: (w) => organHeader(s, w), bar: organBar(s) });
     const body = f.lines.map(l => l.trimEnd());
     expect(body).toContain('  ▾ 12-09 11:30–12:00 · ◆ 1');
-    expect(body).toContain('  ◆ 11:58 Doctor · prescribed · review_tick_health 66 · 착지 15/h 초록 8/h');
+    expect(body).toContain('  ◆ 11:58 Meter · prescribed · review_tick_health 66 · 착지 15/h 초록 8/h');
     expect(body).toContain('  ✉ 12:09 COS 접수 · direct → ORG-SENSOR · [사건 bounce:TC · P1] 받음 확인 실패 ×3 (12:05부터)');
     expect(body).toContain('  ✕ 12:08 착지감사 · 거절 61/60분 · 1위 build-red 24 → TRAIN-MANAGER · 수리 2 (실패 1)');
-    expect(body).toContain('  ◆ 12:16 Doctor · ongoing · review_tick_health 74 · 착지 11/h 초록 9/h ×3 (12:04부터)');
-    expect(body.at(-1)).toBe('기관 OP · 멤버 3/5 · 캡틴 COS 마지막 틱 3분 전 · 사실 5 │ ↑↓/jk g/G · ctrl+o 펼치기 · q 나가기 · r 새로 읽기');
+    expect(body).toContain('  ◆ 12:16 Meter · ongoing · review_tick_health 74 · 착지 11/h 초록 9/h ×3 (12:04부터)');
+    expect(body.at(-1)).toBe('기관 OP · 멤버 2/4 · 캡틴 COS 마지막 틱 3분 전 · 사실 5 │ ↑↓/jk g/G · ctrl+o 펼치기 · q 나가기 · r 새로 읽기');
   });
 
   test('els: organs[] row kind=organ · the organ tab (known by its command) heads its space group above the master tab', () => {
@@ -115,7 +117,7 @@ describe('OP-ELAN-VIEW — the OP organ in the elan tab layout', () => {
     const rows = organElsRows({ repo, stateRoot: state, now: NOW, decls: [op], listing: { workspaces: [{ id: 'w1', name: 'OP' }],
       panes: [{ command: ['bun', 'bin/elanous.mjs', 'loop', 'view', 'op-organ'], address: 'els:w1/t9/p9' }] } });
     expect(rows).toEqual([{ kind: 'organ', organ: 'op', target: 'op-organ', title: 'OP', workspace: 'OP', workspaceId: 'w1', state: 'alive',
-      members: { alive: 3, total: 5, unlanded: 2 }, viewTab: 'els:w1/t9/p9' }]);
+      members: { alive: 2, total: 4, unlanded: 2 }, viewTab: 'els:w1/t9/p9' }]);
     expect(isOrganTabRow({ title: 'OP', command: ['bun', 'bin/elanous.mjs', 'loop', 'view', 'op-organ'] })).toBe(true);
     expect(isOrganTabRow({ title: 'OP' })).toBe(false);          // the master OP tab is not the organ tab
     expect(isOrganTabRow({ title: '★ OP 엘란(기관) ' })).toBe(true); // the old title until the reconciler renames it
@@ -140,7 +142,7 @@ describe('OP-ELAN-VIEW — the OP organ in the elan tab layout', () => {
     expect(spoken).toEqual([]);                                   // never mailed
     expect(sess.talk()!.note).toBe('✓ /status 로컬 계산 (우편 아님)');
     expect(sess.talk()!.local!.map(a => a.cmd)).toEqual(['/status']);
-    expect(sess.talk()!.local![0]!.body.split('\n')[0]).toBe('OP 살아 있음 · 멤버 3/5 살아 있음 · 캡틴 COS 마지막 틱 3분 전');
+    expect(sess.talk()!.local![0]!.body.split('\n')[0]).toBe('OP 살아 있음 · 멤버 2/4 살아 있음 · 캡틴 COS 마지막 틱 3분 전');
     for (const k of ['/why-stuck', '\r']) sess.key(k);
     expect(sess.talk()!.local![1]!.body.split('\n')).toEqual([
       '가장 앞 빨강 = review · review_tick_health 74 · 주인 REVIEW-LOOP · 처방 Recover the review tick and clear backoff · 기한 12:28 · 실패 1 · 확인 review_tick_health==0',
@@ -168,7 +170,7 @@ describe('OP-ELAN-VIEW — the OP organ in the elan tab layout', () => {
 
   test('els restart: the reconciler opens the auto_open organ tab in its space · an old «★» title is renamed in place to «OP»', async () => {
     const calls: string[][] = [];
-    const els = (panes: unknown[]) => (args: string[]) => { calls.push(args); return args[0] === 'ls' ? { status: 0, stdout: JSON.stringify({ workspaces: [{ id: 'wop', name: 'OP' }, { id: 'wsup', name: 'SUP' }], panes }), stderr: '' } : { status: 0, stdout: '', stderr: '' }; };
+    const els = (panes: unknown[]) => (args: string[]) => { calls.push(args); return args[0] === 'ls' ? { status: 0, stdout: JSON.stringify({ workspaces: [{ id: 'wop', name: 'OP' }, { id: 'wgrd', name: 'GRD' }], panes }), stderr: '' } : { status: 0, stdout: '', stderr: '' }; };
     const { state } = world();
     await reconcileLoopTabs(REPO, state, { els: els([]), hqHere: true });
     const opened = calls.find(c => c[0] === 'new' && c.includes('op-organ'))!;
@@ -188,7 +190,7 @@ describe('OP-ELAN-VIEW — the OP organ in the elan tab layout', () => {
     type Pane = { tab: string; title: string; workspace: string; address: string; command: string[]; reach?: string; state?: string };
     const host = (hqHere: boolean, panes: Pane[]) => {
       const calls: string[][] = [];
-      const els = (args: string[]) => { calls.push(args); return args[0] === 'ls' ? { status: 0, stdout: JSON.stringify({ workspaces: [{ id: 'wop', name: 'OP' }, { id: 'wsup', name: 'SUP' }], panes }), stderr: '' } : { status: 0, stdout: '', stderr: '' }; };
+      const els = (args: string[]) => { calls.push(args); return args[0] === 'ls' ? { status: 0, stdout: JSON.stringify({ workspaces: [{ id: 'wop', name: 'OP' }, { id: 'wgrd', name: 'GRD' }], panes }), stderr: '' } : { status: 0, stdout: '', stderr: '' }; };
       return { calls, run: async () => { const { state } = world(); await reconcileLoopTabs(REPO, state, { els, hqHere }); return calls; } };
     };
     const organOpens = (calls: string[][]) => calls.filter(c => c[0] === 'new' && c.includes('op-organ'));

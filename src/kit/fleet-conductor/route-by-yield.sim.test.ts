@@ -15,8 +15,11 @@ const scenarios = [
 ];
 
 for (const scene of scenarios) test(scene.name, async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'fleet-path-'));
+  const root = mkdtempSync(join(tmpdir(), 'fleet-path-'));
   try {
+    // The canary ledger lives two levels above the conductor directory.
+    const dir = join(root, 'state', 'fleet-conductor');
+    mkdirSync(dir, { recursive: true });
     const now = new Date('2026-12-07T00:25:00Z');
     const at = now.toISOString();
     const goals: Ledger['goals'] = {};
@@ -75,7 +78,7 @@ for (const scene of scenarios) test(scene.name, async () => {
     const placed = Object.values(readLedger(d).goals).filter(g => g.status !== 'verified').length;
     expect(placed).toBe(scene.wantMission + scene.wantCapsule);
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true });
   }
 });
 

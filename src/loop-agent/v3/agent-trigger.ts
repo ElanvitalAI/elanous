@@ -10,7 +10,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { parse } from 'yaml';
-import { resolveWakePolicies } from './agent-yaml-values.js';
+import { resolveWakePolicies, wakePeriod } from './agent-yaml-values.js';
 import { liveOverlayPathFor, mergeOverlayText, readAgentOverlay } from './agent-overlay.js';
 
 const ID_RE = /^[a-z][a-z0-9-]{0,62}$/u;
@@ -67,7 +67,7 @@ export function agentTriggerLoop(triggerFile: string, id: string): Record<string
   const trigger = withTabWake(wake.trigger, id);
   const cond = trigger.condition;
   if (isObj(cond) && cond.predicate !== undefined) {
-    trigger.condition = { ...cond, predicate: resolveWakePolicies(cond.predicate, isObj(j.policies) ? j.policies : {}) };
+    trigger.condition = { ...cond, ...(cond.max_wait_min === undefined ? {} : { max_wait_min: wakePeriod(cond.max_wait_min) }), predicate: resolveWakePolicies(cond.predicate, isObj(j.policies) ? j.policies : {}) };
   }
   return {
     title: `${typeof card.name === 'string' ? card.name : id} (${id}) — loop agent tick (graphs/loop-agents/${id}/agent.yaml)`,

@@ -2,7 +2,7 @@
 // Messages / models endpoints, each enforcing a key's limit and switch), students' tools calling with only their seat token, and
 // the seat key never leaving the relay. No shadow mode: these scenes, then a live call through the relay.
 import { describe, expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { readSeats, redeemCode, releaseSeat, runImageOnSeat } from './client.js';
@@ -15,6 +15,7 @@ import { Command } from 'commander';
 import { getUserConfig, runWithUserConfigSnapshot } from '../../user-config/reader.js';
 import { createClassGrant, registerGrantVersions } from './cli.js';
 import { GrantStore } from './store.js';
+import { runSimWorldPackInProcess } from '../../ux-sim/sim-world/kernel.js';
 
 const MGMT = 'sk-or-v1-MGMTSIMKEY0123456789abcdefSECRET';
 const API = 'https://openrouter.test/api/v1';
@@ -408,6 +409,20 @@ describe('CLASS-IMAGE-RELAY — one picture per call, the class image model, the
       codex: { provider_id: 'elanous-class', env_key: 'ELANOUS_CLASS_TOKEN', model: 'vendor/text-sim', wire_api: 'responses' } } },
   });
 
+  test('U1: Studio MCP saves the class PNG and rejects requests outside the image route', async () => {
+    const packRoot = join(import.meta.dir, '../../ux-sim/worlds');
+    const runDir = mkdtempSync(join(tmpdir(), 'class-image-'));
+    try {
+      const { rows } = await runSimWorldPackInProcess({
+        world: 'ops', seed: 1, engine: 'graph', only: 'CLASS-IMAGE-RELAY', runDir, packRoot,
+        expectFile: join(packRoot, 'expect/ops/class-image-relay.json'), expectBaseFile: null,
+      });
+      expect(rows).toEqual([expect.objectContaining({ scenario: 'CLASS-IMAGE-RELAY', verdict: 'pass' })]);
+    } finally {
+      rmSync(runDir, { recursive: true, force: true });
+    }
+  }, 30_000);
+
   test('the shipped policy names a catalog image route on the openai surface', () => {
     const img = loadGrantPolicy().llmKeys['openrouter-relay']?.surfaces.openai?.image;
     expect(img?.path).toBe('v1/images');
@@ -418,10 +433,10 @@ describe('CLASS-IMAGE-RELAY — one picture per call, the class image model, the
     const w = world({ policy: imagePolicy() });
     const a = w.seatOf('a');
     for (const asked of [undefined, IMG, 'img-sim']) {
-      const out = await w.call('/llm/openai/v1/images', a.token, { body: { ...(asked ? { model: asked } : {}), prompt: 'a booth backdrop', n: 4, stream: true, response_format: 'url' } });
+      const out = await w.call('/llm/openai/v1/images', a.token, { body: { ...(asked ? { model: asked } : {}), prompt: 'a booth backdrop', size: '1024x1024', n: 4, stream: true, response_format: 'url', models: ['other'], user: a.token } });
       expect(out.status).toBe(200);
       const sent = JSON.parse(w.or.inference.at(-1)!.body) as Record<string, unknown>;
-      expect(sent).toMatchObject({ model: IMG, n: 1, response_format: 'b64_json', prompt: 'a booth backdrop' });
+      expect(sent).toEqual({ model: IMG, n: 1, response_format: 'b64_json', prompt: 'a booth backdrop', size: '1024x1024' });
       expect(sent.stream).toBeUndefined();
       expect(w.or.inference.at(-1)!.path).toBe('/api/v1/images');
       expect(w.or.inference.at(-1)!.auth.startsWith('Bearer sk-or-v1-SEAT')).toBe(true);

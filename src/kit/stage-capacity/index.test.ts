@@ -19,6 +19,13 @@ const base = (o: Partial<StageReadings> = {}): StageReadings => ({
   reviewers: [{ reviewer: 'terra', assigned: 5, lastResultAt: NOW - 5 * 60_000 }], ...o,
 });
 
+test('DSP minutes distinguish active claims from missing handoffs and preserve unknown staffing', () => {
+  const readings = base({ handsLive: null, handOutput: { claimsPerHour: 24, prsPerHour: 0, windowPrs: null } });
+  const table = foldStageTable(readings, 30, policy, NOW);
+  const row = councilMinutes(table, policy, NOW).find(r => r.kpi === 'hand_prs_per_hour');
+  expect(row?.cause).toContain('DSP handoffs/h 0/30 · claims/h 24 · live hands ?');
+});
+
 describe('stage-capacity policy', () => {
   test('the shipped policy parses · every owner comes from liaison-map (TC owns the table)', () => {
     expect(parseStageCapacityPolicy(raw, ownerOf).errors).toEqual([]);
@@ -33,10 +40,10 @@ describe('stage-capacity policy', () => {
 });
 
 describe('back-solved targets', () => {
-  test('measured rates (6 h) → targets: train = L ÷ success · review = train ÷ pass · submits = review ÷ green · hands = submits × cycle · claimable = hands × 2', () => {
+  test('measured rates (6 h) → targets: train = L ÷ success · review = train ÷ pass · submits = (originals + author rework) ÷ green · hands = (train + review attempts × rework rate) ÷ green × cycle · claimable = hands × 2', () => {
     const rates = conversionRates(base(), policy);
     expect([rates.train_success.value, rates.review_pass.value, rates.pregate_green.value, rates.hand_pr_cycle_h.value]).toEqual([0.8, 0.5, 0.6, 0.3]);
-    expect(stageTargets(30, rates, policy)).toEqual({ land: 30, train: 37.5, review: 75, pregate: 75, impl: 125, hands: 38, supply: 76 });
+    expect(stageTargets(30, rates, policy, 100)).toEqual({ land: 30, train: 37.5, review: 75, pregate: 75, impl: 125, hands: 38, supply: 76 });
   });
   test('too few samples → the policy default (marked) · out of range → clamped', () => {
     const rates = conversionRates(base({ window: { ...base().window, taken: 2, landed: 2, reviewResults: 100, reviewPassed: 5 } }), policy);
@@ -45,10 +52,49 @@ describe('back-solved targets', () => {
   });
 });
 
+describe('staffing from author rework and output', () => {
+  test('zero, partial and full failure rework change staffing independently of review throughput', () => {
+    const plan = (reviewRework: number) => stageTargets(30, conversionRates(base({ window: { ...base().window, reviewRework } }), policy), policy, 100);
+    // 37.5 / .6 × .3 = 18.75 hand-hours before rework
+    expect([plan(0).hands, plan(60).hands, plan(120).hands]).toEqual([19, 29, 38]);
+    expect(plan(0).review).toBe(plan(120).review);
+  });
+  test('repeated author-card failures count across all review attempts, not only successful PRs', () => {
+    const readings = base({ window: { ...base().window, reviewResults: 100, reviewPassed: 25, reviewRework: 75 } });
+    const rates = conversionRates(readings, policy);
+    // 37.5 accepted trains need 150 reviews; 112.5 author reworks + 37.5 originals = 150 submissions before gate losses.
+    expect(stageTargets(30, rates, policy, 100).hands).toBe(75);
+  });
+  test('legacy reviews without dispositions use observed failures even below the throughput clamp', () => {
+    const t = foldStageTable(base({ window: { ...base().window, reviewResults: 100, reviewPassed: 5 } }), 30, policy, NOW);
+    expect(t.rates.review_pass.clamped).toBe(true);
+    expect(t.aux.review_rework_rate).toBeNull();
+    expect(t.aux.hands_demand).toBe(108);
+  });
+  test('zero live permits a bootstrap step, unknown live leaves demand visible, zero cap freezes expansion', () => {
+    const rates = conversionRates(base(), policy);
+    expect(stageTargets(30, rates, policy, 0).hands).toBe(2);
+    expect(stageTargets(30, rates, policy, null).hands).toBeNull();
+    expect(stageTargets(30, rates, { ...policy, rates: { ...policy.rates, headcountExpansionCap: 0 } }, 12).hands).toBe(12);
+  });
+  test('reject missing, fractional and negative headcount steps', () => {
+    for (const cap of [undefined, 1.5, -1]) {
+      const rates = { ...(raw.rates as object), headcount_expansion_cap: cap };
+      expect(parseStageCapacityPolicy({ ...raw, rates }, ownerOf).policy).toBeNull();
+    }
+  });
+  test('thin review window and absent working time use policy defaults', () => {
+    const rates = conversionRates(base({ window: { ...base().window, reviewResults: 2, reviewPassed: 0, reviewRework: 2, handsWorkingMean: 0 } }), policy);
+    expect(rates.review_pass.source).toBe('default');
+    expect(rates.review_pass.reworkRate).toBeUndefined();
+    expect(rates.hand_pr_cycle_h.source).toBe('default');
+  });
+});
+
 describe('front red', () => {
   test('claimable target = min(back-solved, live hands × cap) — hole ⑧: the loss-multiplied chain no longer inflates supply', () => {
     const rates = conversionRates(base(), policy);
-    expect(stageTargets(30, rates, policy, 22).supply).toBe(Math.min(76, 22 * policy.rates.claimableCapPerLiveHand));
+    expect(stageTargets(30, rates, policy, 22).supply).toBe(Math.min(58, 22 * policy.rates.claimableCapPerLiveHand));
   });
   test('S2 shape — review bottleneck: reviews 6/h with 40 GREEN waiting · claimable below the back-solved number → front review (not supply)', () => {
     const t = foldStageTable(base({ landsPerHour: 9, claimable: 30, handsWorking: 38, handsLive: 38, submitsPerHour: 130, pregateGreensPerHour: 80,
@@ -63,7 +109,7 @@ describe('front red', () => {
     expect(t.requests.map(q => [q.stage, q.kind, q.to])).toEqual([['pregate', 'resource', ownerOf('파이프라인 공급')!]]);
   });
   test('r1n Ⓑ: no below stage has a piled queue → the front-most below stage (the source) is the front red · the rest stay starved', () => {
-    const t = foldStageTable(base({ landsPerHour: 7, claimable: 0, handsWorking: 22, handsLive: 22, submitsPerHour: 0, pregateWaiting: 0, reviewWaiting: 0, trainQueue: 0 }), 30, policy, NOW);
+    const t = foldStageTable(base({ landsPerHour: 7, claimable: 0, handsWorking: 6, handsLive: 6, submitsPerHour: 0, pregateWaiting: 0, reviewWaiting: 0, trainQueue: 0 }), 30, policy, NOW);
     expect(t.verdict).toMatchObject({ state: 'front', front: 'supply' });
     expect(t.verdict.line).toContain('가장 앞 미달');
     expect(t.stages.find(x => x.id === 'supply')).toMatchObject({ red: true, starved: false });

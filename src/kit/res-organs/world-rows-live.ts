@@ -1,7 +1,8 @@
 // kit/res-organs/world-rows-live — the live readers and the door executor for ./world-rows.ts (GUARDIAN-SUPER-ELAN-OBSERVE-COGNIZE-HEAL).
 // Every family is read once per pulse; a reader that throws becomes `{ unobservable: why }` (the pure side turns it into an incident).
-// The guardian's own ledgers here: host-seen.json (last probe that reached each host) · spot-onboard.json (last onboarding verdict) ·
+// The guardian's own ledgers here: host-seen.json (last probe that reached each host) ·
 // clamp-watch.json (what a clamp was cut from) · world-actions.jsonl (acts ⊕ outcomes).
+import { isSpotFact } from '../resource-facts/spot-fact.js';
 import type { HostFact } from '../resource-facts/types.js';
 import { spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
@@ -26,7 +27,6 @@ const writeJson = (p: string, v: unknown): void => { mkdirSync(dirname(p), { rec
 const guard = <T>(f: () => T): Seen<T> => { try { return f(); } catch (e) { return { unobservable: (e instanceof Error ? e.message : String(e)).slice(0, 160) }; } };
 
 export const hostSeenPath = (stateRoot: string): string => join(home(stateRoot), 'host-seen.json');
-export const spotOnboardPath = (stateRoot: string): string => join(home(stateRoot), 'spot-onboard.json');
 export const clampWatchPath = (stateRoot: string): string => join(home(stateRoot), 'clamp-watch.json');
 export const worldActionsPath = (stateRoot: string): string => join(home(stateRoot), 'world-actions.jsonl');
 
@@ -81,21 +81,22 @@ function readHosts(stateRoot: string, i: LiveHostInputs, at: string, record = tr
 export function hostViews(stateRoot: string, i: LiveHostInputs, at: string, hosts: readonly (Pick<HostFact, 'host'> & Partial<HostFact>)[], record = true): HostView[] {
   const seen = record ? recordSeen(stateRoot, i.probes, at) : readJson<Record<string, string>>(hostSeenPath(stateRoot), {});
   const probed = new Set(i.probes.map(p => p.host));
-  const onboard = readJson<Record<string, { at: string; ok: boolean; failed: string[] }>>(spotOnboardPath(stateRoot), {});
+  const { spotOnboardBlock } = require('../onboard-done/index.js') as typeof import('../onboard-done/index.js');
   const leaseOf = new Map<string, { state: string; requestedAt: string; stoppedAt?: string }>();
   for (const l of i.leases) { const o = leaseOf.get(l.host); if (!o || o.requestedAt < l.requestedAt) leaseOf.set(l.host, l); }
   return hosts.map((h): HostView => {
     const tags = h.tags ?? [];
+    const why = h.readiness ? spotOnboardBlock(h) : null;
     const probe = i.probes.find(p => p.host === h.host);
     const loadAt = h.loadAt ?? null;
     const lastSeenAt = [seen[h.host] ?? null, probe?.reachable ? at : null].filter((x): x is string => !!x).sort().pop() ?? (probed.has(h.host) ? null : loadAt);
     return {
-      host: h.host, spot: h.host.startsWith('spot-') || tags.includes('billing:spot'), hq: h.hq === true,
+      host: h.host, spot: isSpotFact({ preemptible: h.preemptible, tags }), hq: h.hq === true,
       state: h.state ?? 'active', health: h.registryHealth ?? 'unmeasured', // RCA-1211 R4 c: no reading is never a false «ready» (out of every lane)
       liveHealth: h.health,
       lastSeenAt, probed: probed.has(h.host), reachable: probe?.reachable, leaseState: leaseOf.get(h.host)?.state ?? null, leaseAt: leaseOf.get(h.host)?.stoppedAt ?? leaseOf.get(h.host)?.requestedAt ?? null,
       load1: probe?.load1 ?? h.load1 ?? null, ncpu: probe?.ncpu ?? h.ncpu ?? null,
-      onboard: onboard[h.host] ?? null,
+      onboard: h.readiness ? { at: h.readiness.at, ok: !why, failed: why ? [why] : [] } : null,
     };
   });
 }
@@ -240,10 +241,6 @@ export function judgeActs(stateRoot: string, stillOffered: (a: string, t: string
   return due;
 }
 export { runDoor };
-export function recordOnboard(stateRoot: string, host: string, at: string, ok: boolean, failed: readonly string[]): void {
-  writeJson(spotOnboardPath(stateRoot), { ...readJson<Record<string, unknown>>(spotOnboardPath(stateRoot), {}), [host]: { at, ok, failed } });
-}
-
 /** memory → reflex: healed outcomes become lessons (pattern world:<action>) · promote_after of one pattern = one learned.md item ·
  *  the learned actions are read back as reflexes (knowhow text carries «[world:<action>]»). */
 export function learnFromOutcomes(stateRoot: string, outcomes: readonly OutcomeRow[], promoteAfter: number, now: Date): string[] {

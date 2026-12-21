@@ -9,10 +9,18 @@ import { tickAgent } from '../../../loop-agent/runtime.js';
 import { createReviewLoopBody, liveReviewLoopDeps } from '../../../loop-agent/v3/review-loop-kind.js';
 import type { SimWorldScenario } from '../types.js';
 
+// Independent examples of paths the review loop must never inherit from its operator.
+export const reviewPathProbes = [
+  'LAND_TRAIN_QUEUE', 'LAND_TRAIN_QUEUE_LOCK', 'LAND_TRAIN_LOCK', 'LAND_TRAIN_KNOWHOW',
+  'LAND_TRAIN_FUTURE_PATH', 'LAND_BATCH_RECEIPT', 'ELANOUS_PREGATE_GREEN_DIR',
+  'ELANOUS_LAND_TRAIN_POLICY', 'ELANOUS_LAND_TRAIN_SITUATIONS',
+];
+
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'P0-REVIEW-AUTOFIRE',
   title: 'A GREEN P0 repair PR gets one review per head on the next tick',
   async run(ctx) {
+    const leaked = reviewPathProbes.filter(key => process.env[key] !== undefined);
     const stateRoot = ctx.universeRoot;
     const queue = landTrainQueuePath(stateRoot);
     mkdirSync(dirname(queue), { recursive: true });
@@ -61,6 +69,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         if (JSON.stringify(starts) !== JSON.stringify(expected))
           return { ok: false, diff: `Tick ${i}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(starts)}` };
       }
+      if (leaked.length) return {
+        ok: false, diff: `Check graphs/policies/sim-operational-env.yaml strip list for leaked keys: ${leaked.join(', ')}`,
+      };
       return { ok: true };
     } finally {
       if (previous === undefined) delete process.env.ELANOUS_PREGATE_GREEN_DIR;

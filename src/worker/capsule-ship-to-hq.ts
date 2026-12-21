@@ -93,7 +93,7 @@ export function shipLocal(input: {
     if (input.end.state === 'done') input.beforeShip?.(head);
     git(['update-ref', `refs/heads/${branch}`, head]);
     const done = input.end.state === 'done';
-    return { branch, head, line: `${done ? 'CAPSULE_SHIP' : 'CAPSULE_KEPT'} ${input.goalId} branch=${branch} head=${input.repair ? `${head} original=${input.baseSha}` : head.slice(0, 12)}` };
+    return { branch, head, line: `${done ? 'CAPSULE_SHIP' : 'CAPSULE_KEPT'} ${input.goalId} branch=${branch} head=${input.repair ? `${head} original=${input.baseSha}` : head}` };
   } catch (error) {
     return { branch: null, head: null, line: `ship-to-hq failed: ${(error instanceof Error ? error.message : String(error)).split('\n')[0]!.slice(0, 200)}` };
   }

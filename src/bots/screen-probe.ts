@@ -101,6 +101,17 @@ export async function probeTailnetPeers(
   return null;
 }
 
+export async function localScreenHost(timeoutMs: number): Promise<string | undefined> {
+  for (const bin of TAILSCALE_CANDIDATES) {
+    const raw = await run(bin, ['status', '--json'], timeoutMs);
+    if (!raw) continue;
+    try {
+      const dns = JSON.parse(raw)?.Self?.DNSName;
+      if (typeof dns === 'string' && dns) return dns.replace(/\.$/, '');
+    } catch { /* Try the next installed client. */ }
+  }
+}
+
 export const defaultTailnetProbe: TailnetProbe = {
   sshHostname: (alias) => sshHostname(alias),
   peers: () => probeTailnetPeers((file, args) => run(file, args, 6000)),

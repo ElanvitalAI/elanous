@@ -16,9 +16,9 @@
 //          output ⊕ the autofix plan · 수복과 인계 = mechanical reds fixed and pushed · the rest named «rules-gate red: …» for the
 //          conductor's autopsy and the land graph's autofix lane · a gate that cannot run says «unmeasured» and never blocks.
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { parse as parseYaml } from 'yaml';
+import { readCapsulePolicyBlock } from './capsule-policy-block.js';
 import { gitAt, SMART_MERGE_IDENTITY } from '../git-fs/smart-run.js';
 import { addedLines, AUTOFIX_TRAILER, editsFor, failBlocks, planAutofix, type LandAutofixPolicy } from '../land-graph/autofix.js';
 import { ratchetGuides } from './capsule-pre-push.js';
@@ -57,9 +57,7 @@ export function parseRulesGatePolicy(raw: unknown): { policy: RulesGatePolicy | 
 }
 
 export function loadRulesGatePolicy(path: string): RulesGatePolicy {
-  if (!existsSync(path)) throw new Error(`worker-fleet policy missing: ${path}`);
-  const doc = parseYaml(readFileSync(path, 'utf8')) as { drivers?: Record<string, { rules_gate?: unknown } | undefined> } | null;
-  const parsed = parseRulesGatePolicy(doc?.drivers?.['child-harness']?.rules_gate);
+  const parsed = parseRulesGatePolicy(readCapsulePolicyBlock(path, 'rules_gate'));
   if (!parsed.policy) throw new Error(parsed.errors.join('; '));
   return parsed.policy;
 }

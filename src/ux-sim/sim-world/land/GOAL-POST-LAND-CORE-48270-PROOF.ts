@@ -63,7 +63,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     };
     const absent = threw(() => probeMacSigning(signing(DEDICATED), policy(), run, join(ctx.universeRoot, 'probe'), 1000));
     ctx.recorder.event('land.post-land-core.48270', { case: 'identity-not-in-keychain', refused: absent !== '', searches: searches.length, signs: signs.length, seed: ctx.seed });
-    if (!/not in the signing keychain/u.test(absent) || searches.length !== 1 || searches[0]!.at(-1) !== DEDICATED || signs.length !== 0) {
+    if (!/not in the signing keychain/u.test(absent) || searches.length !== 2 || searches.some(args => args.at(-1) !== DEDICATED) || signs.length !== 0) {
       mismatches.push(`C1 ${absent.slice(0, 180)} searches=${searches.length} signs=${signs.length}`);
     }
 

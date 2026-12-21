@@ -5,7 +5,7 @@ import type { Command } from 'commander';
 
 export function registerHandSpawnCommands(hand: Command): void {
   hand.command('spawn').description('Open one remote hand tab and see it claim a cell: probe → preflight (refuse with one line) → hand folder ⊕ HQ wrapper ⊕ launch → els new --host → gate → registry ⊕ federation.yaml ⊕ lint → first claim')
-    .option('--host <host>', 'pin a federation host (default: prefer non-gate hosts with low load per core)')
+    .option('--host <host>', 'pin an eligible world-ledger hand host (default: prefer non-gate hosts with low load per core)')
     .requiredOption('--model <word>', 'terra · luna · glm · glm-flash · grok · agy · claude (graphs/policies/hand-spawn.yaml models)')
     .option('--runtime <body>', 'eln · codex · claude · agy (default: the model\'s runtime — terra · luna run on eln; the codex CLI only with --runtime codex)')
     .option('--account <account>', 'codex: team · third · default · auto (lowest live pace first) · claude: default or a named home', undefined)

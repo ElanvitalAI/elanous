@@ -123,21 +123,26 @@ export async function gatherMatchingTable(opts: { seat: string; hqRoot?: string;
 /** PREGATE-RESUBMIT-ORPHAN-HEAD — the steward's pregate rows alone (no els listing · checklist · org roles), live IO: every open
  *  PR (all pages, oldest first) ⊕ HQ PREGATE-GREEN lanes ⊕ the org map's seats → the gate desk · desk failure → the msg ledger.
  *  The pregate-receipt-collect tick runs it (`eln resource steward-pregate`). Wiring only — the rules are in steward-pregate-sweep. */
-export async function runLivePregateSweep(): Promise<import('./steward-pregate-sweep.js').PregateSweepIoResult> {
+export async function runLivePregateSweep(reserveAt?: Date): Promise<import('./steward-pregate-sweep.js').PregateSweepIoResult> {
   const [sweep, live, { debug }, { openMsgStore }, { defaultMsgStorePath }] = await Promise.all([
     import('./steward-pregate-sweep.js'), import('./steward-live.js'), import('../debug/log.js'), import('../msg/msg-store.js'), import('../msg/msg-path.js')]);
   const withLedger = <T>(fn: (store: ReturnType<typeof openMsgStore>) => T): T => {
     const store = openMsgStore(defaultMsgStorePath());
     try { return fn(store); } finally { store.close(); }
   };
+  const { publishPregates } = await import('./pregate-reservations.js');
+  const { seatStateRoot } = await import('../seat/seat-identity.js');
+  const { resRoot } = await import('../res-graphs/burst.js');
   return sweep.runPregateSweepIo({
+    reserve: heads => publishPregates(resRoot(process.env.ELANOUS_SEAT_STATE ?? seatStateRoot()), heads,
+      reserveAt ?? new Date(), reserveAt ? 'scheduled' : 'deferred'),
     listPrs: async () => sweep.parseOpenPrPages(await run('gh', [...sweep.OPEN_PR_PAGES_ARGS], 60_000)),
     readGreenLanes: async () => {
       const { PREGATE_GREEN_DIR } = await import('../release-loop/green-triage.js');
       return sweep.readGreenLaneDir(PREGATE_GREEN_DIR);
     },
     knownSeats: async () => { const { loadOrgMap } = await import('../org/org-map.js'); return new Set(Object.keys(loadOrgMap().org.seats).map((s) => s.toUpperCase())); },
-    maxNew: () => live.readStewardRequestPolicy().pregateSweepMaxPerTick ?? 1,
+    maxNew: () => reserveAt ? 0 : live.readStewardRequestPolicy().pregateSweepMaxPerTick ?? 1,
     desk: live.liveStewardDeskSubmit(),
     post: (mail) => withLedger((store) => store.append(mail)),
     sent: live.msgStoreSentLookup((sql, args) => withLedger((store) => store.db.query(sql).all(...(args as (string | number)[])) as unknown[])),

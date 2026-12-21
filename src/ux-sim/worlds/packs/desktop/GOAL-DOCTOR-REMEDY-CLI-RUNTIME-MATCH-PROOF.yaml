@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: GOAL-DOCTOR-REMEDY-CLI-RUNTIME-MATCH-PROOF
+    module: src/ux-sim/sim-world/desktop/GOAL-DOCTOR-REMEDY-CLI-RUNTIME-MATCH-PROOF.ts

@@ -1,0 +1,5 @@
+schema: 1
+world: harness
+scenarios:
+  - id: CHILD-HARNESS-BATCH-REMOTE-SPAWN-5-1
+    module: src/ux-sim/sim-world/harness/child-harness-batch-remote-spawn-5-1.ts

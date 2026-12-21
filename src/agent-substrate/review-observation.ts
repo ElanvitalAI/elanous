@@ -60,7 +60,7 @@ interface ReviewObservationInput {
    *  이 칸이 없으면 `done` 로그를 보는 관측자는 폴백이 구한 것과 그냥 통과한 것을 구별하지 못한다.
    *  ⚠️ 그리고 그것이 이 칸이 생긴 이유다: 호출부가 스프레드로 실어 보내도
    *  «인터페이스에 칸이 없으면» 그 값은 조용히 사라진다(리뷰 should-fix 로 잡혔다). */
-  readonly reviewRoute?: 'api' | 'acp' | 'acp-fallback';
+  readonly reviewRoute?: 'api' | 'acp' | 'acp-fallback' | 'body';
   /** 폴백을 «시도했나». 시도했는데 그것도 실패한 경우와 시도조차 안 한 경우를 가른다. */
   readonly fallbackAttempted?: boolean;
   /** 폴백이 실제로 시도한 백엔드. */
@@ -69,7 +69,7 @@ interface ReviewObservationInput {
   readonly requestedModel?: string;
   readonly actualBackend?: string;
   /** 폴백을 시도하지 않은 이유. */
-  readonly fallbackNotAttemptedReason?: 'explicit-acp' | 'primary-review-succeeded' | 'explicit-model';
+  readonly fallbackNotAttemptedReason?: 'explicit-acp' | 'primary-review-succeeded' | 'explicit-model' | 'explicit-body';
   /** 1차가 왜 못 돌았나 — 폴백의 «사인». */
   readonly fallbackTriggerReason?: string;
   /** Each failed ACP fallback attempt, retained in order for diagnosis. */
@@ -85,12 +85,12 @@ interface ReviewObservationInput {
 interface ReviewObservation {
   /** 어느 경로가 «실제로» 답했나. ⛔ 이 셋이 «출력»에도 있어야 한다 — 입력 인터페이스만 넓히면
    *  빌더가 명시 객체를 만드는 한 값은 여전히 사라진다(같은 창이 그 함정을 두 번 봤다). */
-  readonly reviewRoute?: 'api' | 'acp' | 'acp-fallback';
+  readonly reviewRoute?: 'api' | 'acp' | 'acp-fallback' | 'body';
   readonly fallbackAttempted?: boolean;
   readonly fallbackBackend?: string;
   readonly requestedModel?: string;
   readonly actualBackend?: string;
-  readonly fallbackNotAttemptedReason?: 'explicit-acp' | 'primary-review-succeeded' | 'explicit-model';
+  readonly fallbackNotAttemptedReason?: 'explicit-acp' | 'primary-review-succeeded' | 'explicit-model' | 'explicit-body';
   readonly fallbackTriggerReason?: string;
   readonly fallbackFailures?: readonly { backend: string; reason: string }[];
   readonly skippedAcpFallbackBackends?: readonly { backend: string; reason: string }[];

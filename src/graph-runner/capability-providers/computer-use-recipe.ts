@@ -13,6 +13,7 @@
 // - Every run leaves one reaction row (path · model calls · ms) for the reaction bench (RTCU-SCENARIO-REACTION-BENCH).
 // Consumes the computer-use capability from outside; no new executor. Execution modes other than dry-run open only behind
 // RTCU-NATIVE-SCREEN-LEDGER. A typed value that reads as a secret is never stored. No shadow mode.
+import { renderReactionBench } from './reaction-bench.js';
 import { proposeRecipeApi, type RecipeApiCard } from '../../decide/recipe.js';
 import type { WindowsRecipeRuntime } from '../../cli/doctor-onboarding.js';
 import type { NativeHostOptions } from './computer-use-host-native.js';
@@ -68,7 +69,22 @@ export type RecipePlanner = (request: { goal: string; target_app: string; irreve
   Promise<({ ok: true; lines: readonly string[] } & (Alignment | { mode?: never; stepIds?: never })) | { ok: false; reason: string }>;
 
 export type RecipePath = 'model' | 'recipe' | 'replan';
+/** Replay repair evidence contains identifiers and fixed reasons, never screen text or planned input. */
+export interface ReplayRepair {
+  readonly recipeId: string;
+  readonly revision: number;
+  readonly nextRecipeId?: string;
+  readonly nextRevision?: number;
+  readonly step: number | null;
+  readonly reason: string;
+  readonly action: 'replanned' | 'review-required' | 'screen-retained';
+}
+
 export interface ReactionRow {
+  readonly repair?: ReplayRepair;
+  readonly stages?: { plan: number; observe: number; perform: number };
+  readonly mismatches?: number;
+  readonly screenFallback?: string;
   readonly runId?: string;
   readonly method?: string;
   readonly scenario: string;
@@ -90,6 +106,7 @@ export interface RecipeStore {
 }
 
 export interface RecipeRunResult {
+  readonly repair?: ReplayRepair;
   readonly promotion?: RecipeApiCard;
   readonly outcome: 'done' | 'failed' | 'rejected' | 'needs-human';
   readonly path?: RecipePath;
@@ -200,7 +217,15 @@ export function createRecipeStore(dir: string, signingKey: string | undefined): 
       writeFileSync(file(recipe.key), JSON.stringify({ ...recipe, sig: signOf(recipe, signingKey) }, null, 2) + '\n');
       return true;
     },
-    appendReaction(row) { mkdirSync(dir, { recursive: true }); appendFileSync(bench, JSON.stringify(row) + '\n'); },
+    appendReaction(row) {
+      mkdirSync(dir, { recursive: true });
+      appendFileSync(bench, JSON.stringify(row) + '\n');
+      if (row.repair) appendFileSync(join(dir, 'recipe-repairs.jsonl'), JSON.stringify({
+        source: 'replay', scenario: row.scenario, key: row.key, attempt: row.attempt,
+        ...(row.runId && { runId: row.runId }), ...row.repair,
+      }) + '\n');
+      writeFileSync(join(dir, 'reaction-bench.md'), renderReactionBench(this.reactions()));
+    },
     reactions() {
       if (!existsSync(bench)) return [];
       return readFileSync(bench, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line) as ReactionRow);
@@ -356,7 +381,9 @@ async function replayWindows(card: RecipeApiCard, win: WindowsReplay, request: P
   const line = 'click ' + card.button;
   let outcome: 'failed' | 'done' = 'failed';
   try {
-    const verdict = supervisor.preflight() ?? supervisor.command({ line: 'confirm ' + line }) ?? supervisor.command({ line });
+    const command = { cmd_id: card.runId + '-' + attempt, line };
+    const verdict = supervisor.preflight() ?? supervisor.command({ line: 'confirm ' + line })
+      ?? supervisor.command(command, { mode: 'drive', signal });
     if (verdict || signal.aborted) return 'failed';
     const backend: GateInputBackend = { platform: 'win32', async apply(cmd, run, target) {
       if (cmd.targetApp !== card.app || cmd.line !== line) return { applied: false, started: false };
@@ -365,7 +392,7 @@ async function replayWindows(card: RecipeApiCard, win: WindowsReplay, request: P
     const host = createNativeComputerUseHost({ ...win.host, backend });
     const session = await host.bind({ ...request, data: { mode: 'drive' } }, signal);
     try {
-      const reply = await session.execute({ cmd_id: card.runId + '-' + attempt, line }, signal) as { status?: string };
+      const reply = await session.execute(command, signal) as { status?: string };
       if (reply.status === 'applied') outcome = 'done';
     } finally { await session.close(); }
     return outcome;
@@ -391,11 +418,23 @@ export async function runWithRecipe(request: { goal: string; target_app: string;
     || (await deps.confirm?.(step)) === true;
   const lines: string[] = [];
   const base = { lines, modelCalls: 0, recipeSaved: false };
+  if ('capture' in deps) return { ...base, outcome: 'rejected', reason: 'recipe capture is unsupported' };
   const drive = deps.driver.mode === 'drive' && deps.windows;
-  if (!drive && deps.driver.mode !== 'dry-run') return { ...base, outcome: 'rejected', reason: 'execution modes open after RTCU-NATIVE-SCREEN-LEDGER' };
+  const shoot = deps.driver.mode === 'shoot' && (await import('../../rtcu/recipe-shoot.js')).isShootDriver(deps.driver);
+  if (!drive && !shoot && deps.driver.mode !== 'dry-run') return { ...base, outcome: 'rejected', reason: 'execution modes open after RTCU-NATIVE-SCREEN-LEDGER' };
   const { goal, target_app } = request;
   if (!text(goal) || !text(target_app)) return { ...base, outcome: 'rejected', reason: 'goal or target app invalid' };
   const started = deps.now();
+  const stages = { plan: 0, observe: 0, perform: 0 };
+  const timed = async <T>(stage: keyof typeof stages, work: () => Promise<T>): Promise<T> => {
+    const start = deps.now();
+    try { return await work(); } finally { stages[stage] += Math.max(0, deps.now() - start); }
+  };
+  const driver: RecipeDriver = {
+    mode: deps.driver.mode,
+    observe: () => timed('observe', () => deps.driver.observe()),
+    perform: (line, step) => timed('perform', () => deps.driver.perform(line, step)),
+  };
   const key = recipeKey(goal, target_app);
   const saved = deps.store.load(key);
   let modelCalls = 0;
@@ -406,9 +445,17 @@ export async function runWithRecipe(request: { goal: string; target_app: string;
   const finish = (r: Omit<RecipeRunResult, 'lines' | 'modelCalls'>): RecipeRunResult => {
     const promotion = deps.windows && r.recipe && !drive && r.outcome === 'done'
       ? proposeRecipeApi(r.recipe, deps.windows.runId) : undefined;
-    const result = { ...r, ...(promotion && { promotion }), lines, modelCalls, ...(mismatch ? { mismatch } : {}) };
-    deps.store.appendReaction({ scenario: deps.scenario, key, attempt,
+    const repair: ReplayRepair | undefined = saved && (mismatch || (drive && r.outcome !== 'done')) ? {
+      recipeId: saved.id, revision: saved.revision, step: mismatch ? mismatch.at + 1 : null,
+      reason: mismatch?.why ?? 'API replay was not confirmed; signed screen steps retained',
+      action: drive ? 'screen-retained' : r.recipeSaved ? 'replanned' : 'review-required',
+      ...(r.recipeSaved && r.recipe && { nextRecipeId: r.recipe.id, nextRevision: r.recipe.revision }),
+    } : undefined;
+    const result = { ...r, ...(promotion && { promotion }), ...(repair && { repair }), lines, modelCalls, ...(mismatch ? { mismatch } : {}) };
+    deps.store.appendReaction({ scenario: deps.scenario, key, attempt, ...(repair && { repair }),
       ...(deps.windows && { runId: deps.windows.runId }), ...(drive && r.outcome === 'done' && { method: card?.method }),
+      ...(!drive && { stages }), mismatches: mismatch ? 1 : 0,
+      ...(deps.windows && !drive && r.outcome === 'done' && r.recipe && !promotion && { screenFallback: 'No supported API promotion; screen steps retained.' }),
       path: r.path ?? 'model', modelCalls, ms: deps.now() - started, revision: r.recipe?.revision ?? saved?.revision ?? 0, outcome: r.outcome });
     return result;
   };
@@ -423,32 +470,35 @@ export async function runWithRecipe(request: { goal: string; target_app: string;
   }
   const seen: ScreenView[] = [];
   if (saved) {
-    const run = await replay(saved, deps.driver, lines, seen, gate);
+    const run = await replay(saved, driver, lines, seen, gate);
     if (run.ok) return finish({ outcome: 'done', path: 'recipe', reason: 'recipe replayed', recipe: saved, recipeSaved: false });
     if (run.why === IRREVERSIBLE) return finish({ outcome: 'needs-human', path: 'recipe', reason: IRREVERSIBLE, recipe: saved, recipeSaved: false });
     mismatch = { at: run.at, why: run.why };
     kept = saved.steps.slice(0, run.at);
   }
+  if (shoot) return finish({ outcome: 'failed', path: 'recipe', recipeSaved: false,
+    reason: mismatch?.why ?? 'needs-recipe' });
   const path: RecipePath = saved ? 'replan' : 'model';
   let from: RecipeReplanContext | undefined;
   let here: ScreenView | undefined;
   if (saved && mismatch) {
-    const view = here = await deps.driver.observe();
+    const view = here = await driver.observe();
     from = { title: view.title, why: mismatch.why, remaining: saved.steps.slice(mismatch.at).map(describe),
       ...(kept.length ? { completedIds: kept.map((_, i) => i + 1) } : {}),
       visible: view.elements.filter(e => e.layer !== 'pixel').slice(0, MAX_VISIBLE).map(e => `${e.role} «${e.name}»`) };
   }
   modelCalls += 1;
-  const plan = await deps.planner({ goal, target_app, ...(irreversible.length ? { irreversible } : {}), ...(from ? { from } : {}) });
+  const plan = await timed('plan', () => deps.planner({ goal, target_app, ...(irreversible.length ? { irreversible } : {}), ...(from ? { from } : {}) }));
   if (!plan.ok) return finish({ outcome: 'failed', path, reason: plan.reason, recipeSaved: false });
   const trimmed = here ? trimToTail(plan.lines, kept, here, seen, plan) : { ok: true as const, tail: plan.lines };
   if (!trimmed.ok) return finish({ outcome: 'failed', path, reason: trimmed.reason, recipeSaved: false });
-  const walk = await record(trimmed.tail, deps.driver, target_app, lines, gate);
+  const walk = await record(trimmed.tail, driver, target_app, lines, gate);
   if (!walk.ok) return finish({ outcome: walk.human ? 'needs-human' : 'failed', path, reason: walk.reason, recipeSaved: false });
   if (!walk.storable) return finish({ outcome: 'done', path, reason: 'a typed value looks like a secret; recipes never store one', recipeSaved: false });
   const body = { key, goal, target_app, revision: (saved?.revision ?? 0) + 1, steps: [...kept, ...walk.steps], done: walk.done };
   const unsigned = { id: recipeId(body), ...body };
   if (!deps.store.save(unsigned)) return finish({ outcome: 'done', path, reason: 'no recipe signing key; recipe not stored', recipeSaved: false });
   const recipe = deps.store.load(key);
-  return finish({ outcome: 'done', path, reason: saved ? 'recipe updated after re-plan' : 'recipe recorded', ...(recipe ? { recipe } : {}), recipeSaved: !!recipe });
+  if (!recipe) return finish({ outcome: 'failed', path, reason: 'recipe read-back failed', recipeSaved: false });
+  return finish({ outcome: 'done', path, reason: saved ? 'recipe updated after re-plan' : 'recipe recorded', recipe, recipeSaved: true });
 }

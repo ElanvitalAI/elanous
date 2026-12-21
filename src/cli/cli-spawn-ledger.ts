@@ -1,9 +1,30 @@
 import { appendFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { cliLightPolicy } from './light-cli-policy.js';
 import { effectiveStateRoot } from '../instance/resolve.js';
 
 export type CliSpawnRoute = 'light' | 'index-fast' | 'full';
+
+const stages = ['bun', 'modules', 'defender', 'bunCache', 'config'] as const;
+
+function windowsStartup(args: readonly string[], wallMs: number) {
+  if (process.platform !== 'win32') return;
+  const command = args.length === 1 && args[0] === '--version' ? '--version'
+    : args.length === 2 && args[0] === 'doctor' && args[1] === '--help' ? 'doctor --help' : undefined;
+  if (!command) return;
+  // Native profilers can supply User Timing spans. Never attribute unobserved time
+  // to Defender or cache, or sum potentially overlapping spans for the verdict.
+  const stagesMs: Partial<Record<typeof stages[number], number>> = {};
+  for (const stage of stages) {
+    const spans = performance.getEntriesByName(`eln.startup.${stage}`, 'measure');
+    if (spans.length) stagesMs[stage] = spans.reduce((sum, span) => sum + span.duration, 0);
+  }
+  const budgetMs = cliLightPolicy()?.kpi?.windowsStartupBudgetMs;
+  return { command, stagesMs, budgetMs, withinBudget: typeof budgetMs === 'number' ? wallMs <= budgetMs : null };
+}
+
 export interface CliSpawn {
+  startup?: ReturnType<typeof windowsStartup>;
   at: string;
   route: CliSpawnRoute;
   argv: string[];
@@ -32,8 +53,9 @@ export function installCliSpawnLedger(args: readonly string[]): (route: CliSpawn
     try {
       const at = new Date().toISOString();
       const { user, system } = process.cpuUsage();
+      const wallMs = performance.now();
       const sample: CliSpawn = {
-        at, route, argv, wallMs: performance.now(),
+        at, route, argv, wallMs, startup: windowsStartup(args, wallMs),
         cpuMs: (user + system) / 1_000, // 출처: Node cpuUsage microseconds per millisecond
         rssMb: process.resourceUsage().maxRSS / 1_024, // 출처: Node maxRSS KiB per MiB
       };

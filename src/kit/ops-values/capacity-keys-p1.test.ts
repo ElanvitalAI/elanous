@@ -33,13 +33,18 @@ const yamlOf = (f: string): unknown => parse(readFileSync(join(repoRoot(), 'grap
 const at = (doc: unknown, path: string): unknown => path.split('.').reduce<unknown>((o, s) => (o as Record<string, unknown> | undefined)?.[s], doc);
 const P1_FILES = ['review-host-caps.yaml', 'pregate-host-spread.yaml', 'gate-pool-elastic.yaml', 'fleet-conductor.yaml', 'guardian-spot-workers.yaml', 'ready-pool.yaml', 'stage-capacity.yaml'];
 
-test('every P1 key (wildcards expanded) names an existing YAML number', () => {
+test('every P1 key (wildcards expanded) names a YAML value of its registered type', () => {
   const reg = parseOpsRegistry(parse(readFileSync(opsRegistryPath(), 'utf8')));
   const keys = reg.keys.filter(k => P1_FILES.includes(k.file) || k.pattern.startsWith('stage-slots.yaml#stages.*') || ['burst-actuators.yaml#max_units_per_pulse', 'burst-actuators.yaml#lanes.hands.remote_max'].includes(k.pattern));
   expect(keys.length).toBeGreaterThanOrEqual(27);
   for (const k of keys) {
     const doc = yamlOf(k.file); const path = ([] as string[]).concat(k.path as unknown as string[]).join('.');
-    if (!path.includes('*')) { expect(`${k.pattern}:${typeof at(doc, path)}`).toBe(`${k.pattern}:number`); continue; }
+    if (k.pattern === 'fleet-conductor.yaml#mix.stage_share') {
+      expect(k).toMatchObject({ type: 'map-number', min: 0, max: 1, sum: 1, owner: 'TC' });
+      expect(at(doc, path)).toEqual({});
+      continue;
+    }
+    if (!path.includes('*')) { expect(`${k.pattern}:${typeof at(doc, path)}`).toBe(`${k.pattern}:${k.type === 'string' ? 'string' : 'number'}`); continue; }
     const [head, tail] = path.split('.*') as [string, string];
     const kids = Object.entries((at(doc, head) ?? {}) as Record<string, unknown>).map(([, c]) => (tail ? at(c, tail.replace(/^\./, '')) : c)).filter(v => v !== undefined);
     expect(kids.length).toBeGreaterThan(0);
@@ -79,7 +84,7 @@ describe('one ledger row moves each P1 reader', () => {
   test('fleet conductor: write concurrency · goals per tick · host batches · ask extra', async () => {
     await set('fleet-conductor.yaml#write.concurrency', '12');
     await set('fleet-conductor.yaml#board.goals_per_tick_max', '40');
-    await set('fleet-conductor.yaml#placement.host_batches_max', '8');
+    await set('resource-readiness.yaml#placement.actions.fleet-goal.batches_max', '8');
     await set('fleet-conductor.yaml#capacity.ask.max_extra', '6');
     const p = loadFleetConductorPolicy();
     expect(p.write.concurrency).toBe(12);
@@ -94,9 +99,11 @@ describe('one ledger row moves each P1 reader', () => {
     const b = liveBurstActuatorPolicy();
     expect(b.maxUnitsPerPulse).toBe(6);
     expect(b.lanes.hands.placement?.remoteMax).toBe(16);
+    await set('guardian-spot-workers.yaml#watch.reclaim_failures', '4');
     await set('guardian-spot-workers.yaml#watch.concurrency', '12');
     await set('guardian-spot-workers.yaml#demand.slots_per_worker', '4');
     const s = loadSpotPolicy();
+    expect(s.watch.reclaimFailures).toBe(4);
     expect([s.watch.concurrency, s.demand.slotsPerWorker]).toEqual([12, 4]);
     await set('ready-pool.yaml#pool.max_ready', '6');
     expect(loadReadyPoolPolicy().pool.maxReady).toBe(6);

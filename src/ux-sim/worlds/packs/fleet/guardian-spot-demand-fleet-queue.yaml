@@ -1,0 +1,7 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: GUARDIAN-SPOT-DEMAND-FLEET-QUEUE
+    module: src/ux-sim/sim-world/fleet/guardian-spot-demand-fleet-queue.ts
+  - id: GUARDIAN-SPOT-DEMAND-FLEET-QUEUE-REPAIR-OFF
+    module: src/ux-sim/sim-world/fleet/guardian-spot-demand-fleet-queue.ts

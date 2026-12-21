@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "browser/BROWSER-HANDOFF-RESUME-CARD": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "One Telegram Open card, one toolbar Done and matching CLI and MCP step receipts on the original tab."
+    }
+  }
+}

@@ -60,9 +60,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const other = await run(identify('192.0.2.19'), true);
     deepStrictEqual(other.plan.placement, { mode: 'local', host: 'desk-os' });
     delete ssh.control;
-    const unknown = await run(identify('192.0.2.7'));
-    deepStrictEqual(unknown.plan.placement, { mode: 'refused', reason: 'HQ identity unknown — refuse_local_on_hq requires a verified host' });
-    deepStrictEqual(unknown.envelopes.map(e => e.state), ['refused']);
+    const unknown = await run(identify('192.0.2.7'), true);
+    deepStrictEqual(unknown.plan.placement, { mode: 'local', host: 'desk-os' });
+    deepStrictEqual(unknown.envelopes.map(e => e.state), ['planned']);
     deepStrictEqual([reads, local], [1, 0]);
     ctx.recorder.event('fleet.hq', { C1: alias.hqIdentity, E1: [other.plan.placement, unknown.plan.placement], U1: placed.plan.placement, reads, local });
     return { ok: true };

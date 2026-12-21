@@ -8,6 +8,7 @@ import { activeReservations, liveAvailabilityPolicy, liveReservations, type Host
 import { llmPackView } from './llm-pack.js';
 import { readinessRowOf } from '../host-readiness/index.js';
 import { DEFAULT_ACCOUNT_NAMES, DEFAULT_CAPS, DEFAULT_EXPIRIES, DEFAULT_HOSTS, DEFAULT_RETRY_HOSTS, DEFAULT_REVIEW, DEFAULT_LLM, DEFAULT_WARM_POOL_QUOTAS } from './defaults.js';
+import { billingTier } from './spot-fact.js';
 import { effectiveTags, registryHealthOf, tryHostTagSchema, REGISTRY_STATES, type RegistryState } from './host-tags.js';
 import { HOST_HEALTH, HOST_ROLES, type Caps, type FactSource, type HostFact, type HostHealth, type HostRole, type LlmAccountFact, type LlmRouteFact, type LlmRouting, type LlmUseFact, type PolicyFile, type ResourceFacts, type ReviewPolicy } from './types.js';
 
@@ -179,6 +180,7 @@ export function resolveFacts(input: ResolveInput): ResourceFacts {
       ...(num(p.ncpu) !== null ? { ncpu: num(p.ncpu) } : {}),
       ...(typeof p.note === 'string' ? { note: p.note } : {}),
       ...(typeof p.preemptible === 'boolean' ? { preemptible: p.preemptible } : {}),
+      ...(isGuardianSpotRow(p) && p.spotProfile ? { spotProfile: p.spotProfile } : {}),
       source: 'policy',
     });
     sources.add('policy');
@@ -187,6 +189,7 @@ export function resolveFacts(input: ResolveInput): ResourceFacts {
   // lease pulse's facts). The registry row is the actor host-registry.ts hostRowOf picks (the `host:` one when both exist) — every
   // retire / restore lands there. Reading registry fields from the other actor too let a stale `vm:` «active · ready» override a
   // retire: 68 dead spot rows stayed in `hosts`, the homeostasis kit probed them all (FED-AUDITOR «reach new signs 41 hosts»).
+  const vmBilling = new Map<string, string>();
   const rowActor = new Map<string, (typeof ledgerHosts)[number]>();
   for (const a of ledgerHosts) {
     const name = a.host ?? a.id.replace(/^(host|vm):/u, '');
@@ -198,9 +201,18 @@ export function resolveFacts(input: ResolveInput): ResourceFacts {
     const prev = hosts.get(name) ?? { host: name, roles: [], paid: a.kind === 'vm', paidApproved: false, hq: false, health: 'unknown' as HostHealth, priority: 50, ncpu: null, note: null, source: 'ledger' as FactSource };
     mergeLoad(prev, a, now.getTime(), maxAge);
     const m = a.meta;
+    // A VM can have a separate host actor holding readiness. Keep its billing even when that actor owns tags.
+    if (a.kind === 'vm') {
+      const value = m.billing ?? m.market;
+      const tag = value === 'on-demand' ? 'billing:ondemand' : typeof value === 'string' ? 'billing:' + value : '';
+      const billing = billingTier([tag]) ? tag : strList(m.tags)?.find(t => billingTier([t]));
+      if (billing) vmBilling.set(name, billing);
+    }
     const roles = strList(m.roles)?.filter(isRole);
+    const readiness = readinessRowOf(m.readiness);
+    if (readiness && rowActor.get(name) !== a) warnings.push(`ignored readiness on ${a.id} · owner ${rowActor.get(name)?.id}`);
     if (rowActor.get(name) === a) {
-      { const t = strList(m.tags); if (t) declaredTags.set(name, [...new Set([...t, ...(spotTags.get(name) ?? [])])]); }
+      { const t = strList(m.tags); if (t) declaredTags.set(name, [...new Set([...t, ...(spotTags.get(name) ?? []).filter(tag => !m.capability || !tag.startsWith('capability:'))])]); }
       if (isState(m.registryState)) regState.set(name, m.registryState);
       if (typeof m.registryHealth === 'string' && m.registryHealth) regHealth.set(name, m.registryHealth);
     }
@@ -229,7 +241,8 @@ export function resolveFacts(input: ResolveInput): ResourceFacts {
       ...(typeof m.preemptible === 'boolean' ? { preemptible: m.preemptible } : {}),
       ...(m.bootPush === 'ok' || m.bootPush === 'missing' || m.bootPush === 'unprobed' ? { bootPush: m.bootPush } : {}),
       ...(num(m.repoMissingStreak) !== null ? { repoMissingStreak: num(m.repoMissingStreak)! } : {}),
-      ...(readinessRowOf(m.readiness) ? { readiness: readinessRowOf(m.readiness)! } : {}),
+      // Keep the measurement on the same owner as its registry health, even before the first sweep.
+      ...(rowActor.get(name) === a && readiness ? { readiness, capability: m.capability } : {}),
       // HOST-READINESS-GATE: when the registry health last changed (host-registry.ts) — a readiness row older than it is void
       ...(rowActor.get(name) === a && typeof m.registryHealthAt === 'string' ? { registryHealthAt: m.registryHealthAt } : {}),
       ...(rowActor.get(name) === a && typeof m.registryHealthRevision === 'number' ? { registryHealthRevision: m.registryHealthRevision } : {}),
@@ -322,7 +335,8 @@ export function resolveFacts(input: ResolveInput): ResourceFacts {
   for (const h of [...hosts.values()].sort((x, y) => x.priority - y.priority || x.host.localeCompare(y.host))) {
     const state = regState.get(h.host) ?? 'active';
     const explicit = regHealth.get(h.host) ?? null;
-    let health = h.health; let note = h.note;
+    // Expected-off remains excluded from routing, without counting an old failed probe as an outage.
+    let health = explicit === 'standby' ? 'reserved' as const : h.health; let note = h.note;
     const mapped = explicit ? schema?.healthToRoute[explicit] : undefined;
     if (mapped && HEALTH_RANK[mapped] > HEALTH_RANK[health]) { health = mapped; note = `registry health ${explicit}${note ? ` · ${note}` : ''}`; }
     // A policy reservation is the strongest «no new work» short of unhealthy — no ledger «healthy» lifts it (start ≤ now < expiry).
@@ -330,9 +344,13 @@ export function resolveFacts(input: ResolveInput): ResourceFacts {
     if (held && HEALTH_RANK.reserved > HEALTH_RANK[health]) { health = 'reserved'; note = `reservation: ${held.reason}${held.device ? ` (${held.device})` : ''}`; }
     const g = guardianFields.get(h.host);
     // Effective tags already include legacy guardian roles and schema implications.
-    const tags = effectiveTags(declaredTags.get(h.host) ?? [], h.roles, schema);
+    const declared = declaredTags.get(h.host) ?? [];
+    const billing = vmBilling.get(h.host);
+    const tags = effectiveTags(billing ? [...declared.filter(t => !t.startsWith('billing:')), billing] : declared, h.roles, schema);
+    const tier = billingTier(tags);
     const roles = tags.filter(tag => tag.startsWith('role:')).map(tag => tag.slice('role:'.length)).filter(isRole);
     const f: HostFact = { ...h, health, note, tags, roles, state,
+      ...(tier ? { paid: tier !== 'local', preemptible: tier === 'spot' } : {}),
       registryHealth: registryHealthOf(explicit, health, schema), ...(g ? { guardian: g } : {}) };
     (state === 'active' ? active : retired).push(f);
   }

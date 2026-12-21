@@ -8,7 +8,8 @@
 //    that PR (0 new PRs) · a failed PR read holds the harvest · no candidate → the ship path as before.
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { hostBatchRoom, ledgerPath, loadFleetConductorPolicy, nodeHarvest, readLedger, type ConductorPorts } from '../../../kit/fleet-conductor/graph-nodes.js';
+import { parse } from 'yaml';
+import { nodeRead, hostBatchRoom, ledgerPath, loadFleetConductorPolicy, nodeHarvest, readLedger, type ConductorPorts } from '../../../kit/fleet-conductor/graph-nodes.js';
 import { loadMissionHarvestPolicy, registerSupervisorMission } from '../../../kit/fleet-conductor/mission-harvest.js';
 import type { SimWorldScenario } from '../types.js';
 
@@ -25,29 +26,42 @@ const events = (dir: string): Array<Record<string, unknown>> => {
   try { return readFileSync(join(dir, 'events.jsonl'), 'utf8').trim().split('\n').filter(Boolean).map(l => JSON.parse(l)); } catch { return []; }
 };
 
-/** Scene 1: a 30-core host (cap 5) with 2 live conductor batches ⊕ 3 ended claimed missions ⊕ (optionally) 1 running claimed mission. */
-export function claimSlotScene(root: string, opts: { running?: boolean; resume?: boolean } = {}): { before: number; after: number; cap: number; placed: number; ended: number } {
+/** Scene 1: the train host (cap 5) with 2 live conductor batches ⊕ 3 ended claimed missions ⊕ (optionally) 1 running claimed mission. */
+export async function claimSlotScene(root: string, opts: { running?: boolean; resume?: boolean; empty?: boolean; failed?: boolean; relaunch?: boolean } = {}) {
+  const facts = parse(readFileSync(join(import.meta.dir, '../../../../scenarios/ux-sim/night-train-world.yaml'), 'utf8'));
+  const { name: host, cpu } = facts.hosts.find((h: { pools: string[] }) => h.pools.includes('train')) as { name: string; cpu: number };
   const w = world(root);
   try {
     const start = new Date('2026-12-16T04:10:00Z');
     const now = new Date('2026-12-16T21:54:00Z');
-    const ids = [1, 2, 3, ...(opts.running ? [4] : [])];
-    for (const n of ids) {
-      const r = registerSupervisorMission(w.dir, w.missionHarvest, {
-        missionId: mid(n), host: 'worker-a', cell: `SIM-SLOT-${n}`, version: '9.9.18', priority: 'P1', title: 'sim', branch: `OP/sim-slot-${n}`,
-        checkout: `~/wt/sim-slot-${n}`, base: w.missionHarvest.base, seat: 'OP', claim: true,
-      }, new Date(now.getTime() - 60_000));   // a claim renewed a minute ago (the hold loop) — still live
-      if (!r.ok) throw new Error(r.why);
-    }
+    const ids = opts.empty ? [] : [1, 2, 3, ...(opts.running ? [4] : [])];
+    const register = (at: Date, missions = ids) => {
+      for (const n of missions) {
+        const r = registerSupervisorMission(w.dir, w.missionHarvest, {
+          missionId: mid(n), host, cell: `SIM-SLOT-${n}`, version: '9.9.18', priority: 'P1', title: 'sim', branch: `OP/sim-slot-${n}`,
+          checkout: `~/wt/sim-slot-${n}`, base: w.missionHarvest.base, seat: 'OP', claim: true,
+        }, at);
+        if (!r.ok) throw new Error(r.why);
+      }
+    };
+    register(new Date(+now - 60_000));
     // two batches the conductor itself placed on the same host
-    writeFileSync(ledgerPath({ dir: w.dir }), JSON.stringify({ goals: {}, pregates: {}, batches: {
-      'fc-1': { id: 'fc-1', host: 'worker-a', goals: ['G1'], at: start.toISOString(), state: 'placed', account: null },
-      'fc-2': { id: 'fc-2', host: 'worker-a', goals: ['G2'], at: start.toISOString(), state: 'placed', account: null },
+    writeFileSync(ledgerPath({ dir: w.dir }), JSON.stringify({ goals: {}, pregates: {}, batches: opts.empty ? {} : {
+      'fc-1': { id: 'fc-1', host, goals: ['G1'], at: start.toISOString(), state: 'placed', account: null },
+      'fc-2': { id: 'fc-2', host, goals: ['G2'], at: start.toISOString(), state: 'placed', account: null },
     } }));
     let ships = 0;
     const ports = {
-      hosts: () => ['worker-a'], batchHost: () => ({ cpus: 30, load1: 1, ramFreeMb: 64000 }),
-      readMission: (_h: string, _b: string, id?: string) => (id === mid(4) ? { status: 'running' } : { status: 'done', summary: 'committed' }),
+      hosts: () => [host], batchHost: () => ({ cpus: cpu, load1: 1, freeRamMb: 64000, totalRamMb: null }),
+      boards: () => [], openPrs: () => [], throughput: () => ({ lands: null, target: null }),
+      readMission: (_h: string, _b: string, id?: string) => {
+        if (id === mid(4)) return { status: 'running' };
+        if (opts.relaunch && id === mid(1)) return { status: 'failed', tried: [{
+          body: Object.keys(w.missionHarvest.relaunch.swap)[0], class: 'other', why: 'no turns', items: 0, output: false,
+        }] };
+        return { status: opts.failed ? 'failed' : 'done', summary: 'committed' };
+      },
+      relaunchMission: () => ({ ok: true, id: mid(5) }),
       readBatch: () => null,
       shipToHq: () => { ships++; return { ok: false, detail: 'sim: no ship expected' }; },
       boardList: () => [], boardSet: () => true, evidenceAdd: () => true,
@@ -56,15 +70,29 @@ export function claimSlotScene(root: string, opts: { running?: boolean; resume?:
     // first tick adopts the inbox lines (batches placed · nothing read yet) → every adopted batch counts
     const adoptOnly = { ...d, ports: { ...ports, readMission: () => ({ unreachable: 'sim: first read' }) } as unknown as ConductorPorts };
     nodeHarvest(adoptOnly);
-    const before = hostBatchRoom(d, readLedger(d), 'worker-a').left;
+    const before = hostBatchRoom(d, readLedger(d), host).left;
     nodeHarvest(d);   // the mission status reads: 3 done (claim keeps the harvest) · 1 running
+    const first = hostBatchRoom(d, readLedger(d), host);
+    register(now); // renew the same claims and re-read the persisted ledger
+    nodeHarvest(d);
+    const repeated = hostBatchRoom(d, readLedger(d), host);
     // a supervisor resumes mission 1 outside the conductor (a reply) → it runs again and takes its slot again
     if (opts.resume) nodeHarvest({ ...d, ports: { ...ports, readMission: (_h: string, _b: string, id?: string) => (id === mid(1) || id === mid(4) ? { status: 'running' } : { status: 'done', summary: 'committed' }) } as unknown as ConductorPorts });
+    if (opts.relaunch) {
+      // Let only the failed mission's claim expire so the real harvester retries it.
+      d.now = new Date(+now + (w.missionHarvest.claimMin + 1) * 60_000);
+      register(d.now, [2, 3]);
+      nodeHarvest(d);
+      if (readLedger(d).batches['mission-' + mid(1)]?.missionId !== mid(5)) throw new Error('mission did not relaunch');
+    }
     const l = readLedger(d);
-    const room = hostBatchRoom(d, l, 'worker-a');
+    const room = hostBatchRoom(d, l, host);
     if (ships) throw new Error('a claimed mission was shipped');
     const ended = Object.values(l.batches).filter(b => b.adopted?.endedAt && b.state === 'placed').length;
-    return { before, after: room.left, cap: room.cap, placed: room.placed, ended };
+    await nodeRead(d);
+    const { capacity } = JSON.parse(readFileSync(join(w.dir, 'candidates.json'), 'utf8'));
+    const busy = Array.from(String(capacity.why).matchAll(/ batch (\S+)/g), m => m[1]);
+    return { host, before, after: room.left, cap: room.cap, placed: room.placed, ended, first, repeated, busy };
   } finally { w.done(); }
 }
 
@@ -112,15 +140,21 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'MISSION-HARVEST-CLAIM-NO-SLOT',
   title: 'An ended mission held only by its claim takes no host batch slot',
   async run(ctx) {
-    const s = claimSlotScene(ctx.universeRoot);
-    ctx.recorder.event('mission.harvest.claim-slot', s);
-    if (s.cap !== 5 || s.before !== 0 || s.after !== 3 || s.ended !== 3) return { ok: false, reason: 'done-claim slots', diff: JSON.stringify(s) };
-    const r = claimSlotScene(ctx.universeRoot, { running: true });
-    ctx.recorder.event('mission.harvest.claim-slot', { running: true, ...r });
-    if (r.after !== 2 || r.ended !== 3) return { ok: false, reason: 'a running claimed mission keeps its slot', diff: JSON.stringify(r) };
-    const q = claimSlotScene(ctx.universeRoot, { resume: true });
-    ctx.recorder.event('mission.harvest.claim-slot', { resume: true, ...q });
-    if (q.after !== 2 || q.ended !== 2) return { ok: false, reason: 'a resumed mission takes its slot again', diff: JSON.stringify(q) };
+    for (const [mode, opts, placed, ended] of [
+      ['done', {}, 2, 3], ['empty', { empty: true }, 0, 0], ['failed', { failed: true }, 2, 3],
+      ['running', { running: true }, 3, 3], ['resume', { resume: true }, 3, 2], ['relaunch', { relaunch: true }, 3, 2],
+    ] as const) {
+      const s = await claimSlotScene(ctx.universeRoot, opts);
+      ctx.recorder.event('mission.harvest.claim-slot', { mode, ...s });
+      const initial = mode === 'resume' || mode === 'relaunch' ? 2 : placed;
+      const expectedBusy = mode === 'empty' ? [] : ['fc-1', 'fc-2'];
+      if (mode === 'running' || mode === 'resume' || mode === 'relaunch') expectedBusy.push('mission-' + mid(mode === 'running' ? 4 : 1));
+      if (s.cap !== 5 || s.before !== (mode === 'empty' ? 5 : 0) || s.ended !== ended ||
+          [s.first, s.repeated].some(r => r.placed !== initial || r.left !== 5 - initial) ||
+          s.placed !== placed || s.after !== 5 - placed || s.busy.sort().join() !== expectedBusy.sort().join()) {
+        return { ok: false, reason: mode + ' claim occupancy', diff: JSON.stringify(s) };
+      }
+    }
     return { ok: true };
   },
 }, {

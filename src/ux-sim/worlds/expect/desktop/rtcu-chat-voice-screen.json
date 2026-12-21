@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/RTCU-CHAT-VOICE-SCREEN": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Typed and synthetic-voice screen tasks pass the chat gate (first-use disclosure + consent) into a fake-brain background run and end in exactly one card; declining consent → 0 runs; Esc twice → one stopped card."
+    }
+  }
+}

@@ -1,6 +1,9 @@
-import { deepStrictEqual, equal, match, ok } from 'node:assert/strict';
+import { deepStrictEqual, equal, match } from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { parse } from 'yaml';
+import { loadSpotPolicy } from '../../../res-graphs/spot-workers.js';
+import { readResBudget } from '../../../res-graphs/spend.js';
 import { decideCapacity, parseCapacityPolicy, type RequestRow } from '../../../kit/gate-desk/capacity.js';
 import { openTriggerRegistry, readTriggerDecl, registerTrigger, tickTriggers } from '../../../loops/trigger-registry.js';
 import { wakeSpotWorkers } from '../../../kit/gate-desk/spot-wake.js';
@@ -9,15 +12,29 @@ import type { SimWorldScenario } from '../types.js';
 
 const repo = resolve(import.meta.dir, '../../../..');
 const now = new Date('2026-12-15T01:00:00Z');
+const cap = parse(readFileSync(join(repo, 'graphs/loop-agents/gate-desk/agent.yaml'), 'utf8')).phase.knobs.scale_slots_max.ACCEL as number;
+const budget = readResBudget()!;
+const limit = budget.monthlyCapKrw / budget.usdKrw;
 const graph = 'guardian-spot-workers';
 
 export async function runDecisionStallProof(universeRoot: string, mutateWake = false): Promise<void> {
-  async function scene(needSlots: number, spend = 0, quota = 100, trigger = false) {
+  async function scene(needSlots: number, spend = 0, quota = 100, trigger = false, heldDuringProbe = 0) {
     const root = mkdtempSync(join(universeRoot, 'spot-decision-'));
-    const req: RequestRow = { v: 1, id: 'desk-1', type: 'request', kind: 'scale-up', at: '2026-12-15T00:59:00Z', by: 'GATE-DESK', why: 'queue', lane: 'test-run', slots: 3, ttlMin: 10, expiresAt: '2026-12-15T01:09:00Z', reason: { queued: 30, oldestAgeMin: 5, estMin: 3, targetMin: 10, running: 0, room: 0, needSlots } };
-    const answer = decideCapacity({ rows: [req], nowMs: now.getTime(), planCapSlots: 27, policy: parseCapacityPolicy(readFileSync(join(repo, 'graphs/policies/job-kinds.yaml'), 'utf8')), candidates: [], leases: [], failures: [], spend: { estKrw: 0, capKrw: 4200000, usdKrw: 1400 } }, { requestLease: () => { throw Error('unexpected lease'); }, releaseLease: () => {}, card: () => 'unexpected' });
+    const req: RequestRow = { v: 1, id: 'desk-1', type: 'request', kind: 'scale-up', at: '2026-12-15T00:59:00Z', by: 'GATE-DESK', why: 'queue', lane: 'pregate', slots: 3, ttlMin: 10, expiresAt: '2026-12-15T01:09:00Z', reason: { queued: 30, oldestAgeMin: 5, estMin: 3, targetMin: 10, running: 0, room: 0, needSlots } };
+    const answer = decideCapacity({ rows: [req], nowMs: now.getTime(), planCapSlots: cap, policy: parseCapacityPolicy(readFileSync(join(repo, 'graphs/policies/job-kinds.yaml'), 'utf8')), candidates: [], leases: [], failures: [], spend: { estKrw: 0, capKrw: budget.monthlyCapKrw, usdKrw: budget.usdKrw } }, { requestLease: () => { throw Error('unexpected lease'); }, releaseLease: () => {}, card: () => 'unexpected' });
     const op: string[] = [];
-    const w = spotWorld(root, { now, monthSpendUsd: spend, monthlyKrw: 5600000, quotaAvailable: () => quota, deskRows: () => [req, ...answer.rows], askOp: (_, detail) => op.push(detail) });
+    const rows = [req, ...answer.rows];
+    let probed = false;
+    const w = spotWorld(root, { now, monthSpendUsd: spend, monthlyKrw: budget.monthlyCapKrw * 2,
+      quotaAvailable: () => {
+        // A concurrent desk lease settles between the guard and the first reservation.
+        if (!probed && heldDuringProbe) rows.push({ ...answer.room, id: 'concurrent-room', lanes: {
+          pregate: [{ host: req.id, slots: heldDuringProbe, freeSlots: 0, leaseId: 'lease', grantedAt: now.toISOString(), expiresAt: null }],
+        } });
+        probed = true;
+        return quota;
+      },
+      deskRows: () => rows, askOp: (_, detail) => op.push(detail) });
     try {
       if (trigger) {
         const db = openTriggerRegistry(root);
@@ -34,7 +51,7 @@ export async function runDecisionStallProof(universeRoot: string, mutateWake = f
           equal(w.calls.filter(x => x.startsWith('launch:')).length, 1);
           const launches = w.events().filter(e => e.kind === 'launch');
           equal(launches.length, 1);
-          deepStrictEqual({ decidedBy: launches[0].decidedBy, requestIds: launches[0].requestIds, market: launches[0].market, instanceId: launches[0].instanceId }, { decidedBy: 'standing', requestIds: ['desk-1'], market: 'spot', instanceId: 'i-spot-aws-sim-1' });
+          deepStrictEqual({ decidedBy: launches[0].decidedBy, requestIds: launches[0].requestIds, market: launches[0].market, instanceId: launches[0].instanceId }, { decidedBy: 'standing', requestIds: ['desk-1'], market: 'spot', instanceId: w.fleet().workers[0]?.instanceId });
           equal(w.fleet().workers[0]?.state, 'ready');
           w.tick(1); await w.walk(graph);
           equal(w.calls.filter(x => x.startsWith('launch:')).length, 1, 'no duplicate launch');
@@ -43,18 +60,22 @@ export async function runDecisionStallProof(universeRoot: string, mutateWake = f
       } else {
         if (needSlots === 0) equal(wakeSpotWorkers(root, answer.responses, now), null);
         const path = await w.walk(graph);
-        if (needSlots === 28 || spend === 3100) {
-          deepStrictEqual(path, ['facts', 'guard', 'report', 'done']);
-          equal(op.length, 1); match(op[0], needSlots === 28 ? /scale_slots_max/ : /budget/);
-          deepStrictEqual(w.calls, []);
-        } else if (spend === 2999) {
+        const { demand, scaleUp } = w.deps().policy;
+        const fits = Math.floor((cap - heldDuringProbe) / demand.slotsPerWorker);
+        if (spend > limit || !fits) {
+          deepStrictEqual(path, !fits ? ['facts', 'guard', 'launch', 'report', 'done'] : ['facts', 'guard', 'report', 'done']);
+          equal(op.length, 1); match(op[0], !fits ? /scale_slots_max/ : /budget/);
+          equal(w.calls.filter(x => x.startsWith('launch:')).length, 0);
+        } else if (spend === limit - 1) {
           deepStrictEqual(path, ['facts', 'guard', 'launch', 'report', 'done']);
           equal(op.length, 1); match(op[0], /budget/);
           equal(w.calls.filter(x => x.startsWith('launch:')).length, 0);
-        } else if (needSlots === 27) {
+        } else if (needSlots && quota) {
           deepStrictEqual(path.slice(0, 3), ['facts', 'guard', 'launch']);
-          const n = w.calls.filter(x => x.startsWith('launch:')).length;
-          ok(n > 0 && n <= Math.min(9, w.deps().policy.scaleUp.stepMax)); deepStrictEqual(op, []);
+          const launches = w.events().filter(e => e.kind === 'launch');
+          equal(launches.length, Math.min(fits, scaleUp.stepMax, Math.ceil(needSlots / demand.slotsPerWorker)));
+          for (const e of launches) deepStrictEqual([e.decidedBy, e.market, e.slots, e.held], ['standing', 'spot', needSlots, heldDuringProbe]);
+          deepStrictEqual(op, []);
         } else {
           deepStrictEqual(path, needSlots === 0 ? ['facts', 'guard', 'report', 'done'] : ['facts', 'guard', 'launch', 'report', 'done']);
           equal(w.calls.filter(x => x.startsWith('launch:')).length, 0);
@@ -64,7 +85,11 @@ export async function runDecisionStallProof(universeRoot: string, mutateWake = f
     } finally { w.restoreEnv(); rmSync(root, { recursive: true, force: true }); }
   }
   await scene(3, 0, 100, true);
-  await scene(28); await scene(3, 3100); await scene(0); await scene(3, 0, 0); await scene(3, 2999); await scene(27);
+  await scene(26, 0, 100, false, cap - loadSpotPolicy().demand.slotsPerWorker); // #428988, one worker still fits
+  await scene(26, 0, 100, false, cap);
+  await scene(26);
+  await scene(cap + 1);
+  await scene(3, limit + 1); await scene(0); await scene(3, 0, 0); await scene(3, limit - 1); await scene(cap);
 }
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{

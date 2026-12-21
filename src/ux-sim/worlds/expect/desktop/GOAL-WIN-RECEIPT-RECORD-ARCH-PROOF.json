@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/GOAL-WIN-RECEIPT-RECORD-ARCH-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "eln land win-receipt record --arch arm64 refuses on an x64-sensitive PR (paths · labels · markers, policy prl.x64_sensitive); x86_64, plain-PR arm64 and absent flags pass."
+    }
+  }
+}

@@ -11,7 +11,7 @@
 import { appendFileSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse } from 'yaml';
-import { BACKUP_POLICY_PATH, GOLDEN_POLICY_PATH, homeIn, judgeDoor, kstSec, type Ctx, type DoorObservation } from './dr-failover-door.js';
+import { BACKUP_POLICY_PATH, GOLDEN_POLICY_PATH, homeIn, judgeDoor, kstSec, type Ctx, type DoorObservation, type DoorPorts } from './dr-failover-door.js';
 import { kst } from './dr-ladder.js';
 
 export function standbyClaimNames(target: string, peers: { HostName?: string; DNSName?: string; Online?: boolean }[]): string[] {
@@ -41,7 +41,7 @@ export function liveGetMe(configDir: string, fetchImpl: typeof fetch = fetch): G
       const r = await fetchImpl(`https://api.telegram.org/bot${token}/getMe`, { signal: AbortSignal.timeout(15_000) });
       const j = await r.json() as { ok?: boolean; description?: string };
       return j.ok ? { ok: true } : { ok: false, why: `telegram ${r.status} ${j.description ?? ''}`.trim().slice(0, 120) };
-    } catch (e) { return { ok: false, why: String(e).slice(0, 120) }; }
+    } catch { return { ok: false, why: 'getMe request failed' }; }
   };
 }
 
@@ -65,7 +65,7 @@ export async function measureLiveness(c: Ctx, observe: () => DoorObservation, ge
   const ladderAt = ladderRow ? kstSec(ladderRow.at) : null;
   if (ladderAt === null) add('ladder-fresh', 'unmeasured', 'no readable live ladder row in the DR ledger');
   else {
-    const age = Math.round((now - ladderAt) / 60);
+    const age = Math.ceil((now - ladderAt) / 60);
     add('ladder-fresh', age <= L.ladderMaxAgeMin ? 'ok' : 'broken', `ladder last live tick ${age}m ago (limit ${L.ladderMaxAgeMin}m)`);
   }
   const probed = ladderRow?.obs?.hq?.host ?? '';
@@ -98,7 +98,7 @@ export async function measureLiveness(c: Ctx, observe: () => DoorObservation, ge
       const [name, ts] = r.stdout.trim().split(/\s+/);
       const t = ts ? Date.parse(ts) : NaN;
       if (r.status !== 0 || !Number.isFinite(t)) add('golden', 'unmeasured', `golden ${hq.family} unreadable from this host`);
-      else { const h = Math.round((now * 1000 - t) / 36e5); add('golden', h <= L.goldenMaxAgeH ? 'ok' : 'broken', `golden ${name} ${h}h old (limit ${L.goldenMaxAgeH}h)`); }
+      else { const h = Math.ceil((now * 1000 - t) / 36e5); add('golden', h <= L.goldenMaxAgeH ? 'ok' : 'broken', `golden ${name} ${h}h old (limit ${L.goldenMaxAgeH}h)`); }
     }
   } catch { add('golden', 'unmeasured', 'golden policy unreadable'); }
 
@@ -106,6 +106,7 @@ export async function measureLiveness(c: Ctx, observe: () => DoorObservation, ge
   try {
     const b = parse(ports.readText(BACKUP_POLICY_PATH)) as { rpo?: { tail_min?: number; incr_min?: number; full_min?: number }; destinations?: { kind?: string; uri?: string; enabled?: boolean }[] };
     const lim = { tail: b.rpo?.tail_min, incr: b.rpo?.incr_min, full: b.rpo?.full_min };
+    if (Object.values(lim).some(x => typeof x !== 'number' || !Number.isFinite(x) || x <= 0)) throw new Error('invalid RPO');
     let done = false;
     for (const d of (b.destinations ?? []).filter((x) => x.kind === 'gcs' && x.enabled !== false && x.uri)) {
       const r = ports.run('gcloud', ['storage', 'cat', `${d.uri}/LATEST.json`]);
@@ -113,7 +114,7 @@ export async function measureLiveness(c: Ctx, observe: () => DoorObservation, ge
       let l: { full_at?: string; incr_at?: string; tail_at?: string; tail_checked_at?: string };
       try { l = JSON.parse(r.stdout); } catch { continue; }
       const ms = (...v: (string | undefined)[]) => { const f = v.map((x) => (x ? Date.parse(x) : NaN)).filter(Number.isFinite); return f.length ? Math.max(...f) : null; };
-      const age = (m: number | null) => (m === null ? null : Math.round((now * 1000 - m) / 60000));
+      const age = (m: number | null) => (m === null ? null : Math.ceil((now * 1000 - m) / 60000));
       const ages = { full: age(ms(l.full_at)), incr: age(ms(l.incr_at, l.full_at)), tail: age(ms(l.tail_at, l.tail_checked_at, l.incr_at, l.full_at)) };
       const over = (['tail', 'incr', 'full'] as const).filter((k) => typeof lim[k] === 'number' && (ages[k] === null || ages[k]! > lim[k]!));
       add('backup', over.length ? 'broken' : 'ok', `${d.uri} · tail ${ages.tail ?? '?'}m/${lim.tail}m · incr ${ages.incr ?? '?'}m/${lim.incr}m · full ${ages.full ?? '?'}m/${lim.full}m${over.length ? ` · over: ${over.join(',')}` : ''}`);
@@ -127,7 +128,7 @@ export async function measureLiveness(c: Ctx, observe: () => DoorObservation, ge
     const r = ports.run('gcloud', ['storage', 'ls', '-l', '-r', L.credUri]);
     const times = [...r.stdout.matchAll(/\b(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z)\b/g)].map((m) => Date.parse(m[1]!)).filter(Number.isFinite);
     if (r.status !== 0 || !times.length) add('cred-bundle', 'unmeasured', `${L.credUri} unreadable from this host`);
-    else { const m = Math.round((now * 1000 - Math.max(...times)) / 60000); add('cred-bundle', m <= L.credMaxAgeMin ? 'ok' : 'broken', `${L.credUri} newest object ${m}m old (limit ${L.credMaxAgeMin}m)`); }
+    else { const m = Math.ceil((now * 1000 - Math.max(...times)) / 60000); add('cred-bundle', m <= L.credMaxAgeMin ? 'ok' : 'broken', `${L.credUri} newest object ${m}m old (limit ${L.credMaxAgeMin}m)`); }
   }
 
   // ⑧ standby: pings and its heartbeat view is fresh (the ladder's own measurement in its newest row).
@@ -135,7 +136,7 @@ export async function measureLiveness(c: Ctx, observe: () => DoorObservation, ge
   if (!c.standby) add('standby-view', 'unmeasured', 'no standby configured (hq.standby)');
   else if (!sb || sb.viewAgeSec === undefined) add('standby-view', 'unmeasured', `standby ${c.standby}: no ladder measurement`);
   else {
-    const v = sb.viewAgeSec === null ? null : Math.round(sb.viewAgeSec / 60);
+    const v = sb.viewAgeSec === null ? null : Math.ceil(sb.viewAgeSec / 60);
     add('standby-view', sb.ping === true && v !== null && v <= L.standbyViewMaxMin ? 'ok' : 'broken', `standby ${c.standby} ping ${sb.ping === true ? '✓' : sb.ping === false ? '✗' : '?'} · view ${v ?? '?'}m (limit ${L.standbyViewMaxMin}m)`);
   }
 
@@ -144,8 +145,10 @@ export async function measureLiveness(c: Ctx, observe: () => DoorObservation, ge
     const target = lp.promotion.cloudTarget;
     let peers: { HostName?: string; DNSName?: string; Online?: boolean }[] | null = null;
     try {
-      const s = JSON.parse(ports.run('tailscale', ['status', '--json']).stdout || '{}') as { Peer?: Record<string, { HostName?: string; DNSName?: string; Online?: boolean }> };
-      peers = s.Peer ? Object.values(s.Peer) : null;
+      const status = ports.run('tailscale', ['status', '--json']);
+      const s = JSON.parse(status.stdout || '{}') as { BackendState?: string; Peer?: Record<string, { HostName?: string; DNSName?: string; Online?: boolean }> };
+      peers = status.status === 0 && s.BackendState === 'Running' && s.Peer && typeof s.Peer === 'object' && !Array.isArray(s.Peer)
+        ? Object.values(s.Peer) : null;
     } catch { peers = null; }
     if (!peers) add('tailnet-name', 'unmeasured', 'tailscale status unreadable');
     else {
@@ -167,16 +170,30 @@ export function livenessLine(r: LivenessReport): string {
 /** The subcommand: measure → print → ledger row → a DR card when broken (or unmeasured, when the policy says so). */
 export async function drLivenessMain(argv: readonly string[], c: Ctx, configDir: string, observe: () => DoorObservation, getMe: GetMe = liveGetMe(configDir)): Promise<number> {
   const r = await measureLiveness(c, observe, getMe);
-  if (argv.includes('--json')) c.out(JSON.stringify(r, null, 1));
-  else { c.out(livenessLine(r)); for (const x of r.rings) c.out(`  ${x.state === 'ok' ? 'OK   ' : x.state === 'broken' ? 'BROKEN' : '?    '} ${x.id.padEnd(20)} ${x.text}`); }
-  const alert = r.broken.length > 0 || (c.dp.liveness.alertOnUnmeasured && r.unmeasured.length > 0);
-  let card: { sent: boolean; why?: string } | null = null;
-  if (alert && !argv.includes('--no-send')) {
-    const bad = r.rings.filter((x) => x.state === 'broken' || (c.dp.liveness.alertOnUnmeasured && x.state === 'unmeasured'));
-    card = await c.ports.send(`🩺 DR trigger path · ${r.at} · ${bad.length} ring(s) need a fix\n${bad.map((x) => `• ${x.id}: ${x.text}`).join('\n')}\nRun: hq-failover liveness (control host)`);
+  return publish(argv, c.ports, c.lp, c.out, r, c.dp.liveness.alertOnUnmeasured);
+}
+
+// The ladder owns the emergency channel and receipt path independently of the door thresholds.
+export function reportPolicyFailure(argv: readonly string[], ports: DoorPorts, lp: Ctx['lp'], out: Ctx['out']) {
+  const rings = ['ladder-fresh', 'ladder-probes-holder', 'bot-poller', 'door-dry-run', 'golden', 'backup', 'cred-bundle', 'standby-view', 'tailnet-name']
+    .map(id => ({ id, state: 'unmeasured' as const, text: 'door policy unreadable or invalid' }));
+  return publish(argv, ports, lp, out, { at: kst(ports.now()).full, rings, broken: [], unmeasured: rings.map(x => x.id), ok: false }, true);
+}
+
+async function publish(argv: readonly string[], ports: DoorPorts, lp: Ctx['lp'], out: Ctx['out'], r: LivenessReport, alertUnknown: boolean) {
+  const bad = r.rings.filter(x => x.state === 'broken' || (alertUnknown && x.state === 'unmeasured'));
+  const summary = livenessLine(r);
+  const command = 'bun src/hq/dr-failover-door.ts liveness' + (argv.includes('--json') ? ' --json' : '') + (argv.includes('--no-send') ? ' --no-send' : '');
+  let card = null;
+  if (bad.length && !argv.includes('--no-send')) {
+    const text = bad.map(x => `• ${x.id}: ${x.text}`).join('\n');
+    try { card = await ports.send(`🩺 DR trigger path · ${r.at} · ${bad.length} ring(s) need a fix\n${text}\nRun: hq-failover liveness (control host)`); }
+    catch { card = { sent: false, why: 'DR delivery failed' }; }
   }
-  const dir = homeIn(c.ports.home, c.lp.paths.stateDir);
+  const row = JSON.stringify({ ...r, summary, command, card });
+  out(argv.includes('--json') ? row : summary);
+  const dir = homeIn(ports.home, lp.paths.stateDir);
   mkdirSync(dir, { recursive: true });
-  appendFileSync(join(dir, c.dp.liveness.ledger), `${JSON.stringify({ ...r, card: card ? { sent: card.sent, why: card.why } : null })}\n`);
+  appendFileSync(join(dir, lp.paths.livenessLedger), row + '\n');
   return r.ok ? 0 : 1;
 }

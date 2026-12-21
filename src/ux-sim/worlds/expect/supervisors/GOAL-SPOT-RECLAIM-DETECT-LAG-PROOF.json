@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SPOT-RECLAIM-DETECT-LAG-PROOF": {
+      "expect": "green",
+      "greenSince": "SPOT-RECLAIM-DETECT-LAG",
+      "reason": "A lease tick writes 14 confirmed reclaim facts, records an unavailable API and leaves running workers ready."
+    }
+  }
+}

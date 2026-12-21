@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { tickLand } from '../land-graph/land-graph.js';
 import { defaultLandDeps, ghInvocation, landToolPath, landTscFirstHost, ratchetEnv, repoSlugFromUrl, resolveLandPrNow, resolveLandRepo, spawnLand } from './land-graph-cli.js';
-import { invalidateOpenPrSnapshot } from '../kit/gh-governor/open-pr-snapshot.js';
+import { invalidateOpenPrSnapshot, snapshotPath } from '../kit/gh-governor/open-pr-snapshot.js';
 import { resetElanousConfigDir, setElanousConfigDir } from '../elanous-config-dir.js';
 import { runRepairLandingProof } from '../ux-sim/sim-world/land/GOAL-POST-LAND-CORE-45695-PROOF.js';
 
@@ -82,6 +82,8 @@ test('same-head label change from gh re-judges a refused PR on the next tick', a
     receipt: join(receiptDir, 'receipt.json'), receiptSha256: createHash('sha256').update(receiptBytes).digest('hex') }));
   let guards = 0;
   const d = defaultLandDeps({ stateRoot: nonRepo, mode: 'live', org: { path: org },
+    // Train intake stops at ready. Exercise the single-PR guard with one available slot.
+    deskSubmitRetire: false, desk: null, slots: 1, slotsNow: () => 1,
     receipt: () => ({ dir: receiptDir, head: pr.headRefOid, host: 'test', focused: ['x'], rawDir: '/raw' }),
     olderReceiptHead: () => null, focused: () => ({ pass: 1, fail: 0 }), security: () => [],
     // Keep the pre-merge reread on the fake snapshot, not host-local refs for a real PR number.
@@ -167,3 +169,17 @@ test('repair CLI verifies the replacement and notices the exhausted original onc
   const { checked, open, noticed, once, closed } = await runRepairLandingProof(nonRepo);
   expect({ checked, open, noticed, once, closed }).toEqual({ checked: true, open: true, noticed: true, once: true, closed: true });
 }, 60_000);
+
+test('landed reads use the supplied state root for the shared open snapshot', async () => {
+  setElanousConfigDir(nonRepo);
+  process.env.GH_REPO = 'acme/widget';
+  writeFileSync(join(nonRepo, 'config.json'), JSON.stringify({ land: { graph: { repo: nonRepo } } }));
+  process.env.LAND_GRAPH_GH = join(nonRepo, 'no-network');
+  const stateRoot = join(nonRepo, 'isolated');
+  const file = snapshotPath(stateRoot, { slug: process.env.GH_REPO });
+  mkdirSync(join(file, '..'), { recursive: true });
+  writeFileSync(file, JSON.stringify({ v: 1, fetchedAt: Date.now(), prs: [{ number: 1 }] }));
+  const deps = defaultLandDeps({ stateRoot });
+  expect(await deps.landedPr!(1)).toBeNull();
+  expect(deps.landedReadStats!()).toMatchObject({ localOpen: 1, gh: 0 });
+});

@@ -1,3 +1,4 @@
+import { collectMachines } from './machine-bundles.js';
 import { winPolicy, winStore } from './win-real-machine.js';
 import { openCore, coreProofSettled, readReviewProof, reviewScenePass, type ReviewProof } from '../kit/review-loop/proof.js';
 import { isUnparsedFailPlaceholder } from '../kit/review-loop/unparsed-placeholder.js';
@@ -472,8 +473,7 @@ export type ReviewAdmission =
       readonly openCore?: true;
       /** OP-WAIVER-CORE-SCOPE: why the OP stamp on this head did not cover its FAIL. */
       readonly opCoreRefused?: string;
-      /** Keep the review request visible while preventing either train lane from boarding. */
-      readonly boardingHold?: 'win-real-machine-missing' | 'win-real-machine-fail' };
+    };
 
 /** PREGATE-AUTO-READY-RESPECTS-REVIEW C9: the open review must an admission reports for the head — a blocking FAIL (review-fail) or an
  *  open core awaiting its delta verdict — its why · null = none (admitted, held, or only waiting for a first review). The PR triage
@@ -733,7 +733,9 @@ function reviewAdmissionOf(f: ReviewHoldFacts, policy: ReviewHoldPolicy): Review
   const reread = policy.unknownCountReread ?? 0;
   const atMs = (r: ReviewRecord) => Date.parse(r.at);
   const superseded = (r: ReviewRecord) => reread > 0 && unknown(r) && Number.isFinite(atMs(r))
-    && mine.some(x => x !== r && !unknown(x) && Number.isFinite(atMs(x)) && atMs(x) > atMs(r));
+    // A re-read can supply a count, but cannot close an explicit core finding on unchanged code.
+    && mine.some(x => x !== r && !unknown(x) && Number.isFinite(atMs(x)) && atMs(x) > atMs(r)
+      && (x.head !== r.head || !r.proof || !openCore(r.proof).length));
   // REVIEW-DELTA-PR-OWN-DIFF FU (OP 12-15 · #46280): the newest verdict of one PR-own diff identity stands across its heads — a FAIL
   // measured on ANOTHER head is overruled by a later clear review of a head other than that FAIL's own (the train readback's rule ·
   // reviewSettledOn). fail_blocks_head still binds a FAIL on its own head (no reviewer shopping on one head); a main merge alone makes
@@ -1069,9 +1071,14 @@ export function createReviewIndex(configRoot: string, accept: Accept,
               ...(parsed.postLandProof ? { postLandProof: parsed.postLandProof } : {}) } as ReviewRecord, parsed.findingsUnreadable, fv));
             continue;
           }
-          // Keep legacy verdicts even when a ledger row exists for the head: they may be different reviews. (A scoped record beside the
-          // head is never the head's classified review — the listing order must not let it hide the head's own file.)
-          if (!parsed.demotedCore && rows.some(r => r.head === parsed.headCommit && r.proof && r.scope === undefined)) continue;
+          // Only deduplicate an open head-file FAIL if the ledger still holds every open core.
+          const open = fv.includes(parsed.verdict.toLowerCase()) ? openCore(parsed.proof) : [];
+          if (!parsed.demotedCore && ledgerRows.some(r => {
+            if (r.head !== parsed.headCommit || !r.proof) return false;
+            if (!open.length) return true;
+            const held = openCore(r.proof);
+            return fv.includes(r.verdict.toLowerCase()) && open.every(f => held.some(other => other.text === f.text));
+          })) continue;
           // A standalone legacy file retains the writer's empty-list convention. With ledger evidence
           // for this head, an omitted count needs an unambiguous pair before it can clear a FAIL.
           const security = parsed.securityFindingsUndefined && parsed.ownSecurity === 0 && ledgerRows.some(r => r.head === parsed.headCommit)
@@ -1361,7 +1368,6 @@ export function createLiveReviewHold(o: {
   readonly postLand?: () => boolean;
 }): LiveReviewHold {
   const reviews = createReviewIndex(o.configRoot, o.accept);
-  const check = 'win-real-machine';
   let windows: ReturnType<typeof winStore> | undefined;
   let lastPolicy: ReturnType<typeof winPolicy> | undefined;
   function windowsGate() {
@@ -1375,6 +1381,8 @@ export function createLiveReviewHold(o: {
   const pol = o.policy ?? (() => loadReviewHoldPolicy());
   return {
     admission(pr, receiptDir, landHold, alt = []) {
+      try { collectMachines(o.stateRoot, pr, windowsGate().applies(pr.files)); }
+      catch (error) { console.error('Machine bundle intake failed', error); }
       const policy = pol();
       const postLand = (o.postLand ?? (() => liveSecurityReviewState(new Date()).advisory))();
       let security: PregateSecurity = 'unreadable';
@@ -1443,14 +1451,6 @@ export function createLiveReviewHold(o: {
         ...(o.repairPushMark ? { repairPush: () => o.repairPushMark!(pr.head, policy) } : {}),
         ...(o.nowIso ? { now: Date.parse(o.nowIso()) } : {}),
       }, policy);
-      // Preserve pending review requests and all other existing refusals.
-      if (a.admit || a.cls === 'review-required') {
-        const win = windowsGate().decide({ ...pr, check });
-        if (win === 'missing' || win === 'receipt-fail') {
-          const why = win === 'missing' ? 'win-real-machine-missing' : 'win-real-machine-fail';
-          return a.admit ? { admit: false, cls: 'held', why } : { ...a, boardingHold: why };
-        }
-      }
       if (a.carried) try { o.onCarried?.(pr.number, pr.head, a.carried); } catch { /* observation only */ }
       // OP-WAIVER-CORE-SCOPE: the post-land cover — one audit row (COS daily list) ⊕ a post-land security FU row for a security waiver
       // #48239 r1: no admission without its cover — a failed write refuses this tick (the next tick writes and admits)
@@ -1462,12 +1462,11 @@ export function createLiveReviewHold(o: {
     },
     fp(pr) {
       const policy = pol();
-      const win = pr.files && pr.head ? windowsGate().decide({ check, number: pr.number, files: pr.files, head: pr.head }) : 'not-windows';
       // OP-WAIVER-CORE-SCOPE (#48239 r1): a cached decision flips when this head's OP stamp or the op_core_scope policy changes
       const scopeKey = policy.opCoreScope ? `${policy.opCoreScope.approvedByMarker}|${policy.opCoreScope.auditLedger}` : 'off';
       const stamps = reviews.coreStamps(pr.number);
       const op = stamps.length ? `op:${createHash('sha256').update(JSON.stringify(stamps)).digest('hex').slice(0, 16)}:${scopeKey}/` : policy.opCoreScope ? '' : 'op:off/';
-      return op + (win === 'not-windows' ? '' : win + '/') + reviewHoldFingerprint({ title: pr.title, labels: pr.labels ?? [], reviews: reviews(pr.number), waivers: readReviewWaivers(o.stateRoot, policy, pr.number),
+      return op + reviewHoldFingerprint({ title: pr.title, labels: pr.labels ?? [], reviews: reviews(pr.number), waivers: readReviewWaivers(o.stateRoot, policy, pr.number),
         ...(pr.files ? { files: pr.files } : {}), ...(o.nowIso ? { now: Date.parse(o.nowIso()) } : {}) }, policy);
     },
   };

@@ -15,6 +15,8 @@ import { assertSharedSecretId, isAppSecretId, type SecretBackend, type SecretBac
 import { assertCredentialSlotId, assertTransferableStaticCredentialSlotId } from './cred-slot-schema.js';
 import { appSecretId, appSecretIdForExistingApp, appSecretLockKeyForLegacyId, beginAppSecretEvent, createAppSecretEvent, finishAppSecretEvent, hasAppSecretEventForId, hasCommittedAppSecretRevoke, recoverAppSecretEvents, syncAppSecretLedgerDurability, withAppSecretLock, withAppSecretLockSync } from './app-secret-ledger.js';
 
+import type { WritableDpapi } from '../../../platform/dpapi-node.js';
+import { openSecretEnvelope, parseSecretRef } from './dpapi-envelope.js';
 import * as nativeDpapi from '../../../platform/dpapi.js';
 import type { Dpapi } from '../../../platform/dpapi.js';
 import { detectLocale } from '../../../expression/locale.js';
@@ -140,6 +142,10 @@ export interface AppSecretRevokeResult {
   alreadyAbsent: boolean;
 }
 
+function restorableSecrets(secrets: SecretsFile['secrets']) {
+  return Object.fromEntries(Object.entries(secrets).filter(([id]) => !isAppSecretId(id) || !hasAppSecretEventForId(id)));
+}
+
 function writeSecretsFile(s: SecretsFile, beforeDirectorySync?: () => void, allowRawRecovery = false): void {
   const path = secretsPath();
   mkdirSync(dirname(path), { recursive: true });
@@ -164,7 +170,7 @@ function writeSecretsFile(s: SecretsFile, beforeDirectorySync?: () => void, allo
       }
     }
     if (previous) {
-      const restorable = Object.fromEntries(Object.entries(previous.secrets).filter(([id]) => !isAppSecretId(id) || !hasAppSecretEventForId(id)));
+      const restorable = restorableSecrets(previous.secrets);
       backupContents = serializeSecrets({ ...previous, secrets: restorable }, adapter);
     }
   }
@@ -173,6 +179,11 @@ function writeSecretsFile(s: SecretsFile, beforeDirectorySync?: () => void, allo
     warnedDpapiFallback = true;
     (secretFileSyncHooks.warn ?? console.warn)(dpapiMessages[detectLocale() === 'ko' ? 'ko' : 'en'].fallback);
   }
+  commitSecrets(path, contents, previousPath, backupContents, beforeDirectorySync);
+}
+
+function commitSecrets(path: string, contents: string, previousPath?: string, backupContents?: string, beforeDirectorySync?: () => void) {
+  const backup = `${path}.bak`;
   const tmp = `${path}.${randomUUID()}.tmp`;
   const backupTmp = `${path}.${randomUUID()}.bak.tmp`;
   try {
@@ -192,6 +203,7 @@ function writeSecretsFile(s: SecretsFile, beforeDirectorySync?: () => void, allo
     }
     renameSync(tmp, path);
     beforeDirectorySync?.();
+    if (process.platform === 'win32') return; // Node cannot open a directory for fsync on Windows.
     const dirFd = openSync(dirname(path), 'r');
     try { syncSecretDirectory(dirFd); }
     finally { closeSync(dirFd); }
@@ -199,6 +211,57 @@ function writeSecretsFile(s: SecretsFile, beforeDirectorySync?: () => void, allo
     if (existsSync(tmp)) unlinkSync(tmp);
     if (existsSync(backupTmp)) unlinkSync(backupTmp);
   }
+}
+
+// Electron has no Bun FFI. Keep unrelated slots encrypted, including in the backup.
+export function protectedSiteVault(dpapi: WritableDpapi) {
+  if (!dpapi.available()) throw new SecretFileProtectionError('unavailable', undefined);
+  const path = secretsPath();
+  function check(id: string) {
+    if (!id.startsWith('site:')) throw new Error('Expected a site handle');
+  }
+  function snapshot() {
+    const backup = path + '.bak';
+    const source = existsSync(path) ? path : undefined;
+    if (!source && existsSync(backup)) throw new Error('Vault recovery required');
+    const raw = source && readFileSync(source, 'utf8');
+    return { source, raw };
+  }
+  return {
+    async getSecretAsync(id: string) {
+      check(id);
+      if (!existsSync(path)) return;
+      const raw = readFileSync(path, 'utf8');
+      if (JSON.parse(raw)?.protection !== DPAPI_FORMAT) throw new SecretFileProtectionError('decrypt', undefined);
+      return parseSecretRef(raw, path, id, () => dpapi);
+    },
+    async setSecretAsync(id: string, value: string) {
+      check(id);
+      const { source, raw } = snapshot();
+      const file: SecretsFile & { protection?: unknown } = raw === undefined ? defaultSecrets() : JSON.parse(raw);
+      if (raw !== undefined) {
+        if (file.protection !== DPAPI_FORMAT) throw new SecretFileProtectionError('decrypt', undefined);
+        for (const envelope of Object.values(file.secrets)) openSecretEnvelope(envelope, file.protection);
+        // Validate metadata and profile ownership before replacing any bytes.
+        const probe = Object.hasOwn(file.secrets, id) ? id : Object.keys(file.secrets)[0] ?? id;
+        await parseSecretRef(raw, path, probe, () => dpapi);
+      }
+      const cipher = await dpapi.protect(Buffer.from(JSON.stringify(value)));
+      if (!cipher.length) throw new SecretFileProtectionError('encrypt', undefined);
+      file.secrets[id] = DPAPI_FORMAT + ':' + Buffer.from(cipher).toString('base64');
+      const contents = JSON.stringify({ ...file, protection: DPAPI_FORMAT }, null, 2);
+      mkdirSync(dirname(path), { recursive: true });
+      const release = acquireLockSync(path + '.lock');
+      try {
+        // Never hold the synchronous lock across an asynchronous OS call.
+        const current = snapshot();
+        if (current.source !== source || current.raw !== raw) throw new Error('Vault changed during capture');
+        const previous = raw === undefined ? undefined : JSON.parse(raw) as SecretsFile;
+        const backup = previous && JSON.stringify({ ...previous, secrets: restorableSecrets(previous.secrets) });
+        commitSecrets(path, contents, source, backup);
+      } finally { release(); }
+    },
+  };
 }
 
 function syncSecretsFileDurability(): void {

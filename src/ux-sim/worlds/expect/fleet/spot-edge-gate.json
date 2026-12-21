@@ -2,8 +2,9 @@
   "schema": 1,
   "entries": {
     "fleet/SPOT-EDGE-E": {
-      "expect": "red",
-      "reason": "Known gap (cell SPOT-PREGATE-GOING-AWAY-REQUEUE · GATE-DESK/FLEET-CONDUCTOR): nodePregate re-runs the same PR once on another gate host with one row and one pass receipt, but only after pregate.timeout_sec — it never reads the going-away fact of the gate host.",
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "An interruption requeues the same PR on another host at notice time.",
       "redReason": "a pregate running on a reclaimed spot is not requeued when its going-away fact lands — it waits the full pregate timeout"
     },
     "fleet/SPOT-EDGE-F": {

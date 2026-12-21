@@ -1,0 +1,10 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: WIN-PS-BROKER-BRIDGE
+    module: src/ux-sim/sim-world/desktop/win-ps-broker-bridge.ts
+fixture:
+  window: Elevated dialog
+  element: Confirm
+  action: Invoke
+  signer: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'

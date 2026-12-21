@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/CLASS-CODEX-DIRECT-TERRA-RESERVATION": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "The redeemed Codex seat streams a first response with omitted or oversized limits. Restoring the 65536-token reservation returns HTTP 402."
+    }
+  }
+}

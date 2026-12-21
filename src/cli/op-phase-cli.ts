@@ -20,9 +20,10 @@ export function registerPhaseCommands(program: Command): void {
   ph.command('set <phase>').description('Open a phase (one desired row) · a budget over a human cap → refusal row + card, phase NOT set')
     .option('--land <n>', 'lands per hour').option('--green <n>', 'greens per hour')
     .option('--budget-or <usd>', 'OpenRouter USD/day').option('--budget-vm <krw>', 'VM KRW/month').option('--budget-hands <usd>', 'hand pool USD/day')
+    .option('--shorten', 'Interactive decider only. Shorten the active phase with --until and --why')
     .option('--until <t>', '22:00 · 2h · 90m · ISO (default = the phase default · capped at its max)')
     .option('--why <text>', 'CEO 원문 or the reason', '').option('--by <seat>', 'who sets it', 'OP').option('--json')
-    .action(async (phase: string, o: { land?: string; green?: string; budgetOr?: string; budgetVm?: string; budgetHands?: string; until?: string; why: string; by: string; json?: boolean }) => {
+    .action(async (phase: string, o: { land?: string; green?: string; budgetOr?: string; budgetVm?: string; budgetHands?: string; until?: string; shorten?: boolean; why: string; by: string; json?: boolean }) => {
       try {
         const { k, l, root } = await ctx();
         const now = new Date(); const policy = l.livePhasePolicy();
@@ -31,15 +32,17 @@ export function registerPhaseCommands(program: Command): void {
         if (o.until !== undefined && untilMs === null) throw new Error(`--until ${o.until} — 22:00 · 2h · 90m · ISO`);
         const budgets: Record<string, number> = {};
         for (const [key, v] of [['or_usd_day', n(o.budgetOr, 'budget-or')], ['vm_krw_month', n(o.budgetVm, 'budget-vm')], ['hands_usd_day', n(o.budgetHands, 'budget-hands')]] as const) if (v !== undefined) budgets[key] = v;
+        if (o.shorten && (untilMs === null || !o.why.trim())) throw new Error('--shorten requires --until and --why');
         const r = k.decideSet({ phase: phase.toUpperCase(), land: n(o.land, 'land'), green: n(o.green, 'green'), budgets, untilMs, by: o.by.toUpperCase(), why: o.why }, policy, l.standingTargets(), l.liveCaps(policy), now, l.liveDeciderTargets(root)); // PHASE-TARGET-CARRY
         if (!r.ok) {
           if (r.row) { l.appendRow(root, r.row); console.error(l.raiseCard(root, `op-phase-refusal:${r.row.id}`, 'OP', 'GUARDIAN', `[수호자 · 국면 예산 거부] ${phase.toUpperCase()} — ${r.error} · 사람 한도 밖 → 대표 결정 (요청 by ${o.by.toUpperCase()} «${o.why.slice(0, 200)}»)`, now)); }
           if (o.json) console.log(JSON.stringify({ ok: false, error: r.error, row: r.row }));
           fail(r.error, r.row ? 3 : 2); return;
         }
-        l.appendRow(root, r.row);
-        const line = `국면 ${r.row.phase} · 착지 ${r.row.targets.landsPerHour}/h · 초록 ${r.row.targets.greensPerHour}/h${r.row.until ? ` · ~${r.row.until}` : ' · 무기한'}${r.clamped ? ' · 국면 상한으로 자름' : ''} · ${r.row.id} · 감독자는 다음 틱에 수렴 (eln phase show)`;
-        console.log(o.json ? JSON.stringify({ ok: true, row: r.row, line }) : line);
+        const committed = l.appendRow(root, r.row, o.shorten ? 'shorten' : 'renew');
+        const kept = committed.until !== r.row.until;
+        const line = `${kept ? 'Shortening refused. ' : ''}Phase ${committed.phase} · lands ${committed.targets.landsPerHour}/h · greens ${committed.targets.greensPerHour}/h${committed.until ? ` · ~${committed.until}` : ' · indefinite'}${r.clamped ? ' · clamped to phase limit' : ''} · ${committed.id} · supervisors update on the next tick (eln phase show)`;
+        console.log(o.json ? JSON.stringify({ ok: true, kept, row: committed, line }) : line);
       } catch (e) { fail(e, 2); }
     });
 

@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { readPregateReceipt } from '../../../kit/receipt/index.js';
 import { preexistingOnly } from '../../../land-graph/receipt-rules.js';
 import { redVerdict } from '../../../land-graph/red-receipt.js';
+import { simWorldScenarios as desk } from '../ops/pregate-focused-baseline-subtract.js';
 import type { SimWorldScenario } from '../types.js';
 
 // The fixture runs real Bun in separate trees and verifies the hash after simulated remote transfer.
@@ -40,6 +41,6 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
             && (name === 'fixed' ? baseline.mine === 0 : baseline.mine === 1 && preexistingOnly(baseline));
       if (!ok) return { ok: false, reason: name, diff: JSON.stringify({ rc, baseline, kind, failure: raw.failure }) };
     }
-    return pending.size ? { ok: false, reason: 'missing cases', diff: [...pending].join(', ') } : { ok: true };
+    return pending.size ? { ok: false, reason: 'missing cases', diff: [...pending].join(', ') } : desk[0]!.run(ctx);
   },
 }];

@@ -18,6 +18,7 @@ type ToolBlock = Extract<ChatBlock, { kind: 'tool_use' }>;
 
 /** Facts one desktop_browser_* result carries about the page (attached to its tool_use block by chat-runtime). */
 export interface BrowserFacts {
+  shownByRequest?: true;
   url?: string;
   title?: string;
   /** A capture of the page the chat can draw (data: URL of the screenshot the step returned). */
@@ -33,6 +34,7 @@ export interface BrowserFacts {
 export interface BrowserWidgetStep { id: string; text: string; status: ToolBlock['status']; url?: string; session?: string }
 
 export interface BrowserWidgetData {
+  shownByRequest?: true;
   title: string | null;
   url: string | null;
   /** Latest capture (frozen on the last one when the turn ends). */
@@ -105,6 +107,7 @@ export function browserFactsFromOutput(rawOutput: unknown, maxCaptureChars: numb
   if (!top) return null;
   const body = record(top.structured) ?? top;
   const facts: BrowserFacts = {};
+  if (body.shownByRequest === true) facts.shownByRequest = true;
   const url = text(body.url);
   const title = text(body.title);
   if (url) facts.url = url;
@@ -153,6 +156,7 @@ export function browserWidget(blocks: readonly ChatBlock[], streaming: boolean, 
   const ends = tools.map((t) => t.endedAt ?? (streaming && t.status === 'running' ? now : undefined)).filter((v): v is number => typeof v === 'number');
   const elapsedMs = starts.length && ends.length ? Math.max(0, Math.max(...ends) - Math.min(...starts)) : null;
   return {
+    ...(tools.some(t => t.browser?.shownByRequest) ? { shownByRequest: true as const } : {}),
     title, url, capture, crop: null, chips: [], sources, steps,
     live: !!running,
     step: running ? browserStepWords(running.name, running.args) : steps.at(-1)?.text ?? null,

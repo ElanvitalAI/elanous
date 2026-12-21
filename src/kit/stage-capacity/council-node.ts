@@ -7,6 +7,7 @@
 //   act     — council minutes → one Rx row per red stage · breached organ KPI · capacity request (cause · action · owner · due = next
 //             meeting) in the TC organ ledger (resource requests: the guardian ledger) · verify = probe:file on latest.json `met`
 //   minutes — <stateRoot>/stage-capacity/council/minutes.jsonl ⊕ last-tick.json (agenda · attendees · rows opened)
+//   (gather also touches checked.json every tick — the trigger goal · a skipped window is done, not missed)
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { elanousStateRoot } from '../../autopilot/state-paths.js';
@@ -15,7 +16,8 @@ import { appendRxOnce, loadElanLedgerPolicy, rxPath, rxRow } from '../elan-ledge
 import { convergeSnapshotPath } from '../hand-spawn/converge-tick.js';
 import type { BrainHealth } from '../hand-spawn/spawn-health.js';
 import { councilMinutes, tableLine, type MinutesRow, type StageCapacityPolicy, type StageTable } from './index.js';
-import { loadStageCapacity, readLatestTable, stageCapacityHome, stageCapacityTick, type DoctorBase } from './live.js';
+import { meterBase, loadStageCapacity, readLatestTable, stageCapacityHome, stageCapacityTick, type DoctorBase } from './live.js';
+import { liveOutput } from './output.js';
 
 const MIN = 60_000; // not-policy: unit conversion
 
@@ -25,6 +27,7 @@ export interface CouncilContext {
   outputs: Record<string, Record<string, unknown> | undefined>;
 }
 export interface CouncilIo {
+  output?: DoctorBase['output'];
   now(): number;
   landTarget(): number;
   /** the doctor's last observation metrics (the base readings when the table must be measured here) */
@@ -38,22 +41,10 @@ function lastMeetingAt(root: string): number | null {
 }
 
 export const liveCouncilIo: CouncilIo = {
+  output: liveOutput,
   now: () => Date.now(),
   landTarget: () => (require('../stage-slots/live.js') as typeof import('../stage-slots/live.js')).liveThroughputTargets().landsPerHour,
-  doctorBase: (root) => {
-    const empty: DoctorBase = { idleWithWork: null, pregateWaiting: null, pregateRoom: null, landsPerHour: null };
-    try {
-      const path = join(root, 'loop-agents', 'bottleneck-doctor', 'observations.jsonl');
-      if (!existsSync(path)) return empty;
-      const { tailSince } = require('./live.js') as typeof import('./live.js');
-      const last = tailSince(path, 262_144, 0)?.rows.at(-1) as { metrics?: Record<string, number | null> } | undefined; // not-policy: last row fits in 256 KB
-      const age = Date.now() - Date.parse(String((last as { at?: string })?.at));
-      if (!(age >= 0 && age <= loadStageCapacity().sources.maxSnapshotAgeMin * MIN)) return empty;
-      const m = last?.metrics ?? {};
-      return { idleWithWork: m.idle_with_work ?? null, pregateWaiting: m.pregate_waiting ?? null, pregateRoom: m.pregate_desk_room ?? null, landsPerHour: m.lands_per_hour ?? null,
-        trainQueue: m.land_queue_depth ?? null, reviewWaiting: [m.review_waiting ?? null, m.review_train_waiting ?? null, m.review_held_prs ?? null] };
-    } catch { return empty; }
-  },
+  doctorBase: root => meterBase(root, Date.now(), loadStageCapacity().sources.maxSnapshotAgeMin),
 };
 
 function writeRows(root: string, rows: readonly MinutesRow[], p: StageCapacityPolicy, nowMs: number, meeting: string): string[] {
@@ -92,7 +83,8 @@ export function closeAgenda(root: string, chair: string, at: string, board: Boar
       symptom: `Missing decisions for ${missing.map(s => s.id).join(', ')}`, door: 'Reconvene and record an order or reason for each red stage',
       due, verify: `probe:file:${chair === 'COS' ? 'cos' : 'stage-capacity'}/council/last-tick.json#council_missing_decisions==0` }, new Date(at), ledger)]);
   }
-  return { decisions, council_missing_decisions: missing.length };
+  const { failureNumbers } = require('../failure-inbox/numbers.js') as typeof import('../failure-inbox/numbers.js');
+  return { decisions, council_missing_decisions: missing.length, failures: failureNumbers(root, Date.parse(at)) };
 }
 
 function handHealth(root: string, now: number, policy: StageCapacityPolicy): { brains?: Record<string, BrainHealth>; observedAt?: string } {
@@ -115,9 +107,21 @@ export async function runCapacityCouncil(context: CouncilContext, io: CouncilIo 
     if (op === 'gather') {
       const last = lastMeetingAt(root);
       const due = last === null || nowMs - last >= (policy.council.everyMin - policy.council.slackMin) * MIN;
+      // CAPACITY-COUNCIL-SKIP-GOAL: every tick (meeting or not) touches checked.json — the trigger goal — so an hourly window that
+      // only finds the 2h meeting not yet due is done, not «missed» (12-21 09:23Z false council incident).
+      writeFileSync(join(home, 'checked.json'), JSON.stringify({ at: new Date(nowMs).toISOString(), due: due ? 1 : 0, last: last === null ? null : new Date(last).toISOString() }));
       if (!due) return { outcome: 'ok', due: 0, line: `직전 회의 ${Math.round((nowMs - last!) / MIN)}분 전 — 주기 ${policy.council.everyMin}분 안` };
       const saved = readLatestTable(root, nowMs, policy.council.tableMaxAgeMin);
-      const table = saved?.stages.every(s => s.lever) ? saved : stageCapacityTick(root, nowMs, io.landTarget(), io.doctorBase(root), policy);
+      let table = saved?.stages.every(s => s.lever) ? saved : stageCapacityTick(root, nowMs, io.landTarget(), { ...io.doctorBase(root), output: io.output }, policy);
+      // Flow may request room. Only the capacity council decides whether to expand.
+      const flowPath = join(root, 'flow-council/last-tick.json');
+      if (existsSync(flowPath)) try {
+        const flow = JSON.parse(readFileSync(flowPath, 'utf8'));
+        if (flow.at <= nowMs && nowMs - flow.at <= policy.council.tableMaxAgeMin * MIN && Array.isArray(flow.demand)) {
+          const extra = flow.demand.filter((r: {stage:string}) => ['train','pregate','review'].includes(r.stage) && !table.requests.some(q => q.kind === 'resource' && q.stage === r.stage));
+          table = { ...table, requests: [...table.requests, ...extra.map((r: {stage:string;why:string}) => ({ ...r, kind:'resource', to:policy.requests.resourceTo }))] };
+        }
+      } catch (error) { console.error('Flow demand unavailable',error); }
       writeFileSync(join(home, 'agenda.json'), JSON.stringify({ at: new Date(nowMs).toISOString(), chair: policy.council.chair, attendees: policy.council.attendees, agenda: policy.council.agenda, ...handHealth(root, nowMs, policy), table }));
       return { outcome: 'ok', due: 1, red_stages: table.stages.filter(s => s.red).length, front: table.verdict.front ?? '', line: tableLine(table) };
     }
@@ -140,7 +144,7 @@ export async function runCapacityCouncil(context: CouncilContext, io: CouncilIo 
       const act = context.outputs.act ?? {};
       const coverage = closeAgenda(root, policy.council.chair, agenda.at, agenda.table, (act.orders ?? []) as Order[]);
       const row = { ...coverage, at: agenda.at, chair: policy.council.chair, attendees: policy.council.attendees, agenda: policy.council.agenda,
-        line: tableLine(agenda.table), front: agenda.table.verdict.front, verdict: agenda.table.verdict.state,
+        line: tableLine(agenda.table) + "\n" + coverage.failures.line, front: agenda.table.verdict.front, verdict: agenda.table.verdict.state,
         brains: agenda.brains, rates: agenda.table.rates, organs_breached: agenda.table.organs.filter(o => o.breached).map(o => `${o.actor}.${o.kpi}`),
         requests: agenda.table.requests, opened: act.opened ?? [], rows: act.rows || coverage.decisions.length };
       appendFileSync(join(home, 'minutes.jsonl'), `${JSON.stringify(row)}\n`);

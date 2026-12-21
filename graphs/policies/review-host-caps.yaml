@@ -51,6 +51,8 @@ placement:
   # a credential-less remote body (guardian-spot-workers.yaml onboard.done relay kind) on these route purposes may take a review whose
   # brain is the HQ relay (hq:<backend> · mix.yaml hq_relay.bodies.review). A reviewer with no backend here is never relayed (grok).
   # A relay refusal (saturated · payer at cap · cut) = exit 75 «retry wait», never a reviewer failure. Permanent hosts: unchanged.
+  # SPOT-REVIEW-BODY-CAPS: preemptible facts require this relay; local credentials never override it.
+  # HQ must recover review files and the outbox before acknowledging completion (otherwise retry wait).
   relay:
     route_purposes: [review, hand-placement]   # role:review spots ⊕ the hand spots (they hold the brain-relay lease)
     cap: 1                                     # review bodies at once on one relay host with no POOL-CAPS review_cap row

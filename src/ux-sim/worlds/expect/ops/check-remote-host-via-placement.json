@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/CHECK-REMOTE-HOST-VIA-PLACEMENT": {
+      "expect": "green",
+      "greenSince": "2026-12-21 CHECK-REMOTE-HOST-VIA-PLACEMENT",
+      "reason": "The real dispatchHeavyCheck moves a failed remote (ssh / mirror fetch) to the next placement candidate and returns that host's rc with no local run; when every candidate fails it ends unmeasured with no local fallback; any checkout on the machine the ledger names HQ is an HQ shell. Without noLocalFallback the same failure runs the local check (mutation)."
+    }
+  }
+}

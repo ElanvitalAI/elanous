@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-RAIL-NOLABEL-INSTALL-STALL-PROOF": {
+      "expect": "green",
+      "reason": "Rail callers (release-graph-exec, hand-response, rail-catchup) dispatch labeled rail.now graph events with their original target, and empty why/actor emits are refused by name in the ledger — repair landed with PR #48364.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

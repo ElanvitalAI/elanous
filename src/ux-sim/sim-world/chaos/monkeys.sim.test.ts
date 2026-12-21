@@ -25,7 +25,7 @@ describe('stage 1 — OP organ ⊕ guardian: what heals today', () => {
   test('healed monkeys: detector · healer · MTTR · reinjection', async () => {
     const got: Array<[string, string | null, string | null, number | null, number | null]> = [];
     const verdicts: string[] = [];
-    for (const id of ['chaos.cos-down', 'chaos.trigger-tick-holder-hung', 'trigger.stale-marker', 'org.dead-seat-mail', 'doctor.host-overloaded',
+    for (const id of ['chaos.cos-down', 'chaos.trigger-tick-holder-hung', 'trigger.stale-marker', 'trigger.retry-wait-storm', 'org.dead-seat-mail', 'doctor.host-overloaded',
       'janitor.orphan-test-universe', 'security.secret-in-file', 'memory.wrong-lesson-discarded']) {
       const r = await drill(id);
       verdicts.push(`${id} ${r.verdict}${r.reason ? ` ${r.reason} · ${r.lastNote}` : ''}`);
@@ -36,6 +36,7 @@ describe('stage 1 — OP organ ⊕ guardian: what heals today', () => {
       ['chaos.cos-down', 'OP-ORGAN', 'OP-ORGAN', 2, 2],
       ['chaos.trigger-tick-holder-hung', 'IMMUNE', 'IMMUNE', 2, 2],
       ['trigger.stale-marker', 'IMMUNE', 'IMMUNE', 2, 2],
+      ['trigger.retry-wait-storm', 'RUN-DOCTOR', 'RUN-DOCTOR', 2, 2],
       ['org.dead-seat-mail', 'LIAISON', 'LIAISON', 2, 2],
       ['doctor.host-overloaded', 'GUARDIAN', 'GUARDIAN', 32, 32],
       ['janitor.orphan-test-universe', 'MACROPHAGE', 'MACROPHAGE', 2, 2],
@@ -51,11 +52,11 @@ describe('stage 1 — OP organ ⊕ guardian: what heals today', () => {
   // reinjection (MTTR 2) · account-lease (money/credential) stays a brain pick (4 → 4).
   test('guardian world rows: detect · heal · MTTR · reinjection from memory', async () => {
     const got: Array<[string, string | null, string | null, number | null, number | null, boolean]> = [];
-    for (const id of ['chaos.loop-agent-killed', 'trigger.cap-starvation', 'trigger.retry-wait-storm', 'doctor.mirror-zero-bytes', 'doctor.account-exhausted', 'doctor.batch-brain-unleased', 'janitor.ghost-host', 'security.sold-device-in-candidates', 'gorilla.host-down-mid-batch']) {
+    for (const id of ['chaos.loop-agent-killed', 'trigger.cap-starvation', 'doctor.mirror-zero-bytes', 'doctor.account-exhausted', 'doctor.batch-brain-unleased', 'janitor.ghost-host', 'security.sold-device-in-candidates', 'gorilla.host-down-mid-batch']) {
       const r = await drill(id);
       got.push([id, r.detectedBy, r.healedBy, r.mttrMin, r.reinject?.mttrMin ?? null, r.memoryUpdated]);
     }
-    expect(got).toEqual([['chaos.loop-agent-killed', 'GUARDIAN', 'GUARDIAN', 4, 2, true], ['trigger.cap-starvation', 'GUARDIAN', 'GUARDIAN', 4, 2, true], ['trigger.retry-wait-storm', 'GUARDIAN', 'GUARDIAN', 4, 2, true], ['doctor.mirror-zero-bytes', 'GUARDIAN', 'GUARDIAN', 4, 2, true], ['doctor.account-exhausted', 'GUARDIAN', 'GUARDIAN', 4, 4, true], ['doctor.batch-brain-unleased', 'GUARDIAN', 'GUARDIAN', 4, 2, true], ['janitor.ghost-host', 'GUARDIAN', 'GUARDIAN', 4, 2, true], ['security.sold-device-in-candidates', 'GUARDIAN', 'GUARDIAN', 4, 2, true], ['gorilla.host-down-mid-batch', 'GUARDIAN', 'GUARDIAN', 4, 2, true]]);
+    expect(got).toEqual([['chaos.loop-agent-killed', 'GUARDIAN', 'GUARDIAN', 4, 2, true], ['trigger.cap-starvation', 'GUARDIAN', 'GUARDIAN', 4, 2, true], ['doctor.mirror-zero-bytes', 'GUARDIAN', 'GUARDIAN', 4, 2, true], ['doctor.account-exhausted', 'GUARDIAN', 'GUARDIAN', 4, 4, true], ['doctor.batch-brain-unleased', 'GUARDIAN', 'GUARDIAN', 4, 2, true], ['janitor.ghost-host', 'GUARDIAN', 'GUARDIAN', 4, 2, true], ['security.sold-device-in-candidates', 'GUARDIAN', 'GUARDIAN', 4, 2, true], ['gorilla.host-down-mid-batch', 'GUARDIAN', 'GUARDIAN', 4, 2, true]]);
   }, 300_000);
 
   test('extinction — the OP revival chain (nexus → OP roll call → guardian → COS → the rest · or the Director) heals', async () => {
@@ -127,7 +128,7 @@ describe('harness', () => {
 
   test('catalogue: a door none needs its gap · an unknown door and an incident naming a missing monkey are refused', () => {
     expect(parseChaosCatalog('apiVersion: elanous/chaos-monkeys@1\npolicy: { tick_min: 2, max_ticks: 3 }\nmonkeys:\n  - { id: a, door: none, expect: { heal_by: [X] }, mttr_budget_min: 1 }\n  - { id: b, door: teleport, expect: { heal_by: [X] }, mttr_budget_min: 1 }\nincidents:\n  - { id: i, replay: zz, healer: X }\n').errors)
-      .toEqual(['monkeys[a]: door none needs a gap line naming the missing organ', 'monkeys[b]: unknown door teleport (known: op-organ, trigger-tick-lock, liaison, heartbeat, guardian-pulse, reap, immune-memory, guardian-world, extinction, none)', 'incidents[i]: replay names unknown monkey zz']);
+      .toEqual(['monkeys[a]: door none needs a gap line naming the missing organ', 'monkeys[b]: unknown door teleport (known: op-organ, trigger-tick-lock, trigger-retry, liaison, heartbeat, guardian-pulse, reap, immune-memory, guardian-world, extinction, none)', 'incidents[i]: replay names unknown monkey zz']);
   });
 
   test('antigen ids shared with the immune catalogue (one incident = one id)', () => {

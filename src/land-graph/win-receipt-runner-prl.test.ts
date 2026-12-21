@@ -9,7 +9,10 @@ import { baseSnapshot, prlVmLock, prlVmLockScript, type CarrierSh } from './win-
 
 const host = (name: string, tags: string[]) => ({ host: name, tags, roles: [], hq: false, paid: false, paidApproved: false, health: 'healthy' as const });
 
-test('WIN-TEST-HOST-PARALLELS-REGISTER: revert → test → revert → suspend · vm-busy waits · x64, missing base and a visible home share refused · failed restore no receipt', async () => {
+// Parallels transport runs on a POSIX carrier, not inside the Windows guest.
+const carrierTest = test.skipIf(process.platform === 'win32');
+
+carrierTest('WIN-TEST-HOST-PARALLELS-REGISTER: revert → test → revert → suspend · vm-busy waits · x64, missing base and a visible home share refused · failed restore no receipt', async () => {
   const root = mkdtempSync(join(tmpdir(), 'win-prl-'));
   try {
     expect(await exerciseParallels(root)).toEqual({ x64: 'x64-wait', missing: 'prl-base-snapshot-missing', busy: 'vm-busy',
@@ -52,7 +55,7 @@ test('baseSnapshot finds the base by name only · missing / duplicate / unreadab
   expect(seen.every(a => a[0] === 'snapshot-list')).toBe(true);
 });
 
-test('prlVmLock: carrier-side atomic lock keyed by VM UUID · owner token release · stale = fail-closed', () => {
+carrierTest('prlVmLock: carrier-side atomic lock keyed by VM UUID · owner token release · stale = fail-closed', () => {
   const home = mkdtempSync(join(tmpdir(), 'win-prl-lock-'));
   try {
     const sh: CarrierSh = cmd => { const r = spawnSync('sh', ['-c', cmd], { encoding: 'utf8', env: { NODE_ENV: 'test' as const, PATH: process.env.PATH, HOME: home } }); return { status: r.status, stdout: r.stdout }; };
@@ -82,7 +85,7 @@ test('prlVmLock: carrier-side atomic lock keyed by VM UUID · owner token releas
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
 
-test('prlVmLock race: 8 separate processes acquire at once → exactly one wins · the rest busy · the winner token stays', async () => {
+carrierTest('prlVmLock race: 8 separate processes acquire at once → exactly one wins · the rest busy · the winner token stays', async () => {
   const home = mkdtempSync(join(tmpdir(), 'win-prl-race-'));
   try {
     const id = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';

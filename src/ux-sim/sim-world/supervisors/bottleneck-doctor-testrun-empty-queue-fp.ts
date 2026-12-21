@@ -7,6 +7,7 @@ import { runDoctorNode } from '../../../kit/bottleneck-doctor/node.js';
 import { launchZeroPath } from '../../../kit/gate-desk/live.js';
 import { deskRoot } from '../../../kit/gate-desk/paths.js';
 import { runCouncilNode, type Io } from '../../../kit/pipeline-council/node.js';
+import type { SignalVerdict } from '../../../kit/pipeline-council/index.js';
 import type { SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome } from '../types.js';
 
 const scene = 'BOTTLENECK-DOCTOR-TESTRUN-EMPTY-QUEUE-FP';
@@ -44,8 +45,9 @@ async function compare(root: string, queued: number | undefined, snapshotAt = at
     capacity: () => [],
   };
   const input = { vars: { stateRoot: root } };
-  const gather = await runCouncilNode({ nodeInput: { operation: 'gather' }, input, outputs: {} }, io);
-  const council = await runCouncilNode({ nodeInput: { operation: 'prescribe' }, input, outputs: { gather } }, io);
+  // the node's return is a union over every operation (board · core4 rows carry no verdicts) — this scene reads gather / prescribe
+  const gather = await runCouncilNode({ nodeInput: { operation: 'gather' }, input, outputs: {} }, io) as { verdicts?: SignalVerdict[] };
+  const council = await runCouncilNode({ nodeInput: { operation: 'prescribe' }, input, outputs: { gather } }, io) as { signal?: string };
   const { metrics } = facts;
   return {
     capacity: [metrics.test_run_queued, metrics.test_run_running, metrics.test_run_oldest_wait],

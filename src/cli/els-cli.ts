@@ -251,7 +251,7 @@ export function buildUpdateAllDeps(o: {
     }, expected),
     restartLoopView: async ({ pane, agent }) => {
       const wsFromAddr = pane.address.includes(':') ? pane.address.split(':')[1]?.split('/')[0] : undefined;
-      const ws = pane.workspace || wsFromAddr || 'SUP';
+      const ws = pane.workspace || wsFromAddr || 'GRD'; // GRD-SPACE-ORG-RENAME: the guardian space (was SUP)
       const closeReq = pane.tab
         ? ({ op: 'close-tab', tab: pane.tab, confirmed: true } as const)
         : ({ op: 'close', pane: pane.pane ?? pane.address.split('/').pop() ?? pane.address, confirmed: true } as const);
@@ -286,11 +286,12 @@ export function buildUpdateAllDeps(o: {
     remoteUpdate: o.localOnly ? undefined : async (host, panes, desired) => {
       if (!listedRegistry) throw new Error('els host listing snapshot absent');
       const registered = registeredHostAtExecution(registryPath, listedRegistry, host.name);
-      return invokeCliRemoteUpdate(registered, panes, desired, {
+      const { installingHost } = await import('../worker/fleet-canary-ledger.js');
+      return installingHost(elanousStateRoot(), crypto.randomUUID(), host.name, async () => invokeCliRemoteUpdate(registered, panes, desired, {
         env: process.env,
         sender,
         writeStderr: line => process.stderr.write(line),
-      });
+      }));
     },
   };
 }
@@ -1183,12 +1184,13 @@ export function registerElsCommands(program: Command): void {
       if (result.status !== 'success') process.exitCode = 1;
     });
   side.command('update-all').description('Catch up registered ELS hosts to desiredSha, migrate seat tabs at their turn boundary, and print one result row per tab')
+    .option('--background', 'Queue a rail migration for the update graph')
     .option('--local-only', 'SSH child: only this host; do not fan out')
     .option('--json', 'emit a machine-readable result for the pinned SSH parent')
     .option('--expected-desired <sha>', 'require the SSH parent-approved exact desired commit')
     .option('--grant-standing [note]', 'one-time policy: after one terminal approval, OP migrations no longer ask once the published build is installed on this host')
     .option('--revoke-standing', 'remove the standing approval; OP migrations ask on the terminal again')
-    .action(async (opts: { localOnly?: boolean; json?: boolean; expectedDesired?: string; grantStanding?: string | boolean; revokeStanding?: boolean }) => {
+    .action(async (opts: { background?: boolean; localOnly?: boolean; json?: boolean; expectedDesired?: string; grantStanding?: string | boolean; revokeStanding?: boolean }) => {
       // CLAUDE-OP-PROXY-IDENTITY — ELANOUS_TRACK=CLAUDE-OP from the verified proxy session acts as OP (audited · noticed).
       const sender = opts.revokeStanding || opts.grantStanding !== undefined ? () => detectSeatTui(process.cwd())?.seat ?? null
         : proxyAwareSender('update-all', opts.localOnly ? 'local' : 'all hosts', () => detectSeatTui(process.cwd())?.seat ?? null);
@@ -1207,6 +1209,14 @@ export function registerElsCommands(program: Command): void {
         writeStandingApproval(standingPath, record);
         debug.log('els', 'els.update-all standing-granted', record);
         process.stdout.write(`Standing approval granted at ${record.grantedAt}.\n`);
+        return;
+      }
+      if (opts.background) {
+        const seat = sender(), target = desiredSha();
+        if (seat !== 'OP' || !target || !/^[a-f0-9]{40}$/i.test(target)) throw Error('Background migration requires OP and a desired build');
+        const { fileWaveIo } = await import('../els/update-all-wave.js');
+        fileWaveIo(elanousStateRoot()).enqueue(seat, target);
+        process.stdout.write('Tab migrations queued for idle turns\n');
         return;
       }
       // SEAT-UPDATE-HOLD-KNOB: while the hold ledger is on, no move starts — neither this host's tabs
@@ -1353,6 +1363,7 @@ export function registerElsCommands(program: Command): void {
         const cwd = organ.gitCwd && existsSync(organ.gitCwd) ? organ.gitCwd : root;
         return createPane({ ws, cwd, title }, [process.execPath, currentBin, 'loop', 'view', id, '--state-root', stateRoot], false);
       }
+      const { elsLoopTabTitle } = await import('../loop-agent/organ-id.js');
       let target: ReturnType<typeof lv.resolveLoopTarget>;
       try { target = lv.resolveLoopTarget(cardsRoot(), agent, loadOrgMap().org); } catch (error) { emit({ exitCode: 2, message: `els loop open: ${error instanceof Error ? error.message : String(error)}` }); return; }
       const ws = opts.ws ?? target.member.space;
@@ -1362,7 +1373,7 @@ export function registerElsCommands(program: Command): void {
       // LOOP-VIEW-NO-GARBAGE: one view per agent on this install — duplicates and views of an older install are closed here.
       const currentBin = join(root, 'bin', 'elanous.mjs');
       const elsListing = listing as import('../loop-agent/v3/loop-view.js').ElsListing & { panes?: Array<import('../loop-agent/v3/loop-view.js').ElsPaneLike & { pane?: string }> };
-      const plan = lv.planLoopViewTabs([{ agent: target.decl.id, ws }], elsListing, new Map([[target.decl.id, target.decl.address]]), { currentBin });
+      const plan = lv.planLoopViewTabs([{ agent: target.decl.id, ws }], elsListing, new Map([[target.decl.id, elsLoopTabTitle(target.decl.address)]]), { currentBin });
       lv.writeLoopViewTab(stateRoot, { agent: target.decl.id, open: true });
       for (const one of plan.close) {
         const closed = await requestEls(elsSocketPath(), cliRequest({ op: 'close-tab', tab: one.tab, confirmed: true }));
@@ -1376,7 +1387,7 @@ export function registerElsCommands(program: Command): void {
         emit({ exitCode: 0, message: `els loop open: ${target.decl.address} view tab already open in ${ws}${keptPane ? ` (${keptPane})` : ''}` });
         return;
       }
-      return createPane({ ws, cwd: root, title: target.decl.address }, [process.execPath, currentBin, 'loop', 'view', target.decl.id, '--state-root', stateRoot], false);
+      return createPane({ ws, cwd: root, title: elsLoopTabTitle(target.decl.address) }, [process.execPath, currentBin, 'loop', 'view', target.decl.id, '--state-root', stateRoot], false);
     });
   loopCmd.command('close <agent>').description('Close a loop agent\'s view tab and forget it (no reopen after a restart)')
     .action(async (agent: string) => {

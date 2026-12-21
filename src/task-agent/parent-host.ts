@@ -16,6 +16,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { debug } from '../debug/log.js';
+import { loadGrokCliPolicy } from '../grok/cli-policy.js';
 import { resolveFreshGrokCredential } from '../grok/credential.js';
 import { memoryQuantityBytes } from '../task-orchestrator/surfaces/pod-lease.js';
 import { parsePodPool } from '../task-orchestrator/surfaces/pod-pool.js';
@@ -616,7 +617,7 @@ export function installRemoteGrokAccess(
     'const fs=require("node:fs"),path=require("node:path"),os=require("node:os");',
     'const p=JSON.parse(fs.readFileSync(0,"utf8"));if(!p||typeof p.key!=="string"||!p.key||typeof p.expires_at!=="string"||!Number.isFinite(Date.parse(p.expires_at))||Date.parse(p.expires_at)<=Date.now()+120000||Object.keys(p).some(k=>!new Set(["key","expires_at"]).has(k)))process.exit(2);',
     'const dir=path.join(os.homedir(),".grok"),file=path.join(dir,"auth.json"),temp=file+"."+process.pid+".tmp";fs.mkdirSync(dir,{recursive:true,mode:0o700});fs.chmodSync(dir,0o700);',
-    'try{let auth={};try{const prior=JSON.parse(fs.readFileSync(file,"utf8"));if(!prior||typeof prior!=="object"||Array.isArray(prior))process.exit(3);auth=prior}catch(e){if(e.code!=="ENOENT")throw e}auth["https://auth.x.ai::hq-mirror"]={key:p.key,expires_at:p.expires_at};fs.writeFileSync(temp,JSON.stringify(auth),{mode:0o600});fs.chmodSync(temp,0o600);fs.renameSync(temp,file)}catch(e){try{fs.unlinkSync(temp)}catch{};throw e}',
+    `try{let auth={};try{const prior=JSON.parse(fs.readFileSync(file,"utf8"));if(!prior||typeof prior!=="object"||Array.isArray(prior))process.exit(3);auth=prior}catch(e){if(e.code!=="ENOENT")throw e}auth[${JSON.stringify(loadGrokCliPolicy().authKey)}]={key:p.key,expires_at:p.expires_at,source:"mirror"};fs.writeFileSync(temp,JSON.stringify(auth),{mode:0o600});fs.chmodSync(temp,0o600);fs.renameSync(temp,file)}catch(e){try{fs.unlinkSync(temp)}catch{};throw e}`,
   ].join('');
   const result = ssh(target.host, `umask 077; bun -e ${shellQuote(code)}`, 20_000, payload);
   if (result.status !== 0) throw new Error(`remote Grok access mirror failed (ssh rc=${result.status ?? 'unknown'})`);
@@ -734,7 +735,7 @@ export function installRemoteProviderAccessMirrors(target: ParentHostConfig, mir
     'const read=(p)=>{try{return JSON.parse(fs.readFileSync(p,"utf8"))}catch{return {}}};',
     'const write=(p,v)=>{fs.mkdirSync(path.dirname(p),{recursive:true,mode:0o700});const t=p+"."+process.pid+".tmp";fs.writeFileSync(t,JSON.stringify(v),{mode:0o600});fs.chmodSync(t,0o600);fs.renameSync(t,p)};',
     ...REMOTE_MIRROR_LOCK_ACQUIRE,
-    'const store=read(file);if(typeof store.version!=="number")store.version=1;store.providers={...(store.providers||{})};for(const m of items){if(m.expiresAt<=Date.now()+120000)continue;const tokens={accessToken:m.access,refreshToken:"",refresh_token:"",expiresAt:m.expiresAt};if(m.provider==="grok"){store.providers.grok={source:"mirror",authMode:"subscription",tokens,lastRefresh:new Date().toISOString()};write(path.join(os.homedir(),".grok","auth.json"),{"https://auth.x.ai::hq-mirror":{key:m.access,expires_at:new Date(m.expiresAt).toISOString(),refresh_token:"",user_id:m.userId||undefined}})}else if(m.provider==="claude"){store.providers.anthropic={source:"mirror",authMode:"claudeai",tokens,lastRefresh:new Date().toISOString()};write(path.join(os.homedir(),".claude",".credentials.json"),{claudeAiOauth:{accessToken:m.access,refreshToken:"",expiresAt:m.expiresAt,scopes:m.scopes||[]}})}}write(file,store);',
+    `const store=read(file);if(typeof store.version!=="number")store.version=1;store.providers={...(store.providers||{})};for(const m of items){if(m.expiresAt<=Date.now()+120000)continue;const tokens={accessToken:m.access,refreshToken:"",refresh_token:"",expiresAt:m.expiresAt};if(m.provider==="grok"){store.providers.grok={source:"mirror",authMode:"subscription",tokens,lastRefresh:new Date().toISOString()};write(path.join(os.homedir(),".grok","auth.json"),{[${JSON.stringify(loadGrokCliPolicy().authKey)}]:{source:"mirror",key:m.access,expires_at:new Date(m.expiresAt).toISOString(),refresh_token:"",user_id:m.userId||undefined}})}else if(m.provider==="claude"){store.providers.anthropic={source:"mirror",authMode:"claudeai",tokens,lastRefresh:new Date().toISOString()};write(path.join(os.homedir(),".claude",".credentials.json"),{claudeAiOauth:{accessToken:m.access,refreshToken:"",expiresAt:m.expiresAt,scopes:m.scopes||[]}})}}write(file,store);`,
     REMOTE_MIRROR_LOCK_RELEASE,
   ].join('');
   const result = ssh(target.host, `umask 077; mkdir -p ${dir} && bun -e ${shellQuote(code)} ${dir}`, 20_000, JSON.stringify(mirrors));

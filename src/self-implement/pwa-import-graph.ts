@@ -7,6 +7,7 @@ import tsApi from './lazy-typescript.js';
 import { debug } from '../debug/log.js';
 
 type GraphFiles = {
+  blobScans?: { blobs: Map<string, string>; scans: Map<string, FileScan> };
   readonly receiptScope?: boolean;
   readFile?: (path: string) => string;
   listFiles?: (cwd: string) => string[];
@@ -243,16 +244,16 @@ function gateTypeScriptSources(cwd: string, receiptScope = false): string[] {
  * Every changed file and every listed file must be readable — an unreadable file could be a hidden importer, so the
  * result is a failure the caller turns into a full-program run, never a smaller root set.
  */
-type FileScan = { imports: string[]; ignoredDynamic: number; ambient: boolean; augmentations: string[]; reexports: string[] };
+export type FileScan = { imports: string[]; ignoredDynamic: number; ambient: boolean; augmentations: string[]; reexports: string[] };
 // Per host (account home, not $HOME): the remote safe-bun wrapper gives each gate run a throwaway $HOME — see hostHome().
 function scanCachePath(): string { return process.env.ELANOUS_IMPORT_SCAN_CACHE ?? join(hostHome(), '.cache', 'elanous-import-scan', 'v1.json'); }
-function loadScanCache(): Map<string, FileScan> {
-  try { return new Map(Object.entries(JSON.parse(readFileSync(scanCachePath(), 'utf8')) as Record<string, FileScan>)); }
+export function loadScanCache(suffix = ''): Map<string, FileScan> {
+  try { return new Map(Object.entries(JSON.parse(readFileSync(scanCachePath() + suffix, 'utf8')) as Record<string, FileScan>)); }
   catch { return new Map(); }
 }
-function saveScanCache(cache: Map<string, FileScan>): void {
+export function saveScanCache(cache: Map<string, FileScan>, suffix = ''): void {
   try {
-    const path = scanCachePath();
+    const path = scanCachePath() + suffix;
     mkdirSync(dirname(path), { recursive: true });
     const tmp = `${path}.${process.pid}`;
     writeFileSync(tmp, JSON.stringify(Object.fromEntries(cache)));
@@ -327,7 +328,8 @@ export function reverseImportAffectedRoots(cwd: string, changed: ReadonlySet<str
     const content = read(file);
     if (typeof content !== 'string') return content;
     const key = scanCache ? createHash('sha1').update(file).update('\0').update(content).digest('hex') : '';
-    let scan = scanCache?.get(key);
+    const blob = files.blobScans?.blobs.get(file);
+    let scan = blob ? files.blobScans?.scans.get(blob) : scanCache?.get(key);
     if (!scan) {
       let source: TS.SourceFile;
       try { source = tsApi.createSourceFile(file, content, tsApi.ScriptTarget.Latest, true); }
@@ -335,6 +337,7 @@ export function reverseImportAffectedRoots(cwd: string, changed: ReadonlySet<str
       const scanned = astImportSpecifiers(source);
       if (scanned.failure) return { failure: scanned.failure };
       scan = { imports: scanned.imports, ignoredDynamic: scanned.ignoredDynamic, ambient: suppliesAmbientTypes(source), augmentations: relativeAugmentations(source), reexports: reExportSpecifiers(source) };
+      if (blob) files.blobScans?.scans.set(blob, scan);
       if (scanCache) { scanCache.set(key, scan); scanCacheDirty = true; }
     }
     if (scanCache) scanUsed.set(key, scan);
@@ -404,6 +407,12 @@ export function reverseImportAffectedRoots(cwd: string, changed: ReadonlySet<str
     }
     return importers;
   };
+  // Compare the two affected sets before adding ambient support files common to every compilation.
+  if (files.blobScans && typeChanges) {
+    const peer = new Set(typeChanges);
+    for (const file of typeChanges) for (const target of augmentedBy.get(file) ?? []) peer.add(target);
+    return { roots: importersOf(seeds), typeImporters: importersOf(peer) };
+  }
   const roots = new Set([...importersOf(seeds), ...ambientRoots]);
   // A relative augmentation enters the program only when the program loads the module it augments (forward closure of the roots ⊕
   // the augmenters added so far, to a fixed point) — otherwise the program would see the module without its augmented members.

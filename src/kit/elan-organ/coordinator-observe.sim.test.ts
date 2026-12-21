@@ -163,10 +163,10 @@ test('WINDOW: a far-future board does not count · the front red is the current 
   expect([o.kpi.seatCellsWaiting, o.kpi.oldestCellWaitMin, o.outcome, o.prescription?.unit]).toEqual([3, 3000, 'breach', 'NOW-P0@0.4.10']);
 });
 
-test('ALIGN: the TC organ convenes JUDGE-BUTLER (green signing) · UX escalates to TC (B) while MK escalates to the org parent', async () => {
+test('ALIGN: the TC organ convenes REVIEW-LOOP (green signing) · UX escalates to TC (B) while MK escalates to the org parent', async () => {
   const tc = shipped().find(o => o.id === 'tc')!;
-  expect(tc.members.find(m => m.role === 'judge')?.agent).toBe('judge-butler');
-  expect(tc.signals.subscribers.includes('judge')).toBe(true);
+  expect(tc.members.find(m => m.role === 'review')?.agent).toBe('review-loop');
+  expect(tc.signals.subscribers.includes('review')).toBe(true);
   const seat = (id: string) => { const c = lintAgentDir(join(import.meta.dir, '../../../graphs/loop-agents', id), { triggersDir: join(import.meta.dir, '../../../graphs/triggers') }).compiled!; return [c.supervisor, supervisorSeat(c.supervisor, 'OP', {}, c.address)]; };
   expect(seat('ux-super-agent')).toEqual([{ liaison: 'up' }, 'TC']);
   expect(seat('mk-super-agent')[0]).toEqual({ duty: 'escalation-parent' });

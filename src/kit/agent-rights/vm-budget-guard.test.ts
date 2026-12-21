@@ -4,9 +4,9 @@
 //   - 2,000,000 + 50,000 = 2,050,000 <= 3,000,000 -> allowed under Guardian action rights (0 cards)
 //   - 2,350,000 + 150,000 = 2,500,000 (>80%) -> allowed + OP warning card
 //   - 2,900,000 + 200,000 = 3,100,000 (>100%) -> denied (exec=0) + OP/CEO decision card
-//   - catalog host lookup (from DEFAULT_HOSTS) + fail-closed on unknown VM or missing policy
+//   - catalog host lookup (from catalog) + fail-closed on unknown VM or missing policy
 import { afterEach, describe, expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { appendVmSpendRow } from '../budget-meter/vm-monthly-cap.js';
@@ -14,7 +14,7 @@ import { evaluateVmBudgetGuard, liveProfilePorts, parseVmStartBudgetCommand } fr
 import { agentRightsFor, runProfileCommand, type ProfilePorts } from './profile.js';
 import { guardianVoiceTurn } from '../../guardian-agent/voice.js';
 import { fileMemory } from '../../judge-butler/memory.js';
-import { DEFAULT_HOSTS } from '../../res-graphs/capacity.js';
+import { recordWorldEvents } from '../../resource-ledger/resource-ledger.js';
 
 const temps: string[] = [];
 afterEach(() => {
@@ -22,8 +22,8 @@ afterEach(() => {
 });
 
 const NOW = new Date(Date.UTC(2026, 11, 10, 12, 0, 0));
-const PAID_CATALOG_HOST = DEFAULT_HOSTS.find(h => h.ratePerHourUsd > 0);
-if (!PAID_CATALOG_HOST) throw new Error('expected at least one paid host in DEFAULT_HOSTS');
+const PAID_CATALOG_HOST = { host: 'metered-vm', kind: 'cloud', ramGiB: 64, cpu: 8, ratePerHourUsd: 1, source: 'discovered' } as const;
+const catalog = [PAID_CATALOG_HOST];
 const SYNTHETIC_VM = 'burst-vm-1';
 
 function makeRoot(): string {
@@ -56,22 +56,22 @@ function makeLivePortsWithStubExec(stateRoot: string, opts: { budgetPolicyPath?:
 
 describe('VM-BUDGET-MONTHLY-CAP · live coordinator budget-over guard', () => {
   test('parses explicit KRW/USD/TTL flags and host-catalog rates, fails closed on unknown VM', () => {
-    expect(parseVmStartBudgetCommand('eln vm start burst-1 --hourly-krw 25000 --hours 2', DEFAULT_HOSTS, 4)).toEqual({
+    expect(parseVmStartBudgetCommand('eln vm start burst-1 --hourly-krw 25000 --hours 2', catalog, 4)).toEqual({
       vm: 'burst-1',
       hourlyRateKrw: 25_000,
       plannedHours: 2,
     });
-    expect(parseVmStartBudgetCommand(`eln vm start ${PAID_CATALOG_HOST.host} --ttl 3h`, DEFAULT_HOSTS, 4)).toEqual({
+    expect(parseVmStartBudgetCommand(`eln vm start ${PAID_CATALOG_HOST.host} --ttl 3h`, catalog, 4)).toEqual({
       vm: PAID_CATALOG_HOST.host,
       hourlyRateUsd: PAID_CATALOG_HOST.ratePerHourUsd,
       plannedHours: 3,
     });
-    expect(parseVmStartBudgetCommand('eln vm start burst-1 --planned-krw 50000', DEFAULT_HOSTS, 4)).toEqual({
+    expect(parseVmStartBudgetCommand('eln vm start burst-1 --planned-krw 50000', catalog, 4)).toEqual({
       vm: 'burst-1',
       hourlyRateKrw: 50_000,
       plannedHours: 1,
     });
-    expect(parseVmStartBudgetCommand('eln vm start unknown-vm-99', DEFAULT_HOSTS, 4)).toBeNull();
+    expect(parseVmStartBudgetCommand('eln vm start unknown-vm-99', catalog, 4)).toBeNull();
   });
 
   test('200만 + 5만 -> allowed (exec runs, 0 cards); >80% -> allowed + OP warn card; 290만 + 20만 -> denied + OP card', async () => {
@@ -157,11 +157,21 @@ describe('VM-BUDGET-MONTHLY-CAP · live coordinator budget-over guard', () => {
       costKrw: 2_000_000,
     });
 
-    // Known catalog host from DEFAULT_HOSTS -> allowed
-    const pOk = makeLivePortsWithStubExec(root);
-    const rOk = await runProfileCommand(eff, { cmd: 'run', argv: ['eln', 'vm', 'start', PAID_CATALOG_HOST.host, '--ttl', '3h'] }, pOk.ports, ctx);
-    expect(rOk?.status).toBe('done');
-    expect(pOk.execs).toHaveLength(1);
+    const dir = join(root, 'res', 'graph-state');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'host-catalog.json'), JSON.stringify(catalog));
+    const previous = process.env.RESOURCE_FACTS_LEDGER;
+    const host = PAID_CATALOG_HOST.host;
+    try {
+      process.env.RESOURCE_FACTS_LEDGER = join(root, 'world.jsonl');
+      recordWorldEvents([{ event: 'world-actor', at: NOW.toISOString(), by: 'sim-guardian',
+        actor: { id: 'vm:' + host, host, kind: 'vm', registered: true, owner: 'RES', mode: 'owner',
+          meta: { roles: ['burst'], health: 'healthy' } } }], process.env.RESOURCE_FACTS_LEDGER);
+      const pOk = makeLivePortsWithStubExec(root);
+      const rOk = await runProfileCommand(eff, { cmd: 'run', argv: ['eln', 'vm', 'start', host, '--ttl', '3h'] }, pOk.ports, ctx);
+      expect(rOk?.status).toBe('done');
+      expect(pOk.execs).toHaveLength(1);
+    } finally { if (previous === undefined) delete process.env.RESOURCE_FACTS_LEDGER; else process.env.RESOURCE_FACTS_LEDGER = previous; }
 
     // Unknown host without rate -> fail-closed deny
     const pUnknown = makeLivePortsWithStubExec(root);

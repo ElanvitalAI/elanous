@@ -10,6 +10,7 @@
 organs:
   run-doctor:
     decisions:
+      stuck-hand-reap: { mode: act, owner: RUN-DOCTOR, door: hand-reap, per_hour_floor: 1, per_hour_ceiling: 40, undo: restore from verified harvest, verify: stuck_hands_open == 0 }
       run-retry-other-host: { mode: act, owner: RUN-DOCTOR, door: 'gate desk submit', per_hour_floor: 1, per_hour_ceiling: 40, undo: 'cancel queued attempt', verify: 'stalled_items_over_10m <= 0' }
       run-relaunch: { mode: act, owner: RUN-DOCTOR, door: 'trigger registry retry', per_hour_floor: 1, per_hour_ceiling: 40, undo: 'cancel trigger fire', verify: 'stalled_items_over_10m <= 0' }
       run-cancel-stale: { mode: act, owner: RUN-DOCTOR, door: 'gate desk cancel expired attempt', per_hour_floor: 1, per_hour_ceiling: 40, undo: 'resubmit cancelled job', verify: 'stalled_items_over_10m <= 0' }

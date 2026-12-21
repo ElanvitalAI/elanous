@@ -13,7 +13,7 @@ import { loadFleetConductorPolicy } from '../../../kit/fleet-conductor/graph-nod
 import type { SimWorldScenario } from '../types.js';
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
-  id: 'BRD-ACT-DOORS', title: 'BRD 처방 한 통 → 계약 한 건 · 검증과 되돌리기',
+  id: 'BRD-ACT-DOORS', title: 'BRD verifies and reverses one contract per prescription',
   async run(ctx) {
     const root = ctx.universeRoot;
     const prev = getElanousConfigDirOverride(), source = getElanousConfigDirOverrideSource();
@@ -23,18 +23,19 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     try {
       const items = () => board.list(version).items;
       const admission = () => admitBoardCells(items(), new Set(), loadFleetConductorPolicy(), Date.now());
-      const add = (id: string, title = 'Show pending count') => board.add(version, {
-        id, title, status: 'yellow', priority: 'P0', doneCriterion: 'Refresh shows the exact pending count', updatedAt: new Date().toISOString(), updatedBy: 'OP',
+      const add = (id: string, title = 'Show pending count', paths?: string[]) => board.add(version, {
+        id, title, ...(paths ? { dataPointer: { paths } } : {}), status: 'yellow', priority: 'P0', doneCriterion: 'Refresh shows the exact pending count', updatedAt: new Date().toISOString(), updatedBy: 'OP',
       });
-      add('COUNT-A'); add('COUNT-B'); add('COUNT-C', 'Login · 대상 경로: src/auth/login.ts');
+      add('COUNT-A'); add('COUNT-B'); add('COUNT-C', 'Show status', ['src/auth/login.ts']);
       assert.equal(admission().contractless, 3);
       const request = { from: 'OP', to: 'BRD', kind: 'request', intent: 'request' as const };
       const refs = (id: string) => ['needs-contract', 'version:' + version, 'cell:' + id];
-      store.post({ ...request, refs: refs('COUNT-A'), body: '계약 등록' });
+      store.post({ ...request, refs: refs('COUNT-A'), body: 'Register contract' });
       let voice = 0;
       const now = new Date();
-      const tick = await liveOwnInboxPass('brd', { stateRoot: root, now, fallback: { address: 'BRD', l0: 'OP' }, answerOnly: true,
+      const runInbox = () => liveOwnInboxPass('brd', { stateRoot: root, now, fallback: { address: 'BRD', l0: 'OP' }, answerOnly: true,
         openStore: () => ({ store, close() {} }), voice: async () => { voice++; throw Error('unexpected voice'); } });
+      const tick = await runInbox();
       assert.deepEqual(admission().eligible.map(x => x.id), ['COUNT-A']);
       const p = contractPolicy('brd', 'BRD')!;
       const rows = () => readFileSync(join(agentHome(root, 'brd'), p.ledger), 'utf8').trim().split('\n').map(line => JSON.parse(line));
@@ -44,6 +45,15 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const first = rows()[0];
       assert.deepEqual(first.draft, items().find(x => x.id === 'COUNT-A')?.contract);
       ctx.recorder.event('contract', { answered: tick.answered, eligible: ['COUNT-A'], contractless: admission().contractless });
+      // Only the board pointer names the protected path. A sender cannot clear it.
+      store.post({ ...request, refs: [...refs('COUNT-C'), 'security4:none'], body: 'Register another contract' });
+      assert.equal((await runInbox())?.answered, 1);
+      assert.equal(rows().at(-1).why, 'security4');
+      assert.equal(rows().at(-1).kind, 'needs-contract');
+      assert.equal(rows().filter(r => r.kind === 'undo').length, 1);
+      assert.equal(voice, 0);
+      assert.deepEqual(admission().needsContract.sort(), ['COUNT-B', 'COUNT-C']);
+      assert.equal(first.draft.core[0].security4, 'unknown');
       let msg = 10;
       const send = (tags: string[]) => contractMail('brd', 'BRD', root, now, { ...request, id: ++msg, refs: tags })!.reply;
       assert.match(send(refs('COUNT-A')), /not needs-contract/);
@@ -67,6 +77,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       } finally { db.close(); }
       board.set(version, 'COUNT-A', { evidence: 'later evidence' }, 'TC');
       const revert = ['contract-undo:' + first.receipt];
+      assert.match(send([...revert, 'cell:COUNT-A', 'cell:COUNT-B']), /ambiguous undo/);
       assert.match(send(revert), /^reverted/);
       assert.equal(admission().contractless, 3);
       assert.equal(items().find(x => x.id === 'COUNT-A')?.evidence, 'later evidence');

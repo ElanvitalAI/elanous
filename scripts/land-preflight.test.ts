@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { chmodSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { buildLandPreflightScript } from './land-preflight.js';
+import { buildLandPreflightScript, parseArgs, pickPreflightHost } from './land-preflight.js';
 
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
@@ -144,5 +144,20 @@ describe('LAND-PREFLIGHT-ONE', () => {
     expect(result.status).toBe(1);
     expect(output).toContain('[land-preflight] FAIL changed-paths');
     expect(output).not.toContain('[land-preflight] PASS');
+  });
+});
+
+describe('HOST-CLASS-FROM-LEDGER — the preflight host comes from the placement door', () => {
+  const route = (hosts: string[], allowed: Record<string, { ok: boolean; why: string }>) => ({ hosts: () => hosts, allowed: (h: string) => allowed[h] ?? null });
+  test('no --remote → the first routable host · none → refused', () => {
+    expect(parseArgs([]).host).toBeNull();
+    expect(pickPreflightHost(null, route(['gate-b', 'gate-a'], {}))).toBe('gate-b');
+    expect(() => pickPreflightHost(null, route([], {}))).toThrow('routable');
+  });
+  test('--remote passes the same door: a routable host is taken · an ineligible or unknown one is refused', () => {
+    const r = route(['gate-a'], { 'gate-a': { ok: true, why: 'role test' }, 'gate-x': { ok: false, why: 'readiness not-ready: node' } });
+    expect(pickPreflightHost(parseArgs(['--remote', 'gate-a']).host, r)).toBe('gate-a');
+    expect(() => pickPreflightHost('gate-x', r)).toThrow('readiness not-ready: node');
+    expect(() => pickPreflightHost('gone', r)).toThrow('not in the world ledger');
   });
 });

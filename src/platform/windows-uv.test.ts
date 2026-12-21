@@ -7,6 +7,7 @@ import { buildOnboardingReport } from '../cli/doctor-onboarding.js';
 import { applyDoctorFixes, planDoctorFixes } from '../cli/doctor-fix.js';
 import { resolvePython } from '../python/resolve-python.js';
 import { windowsPython, type WindowsPythonRun } from './windows-uv.js';
+import { lockStage } from './windows-uv-lock.js';
 
 const homes: string[] = [];
 afterEach(() => { for (const dir of homes.splice(0)) rmSync(dir, { recursive: true, force: true }); });
@@ -222,7 +223,7 @@ test('locked first install restores ownership and rebuilds even if python.exe su
   expect(readFileSync(marker, 'utf8')).toBe('3.12.12');
 });
 
-test('WIN-DOCTOR-FIX-ROW-ISOLATION: a locked staging folder is a warning, not an exception, and another run leaves it alone', () => {
+test('WIN-DOCTOR-FIX-ROW-ISOLATION: a locked staging folder is a warning, not an exception, and a later repair retries cleanup', () => {
   const { host, venv, uv } = fixture();
   const parent = dirname(venv);
   mkdirSync(dirname(uv), { recursive: true });
@@ -232,6 +233,12 @@ test('WIN-DOCTOR-FIX-ROW-ISOLATION: a locked staging folder is a warning, not an
     if (cmd === uv) {
       if (args[0] === '--version') return { code: 0, stdout: 'uv 0.12.18' };
       if (args[0] === 'venv') {
+        const active = args.at(-2)!;
+        expect(existsSync(active + '.lock')).toBe(true);
+        const competing: WindowsPythonRun = (exe, argv) => exe === uv && argv[0] === '--version'
+          ? { code: 0, stdout: 'uv 0.12.18' } : null;
+        windowsPython({ ...host, run: competing }).repair();
+        expect(existsSync(active)).toBe(true);
         // uv leaves a half-made folder behind when it fails (12-18 arm64: Scripts\python.exe held by a scanner)
         mkdirSync(join(args.at(-2)!, 'Scripts'), { recursive: true });
         if (venvFails) return { code: 1, stdout: '' };
@@ -253,10 +260,43 @@ test('WIN-DOCTOR-FIX-ROW-ISOLATION: a locked staging folder is a warning, not an
   expect(first.warning).toMatch(/^이번 실행의 \S+\.venv-staging-\S+ \(EPERM\) 를 지우지 못함/);
   expect(first.warning).toContain(join(parent, '.venv-staging-'));
   const leftover = staging();
-  expect(leftover.length).toBe(1);
+  expect(leftover.length).toBe(2);
+  expect(leftover).toContain(leftover.find(name => !name.endsWith('.lock')) + '.lock');
   venvFails = false;
   const second = windowsPython({ ...host, run }).repair();
   expect(second.ok).toBe(true);
   expect(second.warning).toBeUndefined();
-  expect(staging()).toEqual(leftover);
+  expect(staging()).toEqual([]);
+});
+
+test('WIN-DOCTOR-STAGING-SWEEP-LOCK: abandoned staging is swept but an unmarked directory is preserved', () => {
+  const { host, venv } = fixture();
+  const parent = dirname(venv);
+  const abandoned = join(parent, '.venv-staging-abandoned');
+  const unmarked = join(parent, '.venv-staging-unmarked');
+  mkdirSync(abandoned, { recursive: true });
+  mkdirSync(unmarked);
+  writeFileSync(`${abandoned}.lock`, '');
+  windowsPython({ ...host, run: () => null }).repair();
+  expect(existsSync(abandoned)).toBe(false);
+  expect(existsSync(abandoned + '.lock')).toBe(false);
+  expect(existsSync(unmarked)).toBe(true);
+});
+
+test('WIN-DOCTOR-STAGING-SWEEP-LOCK: repair() preserves staging directory and warns with full path when lockStage() fails in sweep()', () => {
+  const { host, venv } = fixture();
+  const parent = dirname(venv);
+  const locked = join(parent, '.venv-staging-locked');
+  mkdirSync(locked, { recursive: true });
+  const release = lockStage(locked, true);
+  expect(release).toBeDefined();
+  try {
+    const state = windowsPython({ ...host, run: () => null }).repair();
+    expect(existsSync(locked)).toBe(true);
+    expect(existsSync(`${locked}.lock`)).toBe(true);
+    expect(state.warning).toBeDefined();
+    expect(state.warning).toContain(locked);
+  } finally {
+    release?.();
+  }
 });

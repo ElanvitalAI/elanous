@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/LAND-REFUSAL-GUARD-CRASH-AS-INFRA-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21 LAND-REFUSAL-GUARD-CRASH-AS-INFRA",
+      "reason": "A missing archive import holds GREEN cars under one train incident. A measured removal still refuses."
+    }
+  }
+}

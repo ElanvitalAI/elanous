@@ -1,0 +1,12 @@
+# The doctor sends act:land-repair. Recheck only the supervised repair trigger,
+# keeping its wake condition, cooldown, launch lock and run ledger in charge.
+door:
+  id: landing
+  owner: TRAIN-MANAGER
+  sla_min: 5
+  intents:
+    land-repair:
+      ref: 'act:land-repair'
+      describe: Check the landing repair queue and dispatch eligible work
+      run:
+        - { label: Landing repair trigger, argv: [eln, loop, trigger, tick, --only, landing-repair, --json] }

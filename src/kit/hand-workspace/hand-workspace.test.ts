@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpath
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  assertInsideHandRoot, ensureHandWorkspace, handWorkspaceStatus, handWorktreePath, HandWorkspaceError, liveHandWorkspaceDeps,
+  assertInsideHandRoot, ensureHandWorkspace, handRootChoice, handWorkspaceStatus, handWorktreePath, HandWorkspaceError, liveHandWorkspaceDeps,
   loadHandWorkspacePolicy, parseHandWorkspacePolicy, remoteEnsureCommand,
 } from './index.js';
 import { spawnElanousSync } from '../../instance/spawn-elanous.js';
@@ -30,6 +30,21 @@ legacy_roots: [work, tmp, worktrees]
 `);
 
 describe('HAND-WORKSPACE kit', () => {
+  test('WORKER-WORKTREE-ON-DATA-DISK: shipped policy turns the data disk on, mount read from host-readiness.yaml', () => {
+    const p = loadHandWorkspacePolicy();
+    expect(p.dataDisk).toEqual({ on: true, dir: 'elanous-hands', mount: '/data' });
+  });
+
+  test('WORKER-WORKTREE-ON-DATA-DISK: a scratch HQ never asks the live disk probe; host_roots still wins over the disk', () => {
+    const hq = freshHost();
+    const p = { ...loadHandWorkspacePolicy(), hostRoots: { pinned: '/srv/hands' } };
+    expect(handRootChoice({ hqRoot: hq, policy: p, host: 'other' })).toEqual({ root: `${hq}/hands`, source: 'hq', dataDisk: 'off', mount: '/data' });
+    const yes = { isMountPoint: () => true, isWritable: () => true };
+    expect(handRootChoice({ hqRoot: hq, policy: p, host: 'pinned', dataDisk: yes }).root).toBe('/srv/hands');
+    expect(handRootChoice({ hqRoot: hq, policy: p, host: 'other', dataDisk: yes }).root).toBe('/data/elanous-hands');
+    expect(handRootChoice({ hqRoot: hq, policy: POLICY, host: 'other', dataDisk: yes }).dataDisk).toBe('off');
+  });
+
   test('the shipped policy parses: one root «hands» per host, fixed four-folder layout', () => {
     const p = loadHandWorkspacePolicy();
     expect(p.root).toBe('hands');

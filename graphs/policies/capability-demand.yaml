@@ -1,0 +1,21 @@
+# CAP-DEMAND-LEDGER §3. Initial service-time estimates in slot-minutes per queued unit.
+max_age_min: 15
+path_max_age_min: 35 # Flow council walks PR heads every 30 minutes.
+history_min: 120
+tail_bytes: 524288
+phase_multiplier: { normal: 1, pre_cut: 1.5 }
+cut_lead_min: 60
+mac_lead_min: 60
+service_min:
+  B-FLEET: 30
+  B-SHARD: 5
+  B-PWA: 10
+  B-WIN: 15
+  B-MAC: 30
+  B-REVIEW: 5
+  B-MISSION: 15
+  B-DEVICE: 15
+  B-RELAY: 15
+  B-POD: 15
+  B-RELEASE: 15
+  B-HAND: 30

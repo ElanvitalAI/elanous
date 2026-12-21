@@ -11,6 +11,8 @@ import { join } from 'node:path';
 import { readLoopThreads, type ThreadStat } from '../../kit/loop-threads/index.js';
 import { cardsDir } from '../../judge-butler/cards.js';
 import type { AgentKpi, AgentNode } from './agent-yaml.js';
+import { effectiveKpi } from './listed.js';
+import { kpiOk } from '../../kit/kpi/index.js';
 import { ownTickKpiLine } from './tick-kpi.js';
 import { refusalCarryLine, type RefusalCacheStats } from '../../kit/judge-refusal-cache/index.js';
 import type { LandTickReport } from './land-graph-kind.js';
@@ -65,7 +67,7 @@ export interface JudgeButlerTickIo {
   early(): Record<string, number>;
   compiled(): NonNullable<ReturnType<typeof import('./agent-yaml.js')['lintAgentDir']>['compiled']> | null;
   lock(home: string, staleMs?: number): ReturnType<typeof import('../../kit/tick-lock/index.js')['acquireTickLock']>;
-  liveContext(now: Date, opts: import('../../judge-butler/live.js').LiveContextOpts): import('../../judge-butler/live.js').LiveContext;
+  liveContext(now: Date, opts: import('../../judge-butler/live.js').LiveContextOpts, parallel?: number): import('../../judge-butler/live.js').LiveContext | Promise<import('../../judge-butler/live.js').LiveContext>;
   cards(): Awaited<ReturnType<typeof import('../../judge-butler/cards.js')['loadCards']>>;
   voiceLlm(): import('../../judge-butler/voice.js').VoiceLlm | null;
   phaseBegin(base: Record<string, number>, stateRoot: string): ReturnType<typeof import('../../kit/op-phase/live.js')['phaseTickBegin']> | null;
@@ -95,7 +97,7 @@ export async function liveJudgeButlerIo(): Promise<JudgeButlerTickIo> {
     early: () => { try { return (compiled()?.policies ?? {}) as Record<string, number>; } catch { return {}; } },
     compiled: () => compiled(),
     lock: (home, staleMs) => acquireTickLock(home, new Date(), { staleMs: Math.max(staleMs ?? 0, TICK_LOCK_STALE_MS) }),
-    liveContext: (now, opts) => live.liveContext(now, opts),
+    liveContext: (now, opts, parallel) => live.liveContext(now, opts, parallel ?? 1),
     cards: () => loadCards(),
     voiceLlm: () => live.configuredVoiceLlm(),
     phaseBegin: (base, stateRoot) => phaseOff ? null : opPhase.phaseTickBegin('JUDGE-BUTLER', base, { stateRoot }),
@@ -213,7 +215,7 @@ export function judgeButlerTickWith(io: JudgeButlerTickIo): KindRunner {
   if (!canEnter('collect', collectWork.remainingMs(), early.tick_collect_stage_min_sec)) return saveExpired('collect');
   let ctx: import('../../judge-butler/live.js').LiveContext;
   try {
-    ctx = pc.time('collect', () => withTickBudget(collectWork, () => io.liveContext(new Date(io.nowMs()), {
+    ctx = await pc.time('collect', () => withTickBudget(collectWork, () => io.liveContext(new Date(io.nowMs()), {
       collect, mark,
       ...(progress ? {
         admit: (name: string) => canEnter(name, collectWork.remainingMs(), early.tick_collect_stage_min_sec),
@@ -223,7 +225,7 @@ export function judgeButlerTickWith(io: JudgeButlerTickIo): KindRunner {
           if (name === 'collect' && (row as { deferred?: number }).deferred) deferred.add('collect.prs');
         },
       } : {}),
-    })));
+    }, early.pr_meta_parallel)));
   } catch (e) {
     if (e instanceof TickBudgetExpired) return saveExpired(progress?.phase ?? 'collect');
     io.beat({ name: 'judge-butler', saw: 0, everyMin: 10, err: e instanceof Error ? e.message : String(e) });
@@ -311,6 +313,7 @@ export function judgeButlerTickWith(io: JudgeButlerTickIo): KindRunner {
     const q = res.tick.queueKpi; // JUD-LOOP-SIGN: judge queue lanes ⊕ wait age (judge_queue_median_wait reads judgeQueueMedianWaitMin)
     const liveWaitCells = !canEnter('tail.kpi', work.remainingMs(), early.tick_setup_min_sec) ? null
       : await pc.time('tail.kpi', () => withTickBudget(work, () => tickRead(turnSec * 1000, () => io.liveWaitCells(ctx))).catch(() => null));
+    const primary = compiled?.kpis[0] && effectiveKpi(compiled.kpis[0], policies);
     const kpi = { greensLastHour: greensInWindow(mem.cases(1000), st.reversed, io.nowMs(), HOUR_MS), frozenHands: res.tick.frozenHands, liveWaitCells,
       ...(q ? { judgeQueueMedianWaitMin: q.judgeQueueMedianWaitMin, humanWaitMaxMin: q.humanWaitMaxMin, queueButler: q.butler, queueJud: q.jud, queueEvidence: q.evidence } : {}),
       // JUDGE-SIGN-BUDGET-REFUSAL-CACHE E1: refusals carried on unchanged inputs ⊕ the oldest carried age (also on kpiLine)
@@ -350,7 +353,9 @@ export function judgeButlerTickWith(io: JudgeButlerTickIo): KindRunner {
         signWindowSec: view.signDeadlineMs != null ? Math.max(0, Math.round((view.signDeadlineMs - bodyStartMs) / 1000)) : null,
         ...(collect ? { collectHardSec: collect.hardBudgetSec } : {}), ...(inboxMax <= 0 ? { inboxSkipped: 'no-wall-room' } : {}),
         tickSec: Math.round((io.nowMs() - processStartMs) / 1000), measuredTo };
-      return { ...res.tick, threads, ...(mailDeferred ? { partial: true } : {}), ...diagnostics(), budget, kpi, kpiLine: withRefusalCarry(ownTickKpiLine(compiled?.kpis[0], butlerHome(ctx.stateRoot), { kpi }), res.tick.refusalCache), ...(res.smart ? { smart: res.smart } : {}), voice: res.voice.map(v => ({ msg: v.msg.id, from: v.msg.from, folded: v.folded, model: v.model, escalated: v.escalated })), ...(inbox ? { mailed: inbox.answered, inbox } : {}) };
+      return { ...res.tick, threads, ...(mailDeferred ? { partial: true } : {}), ...diagnostics(), budget, kpi,
+        kpiOk: primary ? kpiOk(primary, kpi.greensLastHour) : null,
+        kpiLine: withRefusalCarry(ownTickKpiLine(primary, butlerHome(ctx.stateRoot), { kpi }), res.tick.refusalCache), ...(res.smart ? { smart: res.smart } : {}), voice: res.voice.map(v => ({ msg: v.msg.id, from: v.msg.from, folded: v.folded, model: v.model, escalated: v.escalated })), ...(inbox ? { mailed: inbox.answered, inbox } : {}) };
     };
     if (!progress) save(assemble('pre-report'), ctx.stateRoot);
     const rolled = canEnter('journal-rollup', work.remainingMs(), early.tick_setup_min_sec) && work.hasTime()
@@ -506,18 +511,18 @@ const scaleOutDispatch: KindRunner = async ({ stateRoot, agentId }) => {
 
 /** gate-desk.scale — GATE-DESK 2b (LOOP-AGENT-V4-FANOUT · 내부 문서 `GATE-INTAKE` §6): the desk agent's main tick reads its inbox, then turns demand into
  *  scale-up / scale-down request rows only (kit/gate-desk capacity.ts planScale · numbers = job-kinds.yaml capacity:). The guardian
- *  pulse answers them (liveGuardianCapacity) — this node never leases, never runs a job. Report = <home>/last-tick.json (the goal). */
+ *  pulse answers them (liveGuardianCapacity) — queued pregates also wake the shared detached dispatcher. Report = <home>/last-tick.json (the goal). */
 export interface GateDeskScaleIo {
   readonly cardsDir?: string;
   readonly mailbox?: (stateRoot: string, address: string, nowMs: number) => unknown;
-  readonly boundary?: { room(lane: string): readonly import('../../kit/gate-desk/index.js').RoomHost[]; laneCap(lane: string): number | null };
+  readonly boundary?: { launch(job: import('../../kit/gate-desk/index.js').Job): number | null; room(lane: string): readonly import('../../kit/gate-desk/index.js').RoomHost[]; laneCap(lane: string): number | null };
   readonly pregateKpi?: (nowMs: number, kinds: import('../../kit/gate-desk/index.js').JobKinds) => import('../../kit/gate-desk/index.js').PregateKpiRow;
 }
 
 export function gateDeskScaleWith(io: GateDeskScaleIo = {}): KindRunner {
   return async ({ stateRoot, agentId, nowMs = Date.now() }) => {
     const id = agentId ?? 'gate-desk';
-    const { liveScaleTick, livePregateKpiRow, loadJobKinds } = await import('../../kit/gate-desk/live.js');
+    const { liveDispatch, liveScaleTick, livePregateKpiRow, loadJobKinds } = await import('../../kit/gate-desk/live.js');
     const { lintAgentDir } = await import('./agent-yaml.js');
     const { cardsRoot } = await import('../card.js');
     const { agentHome } = await import('../memory.js');
@@ -531,11 +536,14 @@ export function gateDeskScaleWith(io: GateDeskScaleIo = {}): KindRunner {
     try {
       const inbox = io.mailbox ? io.mailbox(stateRoot, address, nowMs) : readDeskMailbox(stateRoot, address, nowMs);
       const r = liveScaleTick(stateRoot, { nowMs, tickBudgetSec: budget, scaleSlotsMax: phase.policies.scale_slots_max }, io.boundary);
+      // The reflex trigger can lag this snapshot. Recheck live eligibility even at zero room to explain holds.
+      const dispatch = r.lanes.some(l => l.lane === 'pregate' && l.queued > 0)
+        ? liveDispatch(stateRoot, nowMs, io.boundary) : undefined;
       // PREGATE-DESK-KPI-CORE-PROOF: the pregate KPI row (per window · null = not measured) + its first window flat for the KPI tree
       const { pregateKpiPrimary } = await import('../../kit/gate-desk/index.js');
       const pregateKpi = io.pregateKpi ? io.pregateKpi(nowMs, loadJobKinds()) : livePregateKpiRow(nowMs);
       const kpi = { lanesOverTarget: r.lanes.filter(l => l.over).length, pendingRequests: r.pending, tickUsedSec: r.budget.usedSec, ...pregateKpiPrimary(pregateKpi) };
-      const summary = { ...r, inbox, kpi, pregateKpi, level: 'live' };
+      const summary = { ...r, dispatch, inbox, kpi, pregateKpi, level: 'live' };
       const home = agentHome(stateRoot, id);
       mkdirSync(home, { recursive: true });
       const tmp = join(home, `last-tick.json.${process.pid}.tmp`); writeFileSync(tmp, JSON.stringify(summary)); renameSync(tmp, join(home, 'last-tick.json'));
@@ -613,6 +621,20 @@ const riskReportRespond: KindRunner = async ({ stateRoot, agentId }) => {
   return { summary: r, text: `risk-report.respond: ${r.line}` };
 };
 
+// CORE4-COUNCIL-WHOLE-BOARD: the organ's board card (board@1 share) as its judgement input · stale → one detached whole read · fail-open
+// (#47072 r1 m3) never throws: a failed read is an «ok · unread» result so the next node (TC organ) still runs this tick
+export const boardRead: KindRunner = async ({ stateRoot, agentId, nowMs }) => {
+  try {
+    if (!agentId) throw new Error('board.read needs the agent id (run it through runAgentBody)');
+    const { liveBoardRead } = await import('../../coordination/board-live.js');
+    const r = liveBoardRead(stateRoot, agentId, nowMs);
+    return { summary: { board: r.card?.board ?? null, fresh: r.fresh, refreshing: r.refreshing, rows: r.card?.rows.length ?? 0, escalations: r.card?.escalations.length ?? 0, holds: r.card?.holds ?? [] }, text: r.line };
+  } catch (e) {
+    const error = String(e instanceof Error ? e.message : e).slice(0, 200);
+    return { outcome: 'ok', summary: { board: null, fresh: false, refreshing: false, error }, text: `board.read ${agentId ?? '?'}: 판 못 읽음 (${error}) — 이 틱은 판 없이 진행` };
+  }
+};
+
 /** node kind → runner. A kind not here runs only through its own door (KIND_DOORS). */
 export const KIND_RUNNERS: Readonly<Record<string, KindRunner>> = {
   'judge-butler.tick': judgeButlerTick,
@@ -624,6 +646,7 @@ export const KIND_RUNNERS: Readonly<Record<string, KindRunner>> = {
   'elan-organ.observe': elanOrganObserve,
   'gate-desk.scale': gateDeskScale,
   'risk-report.respond': riskReportRespond,
+  'board.read': boardRead,
   'bottleneck-doctor.diagnose': async ({ stateRoot }) => {
     const { runDoctorGraph } = await import('../../kit/bottleneck-doctor/node.js');
     const summary = await runDoctorGraph(stateRoot);

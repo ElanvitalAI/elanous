@@ -22,7 +22,7 @@ TOOLS="$HR/$U/$HQD/seat-state/OP/dr-1213/tools"
 gssh "sudo -u $U -H bash -lc 'bash $TOOLS/cred-restore.sh --home \$HOME --class cred --only ssh,eln-vault --identity gsm --source gcs --skip-owner >/dev/null 2>&1'" \
   || { out false false restore "cred-restore ssh,eln-vault failed"; exit 1; }
 # ② tailnet: the reusable authkey from the restored vault, via a 0600 file (never argv) · removed whatever happens
-gssh "sudo bash -c 'k=\$(mktemp) && chmod 600 \$k && python3 -c \"import json,sys; d=json.load(open(sys.argv[1])).get(\\\"secrets\\\",{}); v=d.get(\\\"TAILSCALE_AUTHKEY\\\"); v=v.get(\\\"value\\\") if isinstance(v,dict) else v; sys.stdout.write(v or \\\"\\\")\" $HR/$U/.elanous/secrets.json > \$k; [ -s \$k ] || { rm -f \$k; exit 12; }; tailscale up --auth-key=file:\$k --hostname=$NAME; rc=\$?; rm -f \$k; exit \$rc'" \
+gssh "sudo bash -c 'k=\$(mktemp) && chmod 600 \$k && python3 -c \"import json,sys; d=json.load(open(sys.argv[1])).get(\\\"secrets\\\",{}); v=d.get(\\\"TAILSCALE_AUTHKEY\\\"); v=v.get(\\\"value\\\") if isinstance(v,dict) else v; sys.stdout.write(v or \\\"\\\")\" $HR/$U/.elanous/secrets.json > \$k; [ -s \$k ] || { rm -f \$k; exit 12; }; tailscale up --auth-key=file:\$k --hostname=${DR_JOIN_TARGET:-$NAME}; rc=\$?; rm -f \$k; exit \$rc'" \
   || { out false false tailscale "tailscale up with the vault authkey failed (or no TAILSCALE_AUTHKEY in the vault)"; exit 1; }
 # ③ the decision pull path of hq-cloud-startup.sh: ssh to dream as the HQ user ⊕ the decisions dir readable
 gssh "sudo -u $U -H bash -c 'ssh -o BatchMode=yes -o ConnectTimeout=10 $DREAM \"d=\\\$HOME/.elanous-hq/dr/decisions; [ -d \\\"\\\$d\\\" ] && [ -r \\\"\\\$d\\\" ] && [ -x \\\"\\\$d\\\" ]\"'" \

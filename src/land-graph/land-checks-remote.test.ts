@@ -65,3 +65,17 @@ describe('remote land checks', () => {
     expect(calls).toEqual([]);
   });
 });
+
+test('a tsc-only answer cannot certify the four checks on a merged train commit', () => {
+  const { io, calls } = fake([
+    { status: 0, stdout: 'TSC_PREFLIGHT result=passed', stderr: '' },
+    { status: 0, stdout: 'TSC_PREFLIGHT result=passed fast=complete src=fixture', stderr: '' },
+  ]);
+  const result = runRemoteCheck('tsc', { ...input, fast: true }, io, policy);
+  expect(result.tried.map(r => r.status)).toEqual(['unmeasured', 'passed']);
+  for (const call of calls.filter(c => c.method === 'ssh')) {
+    const args = call.args[1] as string[];
+    expect(args.slice(0, 3)).toEqual([input.pr, input.head, input.main]);
+    expect(args.at(-1)).toBe('fast');
+  }
+});

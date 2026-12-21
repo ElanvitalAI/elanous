@@ -6,11 +6,11 @@
 #    · 산출 = 원장 행(원인 · 행동 · 주인 · 기한 = 다음 회의) — 우편 아님. 주기 = 정책 값(council.every_min · 이 트리거는 매시 깨워서 묻는다).
 # Node kinds: observe (gather) · decision rule (due) · agent = code (act: Rx 행) · gate (minutes · done). Handlers = src/kit/stage-capacity/council-node.ts.
 # 세 얼굴: 관측 = <stateRoot>/stage-capacity/council/{agenda.json · minutes.jsonl · last-tick.json} · 판단 근거 = stage-capacity.yaml ⊕ 단계 표
-#   (병목 의사가 매 틱 쓰는 desired 행) · 수복과 인계 = TC organ Rx 행(주인 → 다음 = TC → OP·DIRECTOR) ⊕ 수호자 Rx 행(자원 요청). No shadow mode.
+#   (stage-meter desired row) · 수복과 인계 = TC organ Rx 행(주인 → 다음 = TC → OP·DIRECTOR) ⊕ 수호자 Rx 행(자원 요청). No shadow mode.
 graph_id: capacity-council
 version: 1
 supervisors:
-  - { ref: 'loop:bottleneck-doctor@1', role: primary, scope: run, authority: [repair, hitl] }
+  - { ref: 'loop:tc-super-agent@1', role: primary, scope: run, authority: [repair, hitl] }
   - { ref: 'loop:guardian@1', role: healer, scope: run, authority: [repair] }
 loop:
   title: TC 파이프라인 용량 회의 — 단계별 처리량 vs 역산 목표 · 가장 앞 빨강 · 기관 KPI · 용량 요청 → 원장 행
@@ -21,7 +21,7 @@ loop:
     cron: '23 * * * *'
   goal:
     kind: file-mtime
-    path: '{stateRoot}/stage-capacity/council/last-tick.json'
+    path: '{stateRoot}/stage-capacity/council/checked.json'   # every tick (gather) — a skip window is done, not missed
   failure:
     goal_deadline_min: 150
     max_attempts: 2

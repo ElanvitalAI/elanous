@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FU-MAIN-E7C2280F9CF7B878E34B": {
+      "expect": "green",
+      "reason": "FU-MAIN-E7C2280F9CF7B878E34B: RECOVERY intake — green result raises nothing, MAIN_FAIL is reported once, a re-placed ticket keeps its pinned id.",
+      "greenSince": "2026-12-22"
+    }
+  }
+}

@@ -11,9 +11,11 @@ export interface PrFactsInput {
   policyHash: string;
   build: string;
   main: string;
+  factsToken?: string;
 }
 
 export interface ImmutablePrFacts {
+  signing?: import('./fleet.js').SigningFacts;
   ownChangeOk: boolean;
   ownScenes?: readonly string[];
   diffScenes?: readonly string[];
@@ -34,7 +36,7 @@ export interface PrFactsEnvelope extends PrFactsInput {
 
 const digest = (data: string): string => createHash('sha256').update(data).digest('hex');
 export const makeInputFp = (i: PrFactsInput): string =>
-  digest(JSON.stringify(['pr-facts', i.pr, i.head, i.old, i.policyHash, i.build, i.main]));
+  digest(JSON.stringify(['pr-facts', i.pr, i.head, i.old, i.policyHash, i.build, i.main, ...(i.factsToken ? [i.factsToken] : [])]));
 
 export function prFactsPolicyHash(root: string): string {
   const policies = ['judging.yaml', 'judge-standards.yaml'];
@@ -43,7 +45,8 @@ export function prFactsPolicyHash(root: string): string {
 
 export function prFactsJobParams(i: PrFactsInput): Record<string, string> {
   // Identity follows the PR inputs and judging rules, not the moving execution basis.
-  return { pr: String(i.pr), head: i.head, old: i.old ?? 'none', policy: i.policyHash,
+  return { pr: String(i.pr), head: i.head, old: i.old ?? 'none', policy: i.factsToken ? digest(JSON.stringify([i.policyHash, i.factsToken])) : i.policyHash,
+    ...(i.factsToken ? { factsToken: i.factsToken } : {}),
     policyHash: i.policyHash, build: i.build, main: i.main };
 }
 
@@ -52,7 +55,8 @@ export function prFactsJobInput(params: Readonly<Record<string, string>>): PrFac
   const pr = Number(params.pr);
   if (!Number.isSafeInteger(pr) || pr < 1 || params.pr !== String(pr) || !SHA40.test(head) || (old !== 'none' && !SHA40.test(old)) ||
       !SHA40.test(build) || !SHA40.test(main) || !/^[0-9a-f]{64}$/u.test(policyHash)) return null;
-  const input = { pr, head, old: old === 'none' ? null : old, policyHash, build, main };
+  if (params.factsToken && !/^[0-9a-f]{64}$/u.test(params.factsToken)) return null;
+  const input = { pr, head, old: old === 'none' ? null : old, policyHash, build, main, ...(params.factsToken ? { factsToken: params.factsToken } : {}) };
   return params.policy === prFactsJobParams(input).policy ? input : null;
 }
 

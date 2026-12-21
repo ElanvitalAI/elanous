@@ -3,3 +3,8 @@ world: land
 scenarios:
   - id: CHILD-HARNESS-PREGATE-FROM-HOST
     module: src/ux-sim/sim-world/land/child-harness-pregate-from-host.ts
+facts:
+  controller: gcp1
+  forbidden: mshq
+  workers: [gcp4, gcp3]
+  mirrorWorker: aws1

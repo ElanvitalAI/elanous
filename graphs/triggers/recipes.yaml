@@ -43,9 +43,7 @@ hq-standby-drill:
 hq-golden-bake:
   command: 'bash "$ELANOUS_GRAPH_DIR/../../scripts/dr/hq-golden-bake.sh" --apply --boot-test --refresh-warm'
   timeout_ms: 4200000 # builder boot 2 min + install/nexus build ≤ 15 min + image ≤ 20 min + boot test 5 min + margin
-# DR-GOLDEN-DAILY-IMAGE-ONLY (OP 12-19): the daily trigger bakes the image and promotes it only after the boot-test canary —
-# no warm-disk refresh. Replacing the warm hq-cloud disk needs the tailnet join (orphan nodes still hold the hq-cloud name);
-# that step returns as DR-WARM-DISK-REFRESH after GUARDIAN-TAILNET-ORPHAN-CLEAN. hq-golden-bake (above) keeps the full form for it.
+# Image-only recipe for manual recovery without changing the standby.
 hq-golden-bake-image:
   command: 'bash "$ELANOUS_GRAPH_DIR/../../scripts/dr/hq-golden-bake.sh" --apply --boot-test'
   timeout_ms: 4200000 # same bake and boot test as hq-golden-bake, minus the warm refresh
@@ -139,9 +137,12 @@ kpi-capacity-report:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../src/res-graphs/kpi-capacity.ts" report'
   timeout_ms: 30000 # one ledger append ⊕ two JSON writes.
 # GUARDIAN-SPOT-WORKERS (0.4.5) — guardian-spot-workers ⊕ guardian-spot-watch steps (src/res-graphs/spot-workers.ts · policy graphs/policies/guardian-spot-workers.yaml).
+res-spot-warm-keeper:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/res-graphs/spot-workers.ts" warm-keeper'
+  timeout_ms: 30000
 res-spot-facts:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../src/res-graphs/spot-workers.ts" facts'
-  timeout_ms: 180000 # JSON reads ⊕ parallel ssh signals across ready spot workers.
+  timeout_ms: 2400000 # Includes a golden replacement when the readiness sweep reports a breach.
 res-spot-guard:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../src/res-graphs/spot-workers.ts" guard'
   timeout_ms: 30000 # pure judgement ⊕ two JSON writes.
@@ -212,6 +213,9 @@ release-traffic-tick:
 graph-adoption:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/ops-work/adoption.ts" --tick || echo "{\"outcome\":\"fail\"}"'
   timeout_ms: 120000 # once a day: ≤ 20 ops graphs × (one step ledger + one run dir stat) + crontab/launchd/ps + registry read
+guardian-host-sanity:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/guardian/host-sanity.ts"'
+  timeout_ms: 420000 # readiness wave, inventory, and bounded body probes
 guardian-pulse:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" loop guardian pulse --json >/dev/null && echo "{\"outcome\":\"ok\"}" || echo "{\"outcome\":\"fail\"}"'
   timeout_ms: 600000 # 4 host probes (ssh ≤ 10 s) every pulse; a spawned 임대관/대식세포 adds one ps + exact-PID kills per host.
@@ -600,13 +604,14 @@ plugin-scout-tick:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../src/plugins/scout/plugin-scout.ts"'
   timeout_ms: 30000 # Read and inspect the local candidate feed, then atomically publish the report.
 
-bottleneck-doctor-node:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/bottleneck-doctor/node.ts"'
-  timeout_ms: 105000 # Three bounded subscription turns and command startup.
 # BRD-PR-TRIAGE-MISSION (graphs/triggers/brd-pr-triage.yaml · BRD · 4×/day): one operation per node (observe · classify · judge · act · human · autopsy-record).
 pr-triage-node:
   command: 'ELANOUS_ACTOR=BRD bun "$ELANOUS_GRAPH_DIR/../../src/kit/pr-triage/node.ts"'
   timeout_ms: 2100000 # 13 min admission + 15 min last repair + termination, reconciliation and ledger writes
+
+flow-council-node:
+  command: 'ELANOUS_ACTOR=TC bun "$ELANOUS_GRAPH_DIR/../../src/kit/flow-council/node.ts"'
+  timeout_ms: 90000
 
 # COS-PIPELINE-COUNCIL (graphs/triggers/pipeline-council.yaml · one operation per node · gather reads two CLI sources in parallel ≤ 45 s).
 pipeline-council-node:
@@ -667,9 +672,48 @@ job-overrun-node:
   timeout_ms: 300000 # observe: one ps ⊕ registry read per ledger host (ssh ≤ 20 s each) · reap: per overrun group TERM ⊕ grace(10 s) ⊕ KILL
 
 # PIPELINE-STAGE-CAPACITY-OWNER (graphs/triggers/capacity-council.yaml · the 2 h pipeline capacity council · TC flow owner · file reads ⊕ ledger rows).
+stage-meter-node:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/stage-meter/node.ts"'
+  timeout_ms: 90000 # one observe pass (bounded probes · the doctor's observe node fit in the same budget).
 capacity-council-node:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/stage-capacity/council-node.ts"'
   timeout_ms: 60000 # gather: the doctor's table (≤ 15 min old) or one measure over three ledger tails · act/minutes: file writes only.
 rail-on-landing:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../src/loops/trigger-nodes.ts" rail-on-landing'
   timeout_ms: 120000
+guardian-machine-sweep:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/res-graphs/machine-trigger.ts"'
+  timeout_ms: 5100000 # Leave five minutes inside the lifecycle deadline for failure handling.
+clear-sweep-batch:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/land-graph/train/clear-sweep.ts" batch'
+  timeout_ms: 600000
+clear-sweep-typecheck:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/land-graph/train/clear-sweep.ts" typecheck'
+  timeout_ms: 3900000
+clear-sweep-suite:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/land-graph/train/clear-sweep.ts" suite'
+  timeout_ms: 3900000
+clear-sweep-worlds:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/land-graph/train/clear-sweep.ts" worlds'
+  timeout_ms: 3900000
+clear-sweep-review:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/land-graph/train/clear-sweep.ts" review'
+  timeout_ms: 600000
+clear-sweep-judge:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/land-graph/train/clear-sweep.ts" judge'
+  timeout_ms: 600000
+clear-sweep-report:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/land-graph/train/clear-sweep.ts" report'
+  timeout_ms: 600000
+
+director-catch:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/director-catch/live.ts"'
+  timeout_ms: 150000
+
+roster-node:
+  command: 'ELANOUS_ACTOR=BRD ELANOUS_TRACK=BRD bun "$ELANOUS_GRAPH_DIR/../../src/kit/supply-refill/roster.ts"'
+  timeout_ms: 180000
+
+heal-tick:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/guardian/heal-loop.ts"'
+  timeout_ms: 240000

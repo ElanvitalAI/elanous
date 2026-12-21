@@ -1,3 +1,4 @@
+import { organId, loopDirectoryId } from '../loop-agent/organ-id.js';
 import { msgWakeSeam } from './msg-store-seams.js';
 import { RENAMED_LOOP_AGENTS, V2_AGENT_SEATS } from '../loop-agent/seats.js';
 import type { MessageOrigin } from './msg-envelope.js';
@@ -29,7 +30,7 @@ export function canonicalSeatId(value: string): string {
   if (Object.hasOwn(SEAT_ALIASES, seat)) return SEAT_ALIASES[seat]!;
   let renamed: string | undefined;
   try { renamed = (seatAliasReader ?? liveSeatAliases)().get(seat); } catch { renamed = undefined; }
-  return renamed ?? seat;
+  return organId(renamed ?? seat);
 }
 
 /**
@@ -54,7 +55,7 @@ export function derivedOrigin(sender: string): MessageOrigin | undefined {
 
 /** Normalize the public message address syntax while keeping seat IDs backward compatible. */
 /** Loop agents (LOOP-AGENT v2) that read their own mail: `loop:<id>` → seat id. */
-export const LOOP_AGENT_SEATS: Readonly<Record<string, string>> = { 'judge-butler': 'JUDGE-BUTLER', guardian: 'GUARDIAN' };
+export const LOOP_AGENT_SEATS: Readonly<Record<string, string>> = { 'judge-butler': 'JUDGE-BUTLER', 'gate-desk': 'GATE-DESK', guardian: 'GUARDIAN' };
 
 export function canonicalMessageAddress(value: string): string {
   if (typeof value !== 'string') throw new TypeError('message address must be a string');
@@ -64,11 +65,13 @@ export function canonicalMessageAddress(value: string): string {
   // LOOP-AGENT v2 address (ELS-CHANNEL design · until the channel lands): `loop:judge-butler` → its mail seat `JUDGE-BUTLER`.
   // Only loop agents with a voice are addressable; any other `loop:` name stays invalid.
   const loopAgent = /^loop:([a-z][a-z0-9-]{0,62})$/i.exec(address);
-  if (loopAgent && Object.hasOwn(LOOP_AGENT_SEATS, loopAgent[1]!.toLowerCase())) return LOOP_AGENT_SEATS[loopAgent[1]!.toLowerCase()]!;
+  if (loopAgent && organId(loopAgent[1]!) !== loopAgent[1]!.toUpperCase()) return organId(loopAgent[1]!);
+  const loopId = loopAgent ? loopDirectoryId(loopAgent[1]!.toLowerCase()) : '';
+  if (loopAgent && Object.hasOwn(LOOP_AGENT_SEATS, loopId)) return LOOP_AGENT_SEATS[loopId]!;
   // SUPERVISOR-REVIVE-1127: the v2 supervisors on the generic shell (src/loop-agent/seats.ts).
-  if (loopAgent && Object.hasOwn(V2_AGENT_SEATS, loopAgent[1]!.toLowerCase())) return V2_AGENT_SEATS[loopAgent[1]!.toLowerCase()]!;
+  if (loopAgent && Object.hasOwn(V2_AGENT_SEATS, loopId)) return V2_AGENT_SEATS[loopId]!;
   // DSP-RENAME: a renamed agent's old id (`loop:hand-steward` in old scripts) → the new agent's address
-  const renamed = loopAgent && Object.hasOwn(RENAMED_LOOP_AGENTS, loopAgent[1]!.toLowerCase()) ? RENAMED_LOOP_AGENTS[loopAgent[1]!.toLowerCase()]! : null;
+  const renamed = loopAgent && Object.hasOwn(RENAMED_LOOP_AGENTS, loopId) ? RENAMED_LOOP_AGENTS[loopId]! : null;
   if (renamed && Object.hasOwn(V2_AGENT_SEATS, renamed)) return V2_AGENT_SEATS[renamed]!;
   if (/^group:/i.test(address)) {
     const name = address.slice(address.indexOf(':') + 1).trim().toLowerCase();

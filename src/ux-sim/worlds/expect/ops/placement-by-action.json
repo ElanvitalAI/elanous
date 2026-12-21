@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/PLACEMENT-BY-ACTION": {
+      "expect": "green",
+      "reason": "Train shards share ready workers including tag-only spots and queue on missing capacity.",
+      "greenSince": "2026-12-20 PLACEMENT-BY-ACTION"
+    }
+  }
+}

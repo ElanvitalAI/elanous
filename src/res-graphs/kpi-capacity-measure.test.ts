@@ -7,9 +7,9 @@ import { pickMeasured } from './kpi-capacity';
 
 const end = new Date('2026-12-04T09:43:00Z');
 const start = new Date('2026-12-04T08:43:00Z');
-const log = (n: number) => Array.from({ length: n }, (_, i) => `\x1e2026-12-04T09:${String(i + 1).padStart(2, '0')}:00+00:00\x1ffeat: thing ${i} (#${42700 + i})\x1f`).join('\n');
+const log = (n: number) => Array.from({ length: n }, (_, i) => `2026-12-04T09:${String(i + 1).padStart(2, '0')}:00+00:00\0sha${i}\0feat: thing ${i} (#${42700 + i})\0\0`).join('');
 
-test('git counts distinct «(#N)» first-parent lands in the window', () => {
+test('git counts all first-parent lands in the window', () => {
   expect(gitLandCount(start, end, () => ({ status: 0, stdout: log(13) }))).toBe(13);
   expect(gitLandCount(start, end, () => ({ status: 0, stdout: '' }))).toBe(0);           // git answered: really zero
   expect(gitLandCount(start, end, () => ({ status: 128, stdout: '' }))).toBe(null);      // git failed: unmeasured, not zero

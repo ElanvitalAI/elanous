@@ -22,16 +22,19 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const at = new Date(now.getTime() - policy.archiveKeepDays * 86_400_000).toISOString();
     const by = 'OP';
     const actor = { kind: 'process', id: `process:${host}`, host };
+    const gone = actor.id + '-gone';
     const fp = `fp_ledger_${ctx.seed}`;
     const encode = (rows: unknown[]) => rows.map(r => JSON.stringify(r) + '\n').join('');
     writeFileSync(path, encode([
-      { event: 'world-actor', by, at, actor: { ...actor, mode: 'owner', registered: true, owner: by, meta: { first: true }, heartbeatSource: 'seen' } },
-      { event: 'world-sweep', by, at, scope: host, ok: true, appeared: [actor.id], gone: [], counts: {}, beats: {} },
+      { event: 'world-actor', by, at, actor: { ...actor, mode: 'owner', registered: true, owner: by, meta: { first: true }, heartbeatSource: 'beat' } },
+      { event: 'world-actor', by, at, actor: { ...actor, id: gone, mode: 'discover' } },
+      { event: 'world-sweep', by, at, scope: host, ok: true, appeared: [actor.id], gone: [gone], counts: {}, beats: {} },
       { event: 'lease-created', at, lease: { id: fp, fp, host, lane: 'ta', resources: { cpu: ctx.seed }, mission: {}, ttlMs: input_bytes, startedAt: at, heartbeatAt: at } },
       { event: 'slot-capacity-policy', writer: 'RES', at, policy: { kind: 'host', host, capacity: ctx.seed } },
     ]));
     const history = encode([
       { event: 'world-actor', by, at, actor: { ...actor, mode: 'discover', owner: 'other', meta: { second: true } } },
+      { event: 'world-sweep', by, at, scope: host, ok: true, appeared: [], gone: [], counts: {}, beats: { [actor.id]: at } },
       { event: 'brain-observed', by, at, host, provider: by, fact: 'ok' },
       { event: 'host-util-observed', by, at, host, slotsUsed: ctx.seed, slotsCap: ctx.seed, pods: ctx.seed },
       hostObservation({ at, host, signal: 'ssh', ok: false, source: by }),
@@ -59,8 +62,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         live: observationsByHost(rows, loadHostObservationPolicy(), now).get(host) };
     };
     const before = snapshot();
+    const retired = before.world.actors.find(a => a.id === gone);
+    before.world.actors = before.world.actors.filter(a => a.id !== gone);
     const report = compactResourceLedger(path, policy, now);
     if (report.outcome !== 'compacted' || !(report.beforeBytes! >= input_bytes && report.afterBytes! >= recent_bytes && report.afterBytes! <= max_bytes)
+      || report.retired !== 1 || retired?.state !== 'off' || before.world.actors[0]?.heartbeatAt !== at
       || report.checkpoints !== 1 || !before.leases.length || !before.live?.length || before.slot?.capacity !== ctx.seed
       || before.world.actors[0]?.owner !== by || !isDeepStrictEqual(snapshot(), before)) {
       return { ok: false, reason: 'ledger-compaction', diff: JSON.stringify(report) };

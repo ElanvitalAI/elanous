@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "entries": {
+    "worker/GOAL-HETERO-M2-BODY-PARITY-LIVE-PROOF": { "expect": "green", "reason": "Six verified bodies and two remote hosts are required.", "greenSince": "2026-12-21" }
+  }
+}

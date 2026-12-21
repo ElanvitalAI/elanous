@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/GUARDIAN-SPOT-DECISION-STALL": {
+      "expect": "green",
+      "reason": "The off-cron refusal wakes one standing spot wave and the fleet covers the 26-slot shortage without another OP decision.",
+      "greenSince": "2026-12-20"
+    }
+  }
+}

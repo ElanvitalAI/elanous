@@ -21,6 +21,7 @@ seeds:
     outcome: failed-push-handoff
     handoff: autopsy-worktree
     replies:
+      - "CHILD_HARNESS_END done changes ready locally"
       - "CHILD_HARNESS_END done staged without PR"
     dirty: true
     pushFails: true
@@ -46,10 +47,10 @@ seeds:
     handoff: autopsy-worktree
     replies:
       - "CHILD_HARNESS_END blocked tool-call cap reached"
-      - "CHILD_HARNESS_END done implemented without PR"
+      - "CHILD_HARNESS_END blocked tool budget exhausted"
     dirty: true
     pushFails: true
     pushError: "network timeout during salvage push"
-    expectedState: blocked
+    expectedState: budget
     expectedPushed: false
     expectedWorktree: kept

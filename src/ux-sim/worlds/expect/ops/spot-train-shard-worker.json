@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/SPOT-TRAIN-SHARD-WORKER": {
+      "expect": "green",
+      "reason": "All three train commands use the ready spot worker and hold when capacity disappears.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/GOAL-WIN-INSTALL-TIMEOUT-ARM64-EMU-PROOF": {
+      "expect": "green",
+      "reason": "arm64 Win11 x64-emulation signed install uses the measured ledger ceiling (137s sample, ceiling 206s); the flat 120s ceiling still times out.",
+      "greenSince": "2026-12-20"
+    }
+  }
+}

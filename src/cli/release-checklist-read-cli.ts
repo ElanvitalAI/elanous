@@ -18,7 +18,7 @@ import { writeStdoutJson } from './stdout-json.js';
 import { mayWriteReleaseChecklist } from './release-checklist-write.js';
 import { dispatchEvidenceRun, evidenceCommandParts, evidenceRunPlan, evidenceTestHosts, healthyTestHosts, parseEvidenceRunCommand, registryHostName, runInIsolatedUniverse, type EvidenceDispatchOutcome, type EvidencePackageFs, type EvidencePackagePart, type EvidenceRunReceipt, type EvidenceRunRequest, type RegistryHostEntry, type TestHostHealth } from '../release-loop/checklist-evidence-run.js';
 import { evidencePrRefs, HQ_REPO_DIR } from '../release-loop/green-triage.js';
-import { resolveGateRemoteSettings, withoutGitRepositoryOverrides, type GateRemoteSettings } from '../self-implement/gate-remote.js';
+import { ledgerRemoteHosts, resolveGateRemoteSettings, withoutGitRepositoryOverrides, type GateRemoteSettings } from '../self-implement/gate-remote.js';
 import { getUserConfig } from '../user-config/reader.js';
 import { boardVersion } from '../release-loop/board-version.js';
 import { installedBuildSha } from '../fed-observe/sources-live.js';
@@ -582,6 +582,7 @@ export function defaultChecklistEvidenceRunDeps(by: string, hqWriteAllowed: () =
     treeClean: () => evidenceTreeClean(root),
     localTreeRunsTests: () => gitHeadSha(root) !== null,
     dispatch: (request) => {
+      if (!ledgerRemoteHosts('test-run').includes(request.host)) return { kind: 'unreachable', reason: 'unmeasured: no eligible test route' };
       let settings: GateRemoteSettings;
       try { settings = resolveGateRemoteSettings(getUserConfig().gateRemote); } catch { settings = resolveGateRemoteSettings(undefined); }
       return dispatchChecklistEvidenceRemote(request, root, settings);

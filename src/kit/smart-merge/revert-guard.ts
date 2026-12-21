@@ -50,14 +50,14 @@ const deletedFiles = (git: GitRun, a: string, b: string): Set<string> | null => 
  * `ownBase..ownHead` = the PR's own change (merge-base..head, or stack parent..child for a rebuild).
  */
 export type OwnChange = { ownBase: string; ownHead: string } | { ownRevs: readonly string[] };
-export function revertGuard(git: GitRun, o: { mainRef: string; result: string; minLines?: number } & OwnChange): RevertGuardResult {
+export function revertGuard(git: GitRun, o: { mainRef: string; result: string; minLines?: number; restored?: string[] } & OwnChange): RevertGuardResult {
   const minLines = o.minLines ?? 3;
   const diffArgs = ['diff', '-U0', '--no-color', '--no-renames', '--no-ext-diff', '--no-textconv'];
   const res = git([...diffArgs, o.mainRef, o.result]);
   // Own change: one range, or (stack rebuild) the own commits' patches — `rev-list` args like [head, ^main, ^parent].
   const own = 'ownRevs' in o
     ? git(['log', '-p', '-U0', '--no-merges', '--no-color', '--no-renames', '--no-ext-diff', '--no-textconv', '--format=', ...o.ownRevs])
-    : git([...diffArgs, o.ownBase, o.ownHead]);
+    : git([...diffArgs, o.ownBase, o.ownHead, '--', ...(o.restored ?? []).map(f => `:(exclude,literal)${f}`)]);
   if (res.status !== 0 || own.status !== 0) {
     return { ok: false, foreign: [], removedLines: 0, card: `REFUSE revert-guard: diff unreadable (${(res.stderr || own.stderr).trim().slice(0, 120)}) — fail closed` };
   }

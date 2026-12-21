@@ -31,7 +31,17 @@ step:
   run_dir: '{stateRoot}/ops-graphs/runs'
   # 프로세스 차선 이름 → 권한을 지닌 연락 지도 행위자(ELANOUS_ACTOR 는 gh 한도 차선 이름이기도 하다 · 권한은 행위자로 본다).
   # 열차(land-train)·land-graph 착지(op-land-chain) = 착지 몸 = TRAIN-MANAGER. 조율자 LLM 의 graph run 은 agent-rights 가 따로 막는다.
-  actor_aliases: { land-train: TRAIN-MANAGER, op-land-chain: TRAIN-MANAGER }
+  actor_aliases:
+    PR: RUN-DOCTOR
+    PR-LEAD: RUN-DOCTOR
+    JUDGE: REVIEW-LOOP
+    JUDGE-BUTLER: REVIEW-LOOP
+    RAIL: RELEASE-ROCKET
+    RAIL-CANARY: RELEASE-ROCKET
+    BOTTLENECK-DOCTOR: TC
+    land-train: TRAIN-MANAGER
+    op-land-chain: TRAIN-MANAGER
+    land-train-serve: TRAIN-MANAGER   # 12-21 열차 serve 가 실행자로 보존돼 direct-land 거부(#48933 뒤)
   # 그래프 input 값 꼴 — 셸에 넣지 않고 OPS_IN_<KEY> 환경 변수로만 넘긴다(인젝션 0).
   input_patterns:
     pr: '^[0-9]{1,7}$'
@@ -77,7 +87,7 @@ census:
     - { match: '(msg|mail|inbox|nudge|wake|notify|telegram|tg-|bulletin|signal)', owner: COS }
     - { match: '(assign|dispatch|claim|hand-|seat-|tab-|pane)', owner: DSP }
     - { match: '(board|checklist|cell|roster|cut|release-|schedule)', owner: BRD }
-    - { match: '(judge|jud|review|verdict|hold)', owner: JUDGE-BUTLER }
+    - { match: '(judge|jud|review|verdict|hold)', owner: REVIEW-LOOP }
     - { match: '(memory|recall|knowhow)', owner: MEMORY-STEWARD }
     - { match: '(hq-|move|transfer|fence)', owner: OP }
   owner_default: OP

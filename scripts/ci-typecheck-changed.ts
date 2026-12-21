@@ -27,8 +27,7 @@ import {
 } from './tsc-baseline-cache.js';
 import { TSC_OOM_RETRY_HEAP_MB, TSC_HEAP_MB, tscEnv } from '../src/typecheck-ratchet.js';
 import { runIncrementalCachedTsc } from './tsc-incremental-cache.js';
-import type { GateRemoteFlags } from '../src/self-implement/gate-remote.js';
-import { hostsFor } from '../src/kit/resource-facts/route.js';
+import { placementRemoteHosts, type GateRemoteFlags } from '../src/self-implement/gate-remote.js';
 import type { SlotKind } from '../src/kit/tsc-radius/index.js';
 import { loadTscRadiusPolicy, resolveCompiler, withTscSlot } from '../src/kit/tsc-radius/live.js';
 import { buildOverlay } from './land/tsc-dts-overlay.js';
@@ -1633,34 +1632,51 @@ export function runGate(io: Partial<GateIo> = {}): void {
 //   ⭐ 그래서 막는 자리는 «여기»뿐이다 — 인-프로세스 호출자(`pr-cli.ts`·`seams.ts`)는
 //      argv 를 안 넘기고, 만약 여기서 `process.argv` 를 «읽으면» 형제 게이트가 경고한 그 사고가 난다
 //      (`elanous pr land` 의 인자를 자기 인자로 읽는다 — `src/cli/pr-cli.ts` 의 `args: []` 주석).
-/** HQ host shells need protection; MacStudio is HQ only in the shared HQ workspace, not arbitrary checkouts. */
-export function isHeadquartersTypecheckShell(host: string, cwd: string): boolean {
+/** HQ-TYPECHECK-GUARD-FROM-LEDGER (대표 12-21 07:3x «리터럴 모두 제거»): «this machine is the HQ» = the world ledger's `hq` row names
+ *  this machine (its HQ identity · src/hq/hq.ts hqLocalHostName, or its OS host name) — never a machine-name pattern. 12-21: a checkout
+ *  outside the seat tree on the HQ was judged «not HQ» by the name/path rule, its remote fell back to local and a full tsgo ran on the
+ *  HQ (34 GB). Unreadable facts = not known as HQ (the shared HQ workspace path still protects). Live; `isHq` injectable. */
+export function liveIsHqMachine(host: string): boolean {
+  const short = (n: string) => n.toLowerCase().replace(/\.$/, '').replace(/\.local$/, '').split('.')[0] ?? '';
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const rf = require('../src/kit/resource-facts/facts.js') as typeof import('../src/kit/resource-facts/facts.js');
+    const hq = new Set(rf.resourceFacts().hosts.filter(h => h.hq === true).map(h => short(h.host)));
+    if (!hq.size) return false;
+    if (hq.has(short(host))) return true;
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const me = (require('../src/hq/hq.js') as typeof import('../src/hq/hq.js')).hqLocalHostName();
+    return hq.has(short(me));
+  } catch { return false; }
+}
+
+/** HQ shells need protection: the ledger's HQ machine (any checkout on it) or the shared HQ workspace. Cloud runners (`.internal`)
+ *  measure their own temporary checkout under elanous-hq/work. */
+export function isHeadquartersTypecheckShell(host: string, cwd: string, isHq: (host: string) => boolean = liveIsHqMachine): boolean {
   const name = host.toLowerCase().replace(/\.$/, '');
   let checkoutPath = cwd;
   try { checkoutPath = realpathSync(cwd); } catch { /* Keep the supplied path when it is not a local checkout. */ }
-  const inHqWorkspace = /(?:^|\/)elanous-hq\/(?:seats|work)\//.test(checkoutPath);
   // Cloud runners can execute PR gates from temporary checkouts under elanous-hq/work too. Their FQDNs end
   // in `.internal`; treating the checkout path as the machine identity made them recursively dispatch TSC
   // back to another host, which then tried to push from a read-only runner checkout.
   if (/(?:^|\.)internal$/i.test(name)) return false;
-  if (/macmini|elanainuc|minih|(?:^|[-.])msb1(?:[-.]|$)/.test(name)) return false;
-  if (/macstudio/.test(name)) return inHqWorkspace;
-  return /macbook|(?:^|[-.])mbp(?:[-.]|$)/.test(name) || inHqWorkspace;
+  if (isHq(host)) return true;
+  return /(?:^|\/)elanous-hq\/(?:seats|work)\//.test(checkoutPath);
 }
 
 /** HQ/seat shells route through a remote worker; gate Pods, remote workers, and CI measure their checkout locally. */
-export function forbidFullTypecheckOnLocal(env: NodeJS.ProcessEnv, host: string, cwd: string): boolean {
+export function forbidFullTypecheckOnLocal(env: NodeJS.ProcessEnv, host: string, cwd: string, isHq?: (host: string) => boolean): boolean {
   if (env.KUBERNETES_SERVICE_HOST || env.ELANOUS_GATE_REMOTE_CHILD === '1') return false;
-  return isHeadquartersTypecheckShell(host, cwd);
+  return isHeadquartersTypecheckShell(host, cwd, isHq);
 }
 
 export const defaultTypecheckRemote = forbidFullTypecheckOnLocal;
 
 /** CLOUD-HQ-FORMAL: the tsc host the resource facts route first (role gate · available · never the HQ) — no office default. */
-export const routedTypecheckHost = (): string | undefined => hostsFor('tsc')[0];
+export const routedTypecheckHost = (): string | undefined => placementRemoteHosts('tsc', 'ci-typecheck-changed')[0];
 
-export function typecheckDispatchFlags(flags: GateRemoteFlags, env: NodeJS.ProcessEnv, host: string, cwd: string, routed: () => string | undefined = routedTypecheckHost): GateRemoteFlags {
-  if (!defaultTypecheckRemote(env, host, cwd)) return flags;
+export function typecheckDispatchFlags(flags: GateRemoteFlags, env: NodeJS.ProcessEnv, host: string, cwd: string, routed: () => string | undefined = routedTypecheckHost, isHq?: (host: string) => boolean): GateRemoteFlags {
+  if (!defaultTypecheckRemote(env, host, cwd, isHq)) return flags;
   if (flags.local) return { ...flags, error: 'HQ heavy typecheck cannot run with --local; omit it to route to ELANOUS_TYPECHECK_REMOTE (default: the routed tsc host · eln world facts get hosts.tsc).' };
   if (flags.remote !== undefined) return flags;
   const remote = env.ELANOUS_TYPECHECK_REMOTE?.trim() || routed();
@@ -1823,6 +1839,9 @@ if (import.meta.main) void (async () => {
   // exitCode, not exit(): piped stdout/stderr drain before the process ends.
   process.exitCode = await dispatchHeavyCheck({
     tool: 'ci-typecheck-changed', repo, flags: dispatchFlags, explicitRemoteOnly: dispatchFlags.remote !== undefined,
+    // CHECK-REMOTE-HOST-VIA-PLACEMENT: on the HQ a failed remote moves to the next placement candidate and never runs here
+    // (a --remote the person named is honoured as is · still never a local run on the HQ)
+    ...(onMbp ? { ...(flags.remote === undefined ? { candidates: () => placementRemoteHosts('tsc', 'ci-typecheck-changed') } : {}), noLocalFallback: true } : {}),
     stableCheckout: true, installPwa: true,
     remoteArgv: (sha) => { const vars = baseEnv.forward(sha); return [...(vars.length ? ['env', ...vars] : []), 'bun', 'run', 'scripts/ci-typecheck-changed.ts', '--local']; },
     refs: baseEnv.refs,

@@ -102,6 +102,7 @@ commands:
 # argv matches a command prefix; subs restricts the next position. argv0 keeps leading
 # flags on index; isolated permits --test but defers other globals to the full parser.
 routes:
+  - { id: doctor, argv: [doctor], module: src/cli/doctor-entry.ts, register: registerDoctorEntry, mount: root }
   - { id: msg-list, argv: [msg, list], module: src/cli/msg-list-cli.ts, register: registerMsgListCommand, mount: msg, description: Durable seat-addressed messages }
   - { id: msg, argv: [msg], subs: [post, ack, watch], module: src/cli/msg-cli.ts, register: registerMsgCommands, mount: root }
   - { id: msg-thread, argv: [msg, thread], module: src/cli/msg-cli.ts, register: registerMsgCommands, mount: root }
@@ -135,5 +136,6 @@ routes:
   - { id: cli-kpi, argv: [cli, kpi], isolated: true, module: src/cli/cli-spawn-kpi.ts, register: registerCliSpawnKpiCommand, mount: root }
 
 kpi:
+  windowsStartupBudgetMs: 1500 # WIN-CLI-STARTUP-LATENCY, inclusive for --version and doctor --help
   candidatePerHour: 24 # 출처: CLI-LIGHT S, lower end of the HQ polling commands prioritized for optimization
   topFullLimit: 5 # 출처: CLI-LIGHT 세 얼굴 reports the five busiest full-tree commands

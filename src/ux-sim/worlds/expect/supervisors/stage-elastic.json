@@ -1,6 +1,11 @@
 {
   "schema": 1,
   "entries": {
+    "supervisors/GOAL-HETERO-M4-DONE-WHEN-PROOF": {
+      "expect": "green",
+      "reason": "Spot recovery respects the regional hold. Review and land grow separately with queued demand and matching weekly table rows.",
+      "greenSince": "pending: contract target, not a prior green"
+    },
     "supervisors/M4-ELASTIC-L1-PER-STAGE": {
       "expect": "green",
       "reason": "Each wired stage holds its cap until the wait has lasted its sustain_min, then expands alone at that first eligible tick; no other stage moves at any tick.",

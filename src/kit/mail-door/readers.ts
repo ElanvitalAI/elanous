@@ -12,6 +12,7 @@
 //    owner's held-ledger row ⊕ one owner digest line). Nothing is refused, nothing is lost.
 // 세 얼굴: 관측 = msg_reader_held rows ⊕ the owner digest line ⊕ debug.log('msg','msg.reader.*') · 판단 근거 = the registry row
 // (source · why) · 수복과 인계 = the owner reads the digest; a revived seat (probe: true row) gets its mail directly again.
+import { organId } from '../../loop-agent/organ-id.js';
 import { readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
@@ -61,7 +62,7 @@ export type ReaderVerdict =
   | { readonly action: 'forward'; readonly to: string; readonly row: ReaderRow; readonly why: 'turn' | 'signal' }
   | { readonly action: 'hold'; readonly owner: string; readonly row: ReaderRow; readonly digest: boolean };
 
-const up = (v: unknown): string => (typeof v === 'string' ? v.trim().toUpperCase() : '');
+const up = (v: unknown): string => (typeof v === 'string' ? organId(v) : '');
 const obj = (v: unknown): Record<string, unknown> => (v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : {});
 const ADDRESS = /^[A-Z][A-Z0-9._-]{0,63}$/u;
 

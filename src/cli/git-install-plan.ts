@@ -26,10 +26,9 @@ export function gitInstallPlan({ platform, distro, has, isRoot = false }: {
     if (has('xcode-select')) return { command: ['xcode-select', '--install'], display: 'xcode-select --install', needsSudo: false, waitForGit: true, note: '설치 안내 창에서 «설치»를 누르면 끝날 때까지 기다린다.' };
     return manual;
   }
+  // DOCTOR-GIT-AUTO-INSTALL (대표 12-21): never winget Git.Git (machine scope = a second UAC prompt) — user-scope MinGit, UAC 0.
   if (platform === 'win32') {
-    return has('winget')
-      ? { command: ['winget', 'install', '--id', 'Git.Git', '-e', '--source', 'winget'], display: 'winget install --id Git.Git -e --source winget', needsSudo: false }
-      : { command: ['tar.exe', '-xf'], minGit: true, display: 'Install SHA-256 verified MinGit from Git for Windows for this user', needsSudo: false };
+    return { command: ['tar.exe', '-xf'], minGit: true, display: 'Set up MinGit (Git for Windows) for this user — no administrator', needsSudo: false };
   }
   if (platform !== 'linux') return manual;
   const family = distro?.toLowerCase();

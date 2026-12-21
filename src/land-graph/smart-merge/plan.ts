@@ -6,7 +6,7 @@ import { parse as parseYaml } from 'yaml';
 export interface ArgRule {
   id: string;
   fact: string;
-  action: 'serialize' | 'skip-llm' | 'known-to-llm';
+  action: 'serialize' | 'observe-llm' | 'known-to-llm';
   atLeast?: number;
   below?: number;
   minSamples?: number;
@@ -18,6 +18,7 @@ export interface ArgRule {
 }
 
 export interface SmartMergeGraphPolicy {
+  autoMergeTarget: number;
   merge: { maxMainMoves: number; llmRetries: number; staleBehind: number };
   semantic: { minSharedSymbols: number };
   /** `resolver` = the resolver's version — ARG success facts count only runs of this version (a new resolver starts fresh) */
@@ -55,7 +56,7 @@ const unitOf = (v: unknown, what: string): 'run' | 'resolution' => {
 export function parseSmartMergeGraphPolicy(text: string): SmartMergeGraphPolicy {
   const y = parseYaml(text) as Record<string, any>;
   if (y?.schema !== 'smart-merge-graph/1') throw new Error('smart-merge-graph policy: schema must be smart-merge-graph/1');
-  const actions = new Set(['serialize', 'skip-llm', 'known-to-llm']);
+  const actions = new Set(['serialize', 'observe-llm', 'known-to-llm']);
   const rules: ArgRule[] = (Array.isArray(y.arg?.rules) ? y.arg.rules : []).map((r: Record<string, unknown>, i: number) => {
     const action = str(r.action, `arg.rules[${i}].action`);
     if (!actions.has(action)) throw new Error(`smart-merge-graph policy: arg.rules[${i}].action unknown: ${action}`);
@@ -71,6 +72,7 @@ export function parseSmartMergeGraphPolicy(text: string): SmartMergeGraphPolicy 
   const brains = Array.isArray(y.llm?.brains) ? y.llm.brains.map((b: unknown, i: number) => str(b, `llm.brains[${i}]`)) : [];
   if (!brains.length) throw new Error('smart-merge-graph policy: llm.brains must list at least one brain');
   return {
+    autoMergeTarget: Math.min(1, num(y.auto_merge_target, 'auto_merge_target')),
     merge: { maxMainMoves: num(y.merge?.max_main_moves, 'merge.max_main_moves'), llmRetries: num(y.merge?.llm_retries, 'merge.llm_retries'), staleBehind: num(y.merge?.stale_behind, 'merge.stale_behind') },
     semantic: { minSharedSymbols: num(y.semantic?.min_shared_symbols, 'semantic.min_shared_symbols') },
     llm: { brains, contextMainCommits: num(y.llm?.context_main_commits, 'llm.context_main_commits'), contextMaxChars: num(y.llm?.context_max_chars, 'llm.context_max_chars'), resolver: str(y.llm?.resolver, 'llm.resolver'),
@@ -181,7 +183,7 @@ export interface AdaptPlan {
   facts: { fileConflicts: Record<string, number>; successRate: Record<string, { ok: number; n: number; rate: number | null }> };
   /** hot files this PR touches (serialize: one run at a time per file) */
   serialize: string[];
-  skipLlm: boolean;
+  lowLlmSuccess: boolean;
   knownToLlm: boolean;
   fired: string[];
   /** rules that hold but let this run try the step (half-open probe · probe_every_min since the type's last try) */
@@ -205,7 +207,7 @@ export function adaptPlan(rows: readonly LedgerRow[], policy: SmartMergeGraphPol
     const ok = runs.filter((r) => r.resolutions.every((x) => x.type !== type || x.ok)).length;
     return { ok, n: runs.length, rate: runs.length ? ok / runs.length : null, lastAt: runs.reduce((m, r) => Math.max(m, r.at), -Infinity) };
   };
-  const plan: AdaptPlan = { facts: { fileConflicts, successRate }, serialize: [], skipLlm: false, knownToLlm: false, fired: [], probes: [] };
+  const plan: AdaptPlan = { facts: { fileConflicts, successRate }, serialize: [], lowLlmSuccess: false, knownToLlm: false, fired: [], probes: [] };
   for (const rule of policy.arg.rules) {
     if (rule.fact === 'file_conflicts' && rule.action === 'serialize' && rule.atLeast !== undefined) {
       const hot = prFiles.filter((f) => (fileConflicts[f] ?? 0) >= rule.atLeast!);
@@ -222,7 +224,7 @@ export function adaptPlan(rows: readonly LedgerRow[], policy: SmartMergeGraphPol
         const lastAt = run ? run.lastAt : mine.filter((r) => r.resolutions.some((x) => x.type === m[1])).reduce((x, r) => Math.max(x, r.at), -Infinity);
         if (nowMs - lastAt >= rule.probeEveryMin * 60_000) { plan.probes.push(rule.id); continue; }
       }
-      if (rule.action === 'skip-llm') plan.skipLlm = true;
+      if (rule.action === 'observe-llm') plan.lowLlmSuccess = true;
       if (rule.action === 'known-to-llm') plan.knownToLlm = true;
       plan.fired.push(rule.id);
     }

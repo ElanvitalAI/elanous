@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/VERB-RESEARCH-STUCK-RUN": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "VERB-RESEARCH-STUCK-RUN: stuck verb-research runs are stopped, resumed and recorded; repair off stays red; restart and write failures are recorded."
+    }
+  }
+}

@@ -85,7 +85,7 @@ export function summarizeWriterCheckKpi(outcomes: ReadonlyArray<{ readonly resol
   return { totalHands: outcomes.length, leaseAnswered, unknownWriterHands };
 }
 
-function isLease(value: unknown): value is CellWriterLease {
+export function isLease(value: unknown): value is CellWriterLease {
   if (!value || typeof value !== 'object') return false;
   const row = value as Record<string, unknown>;
   return typeof row.cell === 'string' && typeof row.version === 'string' && typeof row.seat === 'string'
@@ -203,6 +203,15 @@ export function releaseLease(store: LeaseStore, input: { version: string; cell: 
   const held = activeLease(store.read(), input.version, input.cell, input.nowMs, Number.POSITIVE_INFINITY);
   if (!held || seatOf(held.seat) !== seatOf(input.seat)) return undefined;
   const closed: CellWriterLease = { ...held, endedAt: new Date(input.nowMs).toISOString() };
+  store.append(closed);
+  return closed;
+}
+
+/** Close only the requested cell before its replacement hides the expired row in the fold. */
+export function reclaimSilentWriter(store: LeaseStore, version: string, cell: string, nowMs: number, silenceMin: number): CellWriterLease | undefined {
+  const row = activeLease(store.read(), version, cell, nowMs, Number.POSITIVE_INFINITY);
+  if (!row || activeRow(row, nowMs, silenceMin)) return undefined;
+  const closed = { ...row, endedAt: new Date(nowMs).toISOString() };
   store.append(closed);
   return closed;
 }

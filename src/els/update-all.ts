@@ -82,7 +82,9 @@ export function loadUpdateAllPolicy(policyPath: string = DEFAULT_UPDATE_ALL_POLI
       nonElnRuntimes: nonElnRuntimes.length !== 0 ? nonElnRuntimes : fallback.nonElnRuntimes,
       remoteRetry: { maxAttempts, backoffMs: backoffMs.length !== 0 ? backoffMs : fallback.remoteRetry.backoffMs },
       buildLag: { incidentThresholdMin },
-      remoteUpdateTimeoutMs: isPositiveInt(raw.remote_update_timeout_ms) ? raw.remote_update_timeout_ms : fallback.remoteUpdateTimeoutMs,
+      remoteUpdateTimeoutMs: isPositiveInt(raw.remote_update_timeout_ms)
+        ? Math.min(raw.remote_update_timeout_ms, fallback.remoteUpdateTimeoutMs)
+        : fallback.remoteUpdateTimeoutMs,
       remoteLocalVerifyMs: isPositiveInt(raw.remote_local_verify_ms) ? raw.remote_local_verify_ms : fallback.remoteLocalVerifyMs,
     };
     cachedUpdateAllPolicy = { path: policyPath, value };
@@ -123,6 +125,7 @@ export interface UpdateSeatRow {
   readonly build?: { readonly sha: string; readonly source: string };
   /** Optional busy indicator for idle in-place replacement vs busy turn-boundary deferral. */
   readonly busy?: boolean;
+  readonly turnState?: 'busy' | 'idle';
   /** Optional preserved runtime state digest verified across in-place replacement. */
   readonly stateHash?: string;
 }
@@ -214,6 +217,7 @@ export interface UpdateAllDeps {
   readonly remoteRows?: { readonly rows: readonly UpdateResultRow[]; readonly requested?: number };
   /** UPDATE-ALL-GRAPH: seats whose migration an earlier tick already requested (wave ledger) — matched by the same TUI row,
    *  they are waited on again instead of sent a second migrate. */
+  readonly deferBusy?: boolean;
   readonly carried?: Readonly<Record<string, CarriedWait>>;
   /** UPDATE-ALL-GRAPH: every change of the waiting set, so a run killed mid-wait (rail rc 124) leaves them in the wave ledger. */
   readonly onWaits?: (waits: Record<string, CarriedWait>) => void;
@@ -223,6 +227,7 @@ export interface UpdateAllDeps {
 
 /** A seat whose turn-boundary migration was requested and not yet verified — the wave ledger's carried state. */
 export interface CarriedWait {
+  readonly unrequested?: boolean;
   readonly tab: string;
   readonly rowId: string;
   readonly ownerPid: number;
@@ -811,8 +816,9 @@ export async function updateAllElsTabs(deps: UpdateAllDeps): Promise<UpdateAllRe
     cwd: string;
     rowIndexes: number[];
   }>();
-  const waitsOf = (): Record<string, CarriedWait> => Object.fromEntries([...pending].map(([seat, w]) => [seat, { tab: w.tab, rowId: w.rowId,
-    ownerPid: w.oldPid, ...(w.oldStartedAt !== undefined ? { startedAt: w.oldStartedAt } : {}), oldBuild: w.oldBuild, sessionId: w.sessionId, cwd: w.cwd }]));
+  const deferred: Record<string, CarriedWait> = {};
+  const waitsOf = (): Record<string, CarriedWait> => ({ ...deferred, ...Object.fromEntries([...pending].map(([seat, w]) => [seat, { tab: w.tab, rowId: w.rowId,
+    ownerPid: w.oldPid, ...(w.oldStartedAt !== undefined ? { startedAt: w.oldStartedAt } : {}), oldBuild: w.oldBuild, sessionId: w.sessionId, cwd: w.cwd }])) });
   const noteWaits = (): void => { try { deps.onWaits?.(waitsOf()); } catch { /* the returned waits are the record */ } };
   const seen = new Map<string, { expected: SeatControlExpected; request: { status: string; reason?: string } }>();
   for (const pane of listing.panes) {
@@ -979,8 +985,16 @@ export async function updateAllElsTabs(deps: UpdateAllDeps): Promise<UpdateAllRe
     let request = prior?.request;
     // UPDATE-ALL-GRAPH: an earlier tick already asked this exact TUI (same row · pid · session · folder) — wait on, never ask twice.
     const carried = deps.carried?.[seat];
-    if (!request && carried && carried.rowId === expected.id && carried.ownerPid === expected.ownerPid
-      && carried.sessionId === expected.sessionId && carried.cwd === expected.workdir) {
+    const alreadyAsked = carried && !carried.unrequested && carried.rowId === expected.id && carried.ownerPid === expected.ownerPid
+      && carried.sessionId === expected.sessionId && carried.cwd === expected.workdir;
+    if (deps.deferBusy && (old.busy || old.turnState === 'busy' || pane.state !== 'idle') && !request && !alreadyAsked) {
+      deferred[seat] = { unrequested: true, tab: pane.address, rowId: old.id, ownerPid: old.ownerPid,
+        oldBuild: old.build?.sha ?? 'unknown', sessionId: old.sessionId, cwd: pane.cwd };
+      rows.push({ tab: pane.address, seat, result: 'waiting', detail: 'Busy turn', cause: 'turn-boundary-deferred' });
+      noteWaits();
+      return;
+    }
+    if (!request && alreadyAsked) {
       request = { status: 'success', reason: 'waiting' };
       seen.set(seat, { expected, request });
       deps.progress?.(`Migration carried from an earlier tick: ${safe(pane.address)} · ${safe(seat)}`);
@@ -1212,7 +1226,7 @@ export async function updateAllElsTabs(deps: UpdateAllDeps): Promise<UpdateAllRe
     deps.progress?.(`Follow-up catch-up coalesced once: ${pinnedSha.slice(0, 12)}→${nextLabel}`);
   }
   const hasVerifiedUpdate = rows.some(row => row.result === 'updated');
-  const allSkippedOnly = rows.length !== 0 && rows.every(row => row.result === 'skipped');
+  const allSkippedOnly = rows.length !== 0 && rows.every(row => row.result === 'skipped' || row.cause === 'turn-boundary-deferred');
   const noFailedRows = rows.every(row => row.result !== 'failed');
   const allRemoteHostsUpdated = rows.every(row => !row.tab.endsWith(':*') || row.result === 'updated' || row.result === 'skipped');
   return {
@@ -1222,7 +1236,7 @@ export async function updateAllElsTabs(deps: UpdateAllDeps): Promise<UpdateAllRe
     ...(requestedKnown ? { requested } : {}),
     ...(followUpCatchUp ? { followUpCatchUp } : {}),
     ...(remoteRetries.length !== 0 ? { remoteRetries } : {}),
-    ...(pending.size ? { waits: waitsOf() } : {}),
+    ...(pending.size || Object.keys(deferred).length ? { waits: waitsOf() } : {}),
     ...(rows.length === 0 ? { reason: 'no-tabs' } : {}),
   };
 }

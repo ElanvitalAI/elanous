@@ -49,7 +49,7 @@ function fakeRunner(opts: { dirty?: boolean; push?: number; ssh?: SshResult | ((
   };
 }
 
-const settings = { ...GATE_REMOTE_DEFAULTS, slotWaitSeconds: 0 };
+const settings = { ...GATE_REMOTE_DEFAULTS, candidates: () => ['msb1', 'elanainuc-wsl'], slotWaitSeconds: 0 };
 // Real process-group contract tests keep the one-second wall limit, but poll and TERM grace are shortened
 // so the supervisor's five-second production polling interval does not dominate every test run.
 const TEST_SUPERVISOR_TIMING = { pollIntervalSeconds: 0.05, termGraceSeconds: 0.05 };
@@ -172,7 +172,7 @@ describe('dispatch decision', () => {
   test('the default threshold is the guardian per-cpu line × cores: msb1 32c at load 28 (0.875) stays local, 33 goes remote', () => {
     const hostSettings = resolveGateRemoteSettings(undefined, {}, 32);
     expect(decideGateDispatch({ flags: { local: false }, settings: hostSettings, load1: 28, env: {} })).toMatchObject({ mode: 'local' });
-    expect(decideGateDispatch({ flags: { local: false }, settings: hostSettings, load1: 33, env: {} })).toMatchObject({ mode: 'remote' });
+    expect(decideGateDispatch({ flags: { local: false }, settings: hostSettings, candidates: settings.candidates, load1: 33, env: {} })).toMatchObject({ mode: 'remote' });
   });
   test('--local always wins; config off stays local; explicit --remote overrides config off', () => {
     expect(decideGateDispatch({ flags: { local: true }, settings, load1: 99, env: {} })).toMatchObject({ mode: 'local', reason: 'flag-local' });
@@ -829,7 +829,7 @@ describe('self gate explicit remote placement', () => {
   });
 
   test.each(['ci-typecheck-changed', 'public-export-test-run'] as const)(
-    '%s refuses a reserved aws1 and names alternate test hosts, then runs when free', async (tool) => {
+    '%s refuses a reserved aws1 without suggesting unverified hosts, then runs when free', async (tool) => {
       const root = slotDir();
       const release = reserveReleaseGateHosts(root, 'release-gate-fixture', ['aws1']);
       const runner = fakeRunner();
@@ -840,8 +840,7 @@ describe('self gate explicit remote placement', () => {
         expect(await dispatchHeavyCheck(opts, { runner, settings, env: {}, load1: 1, write: io.write })).toBe(1);
         expect(runner.calls.some(([kind]) => kind === 'ssh')).toBe(false);
         expect(io.err.join('')).toContain('host-reserved: aws1');
-        expect(io.err.join('')).toContain('--remote aws2');
-        expect(io.err.join('')).toContain('--remote minim5');
+        expect(io.err.join('')).not.toContain('--remote ');
       } finally { release(); }
       const free = sink();
       expect(await dispatchHeavyCheck(opts, { runner, settings, env: {}, load1: 1, write: free.write })).toBe(0);
@@ -979,9 +978,8 @@ describe('self gate explicit remote placement', () => {
     } finally { release(); }
   });
 
-  test('gateReservationAlternateHosts defaults to the WSL host for msb1 and drops unusable entries', () => {
-    expect(gateReservationAlternateHosts('msb1')).toEqual(['elanainuc-wsl']);
-    expect(gateReservationAlternateHosts('msb2')).toEqual([]);
+  test('gateReservationAlternateHosts drops unusable entries', () => {
+    expect(gateReservationAlternateHosts('msb1', [])).toEqual([]);
     expect(gateReservationAlternateHosts('msb1', ['elanainuc-wsl', 'msb1', 'msb1', '', '../bad'])).toEqual(['elanainuc-wsl']);
   });
 
@@ -1009,7 +1007,7 @@ describe('self gate explicit remote placement', () => {
       const runner = fakeRunner();
       const io = sink();
       const rc = await dispatchHeavyCheck({ tool: 'self-gate', repo: '/r', flags: { local: false, remote: 'msb2' },
-        explicitRemoteOnly: true, reservationRoot: root, remoteArgv: ['x'], runLocal: () => { throw new Error('must not run locally'); } },
+        reservationAltHosts: [], explicitRemoteOnly: true, reservationRoot: root, remoteArgv: ['x'], runLocal: () => { throw new Error('must not run locally'); } },
       { runner, settings, env: {}, load1: 1, write: io.write });
       expect(rc).toBe(1);
       expect(runner.calls.some(call => call[0] === 'ssh')).toBe(false);
@@ -1027,7 +1025,7 @@ describe('self gate explicit remote placement', () => {
       { runner: fakeRunner(), settings, env: { ELANOUS_GATE_REMOTE_CHILD: '1' }, load1: 1, write: io.write });
     expect(rc).toBe(1);
     expect(local).toBe(0);
-    expect(io.err).toEqual(['[gate.remote] remote unmeasured on msb1 (stage=placement, rc=unknown) — remote-child\n']);
+    expect(io.err).toEqual(['[gate.remote] remote unmeasured on <unplaced> (stage=placement, rc=unknown) — remote-child\n']);
   });
 
   test.each([
@@ -1413,6 +1411,13 @@ describe('the whole remote script, executed (no ssh)', () => {
 // Entry points are verified through the entry points (in-process imports never take the `import.meta.main` branch).
 describe('entry-point wiring (spawned, no remote work)', () => {
   const repoRoot = join(import.meta.dir, '..', '..');
+  function placementLedger(root: string, host: string) {
+    const path = join(root, 'world.jsonl');
+    writeFileSync(path, JSON.stringify({ event: 'world-actor', at: new Date().toISOString(), by: 'sim-guardian',
+      actor: { id: 'host:' + host, host, kind: 'host', registered: true, owner: 'RES', mode: 'owner',
+        meta: { roles: ['gate'], health: 'healthy', registryHealth: 'ready', diskFreeMb: 100000, readiness: { verdict: 'ready', at: new Date().toISOString(), failed: [], passed: ['base', 'gate_runtime', 'root_disk', 'data_disk', 'tailnet_name', 'unheld', 'gate_role', 'gate_mirror', 'pty_spawn', 'impl_role', 'worker_identity'] } } } }) + '\n');
+    return path;
+  }
   const run = (args: string[]) => spawnSync('bun', args, { cwd: repoRoot, encoding: 'utf8', env: { ...process.env, NODE_ENV: 'test', ELANOUS_GATE_REMOTE_CHILD: '' } });
   test('ci-typecheck-changed: --remote and --local are parsed (combined = refused, rc 2); other arguments still refused', () => {
     const both = run(['run', 'scripts/ci-typecheck-changed.ts', '--remote', '--local']);
@@ -1438,7 +1443,7 @@ describe('entry-point wiring (spawned, no remote work)', () => {
     mkdirSync(join(env.ELANOUS_STATE_DIR, 'release', 'gate-host-reservations'), { recursive: true });
     mkdirSync(join(scratch, '.elanous-test', 'release', 'gate-host-reservations'), { recursive: true });
     // The CLI writes its test-universe state here on startup; untracked, it would make the preflight stop at dirty-tree first.
-    writeFileSync(join(scratch, '.git', 'info', 'exclude'), '.elanous-test/\n.state/\n');
+    writeFileSync(join(scratch, '.git', 'info', 'exclude'), '.elanous-test/\nlog/\n.state/\n');
     const tsc = spawnSync('bun', [join(repoRoot, 'scripts/ci-typecheck-changed.ts'), '--remote', 'msb1'], { cwd: scratch, encoding: 'utf8', env });
     expect(tsc.stderr).toContain('[tsc-gate] ⛔ 원격 판정 실패 원인 [base-env]');
     expect(tsc.stderr).toContain('merge-base(HEAD, origin/main) 을 이 트리에서 풀 수 없다');
@@ -1482,7 +1487,7 @@ describe('entry-point wiring (spawned, no remote work)', () => {
     expect(gate.stdout).toBe('');
     console.log(`isolated self gate CLI: rc=${gate.status} local=${localRuns} stdout=${JSON.stringify(gate.stdout)} stderr=${JSON.stringify(gate.stderr)}`);
     const automatic = spawnSync('bun', [join(repoRoot, 'bin/elanous.mjs'), '--test', 'self', 'gate', '--changed', '--base', 'HEAD'], {
-      cwd: scratch, encoding: 'utf8', env: { ...inherited, NODE_ENV: 'test', ELANOUS_POD_LEASE_DIR: podLeaseDir, ELANOUS_POD_POOL: podPool },
+      cwd: scratch, encoding: 'utf8', env: { ...inherited, NODE_ENV: 'test', RESOURCE_FACTS_LEDGER: placementLedger(slotDir(), 'msb1'), ELANOUS_POD_LEASE_DIR: podLeaseDir, ELANOUS_POD_POOL: podPool },
     });
     expect(automatic.status).toBe(1);
     expect(automatic.stderr).toContain('remote unmeasured on msb1 (stage=push, rc=128)');
@@ -1600,12 +1605,13 @@ describe('entry-point wiring (spawned, no remote work)', () => {
       const leaseRoot = slotDir();
       expect(spawnSync('git', ['init', '-q'], { cwd: scratch }).status).toBe(0);
       expect(spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '--allow-empty', '-m', 'init'], { cwd: scratch }).status).toBe(0);
+      writeFileSync(join(scratch, '.git', 'info', 'exclude'), 'log/\n');
       const release = reserveReleaseGateHosts(state, 'graph-run-live', ['msb1']);
       try {
         const { ELANOUS_GATE_REMOTE_CHILD: _child, ...inherited } = fakeBins.env;
         const gate = spawnSync('bun', [join(repoRoot, 'bin/elanous.mjs'), '--config-dir', state, 'self', 'gate', '--changed', '--base', 'HEAD', '--remote', 'msb1'], {
           cwd: scratch, encoding: 'utf8', timeout: 60_000,
-          env: { ...inherited, NODE_ENV: 'test', ELANOUS_STATE_DIR: state, ELANOUS_POD_LEASE_DIR: leaseRoot,
+          env: { ...inherited, NODE_ENV: 'test', ELANOUS_STATE_DIR: state, ELANOUS_POD_LEASE_DIR: leaseRoot, RESOURCE_FACTS_LEDGER: placementLedger(state, 'elanainuc-wsl'),
             ELANOUS_POD_POOL: 'probe-msb1@msb1:1,probe-wsl@elanainuc-wsl:1' },
         });
         expect(gate.status).toBe(1);

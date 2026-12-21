@@ -63,6 +63,7 @@ export interface UpdateWave {
   launch: 'cli' | 'tick';
   phase: WavePhase;
   reason: string | null;
+  backgroundId?: string;
   waveId?: string;
   startedAt: string;
   updatedAt: string;
@@ -99,13 +100,27 @@ export function parseWave(raw: unknown): UpdateWave | null {
   return w as UpdateWave;
 }
 
+interface PendingMigration { id: string; target: string; sender: string }
 export interface WaveIo {
+  pending?(): PendingMigration | null;
+  acknowledge?(id: string): void;
   read(): UpdateWave | null;
   write(wave: UpdateWave): void;
 }
 
-export function fileWaveIo(stateRoot: string): WaveIo {
+export function fileWaveIo(stateRoot: string): WaveIo & { enqueue(sender: string, target: string): void } {
   const path = waveLedgerPath(stateRoot);
+  const file = join(dirname(path), 'pending.json');
+  const pending = (): PendingMigration | null => {
+    if (!existsSync(file)) return null;
+    const row = JSON.parse(readFileSync(file, 'utf8'));
+    return row.pending === 'yes' ? row : null;
+  };
+  const publish = (row: object) => {
+    const tmp = file + '.' + randomUUID();
+    writeFileSync(tmp, JSON.stringify(row));
+    renameSync(tmp, file);
+  };
   const historyPath = join(dirname(path), 'history.jsonl');
   const read = (): UpdateWave | null => {
     try { return existsSync(path) ? parseWave(JSON.parse(readFileSync(path, 'utf8'))) : null; } catch { return null; }
@@ -124,7 +139,14 @@ export function fileWaveIo(stateRoot: string): WaveIo {
     }
   };
   return {
-    read,
+    read, pending,
+    enqueue(sender: string, target: string) {
+      mkdirSync(dirname(path), { recursive: true });
+      withFileLockSync(file + '.lock', () => publish({ id: randomUUID(), pending: 'yes', target, sender }), { breakDeadHolder: true });
+    },
+    acknowledge(id: string) {
+      withFileLockSync(file + '.lock', () => { if (pending()?.id === id) publish({ pending: 'no' }); }, { breakDeadHolder: true });
+    },
     write: (wave) => {
       mkdirSync(dirname(path), { recursive: true });
       withFileLockSync(`${path}.lock`, () => {

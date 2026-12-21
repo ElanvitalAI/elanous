@@ -22,8 +22,8 @@ vm:
   # Control-host gcloud dir holding only the start-only SA (custom role hqCloudStarter = compute.instances.start/get on that VM).
   gcloud_config: .config/elanous-dr/gcloud
 
-# The typed signature for a person at the control host (the same token the failover graph CLI asks for). A tokenless apply reads this
-# file only (to learn the token name) and stops: no probe · no write · no VM call.
+# The typed signature for a person at the control host (the same token the failover graph CLI asks for). The entry imports this signature
+# before dispatch. A tokenless apply stops before runtime reads, probes, writes or VM calls.
 confirm:
   env: DR_FAILOVER_CONFIRM
   value: TRANSFER
@@ -37,6 +37,7 @@ decision:
   # The VM accepts a decision this fresh (decision-verify --max-age-min on the startup pull). A B_CLOUD decision younger than this whose
   # fence is the current lease holder ⊕ generation is reused (the door only starts the VM again) — never two decisions for one move.
   fresh_min: 30
+  retry_sec: 10 # Allow an asynchronous start to become visible before retrying.
 
 request:
   # A crown card unanswered this long expires — nothing moves. Expiry is judged first: a tick at or past expiry closes the request
@@ -88,6 +89,5 @@ liveness:
   cred_uri: gs://elanous-ops-hq-cred   # the credential bundle bucket (scripts/dr/cred-snapshot.sh default)
   cred_max_age_min: 60
   standby_view_max_min: 30        # the standby's heartbeat view in the lease file (ladder obs)
-  ledger: liveness.jsonl          # under the ladder's paths.state_dir
   # unmeasured rings (a probe tool or a read failed) are reported; they alert only when this is true.
-  alert_on_unmeasured: false
+  alert_on_unmeasured: true

@@ -7,10 +7,11 @@ import type { CoordinatorObservation } from './coordinator-observe.js';
 
 export const lagKey = 'rail-install-lag';
 export function railStage() {
-  const stage = loadLiaisonMap()?.kpiTree.stages.find(s => s.stage === 'rail-install');
+  const map = loadLiaisonMap();
+  const stage = map?.kpiTree.stages.find(s => s.stage === 'rail-install');
   if (!stage || !stage.want || !('at_most' in stage.want) || typeof stage.want.at_most !== 'number')
     throw new Error('Missing rail-install KPI or limit');
-  return { owner: stage.owner, limit: stage.want.at_most, kpi: stage.kpi };
+  return { owner: stage.owner, coordinator: map?.actors.get(stage.owner)?.up, limit: stage.want.at_most, kpi: stage.kpi };
 }
 
 export interface RailProbe {
@@ -20,7 +21,7 @@ export interface RailProbe {
 export function checkRailInstall(obs: CoordinatorObservation, stateRoot: string, now: Date,
   port: ActPort | false, probe?: RailProbe): CoordinatorObservation {
   const stage = railStage();
-  if (!obs.organ || stage.owner !== obs.organ.toUpperCase()) return obs;
+  if (!obs.organ || ![stage.owner, stage.coordinator].includes(obs.organ.toUpperCase())) return obs;
   const lag = installLag(+now, probe?.repo, probe?.installed);
   const kpi = { ...obs.kpi, opsInstallLagMin: lag };
   const limit = probe?.limit ?? stage.limit;

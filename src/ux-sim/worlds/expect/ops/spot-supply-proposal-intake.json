@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/SPOT-SUPPLY-PROPOSAL-INTAKE": {
+      "expect": "green",
+      "reason": "The spot-supply author-depth calculation returns kind=cell-proposal results (two cells for a seat two short) and the author ledger holds exactly those requests.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

@@ -17,6 +17,15 @@ root: hands
 # Per-host absolute override (a host whose disk lives elsewhere). Empty = every host uses `root`.
 host_roots: {}
 
+# WORKER-WORKTREE-ON-DATA-DISK (0.4.23): a fixed worker with a separate data disk keeps its hand tree there, so root-disk use
+# does not grow with the work. The mount point has one source: host-readiness.yaml checks.disk.data_mount. Rule (kit
+# handRootChoice): host_roots override › <data_mount>/<dir> when the mount is a real mount point and writable › `root` above.
+# Not mounted → `root` as before · mounted read-only → `root` too, and status/ensure carry `dataDisk: not-writable` (observation row).
+# `dir` is not «hands» on purpose: the seat-from-cwd matcher would read /data as the HQ folder.
+data_disk:
+  on: true
+  dir: elanous-hands
+
 # Fixed layout under <root>/<SEAT>. `worktrees` holds <id>-<yyyymmdd> folders (id = cell id or pr-<n>).
 layout:
   work: work

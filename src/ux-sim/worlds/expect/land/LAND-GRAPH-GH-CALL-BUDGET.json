@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/LAND-GRAPH-GH-CALL-BUDGET": {
+      "expect": "green",
+      "greenSince": "2026-12-21 LAND-GRAPH-GH-CALL-BUDGET",
+      "reason": "Open and locally absent PRs cost no reads. A squash answers repair locally, merged facts survive a restart and excess reads wait for the next run."
+    }
+  }
+}

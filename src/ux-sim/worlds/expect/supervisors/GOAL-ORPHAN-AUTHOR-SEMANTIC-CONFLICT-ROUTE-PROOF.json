@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-ORPHAN-AUTHOR-SEMANTIC-CONFLICT-ROUTE-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-20 ORPHAN-AUTHOR-SEMANTIC-CONFLICT-ROUTE",
+      "reason": "A live land tick upgrades the existing author repair once on the isolated checklist."
+    }
+  }
+}

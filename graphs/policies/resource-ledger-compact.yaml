@@ -17,7 +17,7 @@ min_bytes: 33554432
 # archive segments older than this are deleted (days)
 archive_keep_days: 14
 
-# RES-LEDGER-COMPACT-WORLD. Unknown types, leases, slot/phase policies, host registry writes and sweep deltas stay.
+# RES-LEDGER-COMPACT-WORLD. Unknown types, leases, slot/phase policies, host registry writes and sweep presence deltas stay.
 # Archive superseded samples only. Keep the latest status per subject and the brain book's signin, ok and failure suffix.
 retain_hours:
   world-host-observation: 2  # above host-liveness observations.window_min
@@ -29,7 +29,7 @@ retain_hours:
   subscription-observed: 26
   brain-observed: 26
   res-decision: 72  # shadow comparison days; capacity-door receipts remain replayable
-  world-sweep: 2    # quiet rows only, last result and last success stay
+  world-sweep: 2    # archive quiet and superseded beat rows. Keep effective beats, last result and last success
   world-actor: 26   # retire stale, absent transient actors. Other patches collapse without a time cutoff.
 brain_failure_suffix: 20 # kit/brain-door/ledger.ts KEEP_FAILURES
 retire_kinds: [process, test-universe, pane, run, hand-workspace]

@@ -10,6 +10,7 @@ export const DESKTOP_BROWSER_TOOL_NAMES = [
   'desktop_browser_snapshot',
   'desktop_browser_screenshot',
   'desktop_browser_print_pdf',
+  'desktop_browser_credential_recipe',
   'desktop_browser_click',
   'desktop_browser_press_key',
   'desktop_browser_hover',
@@ -23,7 +24,7 @@ export const DESKTOP_BROWSER_TOOL_NAMES = [
   'desktop_browser_handoff',
   'desktop_browser_takeover',
   // BROWSER-SECRET-INJECT (0.4.5)
-  'desktop_browser_fill_credential',
+  'desktop_browser_fill_credential', 'desktop_browser_capture_secret',
   // ELANOUS-BROWSER-SESSION-IMPORT (0.4.6)
   'desktop_browser_import_session',
   // ELANOUS-BROWSER-OTP-AUTOFILL (0.4.6)

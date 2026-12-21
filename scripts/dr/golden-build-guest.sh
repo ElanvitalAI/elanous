@@ -26,7 +26,7 @@ fi
 [ "$(env -i PATH=/usr/local/bin:/usr/bin:/bin node --version 2>/dev/null)" = "$NV" ]; need system-node $t $?
 t=$(date +%s); S=$H/source/elanous; R=$H/$HQD/repo.git; rm -rf $S $R; mkdir -p $H/source $H/$HQD; chown $uid:$gid $H/source $H/$HQD
 if [ -s /tmp/repo.bundle ]; then
-  sudo -u $U -H git init --bare --quiet $R && { [ -s /tmp/repo.shallow ] && install -o $uid -g $gid -m 644 /tmp/repo.shallow $R/shallow; true; } && sudo -u $U -H git -C $R fetch --quiet --update-shallow /tmp/repo.bundle 'refs/remotes/origin/main:refs/heads/main' $(git bundle list-heads /tmp/repo.bundle 2>/dev/null | grep -q ' refs/golden/build$' && echo refs/golden/build:refs/golden/build) \
+  sudo -u $U -H git init --bare --quiet $R && sudo -u $U -H git -C $R fetch --quiet /tmp/repo.bundle 'refs/remotes/origin/main:refs/heads/main' $(git bundle list-heads /tmp/repo.bundle 2>/dev/null | grep -q ' refs/golden/build$' && echo refs/golden/build:refs/golden/build) \
    && sudo -u $U -H git -C $R remote add origin https://github.com/joosung80/elanous-agent.git \
    && sudo -u $U -H git clone --quiet $R $S && { ! sudo -u $U -H git -C $R rev-parse --verify --quiet refs/golden/build >/dev/null || sudo -u $U -H git -C $S fetch --quiet $R refs/golden/build; } && sudo -u $U -H git -C $S checkout --quiet --detach $SHA && sudo -u $U -H git -C $S remote set-url origin https://github.com/joosung80/elanous-agent.git \
    && { sudo -u $U -H git -C $R update-ref -d refs/golden/build 2>/dev/null; true; }

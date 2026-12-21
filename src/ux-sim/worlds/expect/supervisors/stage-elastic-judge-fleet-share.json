@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-STAGE-ELASTIC-JUDGE-FLEET-SHARE-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Evidence demand leases local then spot bodies in one tick, preserves cell fences, and releases capacity after drain."
+    }
+  }
+}

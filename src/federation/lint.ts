@@ -21,11 +21,17 @@ export interface LintInput {
 }
 export interface LintFinding { readonly level: 'error' | 'warning'; readonly code: string; readonly message: string }
 
-export function lintRemoteHostInventory(config: WorkspaceConfig, selfHost: string, registry: import('../els/hosts.js').HostRegistry): LintFinding[] {
+export function lintRemoteHostInventory(config: WorkspaceConfig, selfHost: string, registry: import('../els/hosts.js').HostRegistry, perPeer = false): LintFinding[] {
   const self = selfHost.trim().toLowerCase();
   const expected = Object.entries(config.hosts).filter(([name, host]) => name.toLowerCase() !== self && host.ssh.toLowerCase() !== self).map(([name]) => name.toLowerCase()).sort();
   const actual = registry.hosts.map(host => host.name.toLowerCase()).sort();
   const problems = [registry.problem, ...registry.rejected].filter(Boolean);
+  // A transaction compares individual deviations. Fixing one peer must not turn the
+  // remaining, unrelated drift into a new error just because the summary changed.
+  if (perPeer) return [
+    ...problems, ...expected.filter(h => !actual.includes(h)).map(h => 'missing ' + h),
+    ...actual.filter(h => !expected.includes(h)).map(h => 'unexpected ' + h),
+  ].map(issue => ({ level: 'error', code: 'remote-host-inventory', message: 'els inventory: ' + issue }));
   if (problems.length || JSON.stringify(expected) !== JSON.stringify(actual)) return [{ level: 'error', code: 'remote-host-inventory', message: `els hosts.json differs from federation.yaml: expected [${expected.join(', ')}], actual [${actual.join(', ')}]${problems.length ? `; ${problems.join('; ')}` : ''}` }];
   return [];
 }

@@ -115,6 +115,30 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const r1 = carry(1, a1, b1); const r2 = carry(2, a2, b2);
     if (!r1.same || !r2.same) return { ok: false, diff: `two-PR door: pr1 ${JSON.stringify(r1)} · pr2 ${JSON.stringify(r2)} (want both same — pr2 heads fetched from pull/2/head)` };
 
+    // Measure real Git identities against the same ledger the judge reads. Only review_core travels.
+    if (!record(base + 12, a1, 'pass', [edge])) return { ok: false, diff: 'record real review failed' };
+    const judge = (head: string) => contractReviewAtLanded(root, base + 12, head, {
+      carries: (old, landed) => carry(1, old, landed), sceneRegistered: registered,
+    });
+    if (!judge(a1).securityClear) return { ok: false, diff: 'fixture lacks old-head security evidence' };
+    const mergedReview = judge(b1);
+    if (!mergedReview.reviewCoreClear || mergedReview.reviewCarriedFrom !== a1 || mergedReview.securityClear)
+      return { ok: false, diff: `merge must carry only review_core: ${JSON.stringify(mergedReview)}` };
+    if (judge(b2).reviewCarriedFrom) return { ok: false, diff: 'different Git patch carried' };
+
+    // A world-qualified label survives parsing, ledger rotation and carry to a merge-only head.
+    const labeled = parseReviewResult('VERDICT: WARN\nMUST-FIX:\n- [core scene= desktop/GHOST-SCENE] wrong total\n');
+    const core = labeled.findings?.find(x => x.text === 'wrong total');
+    if (core?.class !== 'core' || core.scene !== 'GHOST-SCENE') return { ok: false, diff: 'spaced scene label lost' };
+    if (!record(base + 13, a2, 'warn', [{ ...core, fixed: true }])) return { ok: false, diff: 'record labeled review failed' };
+    renameSync(`${live}.1`, `${live}.2`);
+    renameSync(live, `${live}.1`);
+    const blocked = contractReviewAtLanded(root, base + 13, b2, {
+      carries: (old, landed) => carry(2, old, landed), sceneRegistered: registered,
+    });
+    if (blocked.reviewCoreClear || blocked.reviewCarriedFrom !== a2 || blocked.reviewSceneAbsent?.join() !== core.scene)
+      return { ok: false, diff: `missing carried scene: ${JSON.stringify(blocked)}` };
+
     ctx.recorder.event('judge.review-core.carried', { carried: c1.reviewCarriedFrom, absent: c5.reviewSceneAbsent, rotated: c6.reviewCarriedFrom });
     return { ok: true };
   },

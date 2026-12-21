@@ -59,6 +59,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
           return { ok: false, reason: 'order-outcome', diff: JSON.stringify({ counts, receipts, before, fresh, mail, refused: report.signRefused }) };
         }
       }
+      const review = store.post({ from: 'OP', to: 'REVIEW-LOOP', kind: 'request', body: 'Assign a reviewer' });
+      if (mailVoiceInbox(store).pending(Date.now()).some(m => m.id === review.id))
+        return { ok: false, reason: 'unrelated-review-in-voice', diff: String(review.id) };
       const question = store.post({ from: 'OP', to: BUTLER_SEAT, kind: 'request', body: 'Explain the evidence',
         refs: ['cell:ORDER-4', `head:${'4'.repeat(40)}`] });
       if (question.deduped) return { ok: false, reason: 'voice-at-send', diff: JSON.stringify(question) };
@@ -67,8 +70,12 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       if (!again.deduped || again.repeatReason !== 'code:no-scene ORDER-4') {
         return { ok: false, reason: 'repeat-at-send', diff: JSON.stringify(again) };
       }
+      const retry = store.post({ from: 'OP', to: 'loop:judge-butler', kind: 'request', body: 'Retry by code',
+        refs: ['act:judge-sign', 'cell:ORDER-4', 'code:no-scene'] }, { dedupe: true });
+      if (!retry.deduped || retry.id !== again.id || retry.repeatReason !== 'code:no-scene ORDER-4' || ports.signOrders!.pending().length)
+        return { ok: false, reason: 'repeat-without-head', diff: JSON.stringify(retry) };
       const changed = store.post({ from: 'OP', to: BUTLER_SEAT, kind: 'request', body: 'Sign updated head',
-        refs: ['act:judge-sign', 'cell:ORDER-4', `head:${'5'.repeat(40)}`] });
+        refs: ['act:judge-sign', 'cell:ORDER-4', 'code:no-scene', `head:${'5'.repeat(40)}`] });
       if (changed.deduped) return { ok: false, reason: 'new-head-suppressed', diff: JSON.stringify(changed) };
       const cases = memory.cases().filter(c => c.kind === 'door-block' || c.kind === 'sign-refused');
       if (counts.join() !== '0,0,1,1,1' || cases.length !== 4 || cases.some(c => c.code !== 'no-scene')) {
@@ -76,6 +83,14 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       }
       const ordinary = store.post({ from: 'OP', to: BUTLER_SEAT, kind: 'request', body: 'What changed?', refs: ['cell:X'] });
       const green = store.post({ from: 'OP', to: BUTLER_SEAT, kind: 'request', body: 'Check green', refs: ['act:judge-sign', 'cell:GREEN'] });
+      for (const reason of ['missing code', 'code:unlisted GREEN', 'code:no-scene WRONG']) {
+        try {
+          store.recordReceipt({ messageId: green.id, recipient: BUTLER_SEAT, source: 'cli', state: 'rejected', reason });
+          return { ok: false, reason: 'invalid-refusal-accepted', diff: reason };
+        } catch (error) {
+          if (!String(error).includes('policy reason code')) throw error;
+        }
+      }
       const completed: CellIn[] = [{ id: 'ORDER-4', status: 'done', title: 'Completed' }, { id: 'GREEN', status: 'green', title: 'Green' }];
       const orders = ports.signOrders!;
       const tick = (now: number, addUpstream = orders.addUpstream, target = version) =>

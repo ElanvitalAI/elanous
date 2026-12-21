@@ -34,12 +34,13 @@ G(){ gcloud ${DR_GCP_ACCOUNT:+--account=$DR_GCP_ACCOUNT} ${IMP} --project="$PROJ
 : "${DR_GCP_ACCOUNT:=user-email}"
 # On a cloud HQ VM the operator account is absent: use the VM's own service account (no --account · no impersonation).
 IMP=${SA:+--impersonate-service-account=$SA}; gcloud auth list --format='value(account)' 2>/dev/null | grep -qx "$DR_GCP_ACCOUNT" || { DR_GCP_ACCOUNT=''; IMP=''; }
-APPLY=0; BOOT=0; WARM=0; SHA=''
+APPLY=0; BOOT=1; WARM=0; SHA=''
 while [ $# -gt 0 ]; do case $1 in --apply) APPLY=1;; --boot-test) BOOT=1;; --refresh-warm) WARM=1;; --sha) SHA=$2; shift;; *) echo "모르는 인자 $1" >&2; exit 2;; esac; shift; done
 STAMP=$(TZ=Asia/Seoul date +%Y%m%d-%H%M); D=${STAMP%-*}; IMG=$FAMILY-$STAMP; B=$FAMILY-builder-$STAMP; BT=$FAMILY-boottest-$STAMP
 T0=$(date +%s); [ "$APPLY" = 0 ] || mkdir -p "$W"
-[ "$APPLY" = 0 ] || [ -f "$LEDGER" ] || printf 'ts_kst\timage\tfamily\tsha\teln_version\tsize_gb\tbake_sec\tsecrets_scan\tboot_test\tnote\n' > $LEDGER
-row(){ [ "$APPLY" = 1 ] || return 0; printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$(TZ=Asia/Seoul date '+%F %T')" "$1" "$FAMILY" "${SHA:0:12}" "${ELNV:-?}" "${2:--}" "$(( $(date +%s)-T0 ))" "$3" "$4" "$5" >> $LEDGER; }
+ledger_error(){ echo '{"outcome":"fail","error":"golden ledger write failed"}'; exit 1; }
+[ "$APPLY" = 0 ] || [ -f "$LEDGER" ] || printf 'ts_kst\timage\tfamily\tsha\teln_version\tsize_gb\tbake_sec\tsecrets_scan\tboot_test\tnote\n' > "$LEDGER" || ledger_error
+row(){ [ "$APPLY" = 1 ] || return 0; printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$(TZ=Asia/Seoul date '+%F %T')" "$1" "$FAMILY" "${SHA:0:12}" "${ELNV:-?}" "${2:--}" "$(( $(date +%s)-T0 ))" "$3" "$4" "$5" >> "$LEDGER" || ledger_error; }
 say(){ echo "[golden $(TZ=Asia/Seoul date +%T)] $*"; }
 run(){ if [ $APPLY = 1 ]; then "$@"; else echo "DRY: $*"; fi; }
 gssh(){ local vm=$1; shift; G compute ssh "$vm" --zone "$ZONE" --tunnel-through-iap --quiet --command "$*" 2>&1 | grep -v -E '^(WARNING|Using private|$)'; return ${PIPESTATUS[0]}; }
@@ -55,7 +56,7 @@ stage_ssh(){
   done
   return 255
 }
-cleanup(){ [ $APPLY = 1 ] || return 0; rm -rf $W/src.tar.zst $W/repo.bundle $W/repo.shallow $W/dr-tools.tar $W/dr-tools; for vm in $B $BT; do G compute instances describe $vm --zone $ZONE --format='value(name)' >/dev/null 2>&1 && { G compute instances delete $vm --zone $ZONE --delete-disks=all --quiet >/dev/null 2>&1 && say "deleted $vm" >&2 || say "❌ $vm 삭제 실패 — 잔재" >&2; }; done; }
+cleanup(){ [ $APPLY = 1 ] || return 0; rm -rf $W/worker-setup.sh $W/src.tar.zst $W/repo.bundle $W/repo.shallow $W/dr-tools.tar $W/dr-tools; for vm in $B $BT; do G compute instances describe $vm --zone $ZONE --format='value(name)' >/dev/null 2>&1 && { G compute instances delete $vm --zone $ZONE --delete-disks=all --quiet >/dev/null 2>&1 && say "deleted $vm" >&2 || say "❌ $vm 삭제 실패 — 잔재" >&2; }; done; }
 trap cleanup EXIT
 fail(){ say "❌ $1"; row "-" "-" "${2:-n/a}" "skip" "FAIL $1"; printf '{"outcome":"fail","error":"%s"}\n' "$1"; exit 1; }
 
@@ -72,6 +73,9 @@ git -C $REPO cat-file -e "$SHA^{commit}" 2>/dev/null || { [ "$APPLY" = 1 ] && ti
 git -C $REPO cat-file -e "$SHA^{commit}" 2>/dev/null || fail "repo.git 에 $SHA 없음(fetch 뒤에도)"
 say "src image=$SRCIMG sha=${SHA:0:12} → $IMG (apply=$APPLY)"
 if [ $APPLY = 1 ]; then
+  if [ "$(git -C "$REPO" rev-parse --is-shallow-repository)" = true ]; then
+    git -C "$REPO" fetch --unshallow origin main || fail "full history unavailable"
+  fi
   nice -n 19 git -C $REPO archive --format=tar --prefix=elanous/ $SHA | zstd -q -f -T4 -3 -o $W/src.tar.zst || fail "git archive"
   # A build sha outside origin/main (a PR head baked before it lands · 12-14 DR-GOLDEN-PERSIST) rides in the bundle as refs/golden/build
   # so the guest can check it out; the temporary ref is removed from the HQ repo right after (origin/main is never touched).
@@ -79,7 +83,12 @@ if [ $APPLY = 1 ]; then
   if ! git -C $REPO merge-base --is-ancestor $SHA refs/remotes/origin/main 2>/dev/null; then git -C $REPO update-ref refs/golden/build $SHA || fail "golden build ref"; BREFS="$BREFS refs/golden/build"; fi
   rm -f $W/repo.bundle; nice -n 19 git -C $REPO bundle create $W/repo.bundle $BREFS >/dev/null 2>&1; brc=$?; git -C $REPO update-ref -d refs/golden/build 2>/dev/null; [ $brc = 0 ] || fail "git bundle (repo mirror) 실패 — 미러 없는 이미지는 굽지 않는다"
   [ -s $W/repo.bundle ] || fail "git bundle 비어 있음"
-  rm -f $W/repo.shallow; [ -s $REPO/shallow ] && cp $REPO/shallow $W/repo.shallow
+  [ "$(git -C "$REPO" rev-parse --is-shallow-repository)" = false ] || fail "shallow image source"
+  # The gateway builder records its deployed base SHA on HQ. Fixed/tailnet builds need no upload.
+  if [ -s "$DR/spot-gateway-base" ]; then
+    bash "$T/spot-gateway-image.sh" daily "$REPO" "$(cat "$DR/spot-gateway-base")" > "$W/spot-bundle.next" \
+      && mv "$W/spot-bundle.next" "$DR/spot-bundle" || say "Gateway bundle unavailable; check the private bucket and image base"
+  fi
   # DR tools: every listed tool must exist (an image without them cannot run scene ②) and the staged set must scan secrets-zero.
   rm -rf $W/dr-tools; mkdir -p $W/dr-tools
   for f in $DRLIST; do [ -f "$DRTOOLS/$f" ] || fail "DR 도구 없음: $f ($DRTOOLS)"; cp -p "$DRTOOLS/$f" $W/dr-tools/ && [ -s $W/dr-tools/$f ] || fail "DR 도구 복사 실패: $f"; done
@@ -99,7 +108,7 @@ UNITS_JSON=null
 UNIT_COMMAND="sudo -u ${GOLDEN_USER:-user} -H bash -c 'export PATH=\$HOME/.bun/bin:\$HOME/.local/bin:\$PATH; eln hq standby-units --install'"
 if [ $APPLY = 1 ]; then
   G compute scp $W/src.tar.zst $W/dr-tools.tar $T/golden-build-guest.sh $T/golden-sanitize-live.sh $T/golden-secret-scan.sh $T/hq-cloud-startup.sh $B:/tmp/ --zone $ZONE --tunnel-through-iap --quiet >/dev/null 2>&1 || fail "scp src"
-  G compute scp $W/repo.bundle $( [ -s $W/repo.shallow ] && echo $W/repo.shallow ) $B:/tmp/ --zone $ZONE --tunnel-through-iap --quiet >/dev/null 2>&1 || fail "scp repo bundle"
+  G compute scp $W/repo.bundle $B:/tmp/ --zone $ZONE --tunnel-through-iap --quiet >/dev/null 2>&1 || fail "scp repo bundle"
   out=$(stage_ssh "$B" guest "sudo GOLDEN_HQ_DIR=$HQD GOLDEN_DR_TOOLS='$DRLIST' GOLDEN_NODE_VERSION=$GNODE_V GOLDEN_NODE_PLATFORM=$GNODE_P GOLDEN_NODE_SHA256=$GNODE_SHA GOLDEN_APT='$GNODE_APT' GOLDEN_GATE_MIRROR='$GMIRROR' bash /tmp/golden-build-guest.sh $SHA"); grc=$?; echo "$out" | sed 's/^/  /'
   [ "$grc" = 255 ] && fail "ssh-unreachable (guest)"
   # a failed required guest step (checkout · install · nexus build · self-update) must not bake: an older install with the same sha is not proof
@@ -113,8 +122,11 @@ if [ $APPLY = 1 ]; then
   printf '%s\n' "$uout"
   [ "$urc" = 0 ] && grep -Fxq "$EXPECTED_UNITS" <<<"$uout" || fail "standby units installation or verification failed"
   UNITS_JSON="\"$EXPECTED_UNITS\""
+  source "$T/golden-worker.sh"
+  worker_script "$T" > "$W/worker-setup.sh" || fail "official worker tools unavailable"
+  G compute scp "$W/worker-setup.sh" "$B:/tmp/" --zone "$ZONE" --tunnel-through-iap --quiet || fail "worker setup transfer"
   # ⑤ sanitize
-  sout=$(stage_ssh "$B" sanitize "sudo GOLDEN_HQ_DIR=$HQD GOLDEN_CODEX_HOMES='$GCODEX' bash /tmp/golden-sanitize-live.sh"); src=$?; echo "$sout" | sed 's/^/  /'
+  sout=$(stage_ssh "$B" sanitize "sudo GOLDEN_WORKER_SETUP=/tmp/worker-setup.sh GOLDEN_HQ_DIR=$HQD GOLDEN_CODEX_HOMES='$GCODEX' bash /tmp/golden-sanitize-live.sh"); src=$?; echo "$sout" | sed 's/^/  /'
   [ "$src" = 255 ] && fail "ssh-unreachable (sanitize)" fail
   echo "$sout" | awk '/^SECRET-LEFT:$/ { if (getline > 0 && $0 ~ /[^[:space:]]/) found=1 } END { exit !found }' && fail "비밀 잔여 — secrets remain; image not baked" fail
   [ "$src" = 0 ] || fail "sanitize failed rc=$src" fail
@@ -125,12 +137,11 @@ else
 fi
 # ⑥ 정지 → 이미지
 run G compute instances stop $B --zone $ZONE --quiet >/dev/null || fail "빌더 정지" ok
-run G compute images create $IMG --source-disk=$B --source-disk-zone=$ZONE --family=$FAMILY --storage-location=$REGION \
+CANDIDATE=$IMG-candidate
+run G compute images create $CANDIDATE --source-disk=$B --source-disk-zone=$ZONE --storage-location=$REGION \
   --labels=role=hq,cell=dr-golden-image,sha=${SHA:0:12},eln_version=$(echo "${ELNV:-unknown}" | tr '.' '-' | tr -cd 'a-z0-9-' | cut -c1-60),built_from=$(echo $SRCIMG | cut -c1-60),delete_after=$(date -v+4d +%Y%m%d 2>/dev/null || date -d '+4 day' +%Y%m%d) --quiet >/dev/null || fail "이미지 생성" ok
-# Not promoted before verification: a DEPRECATED image is skipped by describe-from-family (next bake · --image latest).
-# It becomes ACTIVE only after the boot test passes; a failed boot test deletes it.
-run G compute images deprecate $IMG --state=DEPRECATED --quiet >/dev/null || { G compute images delete $IMG --quiet >/dev/null 2>&1; fail "이미지 승격 보류(deprecate) 실패 — 이미지 삭제" ok; }
-SIZE=$( [ $APPLY = 1 ] && G compute images describe $IMG --format='value(archiveSizeBytes)' 2>/dev/null | awk '{printf "%.1f", $1/1e9}')
+# The candidate has no family, even during the interval between API calls.
+SIZE=$( [ $APPLY = 1 ] && G compute images describe $CANDIDATE --format='value(archiveSizeBytes)' 2>/dev/null | awk '{printf "%.1f", $1/1e9}')
 run G compute instances delete $B --zone $ZONE --delete-disks=all --quiet >/dev/null 2>&1 || true
 # ⑧ boot test
 # G4: the image carries the DR tools, and the startup-script is a no-op when there is no decision (a boot test never promotes).
@@ -139,13 +150,31 @@ boot_g4(){
   # 0700 → «cd: Permission denied» failed a correct image. Check the tools AS the owner.
   local o rc; o=$(stage_ssh "$1" boot "sudo -u ${GOLDEN_USER:-user} -H bash -c 'cd \$HOME/$HQD/seat-state/OP/dr-1213/tools && for f in $DRLIST; do test -s \$f || exit 9; done && echo TOOLS-OK'; sudo DR_STARTUP_ROLE=hq-cloud-hq DR_STARTUP_PULL=true DR_STARTUP_STATE=/tmp/g4st DR_STARTUP_HQ_DIR=$HQD /usr/local/bin/hq-cloud-startup.sh"); rc=$?; [ "$rc" = 0 ] || return "$rc"
   echo "$o" | sed 's/^/  boot-g4: /'; echo "$o" | grep -q '^TOOLS-OK' && echo "$o" | grep -q '"outcome":"noop-no-decision"'; }
+verify_worker(){
+  local secret tag line probe answer tip
+  read -r secret tag < <(bun "$T/golden-worker.ts" join) || return 1
+  # Ephemeral spot ACL, on the disposable boot VM only. Never put the key in argv or metadata.
+  line=$(eln secret env --names "$secret" 2>/dev/null) || return 1
+  local pattern="^export $secret='([A-Za-z0-9_-]+)'$"
+  [[ $line =~ $pattern ]] || return 1
+  printf '%s' "${BASH_REMATCH[1]}" | gssh "$BT" "sudo tailscale up --reset --auth-key=file:/dev/stdin --advertise-tags=$tag --hostname=$BT" >/dev/null || return 1
+  probe=$(set -o pipefail; bun "$T/golden-worker.ts" probe | base64 | tr -d '\n') || return 1
+  answer=$(stage_ssh "$BT" readiness "echo $probe | base64 -d | sudo -u $GU -H bash -s # worker-readiness") || {
+    local rc=$?
+    echo "$answer" | grep '^gate_runtime=' >&2
+    return "$rc"
+  }
+  tip=$(git -C "$REPO" show -s --format=%ct origin/main) || return 1
+  bun "$T/golden-worker.ts" verify "$tip" "$ELNV" <<<"$answer"
+}
+GU=${GOLDEN_USER:-$(bun "$T/golden-worker.ts" user)}
 BOOTR=skip
 if [ $BOOT = 1 ] && [ $APPLY = 1 ]; then
   bt0=$(date +%s)
   bootrc=1
-  if G compute instances create $BT --zone $ZONE --machine-type e2-standard-4 --image $IMG --boot-disk-type pd-balanced --labels role=hq-golden-boottest,owner=guardian,cell=dr-golden-image --metadata enable-oslogin=FALSE --quiet >/dev/null && waitssh $BT; then
-    bootout=$(stage_ssh "$BT" boot 'sudo -u user -H bash -lc "export PATH=\$HOME/.bun/bin:\$HOME/.local/bin:\$PATH; eln --version"'); bootrc=$?
-    if [ "$bootrc" = 0 ] && echo "$bootout" | grep -q "${SHA:0:12}"; then boot_g4 "$BT"; bootrc=$?; elif [ "$bootrc" = 0 ]; then bootrc=1; fi
+  if G compute instances create $BT --zone $ZONE --machine-type "$BMT" --image $CANDIDATE --boot-disk-type pd-balanced --labels role=hq-golden-boottest,owner=guardian,cell=dr-golden-image --metadata enable-oslogin=FALSE --quiet >/dev/null && waitssh $BT; then
+    bootout=$(stage_ssh "$BT" boot "sudo -u $GU"' -H bash -lc "export PATH=\$HOME/.bun/bin:\$HOME/.local/bin:\$PATH; eln --version"'); bootrc=$?
+    if [ "$bootrc" = 0 ] && echo "$bootout" | grep -q "${SHA:0:12}"; then boot_g4 "$BT" && verify_worker; bootrc=$?; elif [ "$bootrc" = 0 ]; then bootrc=1; fi
   fi
   if [ "$bootrc" = 0 ]; then BOOTR="ok($(( $(date +%s)-bt0 ))s)"; elif [ "$bootrc" = 255 ]; then BOOTR=ssh-unreachable; else BOOTR=fail; fi
   G compute instances delete $BT --zone $ZONE --delete-disks=all --quiet >/dev/null 2>&1
@@ -153,25 +182,19 @@ fi
 PROMOTED=false
 if [ $APPLY = 1 ]; then
   case $BOOTR in
-    ok*) G compute images deprecate $IMG --state=ACTIVE --quiet >/dev/null && PROMOTED=true || BOOTR=fail ;;
-    # 12-14: keep a boot-failed image DEPRECATED (outside the family · never used) so a fixed boot test can be re-run on it
-    # without baking again; prune removes it with the other old images.
-    fail|ssh-unreachable) G compute images add-labels $IMG --labels=boot=fail --quiet >/dev/null 2>&1; say "boot test failed — $IMG stays DEPRECATED (outside the family)" ;;
-    *) say "boot test not run — $IMG stays DEPRECATED (outside the family)" ;;
+    ok*) G compute images create "$IMG" --source-image="$CANDIDATE" --family="$FAMILY" --storage-location="$REGION" \
+      --labels="role=hq,cell=dr-golden-image,sha=${SHA:0:12},eln_version=${ELNV//./-}" --quiet >/dev/null && PROMOTED=true || BOOTR=fail ;;
   esac
+  G compute images delete "$CANDIDATE" --quiet >/dev/null || say "Candidate cleanup failed: $CANDIDATE"
 fi
 # ⑧b 웜 대기 hq-cloud 를 새 이미지로 갈기(정지 상태일 때만 · RUNNING = 승격된 본부일 수 있어 건드리지 않음)
 WARMR=skip
 UP=${DR_HQ_UP_SCRIPT:-$T/hq-cloud-up.sh}
 if [ $WARM = 1 ] && [ $APPLY = 1 ] && [ $PROMOTED = true ]; then
-  PREV=$(G compute disks describe ${DR_HQ_VM:-hq-cloud} --zone $ZONE --format='value(sourceImage.basename())' 2>/dev/null)
-  wj=$(DR_DIR=$DR bash $UP --provision --replace --image $IMG 2>/dev/null | tail -1); echo "  warm: $wj"
-  if echo "$wj" | grep -q '"ready":true'; then WARMR=ok
-  elif echo "$wj" | grep -q '"note":"refuse:'; then WARMR=skip-running   # RUNNING = maybe the live HQ · untouched
-  elif [ -n "$PREV" ] && [ "$PREV" != "$IMG" ]; then
-    # the replace removed the old standby: provision it again from the image it ran before
-    rj=$(DR_DIR=$DR bash $UP --provision --replace --image $PREV 2>/dev/null | tail -1); echo "  warm rollback: $rj"
-    echo "$rj" | grep -q '"ready":true' && WARMR="fail(rolled-back:$PREV)" || WARMR="fail(rollback-failed:$PREV)"
+  wj=$(DR_DIR="$DR" bash "$UP" --provision --replace --image "$IMG"); rc=$?
+  echo "  warm: $wj"
+  if [ "$rc" = 0 ] && grep -Fq '"ready":true' <<<"$wj"; then WARMR=ok
+  elif [ "$rc" = 5 ]; then WARMR=skip-running
   else WARMR=fail
   fi
 elif [ $WARM = 1 ] && [ $APPLY = 1 ]; then WARMR=skip-unverified
@@ -185,7 +208,7 @@ if [ $APPLY = 1 ]; then
   G compute images list --filter="family=$FAMILY" --sort-by=~creationTimestamp --format='value(name)' 2>/dev/null | tail -n +$((KEEP+1)) | while read -r old; do
     echo "$used" | grep -qx "$old" && { say "keep $old (VM 이 씀)"; continue; }
     G compute images delete $old --quiet >/dev/null 2>&1 && say "pruned $old"; done
-  # Boot-failed images stay DEPRECATED (label boot=fail · outside the family list above): keep this run's own (re-test), delete
+  # Legacy boot-failed images stayed DEPRECATED (label boot=fail · outside the family list above): keep this run's own (re-test), delete
   # the older ones not used by any disk — `images list` hides DEPRECATED without --show-deprecated (#46091 review r2).
   G compute images list --show-deprecated --filter="family=$FAMILY AND labels.boot=fail" --format='value(name)' 2>/dev/null | while read -r old; do
     [ "$old" = "$IMG" ] && continue

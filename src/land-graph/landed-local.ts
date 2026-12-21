@@ -33,7 +33,7 @@ export function parseLandedReadPolicy(text: string): LandedReadPolicy {
   const v = (parse(text) ?? {}) as Record<string, unknown>;
   const num = (key: string, min: number): number => {
     const n = v[key];
-    if (typeof n !== 'number' || !Number.isInteger(n) || n < min) throw new Error(`land-gh-reads policy: invalid ${key}`);
+    if (typeof n !== 'number' || !Number.isSafeInteger(n) || n < min) throw new Error(`land-gh-reads policy: invalid ${key}`);
     return n;
   };
   return { readsPerRun: num('reads_per_run', 0), budgetWindowSec: num('budget_window_sec', 1), negativeTtlSec: num('negative_ttl_sec', 0), cacheMax: num('cache_max', 1), mainLogMaxCommits: num('main_log_max_commits', 1) };
@@ -164,8 +164,14 @@ export const mainMergedIndexPath = (stateRoot: string): string => join(stateRoot
 function readCache(path: string): CacheFile {
   try {
     const j = JSON.parse(readFileSync(path, 'utf8')) as Partial<CacheFile>;
-    if (j.v === 1 && j.merged && typeof j.merged === 'object') return { v: 1, merged: j.merged, notMerged: j.notMerged ?? {} };
-  } catch { /* absent / corrupt → empty (the next read refills) */ }
+    if (j.v === 1 && j.merged && typeof j.merged === 'object' && !Array.isArray(j.merged) &&
+        Object.entries(j.merged).every(([k, p]) => p?.number === Number(k) && p.state === 'MERGED' && Array.isArray(p.files)) &&
+        (j.notMerged === undefined || (j.notMerged && typeof j.notMerged === 'object' && !Array.isArray(j.notMerged) &&
+          Object.values(j.notMerged).every(Number.isFinite)))) return { v: 1, merged: j.merged, notMerged: j.notMerged ?? {} };
+    throw new Error('Invalid landed facts');
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
+  }
   return { v: 1, merged: {}, notMerged: {} };
 }
 function writeCache(path: string, c: CacheFile, max: number): void {
@@ -176,11 +182,13 @@ function writeCache(path: string, c: CacheFile, max: number): void {
     const tmp = `${path}.${process.pid}.tmp`;
     writeFileSync(tmp, JSON.stringify(out));
     renameSync(tmp, path);
-  } catch { /* a lost write costs one more read later, never a wrong answer */ }
+  } catch (e) { throw new Error(`landed facts write failed: ${e}`); }
 }
 
 export interface LandedReaderDeps {
   readonly stateRoot: string;
+  readonly singleRun?: boolean;
+  readonly failed?: (why: string) => void;
   readonly policy: LandedReadPolicy;
   /** PR numbers in the shared open-PR snapshot · null = unknown (no snapshot). */
   readonly openNumbers: () => ReadonlySet<number> | null;
@@ -190,7 +198,7 @@ export interface LandedReaderDeps {
   readonly now?: () => number;
 }
 export interface LandedReadStats { [k: string]: number; localOpen: number; localNotOnMain: number; cache: number; gh: number; budget: number; negative: number; gitUnreadable: number }
-export interface LandedReader { landedPr(n: number): PrInfo | null; stats(): LandedReadStats }
+export interface LandedReader { reserve(): boolean; landedPr(n: number): PrInfo | null; stats(): LandedReadStats }
 
 /** The land graph's landedPr, local first · GitHub at most policy.readsPerRun per budget window. */
 export function createLandedReader(d: LandedReaderDeps): LandedReader {
@@ -198,7 +206,17 @@ export function createLandedReader(d: LandedReaderDeps): LandedReader {
   const path = landedFactsPath(d.stateRoot);
   const stats: LandedReadStats = { localOpen: 0, localNotOnMain: 0, cache: 0, gh: 0, budget: 0, negative: 0, gitUnreadable: 0 };
   let windowStart = now(); let spent = 0;
+  let facts: CacheFile | null | undefined;
+  const reserve = () => {
+    if (!d.singleRun && now() - windowStart >= d.policy.budgetWindowSec * 1000) {
+      windowStart = now(); spent = 0;
+    }
+    if (spent >= d.policy.readsPerRun) { stats.budget++; return false; }
+    spent++; stats.gh++;
+    return true;
+  };
   return {
+    reserve,
     stats: () => ({ ...stats }),
     landedPr(n) {
       const index = d.mainIndex();
@@ -209,23 +227,24 @@ export function createLandedReader(d: LandedReaderDeps): LandedReader {
       // Not on local main and inside its history → not merged into main (closed · other base · or merged after this run's fetch:
       // the next run's fetch shows it). Older than the history, or git unreadable → GitHub may know (budgeted).
       if (index && !onMain && n >= index.oldestPr) { stats.localNotOnMain++; return null; }
-      const cache = readCache(path);
+      if (facts === null) return null;
+      let cache: CacheFile;
+      try { cache = d.singleRun ? (facts ??= readCache(path)) : readCache(path); }
+      catch (e) { if (d.singleRun) facts = null; d.failed?.(`landed facts read failed: ${e}`); return null; }
       const hit = cache.merged[String(n)];
       if (hit && (!onMain || !hit.mergeSha || hit.mergeSha === onMain.sha)) { stats.cache++; return hit; }
       const neg = cache.notMerged[String(n)];
       if (!onMain && neg !== undefined && now() - neg < d.policy.negativeTtlSec * 1000) { stats.negative++; return null; }
-      if (now() - windowStart >= d.policy.budgetWindowSec * 1000) { windowStart = now(); spent = 0; }
-      if (spent >= d.policy.readsPerRun) { stats.budget++; return null; }
-      spent++; stats.gh++;
-      let p: PrInfo | null = null;
-      try { p = d.ghRead(n); } catch { p = null; }
-      const fresh = readCache(path);
+      if (!reserve()) return null;
+      let p: PrInfo | null;
+      try { p = d.ghRead(n); } catch (e) { d.failed?.(String(e)); return null; }
       if (p && p.state === 'MERGED') {
-        fresh.merged[String(n)] = p;
-        delete fresh.notMerged[String(n)];
-      } else if (!onMain) fresh.notMerged[String(n)] = now();
-      for (const [k, at] of Object.entries(fresh.notMerged)) if (now() - at >= d.policy.negativeTtlSec * 1000) delete fresh.notMerged[k];
-      writeCache(path, fresh, d.policy.cacheMax);
+        cache.merged[String(n)] = p;
+        delete cache.notMerged[String(n)];
+      } else if (!onMain) cache.notMerged[String(n)] = now();
+      for (const [k, at] of Object.entries(cache.notMerged)) if (now() - at >= d.policy.negativeTtlSec * 1000) delete cache.notMerged[k];
+      try { writeCache(path, cache, d.policy.cacheMax); }
+      catch (e) { d.failed?.(String(e)); }
       return p && p.state === 'MERGED' ? p : null;
     },
   };

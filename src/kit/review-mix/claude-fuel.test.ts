@@ -1,3 +1,4 @@
+import { liveWeeklyUsableAt } from './live.js';
 import { expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -30,5 +31,22 @@ test('switch discards old rejected overage, identity failure discards cache, and
     expect(unknown[0]?.sample).toBeNull();
     expect(unknown[0]?.unavailableReason).toContain('identity unavailable');
     expect(JSON.parse(readFileSync(claudeFuelPath(root), 'utf8'))).toEqual({});
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('weekly placement rejects an org-only switch and missing identity even with a permissive fallback', () => {
+  const root = mkdtempSync(join(tmpdir(), 'weekly-switch-'));
+  try {
+    const login = { email: 'fixture@example.test', orgId: 'initial' };
+    const [first] = liveClaudeAccounts({ stateRoot: root, loggedIn: () => true, identity: () => login, door: null,
+      probe: account => ({ account, at: now, status: 'allowed', overage: false,
+        windows: { seven_day: { used: 0.2, resetsAt: now + 3600000, status: 'allowed' } } }) }, policy, loadClaudeHandsPolicy(), now);
+    const usable = (identity: typeof login | null) => liveWeeklyUsableAt({
+      stateRoot: root, claudeIdentity: () => identity, cached: () => 'unknown', accountCapPercent: () => 100,
+      rows: () => [{ provider: 'claude', usedPercent: 0, status: 'ok' }],
+    }, now, first!.account)(50, 'claude');
+    expect(usable(login)).toBe(true);
+    expect(usable({ ...login, orgId: 'replacement' })).toBe(false);
+    expect(usable(null)).toBe(false);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

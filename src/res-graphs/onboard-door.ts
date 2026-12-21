@@ -21,6 +21,10 @@ import { withFileLockSync } from '../storage/file-lock.js';
 import { fileURLToPath } from 'node:url';
 import { isReady, loadReady, loadLeases, markReady, receipt, registerBurstHost, type Lease, type ReadyRow } from './burst.js';
 import { sanitizeSourceTree, type CloudVmCheckResult } from '../kit/remote-hand/cloud-vm-ready.js';
+import { resourceFacts } from '../kit/resource-facts/facts.js';
+import { fixedVm } from '../kit/resource-facts/sweep-hosts.js';
+import { workerHosts } from '../kit/resource-facts/route.js';
+import { readinessCurrent } from '../kit/host-readiness/index.js';
 import { writeHost } from '../resource-ledger/host-registry.js';
 import { catchupRetries, catchupRetryReason, STEP_TIMEOUT_MS } from './res-nodes.js';
 
@@ -48,6 +52,7 @@ export interface OnboardDeps {
   sourceTree?: (host: string) => CloudVmCheckResult;
   registryHealth?: (host: string, health: 'onboarding' | 'ready', reason: string) => void;
   registryLedgerPath?: string;
+  policyFile?: string;
 }
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -112,7 +117,19 @@ export function discoveredCatalogRow(host: string, detection: Detection, at: str
  * The production onboarding driver. `root` = the RES graph-state root (ready.json · burst-hosts.json live there);
  * `host` = a machine already running (person-plugged) — this driver NEVER powers a machine on (no `start` step, no budget).
  */
-export function onboardHost(root: string, host: string, input: { requester: string; reason: string }, deps: OnboardDeps = {}): OnboardOutcome {
+export function onboardHost(root: string, target: string | undefined, input: { requester: string; reason: string }, deps: OnboardDeps = {}): OnboardOutcome {
+  const facts = resourceFacts({ fresh: true, ledgerPath: deps.registryLedgerPath, policyFile: deps.policyFile });
+  const requested = target?.trim().toLowerCase();
+  const workers = new Set(workerHosts({ facts }));
+  const ready = facts.hosts.filter(f => f.source === 'ledger' && fixedVm(f) && f.state === 'active'
+    && workers.has(f.host) && f.registryHealth === 'ready' && readinessCurrent(f)?.verdict === 'ready');
+  // Explicit first enrollment of a non-VM remains possible. A named fixed VM must pass the same checks as auto-selection.
+  const known = facts.hosts.find(f => f.host === requested) ?? facts.retiredHosts?.find(f => f.host === requested);
+  const enrolled = requested === undefined ? loadReady(root) : undefined;
+  const host = requested ?? ready.find(f => enrolled?.[f.host]?.state !== 'ready')?.host;
+  if (!host || (known?.tags?.includes('billing:fixed') && !ready.includes(known))) {
+    return { outcome: 'incident', host: host ?? '', step: 'detect', rc: 2, reason: 'No eligible ready fixed VM in the world ledger' };
+  }
   const act = deps.actuate ?? ((step, hst, lease) => {
     const { spawnSync } = require('node:child_process') as typeof import('node:child_process');
     const timeout = step === 'catchup' ? STEP_TIMEOUT_MS.catchup : 600_000;
@@ -134,7 +151,7 @@ export function onboardHost(root: string, host: string, input: { requester: stri
 }
 
 /** The register step handed to the caller: runs the ledger writes, returns null or the failure reason. */
-export type OnboardRegister = () => string | null;
+export type OnboardRegister = (prepareOnly?: boolean) => string | null;
 
 /** The same door, with asynchronous machine calls and synchronous ledger registration. A spot caller gets the register step in
  *  `commitRegister` and must run it itself — inside the lock that also guards its own fleet row (a preemption never interleaves). */
@@ -235,8 +252,14 @@ function* onboardSteps(root: string, host: string, input: { requester: string; r
     steps.push({ step: name, rc: 0, tail: tailOf(r.stdout) });
   }
   // 4. register — ready.json + BOARD.md + pregate pool + onboard ledger row (fail-closed: a throw leaves 'failed')
-  const register: OnboardRegister = () => {
+  let prepared = false;
+  const register: OnboardRegister = (prepareOnly = false) => {
     try {
+      if (prepareOnly) {
+        registryHealth(h, 'ready', `source tree verified · awaiting readiness ${runId}`);
+        prepared = true;
+        return null;
+      }
       markReady(root, h, 'ready', `onboard ${runId} · detect → sanitize → catchup → auth → smoke ok · ${detection.os}/${detection.cpus}c/${detection.ramGiB}G`, now);
       // registerBurstHost expects a lease row; onboarding synthesizes one (pregate pool membership only — no lease
       // lifecycle: the graph never starts/stops an onboarded machine, so no row is added to leases.json).
@@ -244,7 +267,7 @@ function* onboardSteps(root: string, host: string, input: { requester: string; r
       registerBurstHost(root, synthetic, 2);
       receipt(root, { kind: 'onboard-registered', host: h, runId, requester: input.requester, detection: { os: detection.os, cpus: detection.cpus, ramGiB: detection.ramGiB, container: detection.container, wsl: detection.wsl } }, now);
       appendOnboardLedger(root, { host: h, at: now.toISOString(), outcome: 'registered', requester: input.requester, reason: input.reason, detection });
-      if (spot) registryHealth(h, 'ready', `source tree verified and onboard passed ${runId}`);
+      if (spot && !prepared) registryHealth(h, 'ready', `source tree verified and onboard passed ${runId}`);
       return null;
     } catch (e) {
       return `ledger write failed: ${e instanceof Error ? e.message : String(e)}`;

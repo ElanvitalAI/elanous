@@ -18,15 +18,15 @@ afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, f
 const tmp = (): string => { const d = mkdtempSync(join(tmpdir(), 'loop-view-')); dirs.push(d); return d; };
 
 describe('membership', () => {
-  test('the shipped tree: COS in OP · DSP in OP (declared · CEO 11-30 10:1x) · guardian · release-rocket in SUP (CEO 12-01 10:5x «DSP·COS 는 OP · 나머지 루프는 SUP»)', () => {
+  test('the shipped tree keeps COS in OP, guardian in GRD and stage leads in TC', () => {
     const m = new Map(loopMembership(readAgents(REPO), DEFAULT_ORG).map(r => [r.id, r]));
     expect(m.get('steward-mail')).toEqual({ id: 'steward-mail', address: 'COS', space: 'OP', declared: true, l0: 'OP' });
-    expect(m.get('guardian')).toEqual({ id: 'guardian', address: 'GUARDIAN', space: 'SUP', declared: true, l0: 'OP' }); // FEDERATION-YAML-1201 (#41531): duty escalation-parent → l0 OP · space SUP 는 agent.yaml 선언 불변
-    // ORG-SUPPLY-UNDER-TC (지시 12-18 13:4x «els OP 스페이스의 TC 소속은 TC 스페이스로»): dsp · brd · run-doctor · bottleneck-doctor declare TC
+    expect(m.get('guardian')).toEqual({ id: 'guardian', address: 'GUARDIAN', space: 'GRD', declared: true, l0: 'OP' }); // FEDERATION-YAML-1201 (#41531): duty escalation-parent → l0 OP · GRD-SPACE-ORG-RENAME: space GRD(옛 SUP) 는 agent.yaml 선언
+    // ORG-SUPPLY-UNDER-TC (지시 12-18 13:4x «els OP 스페이스의 TC 소속은 TC 스페이스로»): dsp · brd · run-doctor declare TC
     expect(m.get('dsp')).toEqual({ id: 'dsp', address: 'DSP', space: 'TC', declared: true, l0: 'OP' });
-    for (const id of ['brd', 'run-doctor', 'bottleneck-doctor']) expect(m.get(id)?.space).toBe('TC');
-    expect(m.get('release-rocket')).toEqual({ id: 'release-rocket', address: 'RELEASE-ROCKET', space: 'SUP', declared: true, l0: 'OP' }); // SELF-ESCALATION-GUARD (#42820 · agent.yaml supervisor): L0 = one step up = OP, never itself
-    expect(m.get('judge-butler')?.space).toBe('TC'); // TC-ORG-REPARENT: judge-butler declares TC · FEDERATION-YAML-1201 (#41531): JUD 탭 폐쇄(12-01) → duty escalation-parent · l0 OP · space: SUP 선언
+    for (const id of ['brd', 'run-doctor']) expect(m.get(id)?.space).toBe('TC');
+    expect(m.get('release-rocket')).toEqual({ id: 'release-rocket', address: 'RELEASE-ROCKET', space: 'TC', declared: true, l0: 'OP' }); // SELF-ESCALATION-GUARD (#42820 · agent.yaml supervisor): L0 = one step up = OP, never itself
+    expect(m.get('judge-butler')?.space).not.toBe('TC');
   });
   test('orgSpaceOfSeat: a conversational seat is its own space · a loop-agent seat climbs the ladder', () => {
     expect(orgSpaceOfSeat(DEFAULT_ORG, 'jud')).toBe('JUD');
@@ -46,12 +46,12 @@ describe('membership', () => {
     expect(findAgent(agents, 'nobody')).toBeUndefined();
   });
   test('agent.yaml lint: space must be an els space name · absent = null', () => {
-    // RNR-LEDGER-SYNC-TC-SPACE: steward-mail no longer repeats its derived space (liaison-map COS up OP) — guardian keeps an exception (SUP)
+    // RNR-LEDGER-SYNC-TC-SPACE: steward-mail no longer repeats its derived space (liaison-map COS up OP) — guardian keeps an exception (GRD · was SUP)
     const text = readFileSync(join(REPO, 'graphs', 'loop-agents', 'guardian', 'agent.yaml'), 'utf8');
     const dir = join(REPO, 'graphs', 'loop-agents', 'guardian');
-    expect(lintAgentYaml(text, dir).compiled?.space).toBe('SUP');
-    expect(lintAgentYaml(text.replace(/^space: SUP$/mu, ''), dir).compiled?.space).toBeNull();
-    const bad = lintAgentYaml(text.replace(/^space: SUP$/mu, 'space: "/Users/x"'), dir);
+    expect(lintAgentYaml(text, dir).compiled?.space).toBe('GRD');
+    expect(lintAgentYaml(text.replace(/^space: GRD$/mu, ''), dir).compiled?.space).toBeNull();
+    const bad = lintAgentYaml(text.replace(/^space: GRD$/mu, 'space: "/Users/x"'), dir);
     expect(bad.ok).toBe(false);
     expect(bad.errors.some(e => e.startsWith('space "/Users/x" is not an els space name'))).toBe(true);
   });
@@ -84,15 +84,24 @@ describe('els rows · view tabs', () => {
     mkdirSync(home, { recursive: true });
     writeFileSync(join(home, 'state.json'), JSON.stringify({ lastTickAt: '2026-11-30T07:00:00.000Z', ticks: 3 }));
     const rows = loopElsRows({ cardsRoot: join(REPO, 'graphs', 'loop-agents'), stateRoot: state, now: new Date('2026-11-30T08:00:00.000Z'), policy: loadLoopViewPolicy(),
-      listing: { workspaces: [{ id: 'w1', name: 'OP' }, { id: 'w2', name: 'SUP' }, { id: 'w3', name: 'TC' }], panes: [{ tab: 't9', address: 'h:w1/t9/p1', workspace: 'OP', command: ['/bun', 'bin/elanous.mjs', 'loop', 'view', 'steward-mail', '--state-root', '/s'], state: 'idle' }] },
+      listing: { workspaces: [{ id: 'w1', name: 'OP' }, { id: 'w2', name: 'GRD' }, { id: 'w3', name: 'TC' }], panes: [{ tab: 't9', address: 'h:w1/t9/p1', workspace: 'OP', command: ['/bun', 'bin/elanous.mjs', 'loop', 'view', 'steward-mail', '--state-root', '/s'], state: 'idle' }] },
       unread: (a) => (a.includes('COS') ? 4 : 0) });
     const cos = rows.find(r => r.agent === 'steward-mail')!;
     expect(cos).toEqual({ kind: 'loop', agent: 'steward-mail', seat: 'COS', address: 'COS', title: 'COS', workspace: 'OP', workspaceId: 'w1', spaceDeclared: true, l0: 'OP',
       level: 'live', state: 'stalled', status: { state: 'STALLED', since: Date.parse('2026-11-30T07:00:00.000Z'), source: 'derived' },
       lastTurn: { at: '2026-11-30T07:00:00.000Z', outcome: 'tick', ageMin: 60 },
       lastTickAt: '2026-11-30T07:00:00.000Z', lastTickAgeMin: 60, unread: 4, viewTab: 'h:w1/t9/p1' });
-    expect(rows.find(r => r.agent === 'guardian')).toMatchObject({ seat: 'GUARDIAN', workspace: 'SUP', workspaceId: 'w2', state: 'never', status: { state: 'IDLE', source: 'derived' }, lastTurn: { at: null, outcome: null, ageMin: null }, viewTab: null });
+    expect(rows.find(r => r.agent === 'guardian')).toMatchObject({ seat: 'GUARDIAN', workspace: 'GRD', workspaceId: 'w2', state: 'never', status: { state: 'IDLE', source: 'derived' }, lastTurn: { at: null, outcome: null, ageMin: null }, viewTab: null });
     expect(rows.find(r => r.agent === 'dsp')).toMatchObject({ seat: 'DSP', address: 'DSP', title: 'DSP', workspace: 'TC', workspaceId: 'w3' });
+  });
+  test('LOOP-VIEW-EPOCH-TICK: a last-tick.json `at` in epoch ms (fleet-lead) is a tick, not «틱 없음»', () => {
+    const state = tmp();
+    const home = join(state, 'loop-agents', 'fleet-lead');
+    mkdirSync(home, { recursive: true });
+    writeFileSync(join(home, 'last-tick.json'), JSON.stringify({ at: Date.parse('2026-11-30T07:55:00.000Z'), kpiLine: 'fleet_goals_done_per_hour 16' }));
+    const rows = loopElsRows({ cardsRoot: join(REPO, 'graphs', 'loop-agents'), stateRoot: state, now: new Date('2026-11-30T08:00:00.000Z'), policy: loadLoopViewPolicy(),
+      listing: { workspaces: [{ id: 'w3', name: 'TC' }], panes: [] }, unread: () => 0 });
+    expect(rows.find(r => r.agent === 'fleet-lead')).toMatchObject({ lastTickAt: '2026-11-30T07:55:00.000Z', lastTickAgeMin: 5, state: 'alive' });
   });
   test('els ls seat-parity status: WORKING while unread/running, IDLE when caught up, filterable by --state and printable on status-board', () => {
     expect(loopSeatState('alive', true, 0)).toBe('WORKING');
@@ -110,7 +119,7 @@ describe('els rows · view tabs', () => {
     }
     const rows = loopElsRows({
       cardsRoot: join(REPO, 'graphs', 'loop-agents'), stateRoot: state, now, policy: loadLoopViewPolicy(),
-      listing: { workspaces: [{ id: 'w1', name: 'OP' }, { id: 'w2', name: 'SUP' }], panes: [] },
+      listing: { workspaces: [{ id: 'w1', name: 'OP' }, { id: 'w2', name: 'GRD' }], panes: [] },
       unread: (a) => (a.includes('COS') ? 1 : 0),
     });
     const cos = rows.find(r => r.agent === 'steward-mail')!;
@@ -120,7 +129,7 @@ describe('els rows · view tabs', () => {
     expect(parsePaneSeatStatus(guardian.status)).toEqual({ state: 'IDLE', since: Date.parse(recentTick), source: 'derived' });
     expect(guardian.lastTurn).toEqual({ at: recentTick, outcome: 'tick', ageMin: 2 });
     expect(filterPanesBySeatState(rows, { states: ['WORKING'] }).map(r => r.seat)).toEqual(['COS']);
-    expect(filterPanesBySeatState(rows, { states: ['IDLE'], ws: 'SUP' }).map(r => r.seat)).toContain('GUARDIAN');
+    expect(filterPanesBySeatState(rows, { states: ['IDLE'], ws: 'GRD' }).map(r => r.seat)).toContain('GUARDIAN');
     const board = statusBoardLines([cos, guardian], now.getTime()).join('\n');
     expect(board).toContain('COS');
     expect(board).toContain('WORKING');

@@ -20,6 +20,10 @@ export function registerFedLedgerCommands(fedCmd: Command): void {
     .option('--window <w>', '30m · 1h · 1d', '1h').option('--json', 'JSON output').option('--advanced', 'git ⊕ live board walk (heavy · single flight · cached); default = light (no git)')
     .action(async (opts: { window?: string; json?: boolean; advanced?: boolean }) => { process.exitCode = await (await import('./fed-cli.js')).runFedKpiCli(opts); });
   registerFedTerrainCommands(fedCmd);
+  // CORE4-COUNCIL-WHOLE-BOARD: the whole board (board@1) — one read for OP · COS · GUARDIAN · TC (read only · --write keeps snapshot ⊕ cards)
+  fedCmd.command('board').description('Whole board (board@1): stage demand/supply/cap/run/block ⊕ host ledgers side by side ⊕ lease/spot decisions ⊕ Rx owners ⊕ KPI tree ⊕ contradictions ⊕ bottleneck (re-read when contradictions appear)')
+    .option('--json', 'JSON output').option('--write', 'keep <stateRoot>/cos/board/board.json ⊕ the core four board cards')
+    .action(async (opts: { json?: boolean; write?: boolean }) => { process.exitCode = await (await import('../coordination/board-cli.js')).runFedBoardCli(opts); });
   fedCmd.command('show <id>').description('Latest facts for a cell or seat').option('--limit <n>', 'rows', '20').option('--json', 'JSON output')
     .action(async (id: string, opts: { limit?: string; json?: boolean }) => { process.exitCode = (await import('./fed-cli.js')).runFedShowCli(id, opts); });
   registerWorldPhaseCommands(fedCmd.command('phase'));

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MISSION-HARVEST-CLAIM-NO-SLOT": {
+      "expect": "green",
+      "greenSince": "MISSION-HARVEST-CLAIM-NO-SLOT",
+      "reason": "Claim renewal leaves ended missions out of host occupancy and the busy list. A resumed or relaunched worker takes a slot again."
+    }
+  }
+}

@@ -31,7 +31,7 @@ identity:
 rights: { profile: coordinator }
 supervisor:
   duty: escalation-parent
-space: SUP
+# space: derived — GRD-SPACE-ORG-RENAME (대표 12-21): liaison-map up: GUARDIAN → the GRD space (owners.ts upSpace) · write space: here only for an exception
 # 진단 표(이 엘란만 읽음) — reader: src/loop-agent/v3/coord-homeostasis-kind.ts (table) · the table's routing block (restorer · deputy).
 diagnosis:
   table: coord-homeostasis          # graphs/policies/coord-homeostasis.yaml — vital signs 7 · infra classes · grades · prescriptions

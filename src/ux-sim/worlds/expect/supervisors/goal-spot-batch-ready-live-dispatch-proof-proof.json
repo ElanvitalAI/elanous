@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SPOT-BATCH-READY-LIVE-DISPATCH-PROOF-PROOF": {
+      "expect": "green",
+      "reason": "Prepared spot finishes live dispatch, isolated providers stay fake and only open PRs launch agy repairs",
+      "greenSince": "0.4.23"
+    }
+  }
+}

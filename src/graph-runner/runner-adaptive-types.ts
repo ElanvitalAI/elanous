@@ -1,3 +1,4 @@
+import type { ArgNodeAdjustment } from './arg-node-adjustment.js';
 import type { GraphSubgraphAppendProposal, GraphSubscriptionDispatch } from './graph-subscriptions.js';
 import type { GraphEvent } from './graph-events.js';
 import type { GraphGrowth, GrowthCommand } from './graph-grow.js';
@@ -5,6 +6,7 @@ import type { AppBuildArgAppendNodeRequest } from './app-build/arg-repair-adapte
 
 /** Durable subscriber actions, adaptive graph edits, and growth receipts. */
 export interface GraphRunAdaptiveState {
+  adaptiveNodeAdjustments?: ArgNodeAdjustment[];
   /** Auditable dispositions for event-driven scheduler actions. */
   subscriptionActions?: Array<{ eventId: string; subscriberId: string; nodeId: string;
     action: GraphSubscriptionDispatch['action']; outcome: 'queued' | 'handled' | 'rejected'; reason?: string; at: string }>;

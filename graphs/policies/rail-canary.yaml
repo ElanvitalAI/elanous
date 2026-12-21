@@ -14,6 +14,12 @@ build:   # the installed build identity (written by `eln self-update --dev` · t
   installed_at_path: installedAt   # the watch window starts here
 
 probes:
+  - id: main-status-age
+    what: "Main verification age p95 exceeds the live LAND limit"
+    read: { file: '{stateRoot}/land-rail/main-age.json', json: { path: overLimit }, max_age_min: 5 }
+    fail_if: { over: 0 }
+    error_is_fail: true
+    on_fail: card
   # ① #40735 (23:38–00:45): legacy hand tabs lost their seat → fed snapshot hands 0 → wakeups / assign stopped → landings 0/h
   - id: seat-panes
     what: "seat-identified panes from els ls (pane.seat set) vs the previous build"

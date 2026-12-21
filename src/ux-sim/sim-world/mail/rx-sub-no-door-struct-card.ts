@@ -32,15 +32,15 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     };
     let pulls = 0;
     const fail = (reason: string) => ({ ok: false as const, reason, diff: JSON.stringify({ rows: readRx(file), cards: cards(), pulls }) });
-    const first = seed('stage-capacity:stage:hands', 'DSP');
+    const first = seed('stage-capacity:stage:unmappedtest', 'DSP');
     tick('DSP');
     const row = readRx(file)[0];
     const [card] = cards();
     if (row?.status !== 'carded' || !row.no_act_door || cards().length !== 1 || card?.intent !== 'alert'
-      || !card.refs?.includes(`rx:${first}`) || !card.refs.includes('cause:stage-hands')
-      || card.body !== `no-act-door: stage-capacity:stage-hands — ${row.no_act_door}`) return fail('first structural card');
+      || !card.refs?.includes(`rx:${first}`) || !card.refs.includes('cause:stage-unmappedtest')
+      || card.body !== `no-act-door: stage-capacity:stage-unmappedtest — ${row.no_act_door}`) return fail('first structural card');
     for (let i = 0; i < 3; i++) tick('DSP');
-    seed('stage-capacity:stage:hands', 'DSP');
+    seed('stage-capacity:stage:unmappedtest', 'DSP');
     tick('DSP');
     const rows = readRx(file);
     if (rows.length !== 2 || rows.some(r => r.status !== 'carded' || !r.no_act_door) || cards().length !== 1
@@ -67,23 +67,23 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     };
     if (!cardedOnce(stalled, 'subcoord-stalled')) return fail('actor outside lever table');
 
-    const direct = seed('stage-capacity:hands', 'DSP');
+    const direct = seed('stage-capacity:unmappedtest', 'DSP');
     const actionable = land();
     const spent = readRx(file).filter(r => r.id === direct || r.id === actionable)
       .map(r => ({ ...r, status: 'escalated' as const, step: r.succession.length, why: 'succession spent' }));
     appendRx(file, spent);
     liveSubRxTick(stateRoot, 'DSP', now);
-    if (!cardedOnce(direct, 'hands')) return fail('escalated hands backfill');
+    if (!cardedOnce(direct, 'unmappedtest')) return fail('escalated hands backfill');
     const pullsBeforeRetry = pulls;
     const after = readFileSync(file, 'utf8');
     liveSubRxTick(stateRoot, 'DSP', now);
     liveSubRxTick(stateRoot, rocket, now);
     tick(train);
     if (readFileSync(file, 'utf8') !== after || pulls !== pullsBeforeRetry || cards().length !== 5
-      || !cardedOnce(direct, 'hands') || !cardedOnce(stalled, 'subcoord-stalled')) return fail('repeat tick or replayed escalation');
-    seed('stage-capacity:hands', 'DSP');
+      || !cardedOnce(direct, 'unmappedtest') || !cardedOnce(stalled, 'subcoord-stalled')) return fail('repeat tick or replayed escalation');
+    seed('stage-capacity:unmappedtest', 'DSP');
     tick('DSP');
-    if (!cardedOnce(direct, 'hands') || readRx(file).some(r => r.id.startsWith('tc:stage-capacity:hands@') && r.status !== 'carded')) return fail('direct capacity cause');
+    if (!cardedOnce(direct, 'unmappedtest') || readRx(file).some(r => r.id.startsWith('tc:stage-capacity:unmappedtest@') && r.status !== 'carded')) return fail('direct capacity cause');
     return { ok: true };
   },
 }];

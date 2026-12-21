@@ -35,7 +35,7 @@ import { ensureRunIdentity } from '../harness/harness-space.js';
 import { injectKey, routeExternalTuiKey, setFrameObserver, splitKeys, termSize as tuiTermSize, type Key } from '../tui.js';
 import { canTransitionAccessMode, type PtyAccessMode, type PtyTransitionPolicy } from '../pty-shell/pty-ref.js';
 import { resolveWriteDecision, type PtyWriteActor } from '../pty-shell/pty-write-arbiter.js';
-import { registerPtyControlTarget, startPtyControlPoller, type PtyControlTarget } from '../pty-shell/registry.js';
+import { registerPtyControlTarget, watchTuiControl, type PtyControlTarget } from '../pty-shell/registry.js';
 import { createTuiScreenMirror } from './tui-screen-mirror.js';
 import { getChannelBus } from '../terminal-matrix/index.js';
 import { publishSelfReportFrame } from './self-report-frame.js';
@@ -445,7 +445,7 @@ export function startTuiSelfReport(deps: TuiSelfReportDeps = {}): () => void {
     unregisterControlTarget = (deps.registerControlTarget ?? registerPtyControlTarget)(controlTarget);
     initDisposers.push({ stage: 'unregister-target', dispose: unregisterControlTarget });
     controlInitStage = 'start-poller';
-    stopControlPoller = (deps.startControlPoller ?? startPtyControlPoller)();
+    stopControlPoller = (deps.startControlPoller ?? watchTuiControl)();
     initDisposers.push({ stage: 'stop-poller', dispose: stopControlPoller });
     controlInitStage = 'publish-manifest';
     initDisposers.push({ stage: 'rollback-manifest', dispose: () => rollbackRow(surfaceId) });

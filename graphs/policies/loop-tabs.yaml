@@ -10,4 +10,6 @@ version: 1
 tabs:
   # The els space (its id, or its name) that holds «↻ loops (N)» (loop agents) and, after it, «⏱ triggers (M)» (live triggers · CEO 12-01 split). The reconciler
   # finds it in `els ls` by id first, then by name; a space that is not there = a named error and no tab is closed or opened.
-  space: SUP
+  # GRD-SPACE-ORG-RENAME (대표 12-21): the supervision space SUP became the guardian space GRD (liaison-map GUARDIAN space_coordinator).
+  space: GRD
+  auto_open: [heal] # HQ reconciler opens the new HEAL body without a pre-existing view cache.

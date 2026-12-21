@@ -595,7 +595,14 @@ export function recordRelayQuota(payer: string, until: number): void {
 
 export interface LivePacing { readonly exhausted?: ReadonlySet<string>; readonly policy: MixPolicy; readonly rows: readonly PaceRow[]; readonly factors: Readonly<Record<string, number>>; readonly opPhase: string | null; readonly phase: MixPhase; readonly order: readonly string[] }
 const LIVE_MEMO_MS = 30_000; // not-policy: one claim / one voice turn burst reads the same snapshot
-let liveMemo: { expires: number; at: number; mixPath: string; usagePath: string; out: LivePacing | null } | null = null;
+// HQ publishes by atomic rename. Check the file identity before reading so a concurrent
+// replacement can only cause an extra refresh, never stamp old data with a new key.
+function relayQuotaKey(path: string): string {
+  const stat = statSync(path, { bigint: true, throwIfNoEntry: false });
+  return stat ? `${stat.ino}:${stat.ctimeNs}:${stat.size}` : '-';
+}
+
+let liveMemo: { quotaKey: string; expires: number; at: number; mixPath: string; usagePath: string; out: LivePacing | null } | null = null;
 export function resetLivePacing(): void { liveMemo = null; fileCache = null; }
 
 /** Read account caps, daily credit budgets/floors, and prepaid account IDs from `accounts.yaml`. */
@@ -628,9 +635,11 @@ export function livePacing(nowMs = Date.now(), packDir?: string): LivePacing | n
     const us = require('../../statusline/sources/llm-usage.js') as typeof import('../../statusline/sources/llm-usage.js');
     const mixPath = llmMixPath(packDir);
     const usagePath = us.llmUsageCachePath();
+    const quotaPath = usagePath + '.relay-quota';
+    const quotaKey = relayQuotaKey(quotaPath);
     // A process can enter a different policy pack or isolated state during the memo window.
     if (liveMemo?.mixPath === mixPath && liveMemo.usagePath === usagePath
-      && nowMs < liveMemo.expires && nowMs >= liveMemo.at) return liveMemo.out;
+      && liveMemo.quotaKey === quotaKey && nowMs < liveMemo.expires && nowMs >= liveMemo.at) return liveMemo.out;
     let expires = nowMs + LIVE_MEMO_MS;
     let out: LivePacing | null = null;
     const { policy } = loadMix(packDir);
@@ -651,7 +660,7 @@ export function livePacing(nowMs = Date.now(), packDir?: string): LivePacing | n
       const rows = snap ? paceRowsWithBudgets(snap.accounts, caps, policy, nowMs, snap.ts, prepaidBudgets) : [];
       const factors = payerFactors(rows, policy, opPhase, nowMs);
       const exhausted = new Set<string>();
-      for (const [payer, until] of relayQuotas(usagePath + '.relay-quota')) {
+      for (const [payer, until] of relayQuotas(quotaPath)) {
         if (until <= nowMs) continue;
         exhausted.add(payer);
         factors[payer] = 0;
@@ -659,7 +668,7 @@ export function livePacing(nowMs = Date.now(), packDir?: string): LivePacing | n
       }
       out = { policy, rows, factors, exhausted, opPhase, phase, order: burnOrder(rows, prepaid) };
     }
-    liveMemo = { expires, at: nowMs, mixPath, usagePath, out };
+    liveMemo = { quotaKey, expires, at: nowMs, mixPath, usagePath, out };
     return out;
   } catch {
     return null;

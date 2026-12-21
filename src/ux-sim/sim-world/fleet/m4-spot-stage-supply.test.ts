@@ -179,7 +179,7 @@ test('stage lane room includes both local and spot hosts', () => {
 
 test('M4-SPOT-STAGE-SHORTFALL: cap 8 and local room 5 launch three spots', async () => {
   const root = mkdtempSync(join(tmpdir(), 'm4-spot-stage-'));
-  const stage = { cap: 8, localRoom: 5, signalAgeMin: 0, blocked: 'host-room', kpi: { waitPerSlot: 2 }, lane: { room: 5 } }; // 출처: #44281 — M4 장면 기대값(리터럴)
+  const stage = { cap: 8, localRoom: 5, signalAgeMin: 0, blocked: 'host-room', kpi: { waitPerSlot: 2 }, lane: { room: 5, roomAll: 5 } }; // 출처: #44281 — M4 장면 기대값(리터럴)
   const world = spotWorld(root, { stageSlots: () => ({ stages: { land: stage } }), prices: { 'aws-spot-r8g-2xl-a': 0.1, 'aws-spot-r8g-2xl-b': 0.1, 'aws-spot-r8g-2xl-c': 0.1 } });
   try {
     world.setPressure(true);
@@ -244,9 +244,9 @@ test('unknown lane host = hold: no launch even under autoscale pressure (no fall
 
 // GUARDIAN-SCALE-ON-DESK-REQUEST (12-09 P0): the desk asked «scale-up test-run +4» for 14 h, the lease pool answered «빈 후보 호스트 없음»
 // and spot demand stayed 0 — the scene below is that morning: no stage shortfall, one refused desk request, two ready spots.
-const deskRows = (at: string, decision: 'refused' | 'approved' | null): CapRow[] => {
+const deskRows = (at: string, decision: 'refused' | 'approved' | null, needSlots = 54): CapRow[] => {
   const req = { v: 1, id: 'request-sim-test-run-up', type: 'request', at, by: 'GATE-DESK', why: '대기 목표 초과', kind: 'scale-up', lane: 'test-run', slots: 4, // 출처: 12-09 07:5x capacity.jsonl 요청 +4(리터럴)
-    reason: { queued: 437, oldestAgeMin: 828, estMin: 2, targetMin: 10, running: 2, room: 0, needSlots: 54 }, ttlMin: 10, expiresAt: at } as CapRow; // 출처: 12-09 07:5x eln job capacity(리터럴)
+    reason: { queued: 437, oldestAgeMin: 828, estMin: 2, targetMin: 10, running: 2, room: 0, needSlots }, ttlMin: 10, expiresAt: at } as CapRow; // 출처: 12-09 07:5x eln job capacity(리터럴)
   if (!decision) return [req];
   return [req, { v: 1, id: 'response-sim', type: 'response', at, by: 'GUARDIAN', why: decision === 'refused' ? '빈 후보 호스트 없음' : '임대 aws2', requestId: 'request-sim-test-run-up', requestKind: 'scale-up',
     lane: 'test-run', decision, grantedSlots: decision === 'approved' ? 4 : 0, hosts: [], leaseIds: [], costEstKrw: 0 } as CapRow]; // 출처: 같은 장면(리터럴)
@@ -258,12 +258,18 @@ test('GUARDIAN-SCALE-ON-DESK-REQUEST: a refused desk scale-up launches spots abo
   try {
     world.setPressure(false);
     const base = world.deps();
-    const deps = { ...base, deskRows: () => deskRows(new Date(base.now.getTime() - 5 * 60_000).toISOString(), 'refused') };
-    await nodeFacts(deps);
-    expect(nodeGuard(deps).outcome).toBe('candidates');
-    expect((await nodeDecide(deps)).outcome).toBe('launch');
-    await nodeLaunch(deps);
-    // The queue needs 54 slots (18 workers), limited to seven in one wave.
+    const at = new Date(base.now.getTime() - 5 * 60_000).toISOString();
+    // SPOT-STANDING-CLAMP: an ask over the ACCEL ceiling (54 > 27) is trimmed to it, not denied whole.
+    const over = { ...base, deskRows: () => deskRows(at, 'refused') };
+    await nodeFacts(over);
+    expect(nodeGuard(over).outcome).toBe('standing');
+    expect(world.events().some(e => (e as { kind?: string }).kind === 'standing-deny')).toBe(false);
+
+    // At the ACCEL ceiling, standing approval covers nine workers, seven in the first wave.
+    const approved = { ...base, deskRows: () => deskRows(at, 'refused', 27) };
+    await nodeFacts(approved);
+    expect(nodeGuard(approved).outcome).toBe('standing');
+    await nodeLaunch(approved);
     expect(world.calls.filter(call => call.startsWith('launch:'))).toHaveLength(7);
   } finally { world.restoreEnv(); rmSync(root, { recursive: true, force: true }); }
 });

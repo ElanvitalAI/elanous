@@ -19,12 +19,24 @@
 //   self-breach row (how many requested · left) / 판단 근거 = the butler's own last queue (last-tick.json · lane evidence) ⊕ the land
 //   ledger (landed heads) / 수복과 인계 = a request / job / mail / row — nothing to undo (the undo file records the requests) · settle
 //   verify on greens/h · nothing to request → the next lever → TC → COS → OP.
+import type { TickReport } from '../../judge-butler/body.js';
 import type { SelfLever } from './self-breach-act.js';
 
 const LIST_MAX = 10; // not-policy: one pull asks at most this many heads / scenes (the rest ride the next pull)
 const BUNDLE_MIN = 5; // not-policy: «a shared cause» = at least this many cells blocked by the same reason class
 export interface EvidenceRow { readonly cell: string; readonly lane?: string; readonly reason?: string; readonly why?: string; readonly since?: string }
 export interface LandedRow { readonly pr: number; readonly head: string; readonly event: string }
+
+/** runTick clips queue summaries. Demand and execution must see the same complete
+ * refusal, and only for a matching cell and prefix from this tick. */
+export function judgeEvidenceQueue(tick: Pick<TickReport, 'queue' | 'signRefused'>) {
+  const reasons = new Map(tick.signRefused?.map(r => [r.cell, r.why]));
+  return tick.queue?.map(row => {
+    const why = reasons.get(row.cell);
+    return row.lane === 'evidence' && row.why && typeof why === 'string' && why.startsWith(row.why)
+      ? { ...row, why } : row;
+  }) ?? null;
+}
 
 /** The reason class of a blocked cell (one cause = one defect) · pure. */
 export function causeOf(why: string): 'review-core' | 'synthetic' | 'sim-infra' | 'scene' | 'e4' | 'other' {
@@ -71,8 +83,13 @@ export function packScenarios(files: readonly string[]): Map<string, string | nu
 const fullHead = (ledger: readonly LandedRow[], pr: number, prefix: string): string | null => {
   const p = prefix.toLowerCase();
   if (!/^[0-9a-f]{12,40}$/u.test(p)) return null;
-  const hit = ledger.filter(r => r.pr === pr && r.event === 'landed' && /^[0-9a-f]{40}$/u.test(r.head) && r.head.startsWith(p)).at(-1);
-  return hit?.head ?? null;
+  let hit: string | null = null;
+  for (const r of ledger) {
+    if (r.pr !== pr || r.event !== 'landed' || !/^[0-9a-f]{40}$/u.test(r.head) || !r.head.startsWith(p)) continue;
+    if (hit && hit !== r.head) return null; // ambiguous short head
+    hit = r.head;
+  }
+  return hit;
 };
 const oldest = (a: EvidenceRow, b: EvidenceRow) => (Date.parse(a.since ?? '') || 0) - (Date.parse(b.since ?? '') || 0) || a.cell.localeCompare(b.cell);
 
@@ -221,7 +238,7 @@ export function liveJudgePorts(stateRoot: string): JudgeLeverPorts {
   const { join } = require('node:path') as typeof import('node:path');
   const { BUTLER_SEAT, butlerHome } = require('../../judge-butler/memory.js') as typeof import('../../judge-butler/memory.js');
   return {
-    queue: () => { try { const t = JSON.parse(readFileSync(join(butlerHome(stateRoot), 'last-tick.json'), 'utf8')) as { queue?: unknown }; return Array.isArray(t.queue) ? t.queue as EvidenceRow[] : null; } catch { return null; } },
+    queue: () => { try { const t = JSON.parse(readFileSync(join(butlerHome(stateRoot), 'last-tick.json'), 'utf8')) as TickReport; return judgeEvidenceQueue(t); } catch { return null; } },
     landed: () => {
       let ledger: readonly LandedRow[] = [];
       try { ledger = (require('../../land-graph/land-graph.js') as typeof import('../../land-graph/land-graph.js')).readLedger(stateRoot).filter(r => r.event === 'landed' && !r.synthetic); } catch { /* unreadable = none */ }

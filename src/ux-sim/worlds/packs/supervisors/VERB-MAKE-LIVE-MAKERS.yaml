@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: VERB-MAKE-LIVE-MAKERS
+    module: src/ux-sim/sim-world/supervisors/VERB-MAKE-LIVE-MAKERS.ts

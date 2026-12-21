@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SPOT-CLASSIFY-BY-BILLING-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21 SPOT-CLASSIFY-BY-BILLING",
+      "reason": "Only confirmed spot workers enter automatic retirement."
+    }
+  }
+}

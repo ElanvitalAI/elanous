@@ -132,6 +132,7 @@ export interface RunDoctorDeps {
    *  policy · the approval door (OP receipt on the seat TUI's request mail — never keys) · the deadline card post · the ledger.
    *  Absent = lane off. */
   handStall?: {
+    reap?: typeof import('../../kit/stall-elan/hand-reap-live.js').liveReap;
     holderConflicts?: ReadonlyMap<string, readonly string[]>;
     duplicates?(): string[];
     policy(): HandStallPolicy;
@@ -380,6 +381,7 @@ export function liveDeps(stateRoot: string, address = 'RUN-DOCTOR', io: { seatRo
       return {
         policy,
         holderConflicts,
+        reap: (...args) => (require('../../kit/stall-elan/hand-reap-live.js') as typeof import('../../kit/stall-elan/hand-reap-live.js')).liveReap(...args),
         duplicates() {
           try {
             const snap = JSON.parse(fs.readFileSync(join(stateRoot, 'loop-agents', 'guardian', 'hand-converge.json'), 'utf8'));
@@ -459,7 +461,12 @@ export function liveDeps(stateRoot: string, address = 'RUN-DOCTOR', io: { seatRo
         }
         return posting(key, to, body, kind);
       };
-    })()),
+    })(), (key, to, body, kind) => {
+      const { livePostResult } = require('../live.js') as typeof import('../live.js');
+      const { hqWriteFrozen } = require('../../hq/write-freeze.js') as typeof import('../../hq/write-freeze.js');
+      if (hqWriteFrozen(stateRoot)) throw Error('HQ write freeze is active');
+      return livePostResult(stateRoot, undefined, 'run-doctor')(key, to, body, kind);
+    }),
   };
 }
 
@@ -630,6 +637,7 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
     };
   };
   let censusComplete = true;
+  let reapIncident: string | undefined;
   const observeStalls = async (ctx: BodyCtx, facts: string[]): Promise<Subject[]> => {
     duplicateTabs = null;
     stalls = new Map(); elanRows = new Map(); elanFacet = undefined; elanKpis = null;
@@ -646,6 +654,19 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
       return [];
     }
     const nowMs = ctx.now.getTime();
+    if (deps.handStall.reap && ctx.level === 'live') {
+      try {
+        const { reapHands } = await import('../../kit/stall-elan/hand-reap.js');
+        const doors = deps.handStall.reap(env.stateRoot, new Date(nowMs - pn('window_h') * 3_600_000).toISOString(), policy.zombie.probeText, deps.handStall.post);
+        const fresh = views.map(v => carried.has(v.address) ? { ...v, screen: undefined } : v);
+        const conflicts = Array.from(deps.handStall.holderConflicts ?? [], ([seat]) =>
+          ({ seat, address: '', status: { state: 'lease-conflict' } }));
+        const report = await reapHands(env.stateRoot, [...fresh, ...conflicts], nowMs, doors);
+        if (report.breach) reapIncident = report.detail;
+        facts.push(report.detail);
+        views = views.filter(v => v.approval || v.status?.state === 'WAITING_APPROVAL' || !report.managed.has(v.seat));
+      } catch (err) { reapIncident = String(err); }
+    }
     duplicateTabs = views.reduce((n, v) => n + (v.duplicateTabs ?? 0), 0);
     for (const [seat, addresses] of deps.handStall.holderConflicts ?? []) {
       facts.push(`Investigate ${seat} drive holder conflict · routing paused · ${addresses.join(', ')}`);
@@ -805,8 +826,15 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
   const observe = async (ctx: BodyCtx): Promise<Observation> => {
     startedAt.set(ctx, clock());
     const asked: string[] = [];
+    if (Bun.file(join(env.stateRoot, 'failure-inbox.jsonl')).size) try {
+      const { sweepFailures } = await import('../../kit/failure-inbox/index.js');
+      await sweepFailures(env.stateRoot);
+      const { failureNumbers } = await import('../../kit/failure-inbox/numbers.js');
+      asked.push(failureNumbers(env.stateRoot, Date.now()).line);
+    } catch (error) { asked.push('RECOVERY inbox retry: ' + String(error)); }
     const questionCards = await answerQuestions(ctx, asked);
     const stallFacts: string[] = [];
+    reapIncident = undefined;
     const stallSubjects = await observeStalls(ctx, stallFacts);
     const coachFacts: string[] = [];
     if (deps.coaching && tickHasTime()) {
@@ -838,6 +866,7 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
     const boardStallSubjects: Subject[] = (boardStallSummary?.stalls ?? []).map((stall) => ({ id: `board-stall:${stall.address}`, kind: `stall-${stall.kind}`, summary: stall.boardLine, ageMin: stall.minutes }));
     // COS-LOOP-V4: a stopped loop agent (threads or stall_watch) is the run doctor's case — one incident per agent (merged while open)
     const loopStallCards: NonNullable<Observation['incidents']>[number][] = [];
+    if (reapIncident) loopStallCards.push({ key: 'stuck-hand-reap', owner: 'RUN-DOCTOR', severity: 'P0', refs: ['act:stuck-hand-reap'], detail: reapIncident });
     if (deps.loopStalls) {
       const ls = deps.loopStalls(ctx.now);
       if (ls === null) stallFacts.push('루프 에이전트 틱 정지 점검 실패(모름)');
@@ -1034,6 +1063,8 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
     if (deps.loops) {
       const lf = deps.loops.faults(ctx.now);
       lastLoopScan = lf;
+      if (lf?.stormError) facts.push(`Retry storm patrol failed: ${lf.stormError}`);
+      for (const s of lf?.storms ?? []) facts.push(`Retry storm ${s.graphId}: ${s.outcome} (memory ${s.memory}, ${s.grade})`);
       railAt = deps.loops.railAt();
       // reconcile: a case per exception · resolved only when the normal state (last fire done) is seen again
       const rec = lf ? reconcileLoopCases(deps.loops, lf, env.card.address, ctx.now) : null;
@@ -1311,6 +1342,7 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
       run(target, ctx): ActionResult {
         const s = stalls.get(target); const r0 = s ? elanRows.get(s.seat.toUpperCase()) : undefined;
         const cells = r0?.heldCells ?? s?.heldCells ?? [];
+        if (deps.handStall?.reap && s?.seat.startsWith('HAND-')) return { ok: false, line: 'Verified hand harvest required' };
         if (!s || !deps.elan || !deps.handStall || !cells.length) return { ok: false, line: `${target}: 방금 관측에서 WIP 를 쥔 멈춘 손이 아니다` };
         const elan = deps.elan;
         const zombie = s.kind === 'zombie-working';

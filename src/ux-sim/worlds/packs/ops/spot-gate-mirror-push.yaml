@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: SPOT-GATE-MIRROR-PUSH
+    module: src/ux-sim/sim-world/ops/spot-gate-mirror-push.ts

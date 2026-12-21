@@ -12,6 +12,11 @@ export interface DirectLandRow { readonly nodeId: string; readonly outcome?: str
 /** Exit code of a run stopped by the rights check (no node of the old chain had one) — «could not start», never a verdict on the car. */
 export const RIGHTS_DENIED_RC = 2;
 
+export function guardCrashed(text: string): boolean {
+  return /^HOLD stale-base-revert infra\b/m.test(text)
+    || (/^STOP stale-base-revert rc=/m.test(text) && !/^REFUSE stale-base-revert:/m.test(text));
+}
+
 export function directLandResult(rows: readonly DirectLandRow[], status: string): { rc: number; text: string; stoppedAt?: string } {
   const text = rows.filter(r => !r.builtin).map(r => `${r.stdout ?? ''}${r.stderr ?? ''}`).join('').replace(/\n{2,}/gu, '\n');
   if (status === 'done') return { rc: 0, text };

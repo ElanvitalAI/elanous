@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/M5-ELAN-IMPLEMENT-SUPERVISE-TICK": {
+      "expect": "green",
+      "greenSince": "2026-12-21 M5-ELAN-IMPLEMENT-SUPERVISE-TICK",
+      "reason": "A zero-commit turn triggers a new lease. A busy hand and repeated failures across brains both yield to a capsule."
+    }
+  }
+}

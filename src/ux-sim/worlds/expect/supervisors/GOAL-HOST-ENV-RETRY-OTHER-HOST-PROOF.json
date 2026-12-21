@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-HOST-ENV-RETRY-OTHER-HOST-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "One eligible peer remeasures the head, HEAL receives the failed host, and the train lands without dropping the PR."
+    }
+  }
+}

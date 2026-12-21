@@ -104,16 +104,34 @@ export function kpiSummary(readings: readonly KpiReading[]): { line: string; ok:
 
 const readJson = (p: string): unknown => { try { return JSON.parse(readFileSync(p, 'utf8')) as unknown; } catch { return null; } };
 
+/** Resolve a compiled policy reference against the same snapshot the body uses. */
+export function effectiveKpi(k: AgentKpi, policies: Readonly<Record<string, number>>): AgentKpi {
+  const target = k.ref ? policies[k.ref] : undefined;
+  return typeof target === 'number' && Number.isFinite(target) ? { ...k, target } : k;
+}
+
+/** The listed judge has no v2 supervisor card to apply the phase before the resident pass or status read. */
+export function listedKpis(c: CompiledAgent, stateRoot: string, nowMs: number): readonly AgentKpi[] {
+  if (c.id !== 'judge-butler' || process.env.ELANOUS_PHASE_OFF === '1') return c.kpis;
+  const { phasePolicies } = require('../../kit/op-phase/live.js') as typeof import('../../kit/op-phase/live.js');
+  const policies = phasePolicies(c.address, c.policies, stateRoot, nowMs);
+  return c.kpis.map(k => effectiveKpi(k, policies));
+}
+
 /** The listed (v3) row of one compiled agent from its home. */
-export function listedRow(c: CompiledAgent, stateRoot: string, fallbackSeat = 'OP'): ListedAgent {
+export function listedRow(c: CompiledAgent, stateRoot: string, fallbackSeat = 'OP', nowMs = Date.now()): ListedAgent {
   const home = agentHome(stateRoot, c.id);
   const files = new Map<string, unknown>();
   const file = (name: string): unknown => { if (!files.has(name)) files.set(name, readJson(join(home, name))); return files.get(name); };
-  const atOf = (j: unknown): string | null => (j && typeof j === 'object' && typeof (j as { at?: unknown }).at === 'string' ? (j as { at: string }).at : null);
+  // LOOP-VIEW-EPOCH-TICK: an epoch-ms `at` (fleet-lead) is a tick too
+  const atOf = (j: unknown): string | null => {
+    const at = j && typeof j === 'object' ? (j as { at?: unknown }).at : undefined;
+    return typeof at === 'string' ? at : typeof at === 'number' && Number.isFinite(at) && at > 0 ? new Date(at).toISOString() : null;
+  };
   const firstSource = c.kpis.find(k => !!k.from)?.fromFile ?? TICK_FILE;
   const at = atOf(file(TICK_FILE)) ?? (firstSource !== TICK_FILE ? atOf(file(firstSource)) : null);
   const supervisor = supervisorSeat(c.supervisor, fallbackSeat, {}, c.address);
-  const readings = kpiReadings(c, file);
+  const readings = kpiReadings({ kpis: listedKpis(c, stateRoot, nowMs) }, file);
   const sum = kpiSummary(readings);
   const entry = c.body.nodes.find(n => n.node_id === c.body.entry);
   // TC-SUPER-AGENT-TICK: no level set yet → agent.yaml levels.start (a shadow agent read «live» · the same rule as loop-view)

@@ -126,3 +126,9 @@ policies:
   hand_screen_timeout_sec: 5
   red_receipt_timeout_sec: 10
   hand_screen_freshness_min: 15
+  stuck_hand_reap_minutes: 20
+  stuck_hand_recovery_min: 10
+  stuck_hand_progress_min: 15
+  stuck_hands_open_max: 0
+  heal_success_ratio_min: 0.9
+  harvested_commit_ratio_min: 1

@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { releaseHand, type HandClaim, type HandReleaseDeps, type HandReleasePolicy } from './index.js';
+import { formatReleaseClaim, releaseHand, type HandClaim, type HandReleaseDeps, type HandReleasePolicy } from './index.js';
 
 const policy: HandReleasePolicy = { on: ['released'], seats: ['HAND-*'], seatsDir: 'seats', worktreeDepth: 1, archivePrefix: 'archive', reset: {}, secretGlobs: [] };
 
@@ -22,6 +22,9 @@ test('release clears the hand owner, never assigning its coordinator; a concurre
     const report = releaseHand({ seat: 'HAND-1', cell: 'CELL-A', event: 'released' }, policy, deps);
     expect(row.owner).toBe(race ? 'OTHER' : null);
     expect(report.claim?.owner).toBe(race ? 'lost' : 'swapped');
+    expect(formatReleaseClaim(report).trim()).toBe(
+      `① claim writer=swapped owner=${race ? 'lost' : 'cleared'} · tags dropped 0`,
+    );
     expect(row.writer).toBeNull();
   }
 });

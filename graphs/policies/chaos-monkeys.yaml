@@ -89,11 +89,11 @@ monkeys:
     stage: 1
     antigen: loops.trigger-retry-storm
     title: "트리거 52% 가 retry-wait 에 머무는 폭풍 → 트리거 함대 건강 주인이 원인별로 묶어 고친다"
-    door: guardian-world
-    inject: { scene: G17-lands-drop }   # GUARDIAN-SUPER-ELAN world rows → suspect (kit/res-organs/world-scenes.ts)
-    expect: { detect_by: [GUARDIAN], heal_by: [GUARDIAN] }
+    door: trigger-retry
+    inject: { windows: 2, owner: TC }
+    expect: { detect_by: [RUN-DOCTOR], heal_by: [RUN-DOCTOR] }
     mttr_budget_min: 30
-    universes: [sim]
+    universes: [sim, test]
     live: { allowed: false, reversible: true }
   - id: trigger.unregistered-yaml
     family: trigger-monkey

@@ -45,6 +45,8 @@ const s = (v: unknown): string => (typeof v === 'string' ? v.trim() : '');
 
 /** The facet a body reports for the organs (absent = no organs this tick · the body runs as a plain v3 body). */
 export interface ElanFacet {
+  /** Listed walks have already run their rules before this decision. */
+  readonly listed?: boolean;
   /** The KPI without the rule gates (hints · cooldowns · claims in flight) — what the world says, not what the rules allow. */
   readonly demand: number;
   readonly demandLine: string;
@@ -195,16 +197,19 @@ const answerJson = (text: string): Obj | null => {
 };
 
 /** Pure: a judge answer → the picks inside the table (dedupe · cap) · null = unparseable. */
-export function parseBrainPicks(text: string, choices: readonly PlannedAction[], picksMax: number): PlannedAction[] | null {
+export function parseBrainPicks(text: string, choices: readonly PlannedAction[], picksMax: number, rejected?: string[]): PlannedAction[] | null {
   const j = answerJson(text);
   const picks = j && Array.isArray(j.picks) ? j.picks : null;
   if (!picks) return null;
   const out: PlannedAction[] = [];
   for (const p of picks) {
-    if (!isObj(p)) continue;
-    const c = choices.find(x => x.action === s(p.action) && x.target === s(p.target));
-    if (c && !out.some(o => o.action === c.action && o.target === c.target)) out.push({ action: c.action, target: c.target, why: s(p.why).slice(0, 160) || c.why });
-    if (out.length >= picksMax) break;
+    if (!isObj(p)) { rejected?.push('Rejected malformed pick'); continue; }
+    const action = s(p.action), target = s(p.target);
+    const c = choices.find(x => x.action === action && x.target === target);
+    const reason = !c ? 'outside the action table' : out.some(o => o.action === action && o.target === target)
+      ? 'duplicate pick' : out.length >= picksMax ? 'pick limit reached' : null;
+    if (reason) rejected?.push(`Rejected ${action}:${target} — ${reason}`);
+    else if (c) out.push({ action, target, why: s(p.why).slice(0, 160) || c.why });
   }
   return out;
 }
@@ -317,9 +322,9 @@ export function withElanOrgans(inner: AgentBody, spec: ElanResidentSpec, deps: E
       // ── outcome loop: what became of the last turn's picks (done · blocked · no-effect · not-run) ──
       let outcomes = json<PickOutcome[]>(marks[MARK_OUTCOMES], []);
       const last = json<LastPicks | null>(marks[MARK_LAST_PICKS], null);
-      if (last && brainSpec?.outcomesKept) {
+      if (last && (f?.listed || brainSpec?.outcomesKept)) {
         const got = pickOutcomes(last, { demand: f?.demand ?? null, kpi: obs.kpi, at }, ctx.state.acted, ctx.state.failStreak ?? {}, f?.pickResults ?? {});
-        outcomes = [...outcomes, ...got].slice(-brainSpec.outcomesKept);
+        if (brainSpec?.outcomesKept) outcomes = [...outcomes, ...got].slice(-brainSpec.outcomesKept);
         for (const o of got) try { deps.contract?.outcome?.({ ...o, agent: deps.agentId }); } catch { /* observation */ }
         if (got.length) facts.push(`엘란 고름 결과 — ${got.map(o => `${o.key} ${o.result}`).join(' · ')}`);
       }
@@ -350,7 +355,8 @@ export function withElanOrgans(inner: AgentBody, spec: ElanResidentSpec, deps: E
           // acted = one of the body's own actions ran OK since the contradiction began AND within the last after_min (a cooldown
           // keeps the old stamp · a failing action sits in failStreak — neither counts · ELAN-INTELLIGENCE-CONTRACT: with the
           // KPI = demand an act at the breach's first tick no longer hides a stall for a second window)
-          const floor = Math.max(since, nowMs - spec.selfCheck.afterMin * 60_000);
+          // A listed act at the opening boundary has now been idle for the full interval.
+          const floor = Math.max(since, nowMs - spec.selfCheck.afterMin * 60_000 + (f.listed ? 1 : 0));
           const acted = Object.entries(ctx.state.acted).some(([k, t]) => !k.startsWith('planned:') && !!inner.actions[k.slice(0, k.indexOf(':'))] && Date.parse(t) >= floor && !ctx.state.failStreak?.[k]);
           if (ageMin < spec.selfCheck.afterMin) facts.push(`엘란 자기 점검 — 수요 ${f.demand}(${f.demandLine}) · KPI ${own ? `${kpiName} ` : ''}${value} · ${Math.round(ageMin)}분째(문턱 ${spec.selfCheck.afterMin}분)`);
           else {
@@ -433,6 +439,7 @@ export function withElanOrgans(inner: AgentBody, spec: ElanResidentSpec, deps: E
       if (brainSpec?.periodicEveryMin && !marks[MARK_BRAIN_AT]) marks[MARK_BRAIN_AT] = at;
       const lastBrainMs = Date.parse(marks[MARK_BRAIN_AT] ?? '');
       const periodic = !breachOpen && !!f && !!brainSpec?.periodicEveryMin && Number.isFinite(lastBrainMs) && nowMs - lastBrainMs >= brainSpec.periodicEveryMin * 60_000;
+      let turnFailure: 'blocked' | 'empty' | undefined;
       let brainLine = '두뇌 없음(선언 안 함)';
       let brainMissing: Array<{ organ: string; why: string; owner?: string; due?: string }> = [];
       if ((breachOpen || periodic) && f && brainSpec) {
@@ -449,13 +456,18 @@ export function withElanOrgans(inner: AgentBody, spec: ElanResidentSpec, deps: E
           else {
             if (!pending) { marks[brainMark(ctx.now)] = String(used + 1); marks[MARK_BRAIN_AT] = at; }
             const llm = pending ?? brain;
-            if (!llm) brainLine = `두뇌 막힘(${brainSpec.model} 없음) — 규칙 경로만`;
-            else {
+            if (!llm) {
+              turnFailure = 'blocked';
+              brainLine = `두뇌 막힘(${brainSpec.model} 없음) — 규칙 경로만`;
+              if (f.listed) try { deps.receipt?.({ at, agent: deps.agentId, model: null, blocked: 'Brain unavailable', causes: turnCauses, picks: [] }); } catch { /* observation */ }
+            } else {
               const q = elanJudgePrompt(deps.existence, `${kpiName} ${value ?? '?'} (수요 ${f.demand})`, observed.facts, turnCauses, rules, choices, brainSpec.picksMax,
                 { outcomes: outcomesPromptLines(outcomes, brainSpec.outcomesKept ?? 0), idleOrgans, organization, laddered });
               try {
                 const out = await llm.complete(q.system, q.user);
-                const got = parseBrainPicks(out.text, choices, brainSpec.picksMax);
+                const rejected: string[] = [];
+                const got = parseBrainPicks(out.text, choices, brainSpec.picksMax, rejected);
+                if (rejected.length && got?.length) facts.push(...rejected);
                 let noDecision: { kind: string; organs: readonly string[]; reason?: string } | null = null;
                 // a bodyless organ the brain still names is the lint's (one card) and the ladder's — never a missing row again
                 brainMissing = parseBrainMissing(out.text).filter(m => !hidden.has(m.organ));
@@ -500,9 +512,14 @@ export function withElanOrgans(inner: AgentBody, spec: ElanResidentSpec, deps: E
                   }
                   noDecision = { kind: verdict.kind, organs };
                 }
-                try { deps.receipt?.({ at, agent: deps.agentId, model: out.model, runtime: out.runtime, causes: turnCauses, picks: got, ...(brainMissing.length ? { missing: brainMissing } : {}), ...(noDecision ? { noDecision } : {}), ...(periodic ? { periodic } : {}), ...(out.trail?.length ? { trail: out.trail } : {}) }); } catch { /* receipts are observation */ }
+                if (!got?.length && !brainMissing.length) {
+                  turnFailure = 'empty';
+                  brainLine += ` · ${rejected[0] ?? (got ? 'Brain returned no action' : 'Invalid brain response')}`;
+                }
+                try { deps.receipt?.({ at, agent: deps.agentId, ...(rejected.length ? { rejected } : {}), model: out.model, runtime: out.runtime, causes: turnCauses, picks: got, ...(brainMissing.length ? { missing: brainMissing } : {}), ...(noDecision ? { noDecision } : {}), ...(periodic ? { periodic } : {}), ...(out.trail?.length ? { trail: out.trail } : {}) }); } catch { /* receipts are observation */ }
               } catch (e) {
                 const msg = e instanceof Error ? e.message : String(e);
+                turnFailure = 'blocked';
                 brainLine = `두뇌 막힘(${msg.slice(0, 80)}) — 규칙 경로만`;
                 // ELAN-BRAIN-ROUTE-COOLDOWN: a blocked turn is a receipt too (model null · why) — never only a status line.
                 try { deps.receipt?.({ at, agent: deps.agentId, model: null, blocked: msg.slice(0, 600), causes: turnCauses, picks: [], ...(periodic ? { periodic } : {}) }); } catch { /* receipts are observation */ }
@@ -512,13 +529,17 @@ export function withElanOrgans(inner: AgentBody, spec: ElanResidentSpec, deps: E
         }
         if (periodic) facts.push(`엘란 주기 판단 — ${brainLine}`);
       } else if (breachOpen && f && brainSpec && !f.choices.length) brainLine = '두뇌 — 고를 것 없음(표 비어 있음)';
-      if (picks.length && brainSpec?.outcomesKept) marks[MARK_LAST_PICKS] = JSON.stringify({ at, demand: f?.demand ?? null, kpi: obs.kpi, picks: picks.map(keyOf) } satisfies LastPicks);
+      if (picks.length && (f?.listed || brainSpec?.outcomesKept)) marks[MARK_LAST_PICKS] = JSON.stringify({ at, demand: f?.demand ?? null, kpi: obs.kpi, picks: picks.map(keyOf) } satisfies LastPicks);
       if (breachOpen && f) {
         facts.push(`엘란 자기 점검 위반 — ${causes.join(' · ')} · ${brainLine}`);
         // the facet's own KPI leaves the primary one alone (another quantity) · the demand is in the facts and the incident
         kpi = own ? obs.kpi : Math.max(value!, f.demand);
-        incidents.push({ key: `elan-contradiction:${deps.agentId}:${causes.map(c => c.slice(0, c.indexOf(':'))).join('+')}`, owner: ctx.card.supervisor,
-          detail: `[${ctx.card.address} · 엘란 자기 점검] ${causes.join(' · ')} · ${brainLine} · 시작 ${marks[MARK_SINCE]}`, refs: [`loop:${deps.agentId}`] });
+        // A failed listed turn explains inactivity. Preserve independent KPI contradictions.
+        const report = f.listed && turnFailure ? causes.filter(c => !c.startsWith('acted-0:')) : causes;
+        if (f.listed && turnFailure === 'blocked') incidents.push({ key: `elan-brain-blocked:${deps.agentId}`, owner: ctx.card.supervisor,
+          detail: brainLine, refs: [`loop:${deps.agentId}`] });
+        if (report.length) incidents.push({ key: `elan-contradiction:${deps.agentId}:${report.map(c => c.slice(0, c.indexOf(':'))).join('+')}`, owner: ctx.card.supervisor,
+          detail: `[${ctx.card.address} · 엘란 자기 점검] ${report.join(' · ')} · ${brainLine} · 시작 ${marks[MARK_SINCE]}`, refs: [`loop:${deps.agentId}`] });
       }
 
       // ── ⑤ the contract: every declared KPI → action · missing-organ · unobservable (silence / `?` = defect) ──

@@ -15,7 +15,7 @@ loop:
   owner: TC # org duty «landing»
   trigger:
     condition:
-      predicate: { kind: state-changed, parts: [{ file: '{stateRoot}/land-graph/repair-wake.json' }] }
+      predicate: { kind: state-changed, parts: [{ file: '{stateRoot}/land-graph/repair-wake.json' }, { file: '{stateRoot}/land-graph/pre-rebase.jsonl' }] }
       cooldown_min: 1
       max_wait_min: 1440
       on_max_wait: fire

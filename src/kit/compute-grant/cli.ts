@@ -18,7 +18,7 @@ import { GrantFiles } from './files.js';
 import { adoptSeat, previewCode, readSeats, redeemCode, releaseSeat, runOnSeat, seatBadge, seatsFile, untilLocal, type SeatEntry } from './client.js';
 import { applyClassBrain, brainStatePath, undoClassBrain, type BrainResult, type BrainSetupDeps } from './brain-setup.js';
 import { endOfDay, loadGrantPolicy, localTime, missingManagementKeyMessage, parseMoney, pickClassModel, parseShareInput, parseUsd, usd, usdKrw, type GrantPolicy, type LlmKeyProviderSpec } from './policy.js';
-import { applyClassLlm, localCodexDeps, undoClassLlm, type ClassLlmSetup, type CodexSetupDeps } from './codex-setup.js';
+import { configureMeshySeat, applyClassLlm, localCodexDeps, undoClassLlm, type ClassLlmSetup, type CodexSetupDeps } from './codex-setup.js';
 import { mintSheet, writeSecretFile, openRouterKeysClient, DEFAULT_WORKSPACE, syncGrantKeys, withdrawKeys, type LlmKeysClient } from './llm-keys.js';
 import type { GrantRow } from './store.js';
 import { higgsfieldAdapter, meshyAdapter, runpodAdapter, runpodServerlessAdapter } from './providers.js';
@@ -26,6 +26,7 @@ import { makeLlmRelay } from './llm-relay.js';
 import { applyClaudeCode, toolPlan, undoClaudeCode } from './tool-connect.js';
 import { qrPng, qrText } from './qr.js';
 import { makeGrantRelay } from './relay.js';
+import { expectSpot, spotStatus, revokeSpot } from './spot.js';
 import { serveGrantRelay } from './relay-peer.js';
 import { registerRunpodGpuCommands } from '../runpod-gpu/cli.js';
 import { GrantStore } from './store.js';
@@ -905,6 +906,26 @@ export function registerGrantCommands(program: Command): void {
       out(done ? `resumed grant ${grantId}` : 'nothing to resume (unknown, active or revoked)');
     });
 
+  g.command('spot-cell <base> <nonce>').description('Start the outbound AWS spot heartbeat')
+    .action(async (base: string, nonce: string) => (await import('./spot-cell.js')).runSpotHeartbeat(base, nonce));
+  g.command('spot <action> [instance]').description('Relay-local spot control (expect from stdin, status, revoke, revoke-all)')
+    .action(async (action: string, instance?: string) => {
+      const store = openStore();
+      try {
+        if (action === 'revoke-all' || action === 'revoke' && instance) {
+          revokeSpot(store.db, action === 'revoke' ? instance : undefined);
+          return;
+        }
+        const p = loadGrantPolicy().spot;
+        if (!p) throw Error('Missing spot policy');
+        if (['enqueue', 'result', 'event', 'demand'].includes(action)) {
+          const { spotJobs, pullPolicy } = await import('./spot-jobs.js');
+          out(JSON.stringify(spotJobs(store.db, pullPolicy(p)).admin(action, JSON.parse(await Bun.stdin.text()))));
+        } else if (action === 'expect') expectSpot(store.db, p, JSON.parse(await Bun.stdin.text()));
+        else if (action === 'status' && instance) out(JSON.stringify(spotStatus(store.db, p, instance)));
+        else throw Error('Expected expect, status <instance>, revoke <instance> or revoke-all');
+      } finally { store.close(); }
+    });
   g.command('serve').description('Run the relay on this machine (holds the key · runs jobs for seat holders)')
     .option('--bind <addr>').option('--port <n>')
     .action(async (o) => {
@@ -917,7 +938,9 @@ export function registerGrantCommands(program: Command): void {
       const record = (row: object) => appendAuditSafe(grantAuditPath(), 'compute-grant.audit.v1', row as unknown as Record<string, unknown>, { mode: 0o600 });
       // GRANT-CLASS-LLM-ALL-TOOLS — `/llm/<surface>/…` for `delivery: relay` grants (seat token in · seat key only in this memory)
       const llm = makeLlmRelay({ store, policy: () => policy, llmKeysFor: (grant) => llmKeysClientFor(policy, grant), record });
+      const { relayUrlHere } = await import('../../llm/brain-relay/serve-facts.js');
       const relay = makeGrantRelay({
+        spot: { url: relayUrlHere, token: async () => (await getSecretAsync('brain-relay')) ?? null },
         store, policy: () => policy, adapters: { runpod: runpodAdapter(), meshy: meshyAdapter(), higgsfield: higgsfieldAdapter(), 'runpod-serverless': runpodServerlessAdapter({ host: policy.runpodServerlessHost }) }, llm,
         keyFor: async (grant) => (await getSecretAsync(grant.secret_ref)) ?? null,
         // set below from the socket (any client-sent value is overwritten) · behind a proxy all callers share one address
@@ -963,7 +986,7 @@ export function registerGrantCommands(program: Command): void {
         if (!/^y/i.test(line.trim())) { out('not accepted'); process.exit(0); }
       }
       let given: (ClassLlmSetup & { via?: string }) | null = null;
-      const r = await redeemCode(input, { relay: ok.relay, install: installId(effectiveInstanceRoot()), name: o.name ?? hostname().split('.')[0]!, seatsPath: seatsPath(),
+      const r = await redeemCode(input, { meshyCodex: localCodexDeps(), relay: ok.relay, install: installId(effectiveInstanceRoot()), name: o.name ?? hostname().split('.')[0]!, seatsPath: seatsPath(),
         onLlm: (llm, ctx) => { given = llm; return applyClassLlm(llm, localCodexDeps(), ctx.grant); } });
       if (!r.ok) fail(r.message);
       const done = r as Extract<typeof r, { ok: true }>;
@@ -1010,6 +1033,10 @@ export function registerGrantCommands(program: Command): void {
         return;
       }
       if (!o.undo) { out(seat?.llm ? `Codex uses ${seat.llm.provider} (${seat.llm.model}) as its default provider · key ${seat.llm.envKey} in its .env · until ${seat.llm.expiresAt ?? seat.until}` : 'No class credit on this device.'); return; }
+      if (configureMeshySeat(localCodexDeps())) {
+        out('Meshy seat removed from Codex.');
+        if (!seat?.llm) return;
+      }
       const envKey = seat?.llm?.envKey ?? Object.values(loadGrantPolicy().llmKeys)[0]?.codex.envKey ?? 'ELANOUS_OPENROUTER_KEY';
       const u = await undoClassLlm(envKey, localCodexDeps(), seat?.grant);
       if (u.notOwner) { out('Codex is set up by another code now — left as it is.'); return; }

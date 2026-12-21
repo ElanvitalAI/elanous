@@ -132,9 +132,11 @@ export async function handleGen3dGenerate(
 ) {
   let reason: string | undefined;
   let line: string | undefined;
+  let wallPhoto = true;
   try {
     const reply = await deps.start();
-    const result = reply as { reason?: string; line?: string } | undefined;
+    const result = reply as { reason?: string; line?: string; wallPhoto?: boolean } | undefined;
+    wallPhoto = result?.wallPhoto !== false;
     reason = result?.reason ?? (reply ? undefined : 'connect');
     line = result?.line;
     await deps.flushProgress();
@@ -142,6 +144,7 @@ export async function handleGen3dGenerate(
     reason = 'provider';
   }
   if (deps.hasModel()) return null;
+  if (!wallPhoto) return { state: deps.studio(), key: 'status.gen3dConnect' };
   const assetId = await deps.fallbackAsset();
   const { assignment, key } = gen3dFallback(reason, panelId, assetId, line);
   const state = deps.studio();

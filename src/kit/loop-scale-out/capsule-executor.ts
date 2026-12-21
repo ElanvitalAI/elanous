@@ -525,7 +525,8 @@ export function classifyDoorFailure(input: {
   if (!policy) return undefined;
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const fc = require('../fleet-conductor/index.js') as typeof import('../fleet-conductor/index.js');
-  if (input.door === 'land-graph-pregate' && typeof input.pr === 'number') {
+  const measuredRed = input.kind === 'e4-run' && e4MeasuredRed(input.exitCode, `${input.stdout}\n${input.tail}`) && !policy.pregate.notOpen.test(input.tail);
+  if (input.door === 'land-graph-pregate' && typeof input.pr === 'number' && !measuredRed) {
     const last = input.stdout.split('\n').map((l) => l.trim()).filter(Boolean).reverse().find((l) => l.includes('{') || /PREGATE_PR_NOT_OPEN/u.test(l)) ?? '';
     const notOpenLine = input.tail.split('\n').find((l) => policy.pregate.notOpen.test(l));
     const v = fc.pregateVerdict(input.exitCode, notOpenLine ?? last, policy).verdict;
@@ -533,7 +534,18 @@ export function classifyDoorFailure(input: {
     if (v === 'merged' || v === 'closed') return 'permanent';
     if (v === 'requeue' || v === 'timeout') return 'infra';
   }
-  return fc.infraFailureOf(input.tail, policy) ? 'infra' : undefined;
+  if (fc.infraFailureOf(input.tail, policy)) return 'infra';
+  return measuredRed ? 'judged' : undefined;
+}
+
+/** JUDGE-E4-RED-JUDGED (12-21 live: judge capsule ratio 0.5 · breaker open · scene room 0): an E4 run whose criterion was MEASURED red
+ *  (bun test ran and failed · SimKit wrote a receipt with no passing run) is this head's result, not a broken door — the same rule as a
+ *  pregate RED. Only exit 1 with the runner's own measurement line · an infra error in the run is never a measurement. */
+export function e4MeasuredRed(exitCode: number, text: string): boolean {
+  if (exitCode !== 1 || /infra-error|인프라 오류/u.test(text)) return false;
+  const bunRed = /Ran \d+ tests? across \d+ files?/u.test(text) && /^\s*[1-9]\d* fail\b/mu.test(text);
+  const simRed = /✗ no passing run/u.test(text) && /simkit-receipt\.json/u.test(text);
+  return bunRed || simRed;
 }
 
 /** The fleet conductor's policy (graphs/policies/fleet-conductor.yaml) · null = unreadable (fail-open: ordinary failures). */

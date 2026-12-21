@@ -23,6 +23,7 @@ function statusLines(s: HandWorkspaceStatus | { host: string; error: string }): 
   return [
     `${s.host}: root ${s.root}${s.rootExists ? '' : ' (not made yet)'} · free ${s.freeMb ?? '?'}MB · seats ${s.seats.length} · unregistered ${s.unregistered.length}`
       + ` · outside root ${s.outsideRoot.map((o) => `${o.root}/ ${o.entries}`).join(' · ') || '0'}`,
+    ...(s.rootChoice?.dataDisk === 'not-writable' ? [`  ⚠ data disk ${s.rootChoice.mount} is not writable — hand root fell back to ${s.root}`] : []),
     ...s.seats.map((x) => `  ${x.seat}: worktrees ${x.worktrees.length}${x.overWorktreeLimit ? ' (over limit)' : ''} · stale tmp ${x.staleTmp.length}`
       + ` · dirs ${Object.entries(x.dirs).filter(([, v]) => v).map(([k]) => k).join(',') || '-'}${x.cleanupProposals.length ? ` · propose cleanup ${x.cleanupProposals.length}` : ''}`),
     ...s.unregistered.map((u) => `  ⚠ unregistered ${u}`),
@@ -43,7 +44,8 @@ export function worldRowsFor(s: HandWorkspaceStatus, hostKey: string, at: string
   return [
     { event: 'world-actor', at, by, actor: { id: `hand-workspace:root@${hostKey}`, kind: 'hand-workspace', mode: 'owner', registered: true, host: hostKey,
       owner: 'RES', purpose: 'the one hand root of this host', meta: { root: s.root, freeMb: s.freeMb, seats: s.seats.length, unregistered: s.unregistered.length,
-        outsideRoot: s.outsideRoot } } },
+        outsideRoot: s.outsideRoot,
+        rootSource: s.rootChoice?.source ?? null, dataDisk: s.rootChoice?.dataDisk ?? null, dataMount: s.rootChoice?.mount ?? null } } },
     ...s.seats.map((x) => ({ event: 'world-actor' as const, at, by, actor: { id: `hand-workspace:${x.seat}@${hostKey}`, kind: 'hand-workspace' as const, mode: 'owner' as const,
       registered: true, host: hostKey, owner: x.seat, purpose: `hand folder of ${x.seat}`,
       meta: { worktrees: x.worktrees.length, overLimit: x.overWorktreeLimit, staleTmp: x.staleTmp.length, cleanupProposals: x.cleanupProposals.length } } })),
@@ -111,11 +113,12 @@ export function registerHandCommands(program: Command): void {
     .action((o: { seat: string; kind: string; hqRoot?: string; json?: boolean }) => {
       try {
         const r = ensureHandWorkspace({ seat: o.seat, kind: o.kind as HandKind, ...(o.hqRoot ? { hqRoot: o.hqRoot } : {}) });
+        if (r.rootChoice.dataDisk === 'not-writable') process.stderr.write(`hand workspace: data disk ${r.rootChoice.mount} is not writable — hand root fell back to ${r.root}\n`);
         if (r.registeredNow) {
           try {
             const { registerWorldActorQuietly, localWorldHost } = require('../../resource-ledger/world-register.js') as typeof import('../../resource-ledger/world-register.js');
             const hostKey = localWorldHost();
-            registerWorldActorQuietly({ id: `hand-workspace:${r.seat}@${hostKey}`, kind: 'hand-workspace', host: hostKey, owner: r.seat, purpose: `hand folder of ${r.seat}`, meta: { root: r.root } }, 'kit:hand-workspace');
+            registerWorldActorQuietly({ id: `hand-workspace:${r.seat}@${hostKey}`, kind: 'hand-workspace', host: hostKey, owner: r.seat, purpose: `hand folder of ${r.seat}`, meta: { root: r.root, rootSource: r.rootChoice.source, dataDisk: r.rootChoice.dataDisk } }, 'kit:hand-workspace');
           } catch { /* registration is a record, never a stop */ }
         }
         out(o.json, r, () => [`${r.seat}@${r.host} ${r.created.length ? `made ${r.created.length}` : 'ready'} · free ${r.freeMb ?? '?'}MB`,

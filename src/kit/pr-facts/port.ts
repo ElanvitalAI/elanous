@@ -172,7 +172,21 @@ export function createFreshFacts(d: CollectorDeps, refs: (cell: CellIn) => Itera
   return (cell, previous) => {
     const reuse = previous && attempts.get(previous);
     const facts = reuse || new Map<string, ImmutableRead>();
-    const result = collectPrFacts(refs(cell), d, { facts, reread: !!reuse });
+    const cache = d.signingCache;
+    const wanted = [...new Set(refs(cell))];
+    const hits = new Map<number, PrFacts>();
+    const missing = wanted.filter(pr => {
+      const hit = cache?.lookup(pr, d, !!previous);
+      if (hit) hits.set(pr, hit);
+      return !hit;
+    });
+    const result = new Map<number, PrFacts>();
+    const reads = missing.length ? collectPrFacts(missing, d,
+      { facts, reread: !cache && !!reuse }) : undefined;
+    for (const pr of wanted) {
+      const row = hits.get(pr) ?? reads?.get(pr);
+      if (row) result.set(pr, row);
+    }
     attempts.set(result, facts);
     return result;
   };

@@ -106,7 +106,7 @@ test('R4 nothing reached the branch → never done · R5 a failed run is never p
   expect(r6.line).toBe(`repair: stranded self-impl/repair-1 bbbbbbbbbbbb — not on ${T.branch} · push refused: ! [rejected] HEAD -> test/guardian-fuel-phase-routing (fetch first)`);
 });
 
-test('R6 real driver (graph engine): starts on the PR head · --base <PR branch> --no-open-pr · note first · pushed back · CHILD_RESULT', async () => {
+test('R6 real driver (graph engine): uses the merged checkout · --base <merged SHA> --no-open-pr · note first · pushed back · CHILD_RESULT', async () => {
   const repo = mkdtempSync(join(tmpdir(), 'repair-sim-'));
   try {
     let remote = HEAD0;
@@ -149,8 +149,8 @@ test('R6 real driver (graph engine): starts on the PR head · --base <PR branch>
     expect(fetched).toEqual([`+refs/heads/${T.branch}:refs/remotes/origin/${T.branch}`]);
     expect(added).toBe(HEAD0);
     const i = argvSeen.indexOf('self');
-    expect(argvSeen.slice(i, i + 6)).toEqual(['self', 'implement', '--no-open-pr', '--json', '--base', T.branch]);
-    expect(goalSeen.startsWith(`This capsule repairs open PR #40568 on its own branch \`${T.branch}\`. Your worktree already starts at that PR's head (aaaaaaaaaaaa)`)).toBe(true);
+    expect(argvSeen.slice(i, i + 6)).toEqual(['self', 'implement', '--no-open-pr', '--json', '--base', HEAD1]);
+    expect(goalSeen.startsWith(`This capsule repairs open PR #40568 on its own branch \`${T.branch}\`. Your worktree merges fresh main with that PR's head (aaaaaaaaaaaa)`)).toBe(true);
     expect(goalSeen.includes('LAND-REPAIR-40568 — repair the PR named by this cell')).toBe(true);
     expect(pushes).toEqual([`self-impl-repair-r6 -q origin ${HEAD1}:refs/heads/${T.branch} --force-with-lease=refs/heads/${T.branch}:${HEAD0}`]);
     expect(e.state).toBe('done');

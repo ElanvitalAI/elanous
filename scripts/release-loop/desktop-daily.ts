@@ -18,6 +18,12 @@ export function isSignedWindowsBuilder(signing: unknown): signing is string {
   return typeof signing === 'string' && SIGNED_WINDOWS_BUILDER_RE.test(signing.trim());
 }
 
+class WindowsPathError extends Error {
+  constructor(message: string, readonly windowsSigned: 'unsigned' | 'missing' | 'signed') {
+    super(message);
+  }
+}
+
 export function classifyDailyDesktopError(nodeId: string | undefined, message: string): string {
   const lower = message.toLowerCase();
   if (lower.includes('unsigned windows builder') || lower.includes('unsigned fallback') || lower.includes('windows-unsigned')) {
@@ -75,7 +81,7 @@ export function sanitizeDailyError(
     .replace(/\s+/g, ' ')
     .trim();
   if (!masked) masked = `Desktop visit ${nodeId || 'unknown'} failed`;
-  return { causeKind, cause: nodeId === 'desktop-build' ? masked.slice(-500) : masked.slice(0, 500) };
+  return { causeKind, cause: nodeId === 'desktop-build' || nodeId === 'desktop-win-sign' ? masked.slice(-500) : masked.slice(0, 500) };
 }
 
 // The daily executor runs separate processes. Only the public receipt goes to the ledger.
@@ -99,7 +105,8 @@ export async function runDailyDesktop([nodeId, version, out, cut]: string[], rec
     outputs: { prepare: { out, commit }, 'version-release': { commit }, verify: { outcome: 'ok' } },
   };
   desktopReleaseManifest(context, desktopReleasePolicy());
-  for (const id of visits.slice(0, visits.indexOf(nodeId))) {
+  // Windows builds directly from the verified cut. Mac receipts never authorize a feed.
+  for (const id of visits.slice(visits.indexOf('desktop-win-sign'), visits.indexOf(nodeId))) {
     requireSuccess(id);
     const prior = JSON.parse(readFileSync(output(id), 'utf8'));
     if (prior.version !== version || prior.commit !== commit || prior.outcome !== 'ok') throw new Error('Wrong desktop receipt');
@@ -115,12 +122,18 @@ export async function runDailyDesktop([nodeId, version, out, cut]: string[], rec
     const build = await deps.build(context);
     result = { outcome: build.outcome, version, commit, assetsDir: build.assetsDir, assets: build.assets, signing: build.signing };
     if (build.signing) evidence.signing = build.signing;
+    evidence.windowsSigned = build.signing ? 'unsigned' : 'missing';
   } else if (nodeId === 'desktop-win-sign') {
-    const { outcome, verdict, signed, signing, verification, assetsDir, assets, warning } = await deps.sign(context);
-    if (warning || !signed || verification?.signature !== 'valid' || !verification.timestamped || !verification.publisherCn) throw new Error('Unsigned fallback');
-    if (!isSignedWindowsBuilder(signing)) {
-      throw new Error(`Unsigned Windows builder path: ${String(signing ?? 'missing')}`);
+    const { outcome, verdict, signed, signing, verification, assetsDir, assets, warning, summary } = await deps.sign(context);
+    const verified = signed && verification?.signature === 'valid' && verification.timestamped && verification.publisherCn;
+    const path = !signing ? 'missing' : verified && isSignedWindowsBuilder(signing) ? 'signed' : 'unsigned';
+    if (!verified || warning || outcome !== 'ok') {
+      throw new WindowsPathError(`${verified ? 'Windows signing incomplete' : 'Unsigned fallback'}: ${summary}`, path);
     }
+    if (path !== 'signed') {
+      throw new WindowsPathError(`Unsigned Windows builder path: ${String(signing ?? 'missing')}`, path);
+    }
+    evidence.windowsSigned = path;
     result = { outcome, verdict, signed, signing, verification, assetsDir, assets, version, commit };
     Object.assign(evidence, { signed, signing, assetsDir, signature: verification.signature, timestamped: true, sha256: verification.sha256 });
   } else {
@@ -170,6 +183,8 @@ export async function runDailyDesktopCli(
           ...(commit ? { commit } : {}),
           outcome: 'fail',
           verdict: 'fail',
+          ...(nodeId === 'desktop-build' || nodeId === 'desktop-win-sign'
+            ? { windowsSigned: error instanceof WindowsPathError ? error.windowsSigned : 'missing' } : {}),
           causeKind,
           cause,
         }), { flag: 'w' });

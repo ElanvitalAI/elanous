@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-LAND-GATE-REQUIRE-CONTRACT-SCENE-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-LAND-GATE-REQUIRE-CONTRACT-SCENE-PROOF.ts

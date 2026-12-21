@@ -23,9 +23,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const providers = ['claude', 'openai-codex', 'agy', 'grok'];
     const reviewers = providers.map(p => REVIEWERS.find(r => policy.blockRules[r]?.weeklyUsageProvider === p)!);
     if (reviewers.some(r => !r)) return { ok: false, diff: 'Missing catalog provider on parsed review rows' };
+    const identity = { email: 'fixture@example.test', orgId: String(ctx.seed) };
     const fuel = claudeFuelPath(root);
     mkdirSync(dirname(fuel), { recursive: true });
-    writeFileSync(fuel, JSON.stringify({ third: { account: 'third', at: now, overage: false,
+    writeFileSync(fuel, JSON.stringify({ third: { identity, account: 'third', at: now, overage: false,
       windows: { seven_day: { used: 0.4, resetsAt: later, status: 'allowed' } } } }));
     const usage = llmUsageCachePath(root);
     const seed = (grok: number, observedAtMs = now) => writeLlmUsageSnapshot(usage, { ts: now, accounts: [
@@ -44,7 +45,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       errors.push('Unknown provider did not block placement with both identifiers');
     }
     function check(label: string, expected: string) {
-      const io = { ...liveGrokQuotaIo(root), cached: () => 'unknown' as const };
+      const io = { ...liveGrokQuotaIo(root), claudeIdentity: () => identity, cached: () => 'unknown' as const };
       const d = liveReviewDecision(ctx.seed, { stateRoot: root, now, policy, grokQuota: io, codexLevel: () => 'L0',
         allocation: { mix, claudeAccount: 'third', claudeHome: root }, geminiBlocked: () => null, failing: () => ({}) });
       const placement = livePlacementDeps(root, { mixPolicy: policy, grokQuota: io });

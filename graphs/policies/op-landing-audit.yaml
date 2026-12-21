@@ -36,7 +36,7 @@ classes:
     acts: [reclassify-request]
   - id: ratchet-violation
     match: { cls: [ratchet-preflight, rules-and-ratchets], text: ['ratchet=1', 'RATCHET_TEST (fail)'] }
-    owner: TRAIN-MANAGER
+    owner: RUN-DOCTOR
     acts: [repair-one]
   - id: host-only-red
     match: { shard_red: true }
@@ -45,12 +45,12 @@ classes:
                                                      # red reruns on the remaining hosts once the guardian avoids the host
   - id: needs-rebuild          # REPAIR-LANE-STOP-AFTER-N: heads the repair lane gave up on (the author rebuilds on a new branch or closes ·
     match: { text: ['repair lane: needs-rebuild'] }   # one PR comment already went out) — «정리 대기», counted aside, never in the top N
-    owner: TRAIN-MANAGER
+    owner: RUN-DOCTOR
     acts: []
     aside: true
   - id: repair-lane-conflict
     match: { cls: [merge-conflict], text: ['repair-lane', 'needs-merge', 'merge-tree conflict'] }
-    owner: TRAIN-MANAGER
+    owner: RUN-DOCTOR
     acts: [repair-one, author-notice]
   - id: win-real-machine       # a Windows-touching PR waiting for its elangram real-machine receipt (land-graph/win-receipt-runner) — the
     match: { text: ['win-real-machine-missing', 'win-real-machine-fail'] }   # train parks it under «review hold», but no reviewer can clear it

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/RTCU-REACTION-BENCH-1V2": {
+      "expect": "green",
+      "greenSince": "2026-12-21 RTCU-REACTION-BENCH-1V2",
+      "reason": "Real recipe entry: first/second stage latency, independent wrong-target oracle, completion, second LLM calls zero; changed screen plans only, invalid signature refuses replay, unsupported API keeps screen steps with a reason. Synthetic timing, not host performance."
+    }
+  }
+}

@@ -1,0 +1,6 @@
+# RECOVERY shares existing fleet slots. Keep small batches together, add a slot
+# per age interval, and bound total live repairs across placement ticks.
+batch_floor: 3
+prs_per_slot: 2
+age_step_min: 15
+k_max: 8

@@ -134,16 +134,16 @@ export function scene(remotes = 0) {
     decisions: () => rows(join(dir, 'loops/rail-on-landing.jsonl')).map(r => r.decision) };
 }
 
-test('restart across debounce, inside cut to publish, then one lag incident per pair', async () => {
+test('restart across batch boundary, inside cut to publish, then one lag incident per pair', async () => {
   const s = scene(); s.land(0);
-  expect(await s.tick(24)).toBe(0); expect(s.calls).toEqual([]);
-  expect(await s.tick(25)).toBe(1);
+  expect(await s.tick(59)).toBe(0); expect(s.calls).toEqual([]);
+  expect(await s.tick(60)).toBe(1);
   const [event] = s.events();
   expect(event).toMatchObject({ actor: 'graph:rail-on-landing/GUARDIAN', why: 'ops landing ' + s.main().slice(0, 12) });
   expect(s.calls).toEqual([{ sha: s.main(), actor: event.actor, why: 'rail: ' + event.why }]);
   expect(s.results).toEqual([0]);
   expect(await s.tick(61)).toBe(1); await s.tick(65);
-  expect(s.incidents().map(i => i.owner)).toEqual(['TC']);
+  expect(s.incidents().map(i => i.owner)).toEqual(['RELEASE-ROCKET']);
   expect(s.incidents()[0]!.meta.detail).toContain('ok rc 0');
   expect(s.decisions()).toEqual(['auto']);
 }, 60000);
@@ -155,7 +155,7 @@ test('regular rail fails closed when the installed base cannot be verified', asy
 }, 60000);
 test('docs only emit nothing', async () => {
   const s = scene(); s.land(0, 'docs/hand.md');
-  expect(await s.tick(40)).toBe(0);
+  expect(await s.tick(75)).toBe(0);
   expect(s.decisions()).toEqual(['skipped-docs-only']);
 }, 60000);
 test('three landings coalesce, docs do not move the deadline or repeat the rail', async () => {
@@ -164,20 +164,20 @@ test('three landings coalesce, docs do not move the deadline or repeat the rail'
     s.land(m, file); expect(await s.tick(m)).toBe(0);
   }
   s.land(20, 'docs/x.md');
-  expect(s.facts()).toMatchObject({ 'rail.opsAhead': true, 'rail.opsDueAt': at(35).toISOString(), 'rail.opsLagMin': 20, 'rail.risky': false });
-  expect(await s.tick(34)).toBe(0); expect(await s.tick(35)).toBe(1);
-  s.land(36, 'docs/x.md'); expect(await s.tick(41)).toBe(1);
+  expect(s.facts()).toMatchObject({ 'rail.opsAhead': true, 'rail.opsDueAt': at(60).toISOString(), 'rail.opsLagMin': 20, 'rail.risky': false });
+  expect(await s.tick(59)).toBe(0); expect(await s.tick(60)).toBe(1);
+  s.land(66, 'docs/x.md'); expect(await s.tick(71)).toBe(1);
 }, 60000);
 for (const choice of ['a', 'b', null]) test('council ' + (choice ?? 'timeout'), async () => {
   const s = scene(); s.land(0, choice ? 'src/auth/access.ts' : 'src/fleet/migrations/change.sql');
-  expect(await s.tick(25)).toBe(0);
+  expect(await s.tick(60)).toBe(0);
   const [card] = s.ledger.list({ status: 'open' });
-  expect(Date.parse(card!.dueAt!)).toBe(+at(40));
-  expect(await s.tick(39)).toBe(0);
+  expect(Date.parse(card!.dueAt!)).toBe(+at(75));
+  expect(await s.tick(74)).toBe(0);
 
   if (choice) s.ledger.decide(card!.id, choice, { kind: 'auto', agent: 'OP', delegation: 'simulation' });
-  expect(await s.tick(40)).toBe(choice === 'b' ? 0 : 1);
-  await s.tick(50);
+  expect(await s.tick(75)).toBe(choice === 'b' ? 0 : 1);
+  await s.tick(80);
   if (choice === 'b') { await s.tick(119, { regular: true }); expect(s.results).toEqual([4]); expect(s.calls).toEqual([]); }
   expect(s.decisions()).toEqual([choice === 'a' ? 'council-approve' : choice ? 'reject' : 'council-timeout-default']);
 }, 60000);
@@ -185,10 +185,10 @@ for (const choice of ['a', 'b', null]) test('council ' + (choice ?? 'timeout'), 
 test('a new risky landing cannot ride a previously emitted event', async () => {
   const s = scene(); s.land(0);
   const approved = s.main();
-  expect(await s.tick(25, { beforeFetch: () => s.land(26, 'src/irreversible/change.ts') })).toBe(1);
+  expect(await s.tick(60, { beforeFetch: () => s.land(61, 'src/irreversible/change.ts') })).toBe(1);
   expect(s.facts()['rail.risky']).toBe(true);
   expect(s.calls.map(c => c.sha)).toEqual([approved]); expect(s.results).toEqual([0]);
-  expect(await s.tick(51)).toBe(1);
+  expect(await s.tick(121)).toBe(1);
   expect(s.ledger.list({ status: 'open' })).toHaveLength(1);
-  expect(railFacts({ mainSha: 'a'.repeat(40) })['rail.opsAhead']).toBeUndefined();
+  expect(railFacts({ mainSha: 'a'.repeat(45) })['rail.opsAhead']).toBeUndefined();
 }, 60000);

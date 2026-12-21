@@ -12,9 +12,13 @@ export function shardPolicy(raw: any = withOpsValues('judge-butler-shards.yaml',
   return { perShard: positive(raw?.cells_per_shard), kMax: positive(raw?.k_max), ttlMin: positive(raw?.lease_minutes) };
 }
 
-export function decisionShards(root: string, version: string, demand: number, clock: () => number) {
+export function shardCount(demand: number, { perShard, kMax } = shardPolicy()) {
+  return Math.min(kMax, Math.ceil(demand / perShard));
+}
+
+export function decisionShards(root: string, version: string, demand: number, clock: () => number, decidedK?: number) {
   const { perShard, kMax, ttlMin } = shardPolicy();
-  const k = Math.min(kMax, Math.max(1, Math.ceil(demand / perShard)));
+  const k = Math.max(1, Math.min(kMax, decidedK ?? shardCount(demand, { perShard, kMax, ttlMin })));
   const run = randomUUID();
   const workers = Array.from({ length: k }, (_, index) => ({ index, claimed: 0, busy: 0, lost: 0, signed: 0 }));
   const hash = (cell: string) => createHash('sha256').update(JSON.stringify([version, cell])).digest();
@@ -49,12 +53,13 @@ export function decisionShards(root: string, version: string, demand: number, cl
 
   // Preserve action barriers (vetoes, hands, evidence). Within each sign pass every
   // shard drains its own ordered queue without waiting for another shard's batch.
-  async function dispatch(actions: Action[], execute: (batch: Action[], index: number) => Promise<void>) {
+  async function dispatch(actions: Action[], execute: (batch: Action[], index: number) => Promise<void>, tier: (action: Action) => string | undefined = () => undefined) {
     const seen = new Set<string>();
     for (let start = 0; start < actions.length;) {
       const signing = actions[start]!.kind === 'sign';
+      const value = tier(actions[start]!);
       const buckets = new Map<number, Action[]>();
-      while (start < actions.length && (actions[start]!.kind === 'sign') === signing) {
+      while (start < actions.length && (actions[start]!.kind === 'sign') === signing && tier(actions[start]!) === value) {
         const action = actions[start++]!;
         const index = action.kind === 'sign' ? owner(action.cell) : 0;
         if (action.kind === 'sign') {

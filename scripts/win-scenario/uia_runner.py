@@ -294,6 +294,7 @@ def execute(step, row, state, deadline):
         win, control = locate(target, state if new_only else None, row)
         if win is not None:
             state["window"] = win
+            state["window_step"] = step["id"]
         if control is not None:
             break
         if row.get("reason") == "stale-window" and time.monotonic() >= deadline:
@@ -515,7 +516,16 @@ class Recording:
 recording = Recording()
 
 
-def snapshot(window, screen, frame, phase=None):
+def control_tree(control, depth=0):
+    # Structure only. Never serialize UIA names, values or password descendants.
+    if password(control):
+        return {"role": "Edit", "children": []}
+    return {"role": control.element_info.control_type,
+            "children": [control_tree(c, depth+1) for c in control.children()
+                         if c.is_visible()] if depth < 8 else []}
+
+
+def snapshot(window, screen, frame, phase=None, vision=None):
     guard()
     regions = []
     if capture:
@@ -535,6 +545,11 @@ def snapshot(window, screen, frame, phase=None):
                 or image.size != (rect.right-rect.left, rect.bottom-rect.top)):
             raise CaptureError("scale-mismatch")
         save_masked(image, regions, (rect.left, rect.top), frame, phase=phase)
+        if vision is not None:
+            try:
+                vision.update(origin=[rect.left, rect.top], tree=control_tree(window))
+            except Exception:
+                pass  # UIA metadata is optional; retain the masked failure frame.
     else:
         if phase:
             phase("capture")
@@ -547,7 +562,7 @@ def snapshot(window, screen, frame, phase=None):
     return hashlib.sha256(frame.read_bytes()).hexdigest(), regions
 
 
-def failure_snapshot(window, final):
+def failure_snapshot(window, final, vision=None):
     # The original UIA apartment may be blocked. Reacquire the same HWND
     # in a fresh apartment and bound this best-effort operation too.
     result = []
@@ -568,7 +583,7 @@ def failure_snapshot(window, final):
                 screen = Desktop(backend="uia")
                 if window is not None:
                     target, = [w for w in screen.windows(visible_only=True) if w.handle == window.handle]
-                    result.append((*snapshot(target, screen, frame, phase=set_phase), "window"))
+                    result.append((*snapshot(target, screen, frame, phase=set_phase, vision=vision), "window"))
                     return
                 handle = user32.GetForegroundWindow()
                 if handle:
@@ -669,7 +684,11 @@ def run(step, state):
             regions = shot_masks
             if (capture and evidence["result"] in ("fail", "timeout")
                     and evidence.get("reason") != "stale-window"):
-                shot, snapshot_reason = failure_snapshot(state.get("window"), frame)
+                vision = {} if (step["action"] == "expect" and capture.get("vision") == "uia-v1"
+                                and state.get("window_step") == step["id"]) else None
+                shot, snapshot_reason = failure_snapshot(state.get("window"), frame, vision)
+                if shot and vision:
+                    entry["vision"] = vision
                 if shot:
                     evidence["sha256"], regions, entry["snapshot_source"] = shot
                 else:

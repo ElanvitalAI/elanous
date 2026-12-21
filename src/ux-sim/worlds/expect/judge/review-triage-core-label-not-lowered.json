@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/REVIEW-TRIAGE-CORE-LABEL-NOT-LOWERED": {
+      "expect": "green",
+      "greenSince": "2026-12-21 REVIEW-TRIAGE-CORE-LABEL-NOT-LOWERED",
+      "reason": "Both the #47446 comment finding and the log finding require repair and remain blocked with zero waivers."
+    }
+  }
+}

@@ -11,6 +11,7 @@
 // 세 얼굴: 관측 = registry row host ⊕ `els ls` remote panes ⊕ the first-turn readback (work-next row of the seat on HQ) ·
 //          판단 근거 = burst-actuators.yaml lanes.hands placement · 수복과 인계 = a hand without a first turn is closed and
 //          quarantined by the same pool rule (closer = `els pane close <host:address>`).
+import { handTabGate } from '../host-readiness/hand-tab.js';
 import { spawnTailnetStatus } from '../tailnet-status.js';
 import { createHash } from 'node:crypto';
 import { liveHqMailPolicy } from './hq-mail-policy.js';
@@ -109,6 +110,7 @@ export function remoteHandWrapper(
     '  *) exec "$REAL" "$@" ;;',
     'esac',
     "note() { printf 'eln(remote hand %s): %s\\n' \"$SEAT\" \"$*\" >&2; }",
+    ...(seat.startsWith('HAND-') ? [handTabGate(liveHqMailPolicy().connectTimeoutMs)] : []),
     'command_word=$1',
     'transport=none gate_status=none',
     'audit_forward() {',

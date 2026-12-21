@@ -87,7 +87,7 @@ test('verify compares this row\'s #1 with the previous #1 (reduced) · the first
 });
 
 test('the previous owner did not consume (no row on a prescribed PR since) → its share goes to RUN-DOCTOR · notice to COS', () => {
-  const ledger = (pr: number, min: number) => ({ at: at(min), event: 'decision', action: 'refuse', cls: 'ratchet-preflight', pr, head: 'h'.repeat(40), why: 'ratchet=1' });
+  const ledger = (pr: number, min: number) => ({ at: at(min), event: 'decision', action: 'refuse', cls: 'decide-budget', pr, head: 'h'.repeat(40), why: 'decide budget' });
   const rows = refusalRows([], [ledger(10, 5), ledger(11, 4)], NOW - 3_600_000, NOW + 1);
   const prevRow = auditLanding({ ...base, nowMs: NOW - 3_600_000, rows: refusalRows([], [[10, 65], [20, 64], [21, 63], [22, 62]].map(([pr, m]) => ledger(pr!, m!)), NOW - 7_200_000, NOW - 3_600_000 + 1) });
   expect(prevRow.acts.map(x => [x.owner, x.pr])).toEqual([['TRAIN-MANAGER', 10], ['TRAIN-MANAGER', 20], ['TRAIN-MANAGER', 21]]);
@@ -137,4 +137,11 @@ test('live: a quiet COS intake with a fresh capacity heartbeat is up · both sta
     utimesSync(beat, new Date(NOW - 90 * 60_000), new Date(NOW - 90 * 60_000));
     expect(observeLedgerReceivers(root, NOW, 60, 1 << 20).COS).toMatchObject({ state: 'down', ageMin: 90, prescription: false });
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('a repair lane conflict goes directly to recovery', () => {
+  const rows = refusalRows([], [{ at: at(1), event: 'decision', action: 'refuse', cls: 'merge-conflict',
+    pr: 42, head: 'a'.repeat(40), why: 'repair-lane' }], NOW - 3_600_000, NOW + 1);
+  const audit = auditLanding({ ...base, rows });
+  expect(audit.acts.find(a => a.act === 'repair-one')).toMatchObject({ owner: 'RUN-DOCTOR', pr: 42 });
 });

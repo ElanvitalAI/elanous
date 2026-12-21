@@ -15,3 +15,10 @@ export function resolveWakePolicies(value: unknown, policies: Record<string, unk
   if (isObj(value)) return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, resolveWakePolicies(item, policies)]));
   return value;
 }
+
+export function wakePeriod(value: unknown): number | null {
+  if (typeof value === 'string' && value.includes('.yaml#')) {
+    return (require('../../kit/ops-values/reader.js') as typeof import('../../kit/ops-values/reader.js')).opsNumber(value);
+  }
+  return typeof value === 'number' ? value : null;
+}

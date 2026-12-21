@@ -8,7 +8,7 @@
     },
     "fleet/FLEET-BATCH-DISPATCHED-WORKER-LOCAL": {
       "expect": "green",
-      "reason": "A worker HQ dispatched (signal and HQ run id) runs local under that run id; a worker that is the HQ or a dispatch without a run id keeps the refuse rule.",
+      "reason": "A worker HQ dispatched (signal and HQ run id) runs local under that run id; workers without a run id also run locally while HQ remains protected.",
       "greenSince": "2026-12-15"
     }
   }

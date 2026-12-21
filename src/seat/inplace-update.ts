@@ -128,13 +128,15 @@ export function writeCarry(root: string, carry: SeatCarry): string {
 /** Read once and delete. A carry for another session, or older than maxAgeMs, is dropped (and reported). */
 export function takeCarry(root: string, seat: string, sessionId: string | null, now: number, maxAgeMs = 30 * 60_000):
   { readonly carry: SeatCarry | null; readonly dropped?: 'other-session' | 'stale' | 'unreadable' } {
+  // An unbound boot cannot claim the carry. Leave it for the matching --resume session.
+  if (!sessionId) return { carry: null };
   const path = carryPath(root, seat);
   if (!existsSync(path)) return { carry: null };
   let parsed: SeatCarry | null = null;
   try { parsed = JSON.parse(readFileSync(path, 'utf8')) as SeatCarry; } catch { parsed = null; }
   try { rmSync(path, { force: true }); } catch { /* next boot drops it as stale */ }
   if (!parsed || parsed.v !== 1) return { carry: null, dropped: 'unreadable' };
-  if (sessionId && parsed.sessionId !== sessionId) return { carry: null, dropped: 'other-session' };
+  if (parsed.sessionId !== sessionId) return { carry: null, dropped: 'other-session' };
   if (now - parsed.writtenAt > maxAgeMs) return { carry: null, dropped: 'stale' };
   return { carry: parsed };
 }

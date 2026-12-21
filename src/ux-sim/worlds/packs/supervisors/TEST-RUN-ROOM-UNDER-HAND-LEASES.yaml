@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-TEST-RUN-ROOM-UNDER-HAND-LEASES-PROOF
+    module: src/ux-sim/sim-world/supervisors/TEST-RUN-ROOM-UNDER-HAND-LEASES.ts

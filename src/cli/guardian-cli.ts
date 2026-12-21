@@ -18,7 +18,12 @@ async function guardianPlan(): Promise<{ db: Database; plan: GuardianPlan }> {
   }
 }
 
-export function registerGuardianCommands(program: Command): void {
+export function registerGuardianCommands(program: Command, leverPorts?: {
+  stateRoot: string;
+  now: Date;
+  resolve: typeof import('../kit/elan-organ/guardian-levers.js').liveGuardianLever;
+  output(line: string, ok: boolean): void;
+}): void {
   const guardian = program.command('guardian').description('크론 수호자 그림자 관측(기존 크론·알림 무변경)');
   guardian.command('maint-window').description('Manage the Guardian maintenance rotation')
     .command('apply').description('Enable the two-hour maintenance rotation')
@@ -105,14 +110,15 @@ export function registerGuardianCommands(program: Command): void {
     .action(async (id: string, opts: { arg?: string; from?: string; msg?: string; reason?: string; json?: boolean }) => {
       const g = await import('../kit/elan-organ/guardian-levers.js');
       const { elanousStateRoot } = await import('../autopilot/state-paths.js');
-      const stateRoot = elanousStateRoot();
-      const now = new Date();
+      const stateRoot = leverPorts?.stateRoot ?? elanousStateRoot();
+      const now = leverPorts?.now ?? new Date();
       const why = `${opts.msg ? `msg:${opts.msg} ` : ''}${opts.from ?? 'manual'}: ${opts.reason ?? ''}`.trim();
       let lever: import('../kit/elan-organ/guardian-levers.js').GuardianLever | null = null;
       let refused: string | null = null;
-      try { lever = g.liveGuardianLever(id, opts.arg ?? null, why, now, stateRoot); } catch (e) { refused = e instanceof Error ? e.message : String(e); }
+      try { lever = (leverPorts?.resolve ?? g.liveGuardianLever)(id, opts.arg ?? null, why, now, stateRoot); } catch (e) { refused = e instanceof Error ? e.message : String(e); }
       const r = refused ? { lever: id, ok: false, why: refused, undo: null, row: null, verify: null } : g.pullGuardianLever({ stateRoot, id, lever, now, why });
       const line = g.guardianPullLine(r);
+      if (leverPorts) return leverPorts.output(line, r.ok);
       if (opts.json) await writeStdoutJson(JSON.stringify(r) + '\n');
       else console.log(line);
       if (!r.ok) { console.error(line); process.exitCode = 1; }

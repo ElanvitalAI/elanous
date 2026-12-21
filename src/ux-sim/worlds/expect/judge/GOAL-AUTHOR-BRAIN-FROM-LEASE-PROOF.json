@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/GOAL-AUTHOR-BRAIN-FROM-LEASE-PROOF": {
+      "expect": "green",
+      "greenSince": "AUTHOR-BRAIN-FROM-LEASE",
+      "reason": "Assignment and receipt brains exclude the author family. Only missing records permit PR signals."
+    }
+  }
+}

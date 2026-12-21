@@ -2,8 +2,9 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync }
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import assert from 'node:assert/strict';
+import { parse } from 'yaml';
 import policy from '../../../../graphs/policies/shell-profiles.yaml';
-import { loadShellProfilesPolicy, quoteFor, scriptShell, shellArgsFor, userShell } from '../../../platform/default-shell.js';
+import { quoteFor, scriptShell, shellArgsFor, userShell } from '../../../platform/default-shell.js';
 import type { SimWorldScenario } from '../types.js';
 
 const pwsh = 'C:\\Tools\\pwsh.exe';
@@ -60,6 +61,31 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       assert.deepEqual(legacy, { path: powershell, kind: 'powershell', args: ['-NoLogo'] });
       const withoutGit = scriptShell(pwshOnly);
       assert.deepEqual(withoutGit, { found: false, reason: 'needs-sh' });
+      const both = windows([pwsh, powershell]);
+      const priority = parse('interactive: [powershell, pwsh]');
+      const reordered = userShell({
+        ...both, readShellProfiles: () => ({ ...policy, windows: { ...policy.windows, ...priority } }),
+      });
+      assert.deepEqual(reordered, legacy);
+      assert.deepEqual(userShell(both), modern);
+
+      const failure = new Error('Cannot read shell-profiles.yaml');
+      const unreadable = { ...both, readShellProfiles: () => { throw failure; } };
+      assert.throws(() => userShell(unreadable), error => error === failure);
+      assert.throws(() => scriptShell(unreadable), error => error === failure);
+      const empty = { ...windows([]), shellPath: '', env: { SHELL: '', PATH: '' } };
+      assert.throws(() => userShell(empty), { message: 'needs-user-shell' });
+      assert.deepEqual(scriptShell(empty), withoutGit);
+      assert.deepEqual(userShell({ ...both, shellPath: '' }), modern);
+
+      const literal = "a 'b' $x";
+      const psArgs = shellArgsFor('pwsh', 'Write-Output ' + quoteFor('pwsh', literal));
+      const shArgs = shellArgsFor('sh', 'echo ' + quoteFor('sh', literal));
+      assert.deepEqual(psArgs, ['-NoLogo', '-Command', "Write-Output 'a ''b'' $x'"]);
+      assert.deepEqual(shArgs, ['-c', String.raw`echo 'a '\''b'\'' $x'`]);
+      ctx.recorder.event('shell.adapter.policy', {
+        priority, selected: reordered.kind, readError: failure.message, psArgs, shArgs,
+      });
       const withGit = scriptShell(windows([pwsh, gitBash]));
       assert.deepEqual(withGit, { found: true, path: gitBash, args: ['-c'] });
       for (const platform of ['darwin', 'linux'] as const) {
@@ -90,6 +116,14 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       const chosen = userShell({ ...windows([pwsh, powershell, gitBash]), shellPath: gitBash });
       assert.deepEqual(chosen, { path: gitBash, kind: 'bash', args: ['-i'] });
 
+      const custom = 'D:\\Tools\\custom.exe';
+      assert.deepEqual(userShell({ ...windows([pwsh, custom]), shellPath: custom }),
+        { path: custom, kind: 'other', args: [] });
+      for (const kind of ['pwsh', 'sh'] as const) {
+        assert.equal(quoteFor(kind, ''), "''");
+        assert.equal(shellArgsFor(kind, '').at(-1), '');
+      }
+
       const arg = "공백 '작은따옴표' $HOME `echo nope`";
       for (const kind of ['pwsh', 'powershell'] as const) {
         assert.deepEqual(shellArgsFor(kind, `Write-Output ${quoteFor(kind, arg)}`),
@@ -100,9 +134,12 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
           ['-c', "printf '%s' '공백 '\\''작은따옴표'\\'' $HOME `echo nope`'"]);
       }
 
-      assert.throws(() => loadShellProfilesPolicy({ ...policy, windows: { ...policy.windows, interactive: ['unknown'] } }),
+      const invalid = (override: object) => ({
+        ...windows([pwsh]), readShellProfiles: () => ({ ...policy, windows: { ...policy.windows, ...override } }),
+      });
+      assert.throws(() => userShell(invalid({ interactive: ['unknown'] })),
         { name: 'InvalidShellProfilesPolicy', message: 'windows.interactive' });
-      assert.throws(() => loadShellProfilesPolicy({ ...policy, windows: { ...policy.windows, script: [] } }),
+      assert.throws(() => scriptShell(invalid({ script: [] })),
         { name: 'InvalidShellProfilesPolicy', message: 'windows.script' });
       const fromEnv = userShell({
         platform: 'linux',

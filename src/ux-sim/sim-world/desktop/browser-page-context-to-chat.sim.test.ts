@@ -6,7 +6,7 @@ import { simWorldScenarios } from './browser-page-context-to-chat.js';
 
 test('registered scene drives the real «Send Page to Chat» and its refusals', async () => {
   const root = join(import.meta.dir, '../../../..');
-  expect(readFileSync(join(root, 'src/ux-sim/worlds/packs/desktop/browser-page-context-to-chat.yaml'), 'utf8')).toContain('id: BROWSER-PAGE-CONTEXT-TO-CHAT');
+  expect(readFileSync(join(root, 'src/ux-sim/worlds/packs/desktop/browser-page-context-to-chat.yaml'), 'utf8')).toContain('id: BROWSER-PAGE-CONTEXT-TO-CHAT-DESKTOP');
   const home = mkdtempSync(join(tmpdir(), 'browser-page-context-'));
   const checks: Array<{ name: string; pass: boolean }> = [];
   try {

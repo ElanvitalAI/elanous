@@ -1,7 +1,15 @@
 // COORDINATOR-RIGHTS-PROFILE — the shared rights profile (graphs/policies/agent-rights/coordinator.yaml) and its runner.
 // Expectations are independent literals (rule 11): argv, ids, lines and paths are written out here, never rebuilt from the kit.
 import { describe, expect, test } from 'bun:test';
-import { agentRightsFor, checkArgv, commandShape, crontabProblem, denyCards, maskSecrets, loadProfile, parseProfile, profilePrompt, runProfileCommand, type ProfileLedgerRow, type ProfilePorts } from './profile.js';
+import { agentRightsFor as realRights, checkArgv, commandShape, crontabProblem, denyCards, maskSecrets, loadProfile, parseProfile, profilePrompt, runProfileCommand, type ProfileLedgerRow, type ProfilePorts } from './profile.js';
+
+// The fake executor models these commands independently of the machine's installed CLI.
+function agentRightsFor(id: string) {
+  const rights = realRights(id);
+  const commands = () => ['graph', 'graph run', 'self', 'self gate', 'work', 'work next', 'vm', 'vm start', 'llm', 'llm status']
+    .map(name => ({ path: name.split(' '), aliases: [], options: [] }));
+  return rights && { ...rights, commands };
+}
 
 const P = loadProfile('coordinator');
 const HOSTS = ['node-a', 'hq-b'];
@@ -44,7 +52,7 @@ describe('coordinator profile — the YAML', () => {
   });
 
   test('eleven loop agents carry the profile · guardian adds rights.yaml deny rows · judge-butler adds its table', () => {
-    for (const id of ['guardian', 'judge-butler', 'review-loop', 'steward-mail', 'hand-steward', 'train-manager', 'release-rocket', 'run-doctor', 'rail-canary', 'admin', 'memory-steward'])
+    for (const id of ['guardian', 'judge-butler', 'review-loop', 'steward-mail', 'dsp', 'train-manager', 'release-rocket', 'run-doctor', 'rail-canary', 'admin', 'memory-steward'])
       expect(agentRightsFor(id)?.profile.id).toBe('coordinator');
     expect(agentRightsFor('guardian')!.profile.deny.length).toBeGreaterThan(P.deny.length);
     expect(agentRightsFor('judge-butler')!.tables.map(t => t.agent)).toEqual(['JUDGE-BUTLER']);
@@ -57,7 +65,7 @@ describe('check — allow · deny · refuse', () => {
   test('coordinator actions are allowed', () => {
     expect(v(['eln', 'graph', 'run', 'graphs/ops/rail.yaml'])).toBe('allow:graph-run');
     expect(v(['eln', 'release', 'checklist', 'add', '0.4.2', 'CELL-X', '--title', 'new cell'])).toBe('allow:eln');
-    expect(v(['eln', 'trigger', 'register', 'graphs/triggers/x.yaml'])).toBe('allow:trigger-register');
+    expect(v(['eln', 'loop', 'trigger', 'register', 'graphs/triggers/x.yaml'])).toBe('allow:trigger-register');
     expect(v(['els', 'loop', 'open', 'guardian'])).toBe('allow:els');
     expect(v(['launchctl', 'kickstart', '-k', 'gui/501/dev.elanous.els'])).toBe('allow:launchctl');
     expect(v(['git', 'push', 'origin', 'claude-op/x'])).toBe('allow:git');

@@ -3,7 +3,6 @@ app:
   app_id: ai.elanous.atelier
   artifact_base: Atelier
   feed_key: atelier
-  save_folder: Atelier
 storyboard:
   name: { en: Atelier Storyboard, ko: 아뜰리에 스토리보드 }
 packs:

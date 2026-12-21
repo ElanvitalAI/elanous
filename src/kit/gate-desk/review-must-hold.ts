@@ -5,6 +5,8 @@ import { readPrReviewRows } from '../review-loop/r1-eval.js';
 import { judgeOpCoreWaiver, readOpCoreWaiver } from '../../land-graph/op-core-waiver.js';
 import { legacyReviewSecurityCount, openCore, readReviewProof } from '../review-loop/proof.js';
 import { loadReviewRoundsPolicy } from '../review-rounds/index.js';
+import { REHOME_BY } from '../../land-graph/receipt-rehome.js';
+import { ReviewRefusal, reviewSplit } from '../../land-graph/train/review-split.js';
 import type { DeskStore } from './index.js';
 
 /** Use the review door's chronology across reviewers, including its scoped/waiver exclusions. */
@@ -43,7 +45,7 @@ export function reviewMustOpen(pr: number, head: string, root: string) {
   const delivery = createHash('sha256').update(JSON.stringify([
     latest.file, latest.at, rounds?.round, verdict, to,
   ])).digest('hex');
-  return { pr, head, verdict, must, from: notify.from,
+  return { row, pr, head, verdict, must, from: notify.from,
     to, delivery,
     reason: `review-must-open: PR #${pr} head ${head} review ${verdict} must ${must}` };
 }
@@ -55,8 +57,20 @@ export function enforceReviewHold(store: DeskStore, input: {
 }, key: string): void {
   if (input.kind !== 'pregate-light') return;
   const root = dirname(store.root);
-  const hold = reviewMustOpen(Number(input.params.pr), input.params.head!, root);
-  if (!hold) return;
+  const review = reviewMustOpen(Number(input.params.pr), input.params.head!, root);
+  if (!review) return;
+  const { row, ...hold } = review;
+  if (input.by === REHOME_BY && input.params.train === 'regate') {
+    const { core, rejected } = reviewSplit(row);
+    if (rejected.length) store.event({ ev: 'review-edge-rejected', key, pr: hold.pr, head: hold.head, rejected });
+    // Only the measurement can proceed. The independent review admission at merge still applies.
+    if (!core.length && rejected.length && row.findingsUnparsed !== true && Array.isArray(row.mustFix)
+      && legacyReviewSecurityCount(row) === 0 && !readReviewProof(row).invalidFindings) return;
+    // TRAIN-REVIEW-FAIL-OUT-TO-REPAIR: an open review on a train re-gate is the PR's own failure — judged once, handed to repair.
+    // Never the plain refusal below: that one returns `error` to the rehome and the next pick re-submits (≈12 retries per pick).
+    store.event({ ev: 'review-must-open', key, by: input.by, ...hold, handoff: 'train-repair' });
+    throw new ReviewRefusal(hold.reason, core.length ? core : [hold.reason]);
+  }
   const dir = join(store.root, 'review-must-open');
   const sent = join(dir, `${key}-${hold.delivery}`);
   let handoff = 'already-sent';

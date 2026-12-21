@@ -568,7 +568,7 @@ export function ledgerLanAddress(host: string, path: string, now: Date): string 
   const actors = foldWorld(declarations, now).actors;
   const actor = actors.find(row => row.id === `host:${host}`) ?? actors.find(row => row.id === `vm:${host}`);
   const address = actor?.meta?.lanAddress;
-  return actor?.registered && actor.meta?.registryState !== 'removed'
+  return actor?.registered && actor.meta?.registryState !== 'removed' && actor.meta?.registryState !== 'retired'
     && typeof address === 'string' && isPrivateIpv4(address) ? address : undefined;
 }
 

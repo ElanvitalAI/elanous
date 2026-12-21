@@ -84,7 +84,7 @@ test('the REAL repo: stage-ledger YAMLs ⊕ chain.yaml against liaison-map.yaml 
     ['implement', 'RUN-DOCTOR', false, null, 0, 0],
     ['pregate', 'GATE-DESK', false, null, 0, 0],
     ['review', 'REVIEW-LOOP', true, 'stage-ledger/review.jsonl', 1, 3],
-    ['judge', 'JUDGE-BUTLER', false, null, 0, 0],
+    ['judge', 'REVIEW-LOOP', false, null, 0, 0],
     ['land', 'TRAIN-MANAGER', false, null, 0, 0],
     ['rail', 'RELEASE-ROCKET', true, 'stage-ledger/rail.jsonl', 1, 6],
   ]);

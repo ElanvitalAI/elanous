@@ -361,7 +361,7 @@ const STEP: Readonly<Record<TickStep, (r: TickRun) => Promise<StepOutcome>>> = {
     if (!obs || obs.partial || r.budgetDeferred.has('observe')) return 'ok';
     // KPI breach — speak once in the channel; card the L0 once if it lasts
     r.judged = true;
-    const breachWhy = obs.kpiBreach ?? r.flowMiss ?? kpiLine(card.kpi, obs.kpi);
+    const breachWhy = (obs.kpiBreach ?? r.flowMiss ?? kpiLine(card.kpi, obs.kpi)) + (obs.kpiDetail ? ` · ${obs.kpiDetail}` : '');
     const step = breachStep({ ok: state.kpiOk, since: state.breachSince }, ladderOk(r), at);
     r.breach = step.event; state.breachSince = step.next.since;
     // A new explicit cause can surface mid-incident. Preserve the escalation clock across it and unknown ticks.

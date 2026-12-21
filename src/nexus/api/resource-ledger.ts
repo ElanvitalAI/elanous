@@ -72,8 +72,18 @@ export async function handleResourceLedgerPoolDeclarationPost(req: Request): Pro
 }
 
 /** Machine-token-authenticated producer path; the host identity always comes from the token, not the body. */
+function machineReadiness(machine: string) {
+  const { readHostReadiness } = require('../../resource-ledger/host-readiness.js') as typeof import('../../resource-ledger/host-readiness.js');
+  return readHostReadiness().find(r => r.host === machine) ?? { host: machine, verdict: 'UNMEASURED' };
+}
+
 export async function handleResourceLedgerHostReadinessPost(req: Request, machine: string,
   record: typeof recordHostReadinessHeartbeat = recordHostReadinessHeartbeat): Promise<Response> {
+  if (req.method === 'GET') {
+    const response = jsonResponse(machineReadiness(machine));
+    response.headers.set('cache-control', 'no-store');
+    return response;
+  }
   let body: unknown;
   try { body = await req.json(); } catch { return jsonResponse({ error: 'invalid-json' }, 400); }
   const raw = body && typeof body === 'object' && !Array.isArray(body)

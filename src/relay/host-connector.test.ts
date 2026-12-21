@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { expect, test } from 'bun:test';
 import { resetElanousConfigDir, setElanousConfigDir } from '../elanous-config-dir.js';
 import { createPhoneChannel, generateDaemonKeyPair, serverIdFromPublicKey } from './channel.js';
-import { connectRelayHost, loadOrCreateRelayHostIdentity } from './host-connector.js';
+import { connectRelayHost, loadOrCreateRelayHostIdentity, relayPairingFromIdentity } from './host-connector.js';
 import { MuxDecoder, MuxEncoder, MuxStreamState } from './mux.js';
 import { startRelayServer } from './relay-server.js';
 
@@ -233,5 +233,38 @@ test('relay host identity stays inside the config root and rejects symlink paren
     resetElanousConfigDir();
     rmSync(root, { recursive: true, force: true });
     rmSync(outside, { recursive: true, force: true });
+  }
+});
+
+test('PHONE-RELAY-PASEO: relay pairing pins the daemon key and the phone-side /client URL the relay accepts', async () => {
+  const daemonKeys = await generateDaemonKeyPair(new Uint8Array(32).fill(11));
+  const serverId = serverIdFromPublicKey(daemonKeys.publicKey);
+  const signingKeys = generateKeyPairSync('ed25519');
+  const publicDer = signingKeys.publicKey.export({ format: 'der', type: 'spki' }) as Buffer;
+  const relay = startRelayServer({ port: 0, hostname: '127.0.0.1', trustedHostKeys: new Map([[serverId, publicDer.subarray(-32).toString('base64url')]]) });
+  const sockets: WebSocket[] = [];
+  try {
+    const pairing = relayPairingFromIdentity({ daemonKeys, serverId }, `ws://127.0.0.1:${relay.port}`);
+    expect(pairing.serverId).toBe(serverId);
+    expect(Buffer.from(pairing.daemonPublicKey, 'base64').equals(Buffer.from(daemonKeys.publicKey))).toBe(true);
+    const client = new URL(pairing.clientUrl);
+    expect(client.pathname).toBe('/client');
+    expect(client.searchParams.get('serverId')).toBe(serverId);
+    // The URL handed to the phone is the one the relay really upgrades.
+    const phone = new WebSocket(pairing.clientUrl);
+    sockets.push(phone);
+    await new Promise<void>((resolve, reject) => {
+      const t = setTimeout(() => reject(new Error('phone socket never opened')), 3000);
+      phone.addEventListener('open', () => { clearTimeout(t); resolve(); }, { once: true });
+      phone.addEventListener('error', () => { clearTimeout(t); reject(new Error('phone relay socket error')); }, { once: true });
+    });
+    // Same validation as the host side: cleartext off loopback and /client-less paths stay refused.
+    expect(() => relayPairingFromIdentity({ daemonKeys, serverId }, 'ws://relay.example.test/host')).toThrow('wss://');
+    expect(() => relayPairingFromIdentity({ daemonKeys, serverId }, 'wss://relay.example.test/other')).toThrow('/host');
+    expect(relayPairingFromIdentity({ daemonKeys, serverId }, 'wss://relay.example.test').clientUrl)
+      .toBe(`wss://relay.example.test/client?serverId=${serverId}`);
+  } finally {
+    for (const s of sockets) s.close();
+    relay.stop();
   }
 });

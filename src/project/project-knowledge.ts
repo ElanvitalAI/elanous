@@ -43,6 +43,13 @@ export interface ProjectKnowledgePolicy {
   readonly maxInstructionsChars: number;
   readonly maxFilesPerFolder: number;
   readonly resyncIntervalSeconds: number;
+  /** PROJECT-CHAT-READ — Korean endings stripped from a query word to also search its stem (longest first). */
+  readonly querySuffixes: readonly string[];
+  /** Request words that carry no subject — dropped from the keyword query. */
+  readonly queryStopWords: readonly string[];
+  /** project_read — rows per call, files walked per call. */
+  readonly readMaxRows: number;
+  readonly readMaxFiles: number;
 }
 
 export function projectKnowledgePolicyPath(root = resolve(import.meta.dir, '../..')): string {
@@ -60,6 +67,11 @@ export function parseProjectKnowledgePolicy(raw: unknown): ProjectKnowledgePolic
     if (typeof v !== 'number' || !Number.isInteger(v) || v < min) throw new Error(`project-knowledge policy: ${key} must be an integer >= ${min}`);
     return v;
   };
+  const words = (key: string): string[] => {
+    const v = p[key];
+    if (!Array.isArray(v) || v.some((w) => typeof w !== 'string' || !w.trim())) throw new Error(`project-knowledge policy: ${key} must be a list of words`);
+    return [...new Set(v.map((w) => (w as string).trim().toLowerCase()))].sort((a, b) => b.length - a.length);
+  };
   const sim = p.min_vector_similarity;
   if (typeof sim !== 'number' || !Number.isFinite(sim) || sim < 0 || sim > 1) {
     throw new Error('project-knowledge policy: min_vector_similarity must be in [0, 1]');
@@ -75,6 +87,10 @@ export function parseProjectKnowledgePolicy(raw: unknown): ProjectKnowledgePolic
     maxInstructionsChars: int('max_instructions_chars', 1),
     maxFilesPerFolder: int('max_files_per_folder', 1),
     resyncIntervalSeconds: int('resync_interval_seconds', 0),
+    querySuffixes: words('query_suffixes'),
+    queryStopWords: words('query_stop_words'),
+    readMaxRows: int('read_max_rows', 1),
+    readMaxFiles: int('read_max_files', 1),
   };
   if (policy.candidatePool < policy.topK) throw new Error('project-knowledge policy: candidate_pool must be >= top_k');
   return policy;
@@ -618,14 +634,23 @@ export class ProjectKnowledge {
     const k = Math.max(1, opts.k ?? this.policy.topK);
     const pool = this.policy.candidatePool;
 
-    let keyword: string[] = [];
-    try {
-      keyword = (db.prepare(
-        `SELECT d.id FROM docs_fts f JOIN docs d ON d.id = f.id
-         WHERE docs_fts MATCH ? AND d.kind = 'project' AND d.domain IN (${ph})
-         ORDER BY bm25(docs_fts) LIMIT ?`,
-      ).all(ftsQuery(query), ...domains, pool) as Array<{ id: string }>).map((r) => r.id);
-    } catch { /* MATCH parse failure — vector ranking alone */ }
+    // PROJECT-CHAT-READ — Korean query words also search their stem (지연된 → 지연); request words are dropped.
+    const groups = projectQueryTerms(query, this.policy);
+    const matchIds = (match: string): string[] => {
+      try {
+        return (db.prepare(
+          `SELECT d.id FROM docs_fts f JOIN docs d ON d.id = f.id
+           WHERE docs_fts MATCH ? AND d.kind = 'project' AND d.domain IN (${ph})
+           ORDER BY bm25(docs_fts) LIMIT ?`,
+        ).all(match, ...domains, pool) as Array<{ id: string }>).map((r) => r.id);
+      } catch { return []; /* MATCH parse failure — vector ranking alone */ }
+    };
+    const alt = (terms: readonly string[]): string => terms.map((t) => `"${t.replaceAll('"', '')}"*`).join(' OR ');
+    const keyword = matchIds(groups.length ? alt(groups.flat()) : ftsQuery(query));
+    // A chunk that holds EVERY content word of the message outranks the fused list (the 과제 sheet with «지연» rows beats an
+    // index page that only shares the common word «과제»).
+    const allTerms = groups.length > 1 || (groups.length === 1 && groups[0]!.length > 1)
+      ? matchIds(groups.map((g) => `(${alt(g)})`).join(' AND ')) : [];
 
     const qv = hashEmbed(query);
     const rows = db.prepare(
@@ -650,7 +675,13 @@ export class ProjectKnowledge {
     keyword.forEach((id, i) => bump(id, i, 'keyword'));
     vector.forEach((id, i) => { if (keywordSet.has(id) || (sims.get(id) ?? 0) >= this.policy.minVectorSimilarity) bump(id, i, 'vector'); });
 
-    const top = [...fused.entries()].sort((a, b) => b[1].score - a[1].score).slice(0, k);
+    const fusedOrder = [...fused.entries()].sort((a, b) => b[1].score - a[1].score);
+    // every-word chunks lead even when the OR pool (filled by partial matches) did not hold them
+    const firstTier = allTerms;
+    const top = [
+      ...firstTier.map((id) => [id, fused.get(id) ?? { score: 0, by: new Set<'keyword' | 'vector'>(['keyword']) }] as const),
+      ...fusedOrder.filter(([id]) => !firstTier.includes(id)),
+    ].slice(0, k);
     const get = db.prepare(`SELECT id, text, source_ref, sector_tags, domain FROM docs WHERE id = ?`);
     const hits: KnowledgeHit[] = [];
     for (const [id, { score, by }] of top) {
@@ -707,6 +738,30 @@ function atomicWrite(path: string, data: string | Uint8Array): void {
   const temp = join(dirname(path), `.${basename(path)}.${randomUUID()}.tmp`);
   writeFileSync(temp, data, { mode: 0o600 });
   renameSync(temp, path);
+}
+
+/**
+ * PROJECT-CHAT-READ — the content words of a message, each with the alternatives the keyword index is searched by:
+ * the word itself and, for a word ending in a policy suffix, its stem (longest suffix first · the stem keeps 2+ letters).
+ * Request words (policy stop words) and one-letter words are dropped. Empty when nothing is left (the caller falls back).
+ */
+export function projectQueryTerms(query: string, policy: Pick<ProjectKnowledgePolicy, 'querySuffixes' | 'queryStopWords'>): string[][] {
+  const stop = new Set(policy.queryStopWords);
+  const groups: string[][] = [];
+  for (const raw of query.toLowerCase().split(/[^\p{L}\p{N}_-]+/u)) {
+    const word = raw.replace(/^-+|-+$/g, '');
+    if (word.length < 2 || stop.has(word)) continue;
+    const alts = [word];
+    if (/[가-힣]$/u.test(word)) {
+      const suffix = policy.querySuffixes.find((s) => word.endsWith(s) && word.length - s.length >= 2);
+      if (suffix) {
+        const stem = word.slice(0, -suffix.length);
+        if (!stop.has(stem)) alts.push(stem);
+      }
+    }
+    if (!groups.some((g) => g[0] === word)) groups.push(alts);
+  }
+  return groups;
 }
 
 export function formatBytes(n: number): string {

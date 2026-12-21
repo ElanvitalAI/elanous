@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: IMMUNE-TREG-OVERTREAT-GUARD-LIVE, module: src/ux-sim/sim-world/supervisors/immune-treg-overtreat-guard-live.ts }

@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-BROWSER-DEFAULT-TOOL-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-BROWSER-DEFAULT-TOOL-PROOF.ts, packages: [apps/desktop] }

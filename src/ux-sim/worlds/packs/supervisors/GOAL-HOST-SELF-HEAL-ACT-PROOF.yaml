@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-HOST-SELF-HEAL-ACT-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-HOST-SELF-HEAL-ACT-PROOF.ts }

@@ -67,7 +67,7 @@ export function conductPipeline(root: string, file: string, now: Date, halt: boo
     const blocked = { ...prev?.blocked };
     for (const s of fresh?.stages ?? []) {
       if (Number.isFinite(s.value)) delete blocked[`measure:${s.id}`];
-      if (s.red === false && s.value !== null && s.value >= s.target) delete blocked[s.id];
+      if (s.red === false && s.value !== null && s.target !== null && s.value >= s.target) delete blocked[s.id];
     }
     const tick: ConductorTick = {
       at, sample: fresh?.at ?? prev?.sample ?? null, stage: front?.id ?? null, binding: front?.overload ? 'pregate_overload' : front ? stageThroughputMetric(front.id) : null,

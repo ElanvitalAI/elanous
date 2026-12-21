@@ -18,7 +18,7 @@ export function missionDoorFor(facts: {
   return { door: 'relay', why: 'worker supports HQ relay and HQ is serving' };
 }
 
-export type MissionLaunch = { agent: 'codex' } | { agent: 'acp-hq-relay'; relayUrl: string };
+export type MissionLaunch = { agent: string } | { agent: 'acp-hq-relay'; relayUrl: string };
 export type RelayPreparation = { ok: true; url: string } | { ok: false; why: string };
 
 /** The HQ ledger row of a static lease, as much as the relay door reads (src/secret/static-lease.ts StaticLeaseRecord · no value). */

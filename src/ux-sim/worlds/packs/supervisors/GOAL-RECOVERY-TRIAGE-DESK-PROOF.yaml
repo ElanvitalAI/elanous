@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-RECOVERY-TRIAGE-DESK-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-RECOVERY-TRIAGE-DESK-PROOF.ts }

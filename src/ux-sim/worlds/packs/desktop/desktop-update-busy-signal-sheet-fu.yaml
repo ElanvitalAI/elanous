@@ -1,0 +1,6 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: DESKTOP-UPDATE-BUSY-SIGNAL-SHEET-FU
+    module: src/ux-sim/sim-world/desktop/desktop-update-busy-signal-sheet-fu.ts
+    packages: [apps/pwa]

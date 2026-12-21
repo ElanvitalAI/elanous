@@ -10,7 +10,7 @@ import { parseLandTrainPolicy } from './plan.js';
 import { parseQueue, serveQueue, type QueueLine } from './queue.js';
 import { withTrainMergeLock } from './upgrade-handoff.js';
 
-export async function exerciseSameHeadRetry(root: string) {
+export function sameHeadFixture(root: string) {
   const git = (...args: string[]) => {
     const r = spawnSync('git', args, { cwd: root, encoding: 'utf8' });
     if (r.status !== 0) throw new Error(r.stderr);
@@ -31,6 +31,11 @@ export async function exerciseSameHeadRetry(root: string) {
     lastError: null, lastFailure: null, lastRecovery: null, refreshes: 1, failures: 0 }));
   const pr = { number: 1, head, base: 'main', draft: false, state: 'OPEN' as const, title: 'fixture', author: 'fixture', files: ['a.txt'] };
   const paths = { ...livePaths({ ...process.env, LAND_TRAIN_REPO: root }), seatState: root, stateRoot: root, ledgerFile: join(root, 'train.jsonl') };
+  return { pr, paths, main, head };
+}
+
+export async function exerciseSameHeadRetry(root: string) {
+  const { pr, paths, main, head } = sameHeadFixture(root);
   const deps = defaultLandDeps({ stateRoot: root, prNow: async () => pr, listPrs: async () => [pr],
     receipt: (n, h) => findSameHeadPregateReceipt(root, n, h),
     reviewHold: () => ({ admit: true, via: 'clear', why: 'fixture review' }) });

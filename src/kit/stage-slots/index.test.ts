@@ -13,9 +13,9 @@ const M = 60_000; // one minute in ms (test clock unit)
 const T = Date.UTC(2026, 10, 29, 12, 0);
 
 describe('policy (graphs/policies/stage-slots.yaml)', () => {
-  test('the live file: all six stages are wired with YAML numbers', () => {
+  test('the live file: all twelve stages are wired with YAML numbers', () => {
     const p = parseStageSlotsPolicy(doc());
-    expect(Object.keys(p.stages)).toEqual(['review', 'land', 'release', 'impl', 'test', 'author']);
+    expect(Object.keys(p.stages)).toEqual(['review', 'land', 'release', 'impl', 'test', 'author', 'judge', 'repair', 'cheap-check', 'cleanup', 'gate', 'rail']);
     expect([p.stages.release, p.stages.impl, p.stages.test].every((s) => s !== null)).toBe(true);
     const t = p.stages.test!;
     expect([t.start, t.floor, t.ceiling, t.stepUp, t.stepDown, t.remoteLane?.routePurpose]).toEqual([6, 6, 12, 2, 2, 'pregate']);
@@ -255,7 +255,7 @@ describe('STAGE-SLOTS-AUTO (CEO 11-30 17:5x) · no-signal hold · target link ·
     const stRel = r.snapshot.stages.release as StageSlotsSnapshotStage;
     expect([stTest.cap, stImpl.cap, stRel.cap]).toEqual([6, 6, 2]);
     expect([testSlotsFrom(r.snapshot, T + 11 * M, 15)?.cap, implSlotsFrom(r.snapshot, T + 11 * M, 15)?.cap, releaseSlotsFrom(r.snapshot, T + 11 * M, 15)?.cap]).toEqual([6, 6, 2]);
-    expect(stageWaitP50Map(r.snapshot)).toEqual({ land: 3, test: 10, impl: 12, review: 2, release: 3, author: null });
+    expect(stageWaitP50Map(r.snapshot)).toEqual({ land: 3, test: 10, impl: 12, review: 2, release: 3, author: null, judge: null, repair: null, 'cheap-check': null, cleanup: null, gate: null, rail: null });
 
     // Failure surge steps down test/impl/release
     const failRows = [0, 5, 10].flatMap((m) => [

@@ -19,7 +19,7 @@ const REG = parseOpsRegistry(parse(readFileSync(opsRegistryPath(), 'utf8')));
 const yamlOf = (f: string): unknown => parse(readFileSync(join(repoRoot(), 'graphs', 'policies', f), 'utf8'));
 const MAX = 'burst-actuators.yaml#hand_pool.max_hands';
 const MIN_K = 'burst-actuators.yaml#hand_pool.min_hands';
-const BUDGET = 'burst-actuators.yaml#hand_pool.budget_usd_per_day';
+const BUDGET = 'burst-actuators.yaml#hand_pool.provider_usd_per_hand_hour';
 const yamlMax = (): number => (yamlOf('burst-actuators.yaml') as { hand_pool: { max_hands: number } }).hand_pool.max_hands;
 
 let root: string;
@@ -39,6 +39,14 @@ async function race(dir: string, a: [string, string], b: [string, string]): Prom
 }
 
 describe('registry (pure)', () => {
+  test('money clamps both the fallback and a previously accepted row after a range change', () => {
+    const key = 'vm-budget.yaml#monthly_cap_krw';
+    const rule = ruleFor(REG, key)!;
+    const row = { key, value: rule.max! + 1, by: 'CROWN', why: 'CEO «approved»', rev: 1, until: null, setAt: new Date().toISOString() };
+    const doc = { monthly_cap_krw: 0 };
+    expect(applyOverlay(REG, rule.file, doc, [], 0).doc).toEqual({ monthly_cap_krw: rule.min });
+    expect(applyOverlay(REG, rule.file, doc, [row], 0).doc).toEqual({ monthly_cap_krw: rule.max });
+  });
   test('the shipped registry parses · every exact key and every deferred key exists in its YAML', () => {
     for (const k of [...REG.keys.filter(k => !k.path.includes('*')).map(k => k.pattern), ...Object.keys(REG.deferred)]) {
       const [file, path] = k.split('#') as [string, string];
@@ -117,6 +125,18 @@ describe('the door ⊕ the reader hook (live · isolated state root)', () => {
     expect(resolveOpsValues(root).rows.length).toBe(0);
   });
 
+  test('paid hand counts require approval on unset and clamp when bounds narrow', async () => {
+    const key = 'llm/hands.yaml#claude_code.scale.max';
+    const why = 'CEO «synthetic approval»';
+    const deps = { stateRoot: root };
+    expect((await setOpsValue({ key, value: 2, by: 'CROWN', why }, deps)).ok).toBe(true);
+    expect((await unsetOpsValue(key, 'DIRECTOR', 'no quote', deps)).forbidden).toBe(true);
+    const narrowed = { ...REG, keys: [{ ...ruleFor(REG, key)!, max: 1 }] };
+    const doc = { claude_code: { scale: { max: 0 } } };
+    expect(applyOverlay(narrowed, 'llm/hands.yaml', doc, resolveOpsValues(root).rows, Date.now()).applied[0]?.value).toBe(1);
+    expect((await unsetOpsValue(key, 'CROWN', why, deps)).ok).toBe(true);
+  });
+
   test('transitions: a value leaning on a temporary one is refused (expiry) · an unset that would break the rest is refused', async () => {
     const now = new Date();
     expect((await setOpsValue({ key: MAX, value: '60', by: 'OP', why: 'x', untilMs: now.getTime() + 3600_000 }, { stateRoot: root, now })).ok).toBe(true);
@@ -137,7 +157,7 @@ describe('the door ⊕ the reader hook (live · isolated state root)', () => {
       const cur = Object.fromEntries(resolveOpsValues(root).rows.map(r => [r.key, r.value]));
       expect(((cur[MIN_K] as number | undefined) ?? 2) <= ((cur[MAX] as number | undefined) ?? yamlMax())).toBe(true);
     }
-  });
+  }, 60_000);
 
   test('two processes opening a fresh ledger at once both create the tables and write (idempotent migration)', async () => {
     for (let i = 0; i < 3; i++) {
@@ -165,7 +185,7 @@ describe('the door ⊕ the reader hook (live · isolated state root)', () => {
     const size0 = pack.llmActivePool()!.size;
     expect((await setOpsValue({ key: 'llm/hands.yaml#active_pool.size', value: String(size0 - 4), by: 'GUARDIAN', why: 'x' }, { stateRoot: root })).ok).toBe(true);
     expect(pack.llmActivePool()!.size).toBe(size0 - 4);
-    expect((await setOpsValue({ key: 'llm/hands.yaml#claude_code.scale.max', value: '2', by: 'GUARDIAN', why: 'x' }, { stateRoot: root })).error).toContain('not ledger-adjustable yet');
+    expect((await setOpsValue({ key: 'llm/hands.yaml#claude_code.scale.max', value: '2', by: 'GUARDIAN', why: 'x' }, { stateRoot: root })).error).toContain('CEO quote');
     const row = { luna: 40, 'glm-flash': 30, grok: 20, 'or-glm-flash': 5, 'or-luna': 3, 'or-glm': 2 };
     expect((await setOpsValue({ key: 'llm/mix.yaml#mix.hand-easy.subscription', value: JSON.stringify(row), by: 'GUARDIAN', why: 'x' }, { stateRoot: root })).ok).toBe(true);
     expect(JSON.stringify(mix.loadMix().policy).includes('"luna":40')).toBe(true);

@@ -3,7 +3,7 @@
 // typecheck ⊕ focused tests, generator processes, the decision card and the knowhow ledger.
 // Done when: a clean merge is pushed (plain push) with a receipt the train reads.
 // Done when: a textual conflict is resolved hunk by hunk by the LLM (both sides kept) and verified.
-// Done when: a conflict no brain can resolve (one side only) → autopsy@1 → lesson → the author's card · the branch is untouched.
+// Done when: a conflict no brain can resolve (one side only) → autopsy@1 → lesson → repair lane · the branch is untouched.
 // Done when: a stale-base revert (the author's main merge dropped main's lines) is detected and the lines are restored.
 // Done when: lines the PR MOVED to another file are not a revert (the #42412 false refusal).
 // Done when: a lockfile conflict is resolved by code (main's copy ⊕ generator) — no LLM call.
@@ -34,7 +34,7 @@ interface World {
   remoteHead(ref: string): string;
 }
 
-function makeWorld(ctx: SimWorldScenarioContext, tag: string): World {
+export function makeWorld(ctx: SimWorldScenarioContext, tag: string): World {
   const root = mkdtempSync(join(ctx.universeRoot, `sm-${tag}-`));
   const origin = join(root, 'origin.git'); const dev = join(root, 'dev'); const land = join(root, 'land');
   const git = (args: string[], cwd = dev) => execFileSync('git', args, { cwd, encoding: 'utf8', env: { ...process.env, ...GIT_ENV }, stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -52,7 +52,7 @@ function makeWorld(ctx: SimWorldScenarioContext, tag: string): World {
   return w;
 }
 
-function cloneLand(w: World): void { w.git(['clone', '-q', w.origin, w.land], w.root); }
+export function cloneLand(w: World): void { w.git(['clone', '-q', w.origin, w.land], w.root); }
 
 const lines = (prefix: string, n: number, from = 0) => Array.from({ length: n }, (_, i) => `export const ${prefix}${i + from} = ${i + from};`).join('\n');
 
@@ -95,7 +95,7 @@ interface Fakes {
   intentAsks: { files: readonly string[]; waitMs: number }[]; ownerAsks: number; fixups: number;
 }
 
-function boundaries(w: World, prs: Record<number, string>, opts: {
+export function boundaries(w: World, prs: Record<number, string>, opts: {
   brain?: (name: string) => LlmResolve | null;
   onCheck?: (n: number) => void;
   /** checks verdict per call (1-based) — default green */
@@ -137,9 +137,9 @@ function boundaries(w: World, prs: Record<number, string>, opts: {
   return { b, f };
 }
 
-function envOf(w: World): SmartMergeEnv {
+export function envOf(w: World): SmartMergeEnv {
   const { known, generators } = kitKnownPatterns();
-  return { repo: w.land, remote: 'origin', mainBranch: 'main', landDir: join(w.root, 'land-graph'), known, generators, pushToPr: true };
+  return { repo: w.land, remote: 'origin', mainBranch: 'main', landDir: join(w.root, 'land-graph'), known, generators };
 }
 
 async function run(ctx: SimWorldScenarioContext, w: World, pr: number, b: SmartMergeBoundaries): Promise<SmartMergeRunResult> {
@@ -194,8 +194,8 @@ export const simWorldScenarios: SimWorldScenario[] = [
     },
   },
   {
-    id: 'SMART-MERGE-UNRESOLVABLE-CARD',
-    title: 'a conflict no brain resolves (one side only) → autopsy@1 → lesson → the author\'s card · branch untouched',
+    id: 'SMART-MERGE-UNRESOLVABLE-ASIDE',
+    title: 'a conflict no brain resolves (one side only) → autopsy@1 → lesson → repair lane · branch untouched',
     async run(ctx) {
       const w = makeWorld(ctx, 'card'); w.write('src/c.ts', `${lines('k', ctx.seed)}\nexport const slot = 0;\n`); w.commit('base'); w.push('main');
       w.branch('pr/3', 'main'); w.write('src/c.ts', `${lines('k', ctx.seed)}\nexport const prSide = 3;\n`); w.commit('feat: pr side'); w.push('pr/3');
@@ -205,8 +205,8 @@ export const simWorldScenarios: SimWorldScenario[] = [
       const { b, f } = boundaries(w, { 3: 'pr/3' }, { brain: () => async (_p, text) => oursOnly(text) });
       const r = await run(ctx, w, 3, b);
       ctx.recorder.event('card', { outcome: r.outcome, cls: r.cls, autopsy: r.autopsy, cards: f.cards.length, lessons: f.lessons });
-      if (r.outcome !== 'card' || r.cls !== 'merge-conflict' || f.cards.length !== 1 || f.lessons.length !== 1 || !r.autopsy || w.remoteHead('pr/3') !== before || !r.path.includes('autopsy'))
-        return fail('unresolvable conflict did not end in autopsy → lesson → card', { r, cards: f.cards, lessons: f.lessons });
+      if (r.outcome !== 'aside' || r.cls !== 'merge-conflict' || f.cards.length !== 0 || f.lessons.length !== 1 || !r.autopsy || w.remoteHead('pr/3') !== before || !r.path.includes('autopsy'))
+        return fail('unresolvable conflict did not end in autopsy → lesson → aside', { r, cards: f.cards, lessons: f.lessons });
       return { ok: true };
     },
   },
@@ -437,8 +437,8 @@ export const simWorldScenarios: SimWorldScenario[] = [
     },
   },
   {
-    id: 'SMART-MERGE-OWNER-MAIN-WINS',
-    title: 'the LLM still drops main lines → the owning supervisor says «main» → main wins the conflicting hunks, the PR keeps its other change · no card',
+    id: 'SMART-MERGE-OWNER-DROP-ASIDE',
+    title: 'A one-sided owner verdict cannot bypass the own-hunk guard',
     async run(ctx) {
       const w = makeWorld(ctx, 'owner'); w.write('src/c.ts', `${lines('k', ctx.seed)}\nexport const slot = 0;\n${lines('t', 6)}\n`); w.commit('base'); w.push('main');
       w.branch('pr/23', 'main'); w.write('src/c.ts', `${lines('k', ctx.seed)}\nexport const prSide = 3;\n${lines('t', 6)}\nexport const prTail = 1;\n`); w.commit('feat: pr side'); w.push('pr/23');
@@ -450,15 +450,15 @@ export const simWorldScenarios: SimWorldScenario[] = [
       const after = w.remoteHead('pr/23');
       const merged = fileAt(w, after, 'src/c.ts');
       ctx.recorder.event('owner-main', { outcome: r.outcome, owner: r.owner, path: r.path.join('>'), cards: f.cards.length });
-      if (r.outcome !== 'merged' || after === before || f.ownerAsks !== 1 || f.cards.length !== 0 || !r.path.includes('side') || !merged.includes('mainSide') || merged.includes('prSide') || !merged.includes('prTail')
-        || !r.resolutions.some((x) => x.type === 'owner:main' && x.brain === 'seat:TC'))
-        return fail('the owner\'s «main» verdict was not applied', { r, merged });
+      if (r.outcome !== 'aside' || after !== before || f.ownerAsks !== 1 || f.cards.length || !r.path.includes('side')
+        || !r.detail?.includes('own-hunk-lost') || !merged.includes('prSide') || !merged.includes('prTail'))
+        return fail('one-sided verdict bypassed the own-hunk guard', { r, merged });
       return { ok: true };
     },
   },
   {
-    id: 'SMART-MERGE-OWNER-SILENT-CARD',
-    title: 'the LLM drops main lines and the owner stays silent → autopsy → 👑 card last (asked before the card)',
+    id: 'SMART-MERGE-OWNER-SILENT-ASIDE',
+    title: 'the LLM drops main lines and the owner stays silent → autopsy → repair lane (asked before recovery)',
     async run(ctx) {
       const w = makeWorld(ctx, 'ownersilent'); w.write('src/c.ts', `${lines('k', ctx.seed)}\nexport const slot = 0;\n`); w.commit('base'); w.push('main');
       w.branch('pr/24', 'main'); w.write('src/c.ts', `${lines('k', ctx.seed)}\nexport const prSide = 3;\n`); w.commit('feat: pr side'); w.push('pr/24');
@@ -467,10 +467,10 @@ export const simWorldScenarios: SimWorldScenario[] = [
       const before = w.remoteHead('pr/24');
       const { b, f } = boundaries(w, { 24: 'pr/24' }, { brain: () => async (_p, text) => oursOnly(text), intent: () => [], owner: () => null });
       const r = await run(ctx, w, 24, b);
-      const ask = r.path.indexOf('ask-owner'); const card = r.path.indexOf('card');
+      const ask = r.path.indexOf('ask-owner'); const card = r.path.indexOf('aside');
       ctx.recorder.event('owner-silent', { outcome: r.outcome, owner: r.owner, path: r.path.join('>') });
-      if (r.outcome !== 'card' || f.ownerAsks !== 1 || r.owner !== 'silent' || ask < 0 || card < ask || f.cards.length !== 1 || w.remoteHead('pr/24') !== before)
-        return fail('the owner was not asked before the card', { r });
+      if (r.outcome !== 'aside' || f.ownerAsks !== 1 || r.owner !== 'silent' || ask < 0 || card < ask || f.cards.length !== 0 || w.remoteHead('pr/24') !== before)
+        return fail('the owner was not asked before recovery', { r });
       return { ok: true };
     },
   },
@@ -496,24 +496,24 @@ export const simWorldScenarios: SimWorldScenario[] = [
     },
   },
   {
-    id: 'SMART-MERGE-ARG-SKIP-OWNER',
-    title: 'ARG skip-llm (the resolver keeps failing) → the owning supervisor is asked, not the human card · «main» → merged without an LLM call',
+    id: 'SMART-MERGE-ARG-RESOLVE',
+    title: 'Low resolver success still collects intent and resolves both sides',
     async run(ctx) {
       const w = makeWorld(ctx, 'argskip'); w.write('src/c.ts', `${lines('k', ctx.seed)}\nexport const slot = 0;\n`); w.commit('base'); w.push('main');
       w.branch('pr/26', 'main'); w.write('src/c.ts', `${lines('k', ctx.seed)}\nexport const prSide = 3;\n`); w.commit('feat: pr side'); w.push('pr/26');
       w.branch('main', 'main'); w.git(['reset', '-q', '--hard', 'origin/main']); w.write('src/c.ts', `${lines('k', ctx.seed)}\nexport const mainSide = 2;\n`); w.commit('main side'); w.push('main');
       cloneLand(w);
       const env = envOf(w); mkdirSync(env.landDir, { recursive: true });
-      // the ledger saw the LLM fail in more runs than the llm-low-success rule's min_samples → ARG skip-llm fires
-      const rule = loadSmartMergeGraphPolicy().arg.rules.find((r) => r.action === 'skip-llm')!;
+      // the ledger saw the LLM fail in more runs than the llm-low-success rule's min_samples → ARG observes low success
+      const rule = loadSmartMergeGraphPolicy().arg.rules.find((r) => r.action === 'observe-llm')!;
       for (let i = 0; i < (rule.minSamples ?? 1); i++) appendFileSync(join(env.landDir, 'smart-merge.jsonl'), `${JSON.stringify({ at: Date.now() - 60_000, pr: 800 + i, outcome: 'card', conflictFiles: ['src/x.ts'], resolutions: [{ type: 'llm', ok: false }], resolver: loadSmartMergeGraphPolicy().llm.resolver })}\n`);
       const { b, f } = boundaries(w, { 26: 'pr/26' }, { intent: () => [], owner: () => ({ from: 'loop:train-manager@1', text: 'main' }) });
       const r = await run(ctx, w, 26, b);
       const merged = fileAt(w, w.remoteHead('pr/26'), 'src/c.ts');
       const calls = f.brainCalls.filter((c) => !c.endsWith(':unavailable')).length;
-      ctx.recorder.event('arg-skip-owner', { outcome: r.outcome, fired: r.adapt?.fired, calls, path: r.path.join('>') });
-      if (r.outcome !== 'merged' || !r.adapt?.skipLlm || calls !== 0 || f.ownerAsks !== 1 || f.cards.length !== 0 || !merged.includes('mainSide') || !r.path.includes('ask-owner'))
-        return fail('ARG skip-llm did not hand the conflict to the owner', { r, calls });
+      ctx.recorder.event('arg-resolve', { outcome: r.outcome, fired: r.adapt?.fired, calls, path: r.path.join('>') });
+      if (r.outcome !== 'merged' || !r.adapt?.lowLlmSuccess || calls !== 1 || f.ownerAsks !== 0 || f.cards.length !== 0 || !merged.includes('mainSide') || !merged.includes('prSide') || !r.path.includes('intent'))
+        return fail('Low success suppressed resolution', { r, calls });
       return { ok: true };
     },
   },

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FIXED-VM-ONBOARD-HOSTLIST-LITERAL-PROOF": {
+      "expect": "green",
+      "greenSince": "FIXED-VM-ONBOARD-HOSTLIST-LITERAL",
+      "reason": "Reserved fixed workers get measured without placement. Only released, ready ledger workers can enroll automatically."
+    }
+  }
+}

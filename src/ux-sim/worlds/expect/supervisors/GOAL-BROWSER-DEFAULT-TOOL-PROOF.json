@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-BROWSER-DEFAULT-TOOL-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21 BROWSER-DEFAULT-TOOL",
+      "reason": "Chat and MCP child each navigate through the desktop bridge."
+    }
+  }
+}

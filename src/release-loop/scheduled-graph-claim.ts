@@ -5,7 +5,7 @@ import { dirname } from 'node:path';
 /** A persistent at-most-once claim; uncertain/failed actions require reconciliation.
  * Never expire or steal a claim based on a timer: the prior side effect may have run. */
 export async function claimScheduledGraphAction(input: {
-  path: string; version: string; cutAt: string; phase: 'create' | 'cut';
+  path: string; version: string; cutAt: string; phase: 'create' | 'cut' | 'no-run-alert';
   run: () => Promise<void>;
 }): Promise<'done' | 'already-claimed'> {
   mkdirSync(dirname(input.path), { recursive: true });

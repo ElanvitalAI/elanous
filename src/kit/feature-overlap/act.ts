@@ -53,7 +53,7 @@ export function overlapPlan(map: OverlapMap, ports: Pick<OverlapActPorts, 'cases
     }
   }
   for (const s of map.suspects) if (!openIds.has(`abandon:${s.node.id}`)) out.push({ action: 'abandon-feature', target: `abandon:${s.node.id}`, why: `${s.node.id}[${s.node.stage}] idle ${Math.round(s.live.idleMin ?? 0)} min (${s.live.basis})` });
-  const strongNow = new Set(map.edges.filter(e => e.level === 'strong').map(e => `strong:${pair(e)}`));
+  const strongNow = new Set(map.edges.filter(e => e.next === 'serialize').map(e => `strong:${pair(e)}`));
   // an abandon case settles once its node is no longer a suspect: alive again (weight back) or gone (handed off · ended)
   const suspectNow = new Set(map.suspects.map(s => `abandon:${s.node.id}`));
   const settle = [...openIds].filter(id => (id.startsWith('strong:') && !strongNow.has(id)) || (id.startsWith('abandon:') && !suspectNow.has(id)));

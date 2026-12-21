@@ -35,7 +35,7 @@ function signalIsValid(signal: Record<string, unknown>): boolean {
 }
 
 /** One authenticated world namespace. Signals share one cursor; recall keeps the existing Elan area/run rules. */
-export async function handleElanRemote(req: Request, options: { stateRoot: string; token: string; universe: 'prod' | 'test' }) {
+export async function handleElanRemote(req: Request, options: { stateRoot: string; token: string; universe: 'prod' | 'test'; rememberOnly?: boolean }) {
   const bad = () => Response.json({ error: 'Invalid Elan request' }, { status: 400 });
   if (req.method !== 'POST') return Response.json({ error: 'Method not allowed' }, { status: 405 });
   if (!options.token || !matches(req.headers.get('authorization') ?? '', `Bearer ${options.token}`))
@@ -53,6 +53,8 @@ export async function handleElanRemote(req: Request, options: { stateRoot: strin
 
   const envelope = object(body.envelope);
   const mutation = object(envelope.mutation);
+  if (options.rememberOnly && (body.action !== 'deliver' || mutation.kind !== 'remember'))
+    return Response.json({ error: 'Forbidden' }, { status: 403 });
   if (body.action === 'signals' || (body.action === 'deliver' && mutation.kind === 'signal')) {
     const signal = object(mutation.signal);
     if (body.action === 'signals' ? !count(body.after) : !identifier(envelope.id) || !signalIsValid(signal)) return bad();
@@ -89,9 +91,9 @@ export async function handleElanRemote(req: Request, options: { stateRoot: strin
   return Response.json({ accepted: true });
 }
 
-export async function liveElanRemote(req: Request, stateRoot: string, universe: 'prod' | 'test') {
+export async function liveElanRemote(req: Request, stateRoot: string, universe: 'prod' | 'test', rememberOnly = false) {
   let token: string;
   try { token = readElanRemoteToken(process.env.ELANOUS_ELAN_REMOTE_TOKEN_FILE ?? ''); }
   catch { return Response.json({ error: 'Elan remote is disabled' }, { status: 503 }); }
-  return handleElanRemote(req, { stateRoot, token, universe });
+  return handleElanRemote(req, { stateRoot, token, universe, rememberOnly });
 }

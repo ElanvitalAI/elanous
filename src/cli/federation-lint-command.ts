@@ -23,7 +23,7 @@ export function registerFederationLint(fed: Command): void {
 }
 
 /** Compare the on-disk peer list before ELS can fill missing entries from the declaration. */
-export function lintElsPeers(config: WorkspaceConfig, registry: HostRegistry): LintFinding[] {
+export function lintElsPeers(config: WorkspaceConfig, registry: HostRegistry, perPeer = false): LintFinding[] {
   const authority = config.hq?.authorityLocation?.toLowerCase();
   const declared = new Set(Object.entries(config.hosts)
     .filter(([name, host]) => name.toLowerCase() !== authority && host.ssh.toLowerCase() !== authority)
@@ -31,6 +31,10 @@ export function lintElsPeers(config: WorkspaceConfig, registry: HostRegistry): L
   const registered = new Set(registry.hosts.filter(host => host.kind !== 'herdr').map(host => host.name));
   const missing = [...declared].filter(name => !registered.has(name)).sort();
   const unexpected = [...registered].filter(name => !declared.has(name)).sort();
+  if (perPeer) return [
+    ...(registry.problem ? [registry.problem] : []), ...registry.rejected,
+    ...missing.map(h => 'missing ' + h), ...unexpected.map(h => 'unexpected ' + h),
+  ].map(issue => ({ level: 'error', code: 'els-hosts-drift', message: 'els peers: ' + issue }));
   const details = [
     ...(registry.problem ? [registry.problem] : []),
     ...registry.rejected,
@@ -44,7 +48,7 @@ export function lintElsPeers(config: WorkspaceConfig, registry: HostRegistry): L
 }
 
 /** The lint over the live readers — `eln org` and the org-change kit call this after a change. */
-export async function federationLintLive(file?: string): Promise<import('../federation/lint.js').LintFinding[]> {
+export async function federationLintLive(file?: string, perPeer = false): Promise<import('../federation/lint.js').LintFinding[]> {
   const decl = readDeclaration(file);
   if (!decl.config) return decl.errors.map(message => ({ level: 'error' as const, code: 'declaration', message }));
   const { mergeOrg, LOOP_AGENT_ROLES } = await import('../org/org-map.js');
@@ -59,9 +63,9 @@ export async function federationLintLive(file?: string): Promise<import('../fede
   const { elsHostName } = await import('../els/protocol.js');
   const { elanousStateRoot } = await import('../autopilot/state-paths.js');
   return [
-    ...lintRemoteHostInventory(decl.config, elsHostName(), loadHostRegistry(elsHostsPath(effectiveInstanceRoot()))),
+    ...lintRemoteHostInventory(decl.config, elsHostName(), loadHostRegistry(elsHostsPath(effectiveInstanceRoot())), perPeer),
     ...decl.warnings.map(message => ({ level: 'warning' as const, code: 'declaration', message })),
-    ...lintElsPeers(decl.config, loadHostRegistry(elsHostsPath(elanousStateRoot()))),
+    ...lintElsPeers(decl.config, loadHostRegistry(elsHostsPath(elanousStateRoot())), perPeer),
     ...lintFederationDrift({
       config: decl.config, org, nonTabRoles: [...LOOP_AGENT_ROLES, 'proxy'],
       seatRoles: { exact: roles.seats.filter(s => !/[*?[]/.test(s.key)).map(s => ({ seat: s.key, kind: s.rule.kind })), ...(roles.hands ? { handsHome: roles.hands.homeWorkspace } : {}), ...(roles.naming ? { handPrefix: roles.naming.hand.prefix } : {}) },

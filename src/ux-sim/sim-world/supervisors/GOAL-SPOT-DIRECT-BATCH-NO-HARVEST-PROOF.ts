@@ -2,12 +2,12 @@
 // S: 12-20 canary 5 — spot 57b207d0 implemented a goal with a real brain and committed bd64ffb on a local self-impl branch, but a
 //    spot has no gh, so the draft PR failed · the direct `eln fleet batch` path has no conductor harvest (SPOT-SHIP-VIA-HQ), so the
 //    commit stranded on a host that is taken back.
-// Q: through the real batch runner, is a code goal whose capsule would run on a spot (by the `spot-` name or the resource fact
+// Q: through the real batch runner, is a code goal whose capsule would run on a spot (by the `billing:spot` tag or the resource fact
 //    `preemptible`) refused BEFORE launch — locally (no spawn) and on the leased remote path (the spot is skipped before its probe,
 //    the next permanent host runs it, and a spot-only census is refused) — while a permanent host and a plain (non-code) body on a
 //    spot still run?
 // REAL path: runFleetBatch (planFleetBatch · runOne · runRemote) · isSpotHost · spotNoHarvestLine · loadFleetBatchPolicy.
-// Fakes: the fleet (spawn records the host and stops there), the remote dispatch, the host facts · seeds 1..2: the spot by name /
+// Fakes: the fleet (spawn records the host and stops there), the remote dispatch, the host facts · seeds 1..2: the spot by tag /
 //   by the `preemptible` fact.
 // Literal expectations · no ssh · no LLM · no shadow mode.
 import { loadFleetBatchPolicy, runFleetBatch, type BatchBodyKinds, type RunFleetBatchInput } from '../../../worker/fleet-batch.js';
@@ -18,11 +18,11 @@ const KINDS: BatchBodyKinds = { completions: ['report'], codeCompletions: [], de
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'GOAL-SPOT-DIRECT-BATCH-NO-HARVEST-PROOF',
-  title: '직접 fleet batch 는 스팟(이름 spot- · preemptible 사실)에 코드 캡슐을 발사 전 거절 — 로컬은 spawn 0 · 원격은 스팟 건너뛰고 상시 호스트로 · 스팟뿐이면 거절 · 상시 호스트와 plain 본문은 그대로',
+  title: 'Direct code batches refuse spot workers identified by billing tags or preemptible facts before launch',
   async run(ctx) {
     for (const seed of [1, 2]) {
-      const spot = seed === 1 ? 'spot-57b207d0' : 'gcp-p7';
-      const facts = seed === 1 ? [] : [{ host: 'gcp-p7', preemptible: true }];
+      const spot = 'sim-worker-' + seed;
+      const facts = seed === 1 ? [{ host: spot, tags: ['billing:spot'] }] : [{ host: spot, preemptible: true }];
       const spotHost = (h: string) => isSpotHost(h, facts);
       const spawned: string[] = [];
       const fleetOn = (host: string): RunFleetBatchInput['fleet'] => ({

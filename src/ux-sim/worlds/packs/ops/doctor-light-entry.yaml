@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: DOCTOR-LIGHT-ENTRY
+    module: src/ux-sim/sim-world/ops/doctor-light-entry.ts

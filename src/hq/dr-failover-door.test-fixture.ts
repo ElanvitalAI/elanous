@@ -30,6 +30,6 @@ const ports: DoorPorts = {
     return { status: 1, stdout: '', stderr: 'unexpected' };
   },
 };
-const rc = await drFailoverDoorMain([...process.argv.slice(2), '--config-dir', join(home, 'cfg')], ports, () => {});
+const rc = await drFailoverDoorMain([...process.argv.slice(2), '--config-dir', join(home, 'cfg')], ports, console.log);
 console.log(`rc=${rc}`);
 process.exit(rc);

@@ -229,3 +229,27 @@ test('an off actor revived during retirement keeps its original owner and the ap
   expect(readResourceLedger(path)).toEqual([paused, resume]);
   expect(foldWorld(readResourceLedger(path), now).actors[0]).toMatchObject({ owner: 'OP', state: 'live' });
 });
+
+test('compaction keeps the first effective maximum beat per actor across delayed and failed sweeps', () => {
+  const policy = parseCompactPolicy(readFileSync(compactPolicyPath(), 'utf8'));
+  const a = 'loop:first', b = 'loop:second';
+  const rows = [
+    sweep('scope', { beats: { [a]: at(10) } }), // before declaration, ignored
+    ...[a, b].map(id => decl({ id, kind: 'loop', mode: 'owner', registered: true })),
+    sweep('scope', { appeared: [a, b] }, at(1)),
+    sweep('scope', { beats: { [a]: at(2) } }, at(2)),
+    sweep('scope', { beats: { [a]: at(3), [b]: at(3) } }, at(3)),
+    sweep('scope', { beats: { [a]: at(4) } }, at(4)),
+    sweep('scope', { beats: { [a]: at(4).replace('.000Z', 'Z') } }, at(5)),
+    sweep('scope', { beats: { [a]: at(2) } }, at(6)),
+    sweep('scope', { ok: false, beats: { [b]: at(7) } }, at(7)),
+  ];
+  recordWorldEvents(rows, path);
+  const now = new Date(at(60 * policy.archiveKeepDays * 24));
+  const report = compactResourceLedger(path, { ...policy, minBytes: 0 }, now);
+  const live = readResourceLedger(path);
+  expect(foldWorld(live, now)).toEqual(foldWorld(rows, now));
+  expect(report.movedRows).toBe(3);
+  expect(readFileSync(report.segment!, 'utf8').trim().split('\n').map(s => JSON.parse(s)))
+    .toEqual([rows[0], rows[4], rows[7]]);
+});

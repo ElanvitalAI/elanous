@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-STAGE-ELASTIC-JUDGE-FLEET-SHARE-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-STAGE-ELASTIC-JUDGE-FLEET-SHARE-PROOF.ts

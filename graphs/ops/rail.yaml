@@ -6,7 +6,7 @@ graph_id: rail
 version: 1
 ops:
   owner: RELEASE-ROCKET
-  purpose: 정규 2시간 ⊕ 수시(P0 수리 착지 직후 · `eln loop trigger emit rail.now --data why=… actor=…`) 레일 — 잠금 → main fetch → 설치 → 트리거 재등록 → 레일 원장 rc → update-all → els 재기동
+  purpose: 정규 2시간 ⊕ 수시(main-RED repair or CEO-urgent · `eln loop trigger emit rail.now --data why=… actor=…`) 레일 — 잠금 → main fetch → 설치 → 트리거 재등록 → 레일 원장 rc → update-all → els 재기동
   replaces:
     - '{seatState}/OP/tools/rail-now.sh'
     - '{seatState}/OP/tools/rail-now-1127.sh'
@@ -22,7 +22,7 @@ ops:
     # 재시도 간선은 잠금부터 다시 들어간다(실패 경로가 이미 잠금을 풀었다) · fetch 는 멱등.
     reentry: { fetch: lock, install: lock, ledger-rc: lock, update-all: lock, els-restart: lock }
     on_fail: { fetch: retry-edge, install: retry-edge, update-all: retry-edge, els-restart: retry-edge }
-  inputs: { why: text, actor: actor, hosts: text, expected_sha: head40 }
+  inputs: { why: text, actor: actor, hosts: text, expected_sha: head40, urgent_sha: head40 }
 supervisors:
   - { ref: 'loop:release-rocket@1', role: primary, scope: run, authority: [reroute, repair, hitl] }
 loop:
@@ -37,10 +37,11 @@ loop:
   trigger:
     condition:
       when:
-        event: { ledger: '{stateRoot}/loops/trigger-events.jsonl', match: { topic: rail.now }, inputs: [why, actor, hosts, expected_sha, recovery_key] }
+        event: { ledger: '{stateRoot}/loops/trigger-events.jsonl', match: { topic: rail.now }, inputs: [why, actor, hosts, expected_sha, urgent_sha, recovery_key] }
       max_wait_min: 120
       on_max_wait: fire
       cooldown_min: 10
+      cooldown_exempt_input: urgent_sha
       cooldown_file: '{stateRoot}/ops-graphs/rail.done'
       coalesce_pending: true
   goal:
@@ -122,7 +123,7 @@ nodes:
     kind: agent
     recipe: 'cmd:ops-step'
     max_visits: 3
-    input: { run: 'ELANOUS_TRACK=OP els update-all', cwd: '{seatState}/../seats/OP', timeout_ms: 1500000 }
+    input: { run: 'ELANOUS_TRACK=OP els update-all --background', cwd: '{seatState}/../seats/OP', timeout_ms: 1500000 }
   - node_id: trigger-register
     kind: agent
     recipe: 'cmd:ops-step'

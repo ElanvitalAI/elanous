@@ -1,3 +1,4 @@
+import { mainOverlap } from '../land-overlap/index.js';
 import { Glob } from 'bun';
 import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -104,7 +105,8 @@ export function carryReceipt(input: Input): Decision {
   function measure(): string | null {
     const policy: Policy = input.policy ?? parse(readFileSync(join(policies, 'receipt-carry.yaml'), 'utf8'));
     rerun = policy.kinds.win?.rerun;
-    const paths = pathsFor(policy, kind).map(pattern => new Glob(pattern));
+    const patterns = pathsFor(policy, kind);
+    const paths = patterns.map(pattern => new Glob(pattern));
     // Waiver reason is display-only (must be readable text), never a verdict input: authority = baseline === true ⊕ runner baseline row.
     if ('waiverReason' in input || 'baseline' in input) {
       if (!waiverReason?.trim()) return 'unreadable waiver reason';
@@ -122,11 +124,11 @@ export function carryReceipt(input: Input): Decision {
     if (input.baseline && !runnerBaseline(input.stateRoot ?? effectiveInstanceRoot(), pr, oldHead, before.mergeBase)) {
       return 'no matching runner baseline for PR failures';
     }
-    const diff = git(['diff', '--no-renames', '--name-only', '-z', before.mergeBase, after.mergeBase]);
-    if (diff.status !== 0 || (diff.stdout && !diff.stdout.endsWith('\0')) || diff.stdout.includes('\uFFFD')) return 'main diff unmeasured';
-    evidence.mainFiles = diff.stdout.split('\0').filter(Boolean);
-    evidence.overlap = evidence.mainFiles.filter(file => paths.some(g => g.match(file)));
-    if (evidence.overlap.length) return 'main touches relevant paths';
+    const impact = mainOverlap(git, oldHead, after.mergeBase, before.mergeBase, patterns);
+    if (!impact) return 'main diff unmeasured';
+    evidence.mainFiles = [...impact.mainFiles];
+    evidence.overlap = impact.paths;
+    if (impact.verdict !== 'disjoint') return 'main touches relevant paths';
     const a = identityAt(git, before.head, before.mergeBase, identity);
     const b = identityAt(git, after.head, after.mergeBase, identity);
     if (!a.ok || !b.ok || !a.files || !b.files) return 'own change unmeasured';
@@ -183,4 +185,26 @@ export function carryReceipt(input: Input): Decision {
     }
   } catch { return { verdict: 'rerun', why: 'carry audit unavailable', evidence }; }
   return { verdict, why, evidence };
+}
+
+/** The one re-gate of (PR ⊕ head) on the desk: none · open (queued/running) · done · failed (failed/lost/cancelled). */
+export type RegateState = 'none' | 'open' | 'done' | 'failed';
+export type MainCarry = { readonly verdict: 'carry' | 'rerun' | 'aside'; readonly why: string };
+
+/**
+ * SMART-RECEIPT-COMMON — a GREEN same-head receipt after main moved past its base (TRAIN-REGATE-SPENT-CARRY · 대표 12-21 13:2x
+ * «재검사는 스마트 영수증 활약 범위»). The ONE decision; the train, the desk and rehome follow its verdict:
+ *   carry = main disjoint · touching · unmeasured (the train's combined check on current main is the proof) · or the head's one
+ *           re-gate already done (its receipt is the newest; no second re-gate of the same head)
+ *   rerun = main overlapping (shared paths or type roots) and the head was never re-gated — ONE cheap re-gate (pregate-light)
+ *   aside = overlapping and the one re-gate failed (desk retries spent) — the repair lane, never the desk again
+ * S: 12-21 13:10 KST 212 «re-gate … already done (desk retries spent)» rows in 30 min (5 heads × 20 · train landed 1/30 min):
+ *    #48918 re-gated every non-disjoint impact and asked the desk again each pick for a head it had already re-gated.
+ */
+export function carryAcrossMain(impact: string | undefined, regate: () => RegateState): MainCarry {
+  if (impact !== 'overlapping') return { verdict: 'carry', why: `main ${impact ?? 'unmeasured'} since pregate · carried (train check on current main)` };
+  const state = regate();
+  if (state === 'done') return { verdict: 'carry', why: 'main overlapping since pregate · re-gate already done · carried' };
+  if (state === 'failed') return { verdict: 'aside', why: 'main overlapping since pregate · re-gate failed (desk retries spent) · repair lane' };
+  return { verdict: 'rerun', why: 'Main impact since pregate' };
 }

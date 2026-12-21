@@ -61,7 +61,12 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const ports: Partial<CoordinatorTickPorts> = {
       stateRoot: root, now,
       agentPorts: async (card) => ({ memory: fileAgentMemory(root, card.id, card.supervisor), llm: null,
-        post: (key) => { mailed.push(key); return mailed.length; }, beat: () => {}, close: () => {} }),
+        post: (key) => {
+          mailed.push(key);
+          // A new board arrives after judgement, while the breach notification is being sent.
+          if (key.startsWith('kpi-breach:train-manager:')) situation(31);
+          return mailed.length;
+        }, beat: () => {}, close: () => {} }),
       loadBody: async (_id, env) => createTrainManagerBody(env, { readLedger: () => readLedger(root), listPrs: async () => [], policy: () => null,
         post: (key) => { mailed.push(key); return null; } }),
       nodeRunners: () => ({ 'risk-report.respond': async () => 'ok' as const }),
@@ -87,6 +92,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     mem.writeState({ ...mem.readState(), kpiOk: false, breachSince: openSince });
     await tickOnce();
     const onDisk = JSON.parse(readFileSync(join(home, 'last-tick.json'), 'utf8'));
+    const latest = coordinatorKpi('train-manager', 'TRAIN-MANAGER', root, now);
+    ctx.recorder.event('organ-target.mid-tick-update', { latest, recorded: onDisk.kpiLine, verdict: onDisk.kpiOk });
+    if (latest?.ok !== true || onDisk.kpiOk !== false || onDisk.flowKpiOk !== false) {
+      return fail('A board update during escalation must not replace the missed flow verdict', { latest, recorded: onDisk.kpiLine, verdict: onDisk.kpiOk });
+    }
     // Use the phase show report at the tick clock, including the target displayed in its gap table.
     const { active, rows } = liveActive(root, now.getTime());
     const defs = liveAgentDefs(policy);

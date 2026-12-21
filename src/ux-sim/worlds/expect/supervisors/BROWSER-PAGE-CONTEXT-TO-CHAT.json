@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/BROWSER-PAGE-CONTEXT-TO-CHAT": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Real page and password expressions feed a bounded, masked chip only from a current human tab with a listening chat."
+    }
+  }
+}

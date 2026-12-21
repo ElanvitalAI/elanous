@@ -1,3 +1,5 @@
+import { registerDeviceLane } from './browser-device-lane.js';
+import { registerDesktopVerbs, type BrowserDoorDeps } from './browser-door.js';
 /**
  * 🎨⭐⭐ **`src/browser-annotate/` 원장을 «부를 수 있는 문»** (2026-09-01 · 42차).
  *
@@ -122,7 +124,7 @@ export function describePage(page: PickedPage): string {
   return `   🖥️ 대상: ${page.url}${many}`;
 }
 
-export interface BrowserAnnotateDeps {
+export interface BrowserAnnotateDeps extends BrowserDoorDeps {
   out?: { log: (s: string) => void };
   readFile?: (path: string) => string;
   /** ⛔ 실제 CDP 대신 목을 넣을 수 있어야 «배선»을 시험이 문다. */
@@ -195,8 +197,11 @@ export function registerBrowserAnnotateCommand(program: Command, deps: BrowserAn
   };
 
   const browser = program.command('browser').description(
-    '🎨 봇이 모는 브라우저 페이지 «안»에 그린다 — 도형 · 캔들 차트 · 지우기',
+    'Drive the desktop browser, manage profiles and annotate pages.',
   );
+
+  registerDeviceLane(browser, out.log.bind(out), exit);
+  registerDesktopVerbs(browser, out.log.bind(out), exit, deps);
 
   browser.command('annotate')
     .description('도형을 그린다 (⛔ 「그렸다」가 아니라 «보이나»를 판정으로 낸다)')

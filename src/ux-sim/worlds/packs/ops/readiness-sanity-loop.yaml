@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: READINESS-SANITY-LOOP
+    module: src/ux-sim/sim-world/ops/readiness-sanity-loop.ts

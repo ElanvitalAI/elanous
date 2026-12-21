@@ -1,3 +1,4 @@
+import { reviewFacts } from './review-index.js';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { gitAt } from '../../git-fs/smart-run.js';
@@ -8,7 +9,7 @@ import { loadJudgeStandards } from '../judge-standards/index.js';
 import { openCore, reviewScenePass, type ReviewFinding, type ScenePass } from '../review-loop/proof.js';
 import { stageLedgerPath, type StageRow } from '../stage-ledger/index.js';
 import {
-  fileReviewLedgerStore, projectReviewLedger, readJudgeReview, readLandReview, REVIEW_STAGE, reviewSubject,
+  projectReviewLedger, readJudgeReview, readLandReview, REVIEW_STAGE, reviewSubject,
   type ReviewLedgerProjection, type ReviewStageEntry,
 } from '../stage-ledger/review.js';
 
@@ -96,7 +97,7 @@ function rotatedProjection(path: string): ReviewLedgerProjection | null {
   if (!existsSync(path)) return null;
   try {
     const st = statSync(path);
-    const key = `${st.mtimeMs}:${st.size}`;
+    const key = `${st.ino}:${st.ctimeMs}:${st.size}`;
     const hit = rotatedMemo.get(path);
     if (hit?.key === key) return hit.projection;
     const rows: StageRow[] = [];
@@ -123,10 +124,14 @@ function projectionFor(stateRoot: string, live: ReviewLedgerProjection, subject:
   return live;
 }
 
-export function contractReviewEvidence(stateRoot: string, pr: number, head: string, receipt?: PregateReceipt | null, repo?: string) {
-  const read = fileReviewLedgerStore(stateRoot).read();
-  if (!read.ok) return { reviewCoreClear: false, securityClear: false, error: read.error ?? 'review ledger unreadable' };
-  const projection = projectionFor(stateRoot, projectReviewLedger(read.rows), reviewSubject(pr, head));
+export function contractReviewEvidence(stateRoot: string, pr: number, head: string, receipt?: PregateReceipt | null, repo?: string): LandedReviewEvidence {
+  const read = reviewFacts(stateRoot, pr);
+  if ('error' in read) return { reviewCoreClear: false, securityClear: false, error: read.error };
+  return evidenceFrom(stateRoot, read.projection, pr, head, receipt, repo);
+}
+
+function evidenceFrom(stateRoot: string, live: ReviewLedgerProjection, pr: number, head: string, receipt?: PregateReceipt | null, repo?: string) {
+  const projection = projectionFor(stateRoot, live, reviewSubject(pr, head));
   const review = readJudgeReview(projection, pr, head);
   const entry = projection.entries.get(reviewSubject(pr, head));
   const accepted = readLandReview(projection, pr, head);
@@ -202,6 +207,21 @@ export function savedReviewAt(stateRoot: string, pr: number, head: string): Revi
 const finishedEntry = (e: ReviewStageEntry | undefined): e is ReviewStageEntry =>
   !!e?.reviewed && !e.failed && !e.overload && (e.state === 'result' || e.state === 'consumed');
 
+const history = new WeakMap<ReviewLedgerProjection, Map<number, ReviewStageEntry[]>>();
+function entriesOf(proj: ReviewLedgerProjection, pr: number) {
+  let buckets = history.get(proj);
+  if (!buckets) {
+    buckets = new Map();
+    for (const entry of proj.entries.values()) {
+      const entries = buckets.get(entry.pr) ?? [];
+      entries.push(entry);
+      buckets.set(entry.pr, entries);
+    }
+    history.set(proj, buckets);
+  }
+  return buckets.get(pr) ?? [];
+}
+
 /** Every finished review entry of `pr` across the live ledger and its rotated generations, newest first. */
 function finishedEntriesOf(stateRoot: string, live: ReviewLedgerProjection, pr: number): ReviewStageEntry[] {
   const path = stageLedgerPath(stateRoot, REVIEW_STAGE);
@@ -209,7 +229,7 @@ function finishedEntriesOf(stateRoot: string, live: ReviewLedgerProjection, pr: 
   const gens = [live, ...Array.from({ length: ROTATED_GENERATIONS }, (_, i) => rotatedProjection(`${path}.${i + 1}`))];
   for (const proj of gens) {
     if (!proj) continue;
-    for (const [subject, e] of proj.entries) if (e.pr === pr && !out.has(subject) && finishedEntry(e)) out.set(subject, e);
+    for (const e of entriesOf(proj, pr)) if (!out.has(e.subject) && finishedEntry(e)) out.set(e.subject, e);
   }
   const at = (e: ReviewStageEntry) => Date.parse(e.finishedAt ?? e.updatedAt ?? '') || 0;
   return [...out.values()].sort((a, b) => at(b) - at(a));
@@ -223,11 +243,10 @@ function sceneAbsent(entry: ReviewStageEntry | undefined, registered: ((scene: s
 
 export function contractReviewAtLanded(stateRoot: string, pr: number, landedHead: string, deps: LandedReviewDeps = {}): LandedReviewEvidence {
   const head = landedHead.trim().toLowerCase();
-  const direct = contractReviewEvidence(stateRoot, pr, head, deps.receipt?.(head), deps.repo);
-  if ('error' in direct && direct.error) return direct;
-  const read = fileReviewLedgerStore(stateRoot).read();
-  if (!read.ok) return direct;
-  const live = projectReviewLedger(read.rows);
+  const read = reviewFacts(stateRoot, pr);
+  if ('error' in read) return { reviewCoreClear: false, securityClear: false, error: read.error };
+  const live = read.projection;
+  const direct = evidenceFrom(stateRoot, live, pr, head, deps.receipt?.(head), deps.repo);
   const atLanded = projectionFor(stateRoot, live, reviewSubject(pr, head)).entries.get(reviewSubject(pr, head));
   const absent = (e: ReviewStageEntry | undefined, clear: boolean) => {
     const a = clear ? [] : sceneAbsent(e, deps.sceneRegistered);
@@ -251,8 +270,9 @@ export function contractReviewAtLanded(stateRoot: string, pr: number, landedHead
     let m: IdentityMatch;
     try { m = deps.carries(e.head, head); } catch (err) { m = { same: false, unmeasured: true, reason: `identity error: ${String(err).slice(0, 80)}` }; }
     if (!m.same) { why.push(`${e.head.slice(0, 12)}: ${m.unmeasured ? 'unmeasured — ' : ''}${m.reason}`); continue; }
-    const carried = contractReviewEvidence(stateRoot, pr, e.head, deps.receipt?.(e.head), deps.repo);
-    return { ...carried, reviewCarriedFrom: e.head, reviewCarryVia: m.via, ...absent(e, carried.reviewCoreClear) };
+    const carried = evidenceFrom(stateRoot, live, pr, e.head, deps.receipt?.(e.head), deps.repo);
+    // The review-clear door covers review_core. Security evidence stays bound to the landed head.
+    return { ...direct, reviewCoreClear: carried.reviewCoreClear, reviewCarriedFrom: e.head, reviewCarryVia: m.via, ...absent(e, carried.reviewCoreClear) };
   }
   return { ...direct, reviewCarryWhy: `no review at the landed head · not carried: ${why.slice(0, 3).join(' · ')}` };
 }

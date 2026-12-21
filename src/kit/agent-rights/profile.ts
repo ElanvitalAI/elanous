@@ -17,6 +17,7 @@
 //   agent.yaml `rights:` block / 수복과 인계 = backup ⊕ undo argv on the ledger · deny = one L0 card · exec failure = refused line.
 import { existsSync, readFileSync } from 'node:fs';
 import { basename, isAbsolute, join, normalize, resolve } from 'node:path';
+import { actionPrompt, installedCommands, targetCommands, vocabularyGap, type CommandSource } from '../elan-organ/action-commands.js';
 import { parse } from 'yaml';
 import { loadRights, parseRights, rightsPrompt, runRight, type RightNotice, type RightOutcome, type RightsPorts, type RightsTable } from './index.js';
 
@@ -71,7 +72,13 @@ export interface RightsProfileDef {
   readonly decider: Readonly<Record<DenyCategory, string>>;
 }
 /** What one agent runs with: the profile ⊕ its own tables (index.ts) — the `also:` rows. */
-export interface EffectiveRights { readonly profile: RightsProfileDef; readonly tables: readonly RightsTable[]; readonly refs: readonly string[] }
+export interface EffectiveRights {
+  readonly profile: RightsProfileDef;
+  readonly tables: readonly RightsTable[];
+  readonly refs: readonly string[];
+  /** Simulated installations supply their own Commander inventory. */
+  readonly commands?: CommandSource;
+}
 
 const isObj = (x: unknown): x is Record<string, unknown> => !!x && typeof x === 'object' && !Array.isArray(x);
 const s = (x: unknown): string => (typeof x === 'string' ? x.trim() : typeof x === 'number' ? String(x) : '');
@@ -372,7 +379,7 @@ export async function runProfileCommand(eff: EffectiveRights, cmd: Record<string
     const to = p.deny.find(r => r.id === sem.id)?.to ?? p.decider[sem.category];
     return denied(sem.id, `${sem.category} — ${to} 결정`, `${sem.id}: 거부 목록 ${sem.id}(${sem.category} · 의미 범주) — 실행 안 함 → ${to} 카드`, to);
   }
-  if (id === 'run') return runArgv(p, cmd, ports, ctx);
+  if (id === 'run') return runArgv(eff, cmd, ports, ctx);
   if (id === 'write') return runWrite(p, cmd, ports, ctx);
   for (const t of eff.tables) {
     if (!tablePorts) break;
@@ -382,7 +389,8 @@ export async function runProfileCommand(eff: EffectiveRights, cmd: Record<string
   return null;
 }
 
-async function runArgv(p: RightsProfileDef, cmd: Record<string, unknown>, ports: ProfilePorts, ctx: ProfileContext): Promise<RightOutcome> {
+async function runArgv(eff: EffectiveRights, cmd: Record<string, unknown>, ports: ProfilePorts, ctx: ProfileContext): Promise<RightOutcome> {
+  const p = eff.profile;
   const argv = Array.isArray(cmd.argv) ? cmd.argv.map(x => (typeof x === 'string' ? x : typeof x === 'number' ? String(x) : '')) : [];
   let hosts: readonly string[] = [];
   try { hosts = ports.hosts(); } catch { hosts = []; }
@@ -415,15 +423,28 @@ async function runArgv(p: RightsProfileDef, cmd: Record<string, unknown>, ports:
     const again = checkArgv({ ...p, deny: p.deny.filter(r => !c.rules.includes(r)) }, argv, hosts);
     if (again.verdict !== 'allow') return again.verdict === 'refuse' ? { status: 'refused', id: 'run', line: `run «${short}»: ${again.why}`, refs: [] }
       : denied(again.rules[0]!.id, again.rules[0]!.why, `run «${short}»: 거부 목록 ${again.rules[0]!.id} → ${deciderOf(p, again.rules[0]!)} 카드`, deciderOf(p, again.rules[0]!));
-    const res = exec(p, argv, again, cmd, ports, ctx);
+    const res = execUnit(eff, argv, again, cmd, ports, ctx);
     return res.status === 'done' && notices.length ? { ...res, notices } : res;
   }
-  return exec(p, argv, c, cmd, ports, ctx);
+  return execUnit(eff, argv, c, cmd, ports, ctx);
 }
 
-function exec(p: RightsProfileDef, argv: readonly string[], c: Extract<CheckResult, { verdict: 'allow' }>, cmd: Record<string, unknown>, ports: ProfilePorts, ctx: ProfileContext): RightOutcome {
+function execUnit(eff: EffectiveRights, argv: readonly string[], c: Extract<CheckResult, { verdict: 'allow' }>, cmd: Record<string, unknown>, ports: ProfilePorts, ctx: ProfileContext): RightOutcome {
+  const p = eff.profile;
   const unit = c.remote?.unit ?? c.unit;
   const base = c.remote ? argv.slice(argv.indexOf(c.remote.host) + 1) : argv;
+  const binary = base[0];
+  if (binary === 'eln' || binary === 'elanous' || unit.id === 'elanous-tree') {
+    const tree = unit.id === 'elanous-tree';
+    const args = base.slice(tree ? unit.argv.length : 1);
+    const timeoutMs = p.timeoutSec * 1000; // not-policy: seconds to milliseconds
+    // Relative PATH entries resolve under the expanded profile cwd. Use the action port for that lookup.
+    const table = c.remote || tree || (p.cwd && !eff.commands)
+      ? targetCommands(ports, argv.slice(0, argv.length - args.length), timeoutMs, c.remote ? undefined : p.cwd)
+      : (eff.commands ?? installedCommands)(binary!, timeoutMs);
+    const gap = vocabularyGap(table, args);
+    if (gap) return { status: 'refused', id: 'run', line: gap, refs: [] };
+  }
   let backup: string | null = null;
   if (unit.backup && !c.remote) {
     try {
@@ -505,13 +526,17 @@ function runWrite(p: RightsProfileDef, cmd: Record<string, unknown>, ports: Prof
   return { status: 'done', id: 'write', line: `write ${cut(path, 80)} ok${backup ? ` · 백업 ${backup}` : ' (새 파일)'} · 되돌리기 ${undo.join(' ')}`, refs: [ref] };
 }
 
-/** The voice's «할 수 있는 명령» lines for the profile ⊕ the agent's own tables. Pure. */
+/** The voice's «할 수 있는 명령» lines for the profile ⊕ the agent's own tables. */
 export function profilePrompt(eff: EffectiveRights): string {
   const p = eff.profile;
+  const table = p.allow.some(a => a.argv[0] === 'eln') ? (eff.commands ?? installedCommands)('eln', p.timeoutSec * 1000) : null;
+  const units = p.allow.filter(a => a.argv[0] !== 'eln' || !table
+    || (a.argv.length > 1 && !vocabularyGap(table, a.argv.slice(1))));
   const byCat = DENY_CATEGORIES.map(c => `${c}(→ ${p.decider[c]}): ${[...Object.entries(p.intents).filter(([, v]) => v === c).map(([k]) => k), ...p.deny.filter(d => d.category === c).map(d => d.why)].slice(0, 14).join(' · ')}`);
   return [`행동권 프로필 «${p.id}» (graphs/policies/agent-rights/${p.id}.yaml · 조율자급 — 요청을 거절하지 말고 여기서 실행한다):`,
     `- {"cmd":"run","argv":["<명령>","<인자>",…],"why":"…"} — argv 실행(셸 없음 · 파이프·; 금지 → run 여러 개) · 상한 ${p.timeoutSec}s(최대 ${p.timeoutMaxSec}s · "timeout_sec") · 원장 한 줄`,
-    ...p.allow.map(a => `    · ${a.argv.join(' ')}${a.sub ? ` {${a.sub.join('|')}}` : ''} — ${a.describe}${a.backup ? ' (백업 자동)' : ''}`),
+    ...(table ? [actionPrompt(table)] : []),
+    ...units.map(a => `    · ${a.argv.join(' ')}${a.sub ? ` {${a.sub.join('|')}}` : ''} — ${a.describe}${a.backup ? ' (백업 자동)' : ''}`),
     ...(p.write ? [`- {"cmd":"write","path":"<경로>","content":"<새 내용 전체>","why":"…"} — 설정·env 파일 쓰기(뿌리 ${p.write.roots.join(' · ')} · 백업 자동 · 되돌리기 원장)`] : []),
     `거부 목록(실행 0 · 그 범주 결정자에게 카드 1장 ⊕ L0 참조 — 명령으로 넣으면 자동으로 올라간다 · {"cmd":"<의미>"} 도 같다): ${byCat.join(' / ')}`,
     ...eff.tables.map(t => rightsPrompt(t))].join('\n');

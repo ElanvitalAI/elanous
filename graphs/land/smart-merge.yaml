@@ -4,28 +4,28 @@
 #   intake (PR cache · git fetch · worktree) → adapt (ARG facts: hot files · resolver success) → hot ─busy→ queued
 #     → merge (git merge main · classify: conflict · markers · risk · clean · uptodate) → route
 #        ─conflict→ known (lockfile / generated → main's copy ⊕ generator · registry / JSON / append-only → kit structural ladder)
-#                     → pick ─left 0→ revert-scan · ─skip_llm→ ask-owner · ─else→ intent
+#                     → pick ─left 0→ revert-scan · ─else→ intent
 #        ─markers→ intent (main commits' own bodies ⊕ supervisors who know the work via req/v1: DSP · run doctor · bounded wait)
 #          → llm (hunk by hunk · both sides' intent · brain fallback list, `door` = guardian brain door)
 #             ─unresolved (drops main lines)→ ask-owner → owner ─main/pr→ side (that side wins the conflicting hunks only)
-#                                                        ─combine→ llm (with the owner's how) · ─silent→ failure (대표 card last)
+#                                                        ─combine→ llm (with the owner's how) · ─silent→ failure (repair lane)
 #        ─else→ revert-scan (move-aware stale-base detector: files the PR never touched are restored from main)
 #     → verify (markers · revert guard · stale-base again · changed-file tsc ⊕ focused tests) ─red→ after-red ─fixup→ fixup (one follow-up edit · tsc/test red) ─retry→ merge (once, error in context)
-#     → publish (main moved? → merge again · opt-in plain push) → done (receipt <stateRoot>/land-graph/smart-merge/<pr>-<head12>.json)
-#   any failure → failure (death row) → autopsy@1 → lesson (landing knowhow ledger) → card (author's decision card) → needs-human
+#     → publish (main moved? → merge again · plain push) → done (receipt <stateRoot>/land-graph/smart-merge/<pr>-<head12>.json)
+#   any failure → failure (death row) → autopsy@1 → lesson → RECOVERY (security-4 only → card)
 #
 # Node kinds: observe (intake · adapt) · decision (hot · route · pick · owner · after-red — rules) · git (merge · push) · agent = code (known ·
 # revert-scan · side · failure · lesson · card) · LLM (llm · fixup) · supervisors (intent · ask-owner — req/v1) · gate (verify) · subgraph (autopsy@1) · hitl (needs-human).
 # Code = src/land-graph/smart-merge/ (plan.ts pure · body.ts handlers · live.ts ports) · numbers = graphs/policies/smart-merge-graph.yaml ·
 # patterns = src/kit/smart-merge/policy.yaml · CLI = `eln land smart-merge-graph <pr>`. Supervisor = TRAIN-MANAGER (A of landing).
 graph_id: smart-merge
-push_to_pr: false
+push_to_pr: true
 version: 1
 supervisors:
   - { ref: 'loop:train-manager@1', role: primary, scope: run, authority: [reroute, repair, hitl] }
 entry_node: intake
-terminal_nodes: [done, queued, skipped, needs-human]
-terminal_status: { done: done, queued: done, skipped: done, needs-human: failed }
+terminal_nodes: [done, queued, skipped, aside, needs-human]
+terminal_status: { done: done, queued: done, skipped: done, aside: done, needs-human: failed }
 nodes:
   - { node_id: intake, kind: observe, recipe: 'handler:smart-merge-intake', max_visits: 1 }
   - { node_id: adapt, kind: observe, recipe: 'handler:smart-merge-adapt', max_visits: 1 }
@@ -58,10 +58,9 @@ nodes:
     max_visits: 8
     decision:
       mode: rule
-      choices: [scan, intent, ask-owner]
+      choices: [scan, intent]
       rules:
         - { when: 'left == 0', choice: scan, rationale: 'every conflict resolved by a known pattern' }
-        - { when: 'skip_llm == true', choice: ask-owner, rationale: 'ARG llm-low-success — the resolver keeps failing; the owning supervisor decides before any human card' }
       default_choice: intent
   # intent context (대표 12-04 07:56): main commits' own bodies ⊕ the supervisors who know the work (DSP · run doctor · cell owners ·
   # TRAIN-MANAGER knowhow) through req/v1 — bounded wait (policy intent.wait_s) · silent = proceed without
@@ -108,6 +107,8 @@ nodes:
     input: { ask: '$failure.result.ask', context: { death: '$failure.result.death' } }
     contract: { inputs: [ask, context, prior], tools: none, outputs: [result, evidence] }
   - { node_id: lesson, kind: agent, recipe: 'handler:smart-merge-lesson', max_visits: 1 }
+  - { node_id: handoff, kind: agent, recipe: 'handler:smart-merge-handoff', max_visits: 1 }
+  - { node_id: aside, kind: gate, recipe: none, max_visits: 1 }
   - { node_id: card, kind: agent, recipe: 'handler:smart-merge-card', max_visits: 1 }
   - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
   - { node_id: queued, kind: gate, recipe: none, max_visits: 1 }
@@ -120,7 +121,7 @@ edges:
   - { from: merge, on: outcome, map: { ok: route, fail: failure } }
   - { from: route, on: outcome, map: { known: known, intent: intent, scan: revert-scan, failed: failure, hitl: failure } }
   - { from: known, on: outcome, map: { ok: pick, fail: failure } }
-  - { from: pick, on: outcome, map: { scan: revert-scan, intent: intent, ask-owner: ask-owner, failed: failure, hitl: failure } }
+  - { from: pick, on: outcome, map: { scan: revert-scan, intent: intent, failed: failure, hitl: failure } }
   - { from: intent, on: outcome, map: { ok: llm, fail: llm } }
   - { from: llm, on: outcome, map: { ok: revert-scan, unresolved: ask-owner, fail: failure } }
   - { from: ask-owner, on: outcome, map: { ok: owner, fail: failure } }
@@ -135,5 +136,6 @@ edges:
   - from: autopsy
     on: outcome
     map: { recover: lesson, re-author: lesson, split: lesson, land-repair: lesson, needs-human: lesson, no-action: lesson }
-  - { from: lesson, on: outcome, map: { ok: card, fail: card } }
+  - { from: lesson, on: outcome, map: { ok: handoff, fail: handoff } }
+  - { from: handoff, on: outcome, map: { ok: aside, security: card } }
   - { from: card, on: outcome, map: { ok: needs-human, fail: needs-human } }

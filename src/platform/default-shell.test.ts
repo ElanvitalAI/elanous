@@ -145,3 +145,23 @@ describe('Store AppExecLink discovery', () => {
     }
   });
 });
+
+test('explicit shell wins only when executable and available', () => {
+  const deps = {
+    platform: 'linux' as const, env: { SHELL: '/bin/bash' },
+    existsSync: (path: string) => ['/bin/bash', '/usr/bin/fish'].includes(path),
+  };
+  expect(userShell({ ...deps, shellPath: '/usr/bin/fish' })).toEqual({
+    path: '/usr/bin/fish', kind: 'other', args: [],
+  });
+  for (const shellPath of ['', 'fish', '/missing/fish']) {
+    expect(userShell({ ...deps, shellPath }).kind).toBe('bash');
+  }
+});
+
+test('an empty policy read cannot reuse the default policy', () => {
+  for (const readShellProfiles of [() => undefined, () => null]) {
+    expect(() => userShell({ readShellProfiles })).toThrow('shell-profiles');
+    expect(() => scriptShell({ readShellProfiles })).toThrow('shell-profiles');
+  }
+});

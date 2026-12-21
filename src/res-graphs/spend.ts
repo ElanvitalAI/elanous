@@ -6,6 +6,7 @@
 //   refuses to start machines and cards OP — an unknown budget is not «under»).
 import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { resolveVmCap } from '../kit/ops-values/reader.js';
 import type { Lease } from './burst.js';
 
 const REPO = resolve(import.meta.dir, '../..');
@@ -19,10 +20,10 @@ export interface MonthSpend {
 }
 
 /** The policy, or null when missing / malformed. */
-export function readResBudget(path = RES_BUDGET_PATH): ResBudget | null {
+export function readResBudget(path = RES_BUDGET_PATH, stateRoot?: string): ResBudget | null {
   try {
     const doc = (require('yaml') as typeof import('yaml')).parse(readFileSync(path, 'utf8')) as Record<string, unknown> | null;
-    const cap = Number(doc?.monthly_cap_krw); const fx = Number(doc?.usd_krw);
+    const cap = Number(resolveVmCap(doc?.monthly_cap_krw, stateRoot)); const fx = Number(doc?.usd_krw);
     return Number.isFinite(cap) && cap > 0 && Number.isFinite(fx) && fx > 0 ? { monthlyCapKrw: cap, usdKrw: fx } : null;
   } catch { return null; }
 }

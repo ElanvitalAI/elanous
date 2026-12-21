@@ -3,6 +3,7 @@ import type { SpawnSyncReturns } from 'node:child_process';
 import { spawnElanousSync } from '../instance/spawn-elanous.js';
 import { chmodSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { isInsideOpsRoot } from '../instance/test-write-guard.js';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 
@@ -10,12 +11,24 @@ const tempDirs: string[] = [];
 afterEach(() => { for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
 import { selectLightCliRoute } from './light-entry-route.js';
 
+// Mission TMPDIR can be under the operational ledger, where test writes are refused.
+const ledgerTemp = isInsideOpsRoot(tmpdir()) ? process.cwd() : tmpdir();
+
 // The deterministic gate sets ELANOUS_CONFIG_DIR, but the CLI deliberately
 // ignores it and the legacy entry prints a warning. Remove that test-runner
 // marker when comparing actual fast and legacy entrypoint behavior.
 const { ELANOUS_CONFIG_DIR: _ignoredGateConfigDir, ...entrypointEnv } = process.env;
 
 describe('light CLI entry routing', () => {
+  test('doctor keeps diagnostic actions on the full registry', () => {
+    expect(selectLightCliRoute(['doctor', '--help'])).toBe('doctor');
+    expect(selectLightCliRoute(['--test', 'doctor', '--json', 'remedy'])).toBe('doctor');
+    expect(selectLightCliRoute(['doctor', 'remedy', '--symptom='])).toBe('doctor');
+    for (const args of [[], ['--json'], ['--fix'], ['host', 'local'], ['pregate-runtime', '--json'], ['--out', 'remedy'], ['visit', '--help']]) {
+      expect(selectLightCliRoute(['doctor', ...args])).toBeUndefined();
+    }
+  });
+
   test('routes shell suggestions through the lightweight entry for the supported contract', () => {
     expect(selectLightCliRoute(['q', 'find', 'recent', 'files'])).toBe('q');
     expect(selectLightCliRoute(['q', '--raw', '--', 'find', 'recent', 'files'])).toBe('q');
@@ -97,7 +110,7 @@ describe('light CLI entry routing', () => {
   }, 20000);
 
   test('production checklist evidence CLI passes version separately from its command runner', () => {
-    const root = mkdtempSync(join(tmpdir(), 'release-evidence-cli-'));
+    const root = mkdtempSync(join(ledgerTemp, 'release-evidence-cli-'));
     tempDirs.push(root);
     const binDir = join(root, 'bin');
     mkdirSync(binDir);
@@ -143,7 +156,7 @@ exit 0
   }, 45000);
 
   test('release checklist set writes a contract through the default fast route', () => {
-    const root = mkdtempSync(join(tmpdir(), 'light-release-contract-'));
+    const root = mkdtempSync(join(ledgerTemp, 'light-release-contract-'));
     tempDirs.push(root);
     const version = '9.9.9';
     const id = 'CONTRACT-PROBE';
@@ -174,7 +187,7 @@ exit 0
   }, 45000);
 
   test('release checklist list keeps the full entry output in an isolated house', () => {
-    const root = mkdtempSync(join(tmpdir(), 'light-release-list-'));
+    const root = mkdtempSync(join(ledgerTemp, 'light-release-list-'));
     tempDirs.push(root);
     const args = [`--test=${root}`, 'release', 'checklist', 'list', '--version', '0.2.35', '--json'];
     const fast = spawnSync('bun', ['bin/elanous.mjs', ...args], {
@@ -191,7 +204,7 @@ exit 0
   }, 45000);
 
   test('release checklist status preserves owner output without importing dashboard', () => {
-    const root = mkdtempSync(join(tmpdir(), 'light-release-status-'));
+    const root = mkdtempSync(join(ledgerTemp, 'light-release-status-'));
     tempDirs.push(root);
     const seed = (id: string, owner: string) => spawnSync('bun', [
       'bin/elanous.mjs', `--test=${root}`, `--config-dir=${root}`, 'release', 'checklist', 'add', id, '운영 칸',
@@ -336,6 +349,8 @@ exit 0
   test('hot command help matches legacy output without importing src/index.ts', () => {
     const entry = new URL('../../bin/elanous.mjs', import.meta.url).href;
     for (const args of [
+      ['doctor', '--help'],
+      ['doctor', 'remedy', '--help'],
       ['msg', 'post', '--help'],
       ['pty', 'snapshot', '--help'],
       ['logs', '--help'],
@@ -351,6 +366,10 @@ exit 0
         stdio: 'pipe',
       });
       expect([fast.status, fast.signal, fast.stdout, fast.stderr]).toEqual([legacy.status, legacy.signal, legacy.stdout, legacy.stderr]);
+      if (args[0] === 'doctor') {
+        expect(fast.status).toBe(0);
+        expect(fast.stdout).toContain(args[1] === 'remedy' ? '--symptom <code>' : 'pregate-runtime [options]');
+      }
       expect(fast.stderr).not.toContain('INDEX_EAGERLY_LOADED');
     }
   }, 240000);
@@ -486,12 +505,12 @@ exit 0
   }, 30000);
 
   test('hot command executions match legacy output and isolated message writes', () => {
-    const root = mkdtempSync(join(tmpdir(), 'hot-router-exec-parity-'));
+    const root = mkdtempSync(join(ledgerTemp, 'hot-router-exec-parity-'));
     tempDirs.push(root);
     const run = (args: string[], stateDir: string, legacy = false) => spawnSync('bun', ['bin/elanous.mjs', ...args], {
       cwd: process.cwd(), encoding: 'utf8', stdio: 'pipe', timeout: 20000,
       env: {
-        ...entrypointEnv, HOME: stateDir, XDG_CONFIG_HOME: join(stateDir, '.config'), ELANOUS_TEST_HOME: stateDir,
+        ...entrypointEnv, ELANOUS_TRACK: 'OPT', HOME: stateDir, XDG_CONFIG_HOME: join(stateDir, '.config'), ELANOUS_TEST_HOME: stateDir,
         ELANOUS_STATE_DIR: stateDir, ...(legacy ? { ELANOUS_FAST_ROUTER: '0' } : {}),
       },
     });

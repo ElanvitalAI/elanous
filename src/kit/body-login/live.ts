@@ -44,9 +44,9 @@ function argv(policy: BodyLoginPolicy, host: string, script: string, connectSec:
 }
 
 /** Run one shell script on the host (or here for a local host) — never throws. */
-export function runOn(policy: BodyLoginPolicy, host: string, script: string, timeoutMs: number): RunResult {
+export function runOn(policy: BodyLoginPolicy, host: string, script: string, timeoutMs: number, input?: string): RunResult {
   const [cmd, args] = argv(policy, host, script, policy.timeouts.reachSec);
-  const r = spawnSync(cmd, args, { encoding: 'utf8', timeout: timeoutMs, killSignal: 'SIGKILL' });
+  const r = spawnSync(cmd, args, { input, encoding: 'utf8', timeout: timeoutMs, killSignal: 'SIGKILL' });
   const timedOut = (r.error as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT' || r.signal === 'SIGKILL';
   return { code: typeof r.status === 'number' ? r.status : null, out: `${r.stdout ?? ''}${r.stderr ?? ''}`, timedOut };
 }
@@ -83,11 +83,11 @@ export function classifyLaunch(bin: string, r: RunResult): LaunchVerdict {
 
 /** Pure: does a probe output say «signed in»? */
 export function probeVerdict(spec: { probeOkPattern: string; probeFailPattern?: string }, r: RunResult): ProbeVerdict {
-  const first = r.out.trim().split('\n').find((l) => l.trim())?.trim().slice(0, 100) ?? '(no output)';
+  const failed = 'Sign-in probe failed';
   if (r.timedOut) return { ok: false, detail: 'probe timed out' };
-  if (spec.probeFailPattern && new RegExp(spec.probeFailPattern, 'i').test(r.out)) return { ok: false, detail: first };
-  if (r.code === 0 && new RegExp(spec.probeOkPattern, 'i').test(r.out)) return { ok: true, detail: first };
-  return { ok: false, detail: `exit ${r.code ?? '?'}: ${first}` };
+  if (spec.probeFailPattern && new RegExp(spec.probeFailPattern, 'i').test(r.out)) return { ok: false, detail: failed };
+  if (r.code === 0 && new RegExp(spec.probeOkPattern, 'i').test(r.out)) return { ok: true, detail: 'Sign-in verified' };
+  return { ok: false, detail: `exit ${r.code ?? '?'}: ${failed}` };
 }
 
 /** The account the browser picks: --account, else the newest `email=` line of this machine's own agy log. */
@@ -162,9 +162,10 @@ class CliSession implements LoginSession {
       // The code is single-use: never replay it here — the CLI's own verdict (finish step) decides.
       return { ok: true, detail: 'the browser reached the local loopback directly (no replay)' };
     }
-    const r = runOn(this.policy, this.host, `curl -sS -m 20 -o /dev/null -w '%{http_code}' ${q(callbackUrl)}`, 30_000);
+    const r = runOn(this.policy, this.host, "curl -g -s -m 20 -o /dev/null -w '%{http_code}' --config -",
+      30_000, 'url = ' + JSON.stringify(new URL(callbackUrl).href) + '\n');
     const code = /(\d{3})\s*$/u.exec(r.out.trim())?.[1] ?? '';
-    return { ok: /^[23]\d\d$/u.test(code), detail: code ? `loopback answered ${code}` : `curl: ${r.out.trim().slice(0, 120)}` };
+    return { ok: /^[23]\d\d$/u.test(code), detail: code ? `loopback answered ${code}` : 'loopback unavailable' };
   }
   async finished(timeoutMs: number): Promise<{ ok: boolean; detail: string }> {
     const until = Date.now() + timeoutMs;
@@ -172,12 +173,11 @@ class CliSession implements LoginSession {
     while (Date.now() < until) {
       if (acp) {
         const m = this.acpAnswer();
-        if (m?.error) return { ok: false, detail: `authenticate error: ${m.error.message ?? 'unknown'}` };
+        if (m?.error) return { ok: false, detail: 'CLI authentication failed' };
         if (m && 'result' in m) return { ok: true, detail: 'ACP authenticate answered' };
         if (this.exit !== undefined) return { ok: false, detail: `agy acp exited ${this.exit}` };
       } else if (this.exit !== undefined) {
-        const tail = this.buf.trim().split('\n').slice(-1)[0]?.slice(0, 120) ?? '';
-        return { ok: this.exit === 0, detail: `exit ${this.exit}: ${tail}` };
+        return { ok: this.exit === 0, detail: `CLI exited ${this.exit}` };
       }
       await Bun.sleep(1000);
     }
@@ -216,6 +216,7 @@ export function startScript(policy: BodyLoginPolicy, body: BodyName, dir: string
 export interface LivePortDeps {
   readonly notify?: (line: string) => Promise<boolean>;
   readonly asideBin?: string;
+  readonly runAside?: (args: string[]) => Promise<string>;
   /** BROWSER-OAUTH-ADAPTER — the desktop browser driver (tests inject one; default = the desktop app's bridge). */
   readonly desktop?: BrowserDriver;
 }
@@ -223,15 +224,23 @@ export interface LivePortDeps {
 export function livePorts(policy: BodyLoginPolicy, deps: LivePortDeps = {}): BodyLoginPorts {
   const T = policy.timeouts;
   const approveInAside = async (url: string, account: string | null): Promise<ApproveVerdict> => {
-    const bin = deps.asideBin ?? 'aside';
+    const unavailable = { kind: 'unavailable', detail: 'No matching browser session' } as const;
+    const key = policy.browser.asideBindingEnv;
+    if (!key || !account) return unavailable;
+    const { host, profile, account: owner, provider } = JSON.parse(process.env[key] || '{}');
+    const safe = (s: unknown) => typeof s === 'string' && /^[a-z0-9][a-z0-9.-]{0,252}$/i.test(s);
+    if (!safe(host) || !safe(profile) || profile.toLowerCase() === 'default' ||
+        owner !== account || provider !== new URL(url).hostname) return unavailable;
     const work = mkdtempSync(join(tmpdir(), 'eln-body-login-aside-'));
     try {
       const file = join(work, 'approve.js');
-      writeFileSync(file, asideApproveScript({ url, account, policy }));
-      const r = spawnSync(bin, ['repl', '--agent', policy.browser.agentLabel, '--title', 'body login: approve sign-in', '--file', file],
-        { encoding: 'utf8', timeout: T.browserSec * 1000 + 15_000 });
-      if ((r.error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') return { kind: 'unavailable', detail: `${bin} is not installed` };
-      return parseAsideResult(`${r.stdout ?? ''}\n${r.stderr ?? ''}`, r.status);
+      const pad = randomBytes(8192);
+      writeFileSync(file, asideApproveScript({ url, account, policy, pad }), { mode: 0o600 });
+      const args = ['repl', '--host', host, '--profile', profile, '--agent', policy.browser.agentLabel,
+        '--title', 'body login: approve sign-in', '--file', file];
+      if (deps.runAside) return parseAsideResult(await deps.runAside(args), 0, pad);
+      const r = spawnSync(deps.asideBin ?? 'aside', args, { encoding: 'utf8', timeout: T.browserSec * 1000 + 15_000 });
+      return parseAsideResult(r.stdout ?? '', r.status, pad);
     } finally { rmSync(work, { recursive: true, force: true }); }
   };
   const notify = async (line: string): Promise<boolean> => {
@@ -280,7 +289,7 @@ export function livePorts(policy: BodyLoginPolicy, deps: LivePortDeps = {}): Bod
       }
       if (spec.statusCommand && spec.statusOkPattern) {
         const st = await probeOn(policy, host, `${envUnset(spec)}${spec.statusCommand}`, 30_000);
-        if (!new RegExp(spec.statusOkPattern, 'u').test(st.out)) return { ok: false, detail: `status: ${st.out.trim().split('\n')[0]?.slice(0, 80) ?? '(none)'}` };
+        if (!new RegExp(spec.statusOkPattern, 'u').test(st.out)) return { ok: false, detail: 'Sign-in status unavailable' };
       }
       let last: ProbeVerdict = { ok: false, detail: 'no probe' };
       for (const cmd of spec.probe) {
@@ -297,19 +306,21 @@ export function livePorts(policy: BodyLoginPolicy, deps: LivePortDeps = {}): Bod
       const child = spawn(cmd, args, { stdio: ['pipe', 'pipe', 'pipe'] });
       return new CliSession(policy, host, body, dir, child);
     },
-    async approve(url, account, label = 'Signing in'): Promise<ApproveVerdict> {
-      // BROWSER-OAUTH-ADAPTER — the Elanous desktop's own browser first, then Aside, then the link to the person.
+    async approve(url, account, label = 'Signing in', remoteHost): Promise<ApproveVerdict> {
+      // One chain for local and remote sign-ins: the Elanous desktop first (a non-local host tunnels the callback
+      // to that host's CLI), then the bound Aside profile, then a handoff card. The receipt names the stage that ended it.
+      const remote = remoteHost && !isLocalHost(policy, remoteHost) ? remoteHost : undefined;
+      const tunnel = !!remote && !deps.desktop;
       const drivers: Partial<Record<BrowserDriverName, BrowserDriver>> = {
-        desktop: deps.desktop ?? desktopDriver(policy, notify),
+        desktop: deps.desktop ?? desktopDriver(policy, notify, undefined, undefined, undefined, remote),
         aside: (u, a) => approveInAside(u, a),
-        human: async (u, _a, l) => {
-          const sent = await notify(remedyLine(policy, 'open-url', { host: l, body: '', detail: u }));
-          return sent ? { kind: 'human', detail: 'the sign-in link was sent to you (no Elanous desktop and no Aside here)' } : { kind: 'unavailable', detail: 'the sign-in link could not be sent' };
-        },
+        // runBodyLogin sends a single card, respecting --no-notify. Never send the authorization URL.
+        human: async () => ({ kind: 'human', detail: 'No matching signed-in browser profile' }),
       };
       const { verdict, via, tried } = await approveInOrder(policy.browser.order, drivers, url, account, label);
-      console.error(`[body-login] browser via=${via}${tried.length ? ` tried=${tried.join(' · ')}` : ''} verdict=${verdict.kind}`);
-      return verdict;
+      const stage = via === 'desktop' && tunnel ? 'desktop-tunnel' : via;
+      console.error(`[body-login] browser via=${stage}${tried.length ? ` tried=${tried.join(' · ')}` : ''} verdict=${verdict.kind}`);
+      return { ...verdict, via: stage };
     },
     notify,
     async tag(host, body, state, reason) {
@@ -329,18 +340,29 @@ export function desktopDriver(
   call: (name: 'desktop_browser_oauth', args: Record<string, unknown>) => Promise<Record<string, unknown>> = async (name, args) => (await import('../../tool-runtime/desktop-browser-runtimes.js')).callDesktopBrowser(name, args),
   sleep: (ms: number) => Promise<void> = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   now: () => number = Date.now,
+  remoteHost?: string,
 ): BrowserDriver {
   return async (url, account, label) => {
     const authHosts = [...new Set(Object.values(policy.bodies).flatMap((b) => b.authHosts))];
     const r = await call('desktop_browser_oauth', {
-      url, account: account ?? undefined, label, callbackHosts: [...policy.callbackHosts], autoHosts: [...authHosts, ...policy.browser.autoHosts],
-      approveButtons: [...policy.browser.approveButtons], humanMarkers: [...policy.browser.humanMarkers], maxSteps: policy.browser.maxSteps,
+      url, remoteHost, account: account ?? undefined, label, callbackHosts: [...policy.callbackHosts], autoHosts: [...authHosts, ...policy.browser.autoHosts],
+      signedOutMarkers: policy.browser.signedOutMarkers, approveButtons: [...policy.browser.approveButtons], humanMarkers: [...policy.browser.humanMarkers], maxSteps: policy.browser.maxSteps,
     });
-    if (r.ok !== true) return { kind: 'unavailable', detail: `desktop browser: ${String(r.code ?? 'error')} ${String(r.error ?? r.output ?? '').slice(0, 120)}`.trim() };
+    if (remoteHost) {
+      if (r.ok === true && r.kind === 'delivered') return { kind: 'delivered' };
+      // A page that needs the person stays with the person; a captcha never switches profiles.
+      if (r.ok === true && (r.kind === 'human' || r.kind === 'ambiguous')) return { kind: 'human', detail: 'Remote sign-in did not complete. Continue in the Elanous browser, then retry.' };
+      // Tunnel failed / timed out / no desktop session: the next browser in order (the bound Aside profile) takes it.
+      return { kind: 'unavailable', detail: `desktop tunnel: ${String(r.kind ?? r.code ?? 'error')}` };
+    }
+    if (r.code === 'desktop-not-running' || (r.ok === true && r.kind === 'unavailable' && r.detail === 'no-session')) {
+      return { kind: 'unavailable', detail: 'No desktop session' };
+    }
+    if (r.ok !== true) return { kind: 'human', detail: 'Check the Elanous browser' };
     if (r.kind === 'callback' && typeof r.url === 'string') return { kind: 'callback', url: r.url };
     // The page needs the person: tell them where it waits, keep the CLI's sign-in open, and read the callback once they finish.
     if (typeof r.pending === 'string') {
-      await notify(remedyLine(policy, 'desktop-continue', { host: label, body: '', detail: String(r.detail ?? '') }));
+      await notify(remedyLine(policy, 'desktop-continue', { host: label, body: '', detail: 'Verification required' }));
       const until = now() + policy.timeouts.browserSec * 1000;
       while (now() < until) {
         await sleep(policy.browser.pollSec * 1000);
@@ -349,7 +371,7 @@ export function desktopDriver(
         if (p.ok !== true) break;
       }
     }
-    if (r.kind === 'ambiguous') return { kind: 'ambiguous', detail: String(r.detail ?? '') };
-    return { kind: 'human', detail: `${String(r.detail ?? 'the sign-in needs you')}${r.continue ? ` — ${String(r.continue)}` : ''}` };
+    if (r.kind === 'ambiguous') return { kind: 'ambiguous', detail: 'Verification required' };
+    return { kind: 'human', detail: 'Verification required' };
   };
 }

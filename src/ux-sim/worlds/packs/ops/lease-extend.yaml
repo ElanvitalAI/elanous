@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: LEASE-EXTEND
+    module: src/ux-sim/sim-world/ops/lease-extend.ts

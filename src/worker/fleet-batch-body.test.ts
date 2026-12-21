@@ -67,9 +67,16 @@ test('runFleetBatch: the body params ride the spawn · a refused goal never spaw
   const selectedBrain = { name: 'fixture-route', model: 'fixture-model', billing: 'subscription' };
   const brainAttempts = [{ brain: selectedBrain.name, model: selectedBrain.model, ok: true, toolCalls: 1, reason: 'ok' }];
   const brainEnv = { ELANOUS_LLM_MODEL: selectedBrain.model };
-  const code = { id: 'code', goal: 'fix', brainReceipt: 'receipt', brainEnv, selectedBrain, brainAttempts };
+  const leaseBrains: (string | null)[] = [];
+  const code = { id: 'code', cellId: 'CELL-CODE', goal: 'fix', brainReceipt: 'receipt', brainEnv, selectedBrain, brainAttempts };
   const out = await runFleetBatch({ goals: [{ id: 'doc', goal: 'brief', deliverable: 'document' }, code, { id: 'bad', goal: 'x', completion: 'poem' }],
+    cellDoor: {
+      claim: (_, model) => { leaseBrains.push(model); return { ok: true }; },
+      bind: (_, _worker, model) => { leaseBrains.push(model); },
+      release: () => {},
+    },
     kind: 'child-harness', fleet, host: HOST, policy: POLICY, params: { repo: '/r' }, bodyKinds: KINDS });
+  expect(leaseBrains).toEqual(['fixture-model', 'fixture-model']);
   expect(out.envelopes.map((e) => e.state)).toEqual(['done', 'done', 'refused']);
   expect(out.envelopes[2]!.summary).toContain('unknown completion poem');
   expect(seen).toEqual([

@@ -10,7 +10,7 @@ repair_target:
   runtime: graph-repair
   remote: origin
   note: >-
-    This capsule repairs open PR #{pr} on its own branch `{branch}`. Your worktree already starts at that PR's head ({head}) —
+    This capsule repairs open PR #{pr} on its own branch `{branch}`. Your worktree merges fresh main with that PR's head ({head}) —
     do not check out another branch, do not open a new PR and do not `git push` yourself: commit your repair here and the
     capsule pushes your commits to `{branch}` (never forced). Only a commit in this worktree counts as this repair — do not run
     `land smart-merge-graph {pr}` (it pushes from elsewhere): when the branch is behind main, merge origin/main here and commit. `gh pr view {pr} --comments` and `gh pr checks {pr}` show why it was refused.

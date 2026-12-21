@@ -21,7 +21,7 @@ import type { LedgerRow, PrInfo, Receipt, RefusalClass } from './land-graph.js';
 import { existsSync, readFileSync } from 'node:fs';
 import { parse as parseYaml } from 'yaml';
 import { landPolicyPath } from './lane-order.js';
-import { filterRoutable, hasRetirementInfo, hostsFor, resourceFacts, type ResourceFacts } from '../kit/resource-facts/index.js';
+import { hasRetirementInfo, hostsFor, resourceFacts, type ResourceFacts } from '../kit/resource-facts/index.js';
 
 /** Steps of a focused failure and its own same-host baseline run. */
 export const FOCUSED_STEPS = new Set(['focused', 'baseline-install', 'baseline-focused']);
@@ -306,12 +306,17 @@ export function ratchetUnmeasuredPolicy(path = landPolicyPath()): RatchetUnmeasu
   return ratchetPolicyMemo;
 }
 
-/** Default host rotation for re-runs — the registry's retryHosts (resource facts) minus any host it rules out for tsc;
- *  when every listed host is out, the registry's tsc hosts (RESOURCE-FACTS-FROM-LEDGER · no fixed list). */
-export function defaultRetryHosts(facts: ResourceFacts = resourceFacts()): string[] {
+/** Preferences may order or narrow the ledger rotation, never grant admission. */
+export function defaultRetryHosts(facts: ResourceFacts = resourceFacts(), configured?: unknown, first?: string): string[] {
   if (!hasRetirementInfo(facts)) return [];
-  const listed = filterRoutable(facts.retryHosts, 'tsc', facts);
-  return listed.length ? listed : hostsFor('tsc', { facts });
+  const hosts = facts.hosts.filter(h => h.source === 'ledger');
+  const eligible = hostsFor('tsc', { facts: { hosts } });
+  const allowed = new Set(eligible);
+  const preferred = Array.isArray(configured) && configured.every(h => typeof h === 'string' && /^[\w.-]+$/.test(h))
+    ? configured.filter(h => allowed.has(h)) : [];
+  const listed = facts.retryHosts.filter(h => allowed.has(h));
+  const order = preferred.length ? preferred : listed.length ? listed : eligible;
+  return first && allowed.has(first) ? [first, ...order.filter(h => h !== first)] : order;
 }
 
 /** The next host after `avoid` in the rotation (never `avoid` itself unless it is the only one). '' = no routable host

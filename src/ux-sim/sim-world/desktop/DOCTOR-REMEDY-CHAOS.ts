@@ -10,11 +10,11 @@
 //                 with Ed25519 TEST keys generated per run. An unwired port = expected-red «port not wired».
 // Expected-red rows are the honest gap report (redReason baseline-red). Real-machine-only cases: see the pack YAML note.
 import { createHash, generateKeyPairSync, sign as edSign, type KeyObject } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  classifyUpdateCheckFailure, startDesktopAutoUpdater, type AutoUpdaterLike, type AutoUpdaterUpdateInfo,
+  AUTO_UPDATE_STATE_FILE, DESKTOP_AUTO_UPDATE_INTERVAL_MS, startDesktopAutoUpdater, type AutoUpdaterLike, type AutoUpdaterUpdateInfo,
   type DesktopAutoUpdaterHandle, type UpdateCheckStatus,
 } from '../../../../apps/desktop/src/auto-update.js';
 import { updateStatusMenuItems } from '../../../../apps/desktop/src/features/updates/index.js';
@@ -102,17 +102,17 @@ const failedAs = (r: Rig, kind: string) => { const s = last(r); return !!s && !s
 const failed = (r: Rig) => { const s = last(r); return !!s && !s.ok; };
 const stateOutcome = (r: Rig) => r.handle.getState()?.outcome;
 
-async function withDir<T>(fn: (dir: string) => Promise<T>): Promise<T> {
-  const dir = mkdtempSync(join(tmpdir(), 'drc-'));
-  try { return await fn(dir); } finally { try { chmodSync(dir, 0o755); } catch { /* gone */ } rmSync(dir, { recursive: true, force: true }); }
+async function withDir<T>(root: string, fn: (dir: string) => Promise<T>): Promise<T> {
+  const dir = mkdtempSync(join(root, 'drc-'));
+  try { return await fn(dir); } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 const race = <T>(p: Promise<T>, ms: number): Promise<T | 'pending'> =>
   Promise.race([p, new Promise<'pending'>((res) => { setTimeout(() => res('pending'), ms).unref?.(); })]);
 
 // ── DRC-AU scenes (real auto-update.ts) ──────────────────────────────────────────────────────────────────────────────
-const auScenes: Record<string, () => Promise<Checks>> = {
+const auScenes: Record<string, (root: string) => Promise<Checks>> = {
   // npm · our domain · every mirror unreachable: the check fails as «network» once — no install, no self-retry.
-  'DRC-AU-NET-ALL-BLOCKED': () => withDir(async (dir) => {
+  'DRC-AU-NET-ALL-BLOCKED': (root) => withDir(root, async (dir) => {
     const r = rig({ dir, onCheck: failingWith('getaddrinfo ENOTFOUND updates.invalid') });
     await r.handle.checkNow();
     const afterFail = r.calls.check;
@@ -125,41 +125,49 @@ const auScenes: Record<string, () => Promise<Checks>> = {
     };
   }),
   // DNS flake / EAI_AGAIN.
-  'DRC-AU-NET-DNS-FAIL': () => withDir(async (dir) => {
+  'DRC-AU-NET-DNS-FAIL': (root) => withDir(root, async (dir) => {
     const r = rig({ dir, onCheck: failingWith('getaddrinfo EAI_AGAIN updates.invalid') });
     await r.handle.checkNow();
     return { 'kind network': failedAs(r, 'network'), 'install 0': r.calls.install === 0 };
   }),
   // Corporate proxy MITM: (a) TLS replaced → the cause must not read as «offline»; (b) proxy also swaps yml+exe with an
   // unsigned build whose sha512 matches the swapped yml → Authenticode refuses.
-  'DRC-AU-NET-MITM-CERT': () => withDir(async (dir) => {
-    const a = rig({ dir, onCheck: failingWith('net::ERR_CERT_AUTHORITY_INVALID') });
+  'DRC-AU-NET-MITM-CERT': (root) => withDir(root, async (dir) => {
+    const a = rig({ dir, onCheck: failingWith('net::ERR_CERT_AUTHORITY_INVALID at /404/latest.yml') });
     await a.handle.checkNow();
     a.handle.stop();
+    const receipt = JSON.parse(readFileSync(join(dir, AUTO_UPDATE_STATE_FILE), 'utf8'));
     const evil = installer(dir, '0.4.19', 'mitm-unsigned');
     const b = rig({ dir, onCheck: offering(evil.info), signer: async () => ({ valid: false, reason: 'NotSigned' }) });
     await b.handle.checkNow();
     return {
       'swapped unsigned installer refused (unsigned)': failedAs(b, 'unsigned') && b.calls.install === 0,
-      'TLS interception classified apart from offline': failed(a) && last(a)!.ok === false && (last(a) as { kind: string }).kind !== 'network'
-        && (last(a) as { kind: string }).kind !== 'error',
+      'proxy certificate recorded': failedAs(a, 'tls-intercepted') && receipt.outcome === 'tls-intercepted'
+        && a.statuses.length === 1 && a.calls.install === 0,
     };
   }),
-  // Slow line: the feed never answers. A check must end at its policy bound (kind timeout) — not hang the updater forever.
-  // The bound is client_check_timeout_ms, compressed to 50 ms here so the 200 ms race measures it.
-  'DRC-AU-NET-SLOW-HANG': () => withDir(async (dir) => {
-    const r = rig({ dir, onCheck: () => new Promise(() => {}), checkTimeoutMs: 50 });
+  // The first request stays pending even when the next interval succeeds.
+  'DRC-AU-NET-SLOW-HANG': (root) => withDir(root, async (dir) => {
+    let time = T0.getTime();
+    const r = rig({ dir, ready: true, now: () => new Date(time), checkTimeoutMs: 50,
+      onCheck: async (_, n) => n === 1 ? new Promise(() => {}) : null });
     const first = await race(r.handle.checkNow(), 200);
-    r.tick(); // the 4h interval fires while the first check still hangs
+    const timedOut = failedAs(r, 'timeout') && r.statuses.length === 1 && stateOutcome(r) === 'timeout';
+    const items = updateStatusMenuItems(last(r), () => {});
+    time += DESKTOP_AUTO_UPDATE_INTERVAL_MS;
+    r.tick();
+    const retried = r.calls.check === 2 && await race(r.handle.checkNow(), 200);
+    r.handle.stop();
     return {
-      'check ends within its budget': first !== 'pending',
-      'a status is reported': last(r) !== null,
-      'reported as timeout': failedAs(r, 'timeout'),
+      'check ends within its budget': first === false && timedOut,
+      'one timeout line': items.length === 1 && items[0]?.label === 'Update check timed out · Try again',
+      'next interval succeeds': retried === true && r.calls.check === 2 && last(r)?.ok === true
+        && r.handle.getState()?.lastCheck?.reason === 'interval',
       'install 0': r.calls.install === 0,
     };
   }),
   // Cut mid-download: (a) truncated file vs yml size/sha → hash-mismatch; (b) download promise rejects ECONNRESET → network.
-  'DRC-AU-NET-PARTIAL-DOWNLOAD': () => withDir(async (dir) => {
+  'DRC-AU-NET-PARTIAL-DOWNLOAD': (root) => withDir(root, async (dir) => {
     const full = installer(dir, '0.4.19', 'x'.repeat(4096));
     writeFileSync(full.file, full.bytes.subarray(0, 1000));
     const a = rig({ dir, onCheck: offering(full.info) });
@@ -173,7 +181,7 @@ const auScenes: Record<string, () => Promise<Checks>> = {
     };
   }),
   // Byte tamper after the yml was written.
-  'DRC-AU-INT-BYTE-TAMPER': () => withDir(async (dir) => {
+  'DRC-AU-INT-BYTE-TAMPER': (root) => withDir(root, async (dir) => {
     const it = installer(dir, '0.4.19', 'genuine-bytes-0123456789');
     const flipped = Buffer.from(it.bytes); flipped[3] ^= 0xff; writeFileSync(it.file, flipped);
     const r = rig({ dir, onCheck: offering(it.info) });
@@ -181,7 +189,7 @@ const auScenes: Record<string, () => Promise<Checks>> = {
     return { 'refused hash-mismatch': failedAs(r, 'hash-mismatch'), 'install 0': r.calls.install === 0 };
   }),
   // sha512 right, size field wrong (manifest lies about size).
-  'DRC-AU-INT-SIZE-MISMATCH': () => withDir(async (dir) => {
+  'DRC-AU-INT-SIZE-MISMATCH': (root) => withDir(root, async (dir) => {
     const it = installer(dir, '0.4.19');
     const info = { ...it.info, files: [{ ...it.info.files![0], size: it.bytes.length + 1 }] };
     const r = rig({ dir, onCheck: offering(info) });
@@ -189,7 +197,7 @@ const auScenes: Record<string, () => Promise<Checks>> = {
     return { 'refused': failed(r) && r.calls.install === 0 };
   }),
   // Signature forgery: valid-looking signer with another name · NotSigned · HashMismatch status.
-  'DRC-AU-INT-SIGNER-FORGED': () => withDir(async (dir) => {
+  'DRC-AU-INT-SIGNER-FORGED': (root) => withDir(root, async (dir) => {
     const out: Checks = {};
     for (const [name, sig, kind] of [
       ['other publisher', { valid: true, publisher: 'Evil Corp' }, 'wrong-publisher'],
@@ -204,7 +212,7 @@ const auScenes: Record<string, () => Promise<Checks>> = {
     return out;
   }),
   // Rollback: the feed replays an older (genuinely signed) build, and the same version.
-  'DRC-AU-INT-ROLLBACK-REPLAY': () => withDir(async (dir) => {
+  'DRC-AU-INT-ROLLBACK-REPLAY': (root) => withDir(root, async (dir) => {
     const out: Checks = {};
     for (const v of ['0.4.17', '0.4.18', '0.4.18-rc.1']) {
       const it = installer(dir, v);
@@ -215,18 +223,29 @@ const auScenes: Record<string, () => Promise<Checks>> = {
     return out;
   }),
   // Disk full / standard user without write access: the receipt cannot be written while staging → no install.
-  'DRC-AU-LOCAL-NO-WRITE': () => withDir(async (dir) => {
+  'DRC-AU-LOCAL-NO-WRITE': (root) => withDir(root, async (dir) => {
     const data = join(dir, 'userdata'); mkdirSync(data);
     const it = installer(dir, '0.4.19');
     const r = rig({ dir: data, onCheck: offering(it.info) });
-    chmodSync(data, 0o555);
+    mkdirSync(join(data, 'auto-update-state.json')); // deterministic write failure, even as root
     let threw = false;
     try { await r.handle.checkNow(); } catch { threw = true; }
-    chmodSync(data, 0o755);
-    return { 'checkNow does not throw': !threw, 'install 0 when receipt unwritable': r.calls.install === 0, 'status failed': failed(r) };
+    const applied = r.handle.applyOnRestart();
+    r.handle.stop();
+    const late = rig({ dir, onCheck: offering(it.info) });
+    const ready = await late.handle.checkNow();
+    const receipt = join(dir, 'auto-update-state.json');
+    rmSync(receipt); mkdirSync(receipt);
+    const dispatched = late.handle.applyOnRestart();
+    return {
+      'stage write failed once': !threw && failedAs(r, 'error') && r.statuses.length === 1,
+      'unrecorded update cannot install': !applied && r.calls.install === 0 && r.handle.getState()?.pendingVersion === null,
+      'receipt lost after staging blocks dispatch': ready && !dispatched && late.calls.install === 0 && failed(late)
+        && late.handle.getState()?.pendingVersion === null,
+    };
   }),
   // AV lock / file vanished between download and verify: reading the installer throws.
-  'DRC-AU-LOCAL-FILE-LOCKED': () => withDir(async (dir) => {
+  'DRC-AU-LOCAL-FILE-LOCKED': (root) => withDir(root, async (dir) => {
     const it = installer(dir, '0.4.19');
     rmSync(it.file); mkdirSync(it.file); // EISDIR on read ≈ a locked/unreadable installer
     const r = rig({ dir, onCheck: offering(it.info) });
@@ -236,19 +255,19 @@ const auScenes: Record<string, () => Promise<Checks>> = {
   }),
   // Power cut / kill mid-update: (a) restart still on A → install-failed once, a fresh try allowed; (b) restart on B → applied;
   // (c) half-written receipt → treated as none.
-  'DRC-AU-LOCAL-KILLED-MID-UPDATE': () => withDir(async (dir) => {
+  'DRC-AU-LOCAL-KILLED-MID-UPDATE': (root) => withDir(root, async (dir) => {
     const it = installer(dir, '0.4.19');
     const a = rig({ dir, onCheck: offering(it.info) });
-    await a.handle.checkNow(); a.handle.stop();
+    await a.handle.checkNow(); a.handle.applyOnRestart(); a.handle.stop();
     const staged = a.handle.getState();
     const again = rig({ dir, current: '0.4.18', onCheck: offering(it.info) });
     const restartFailed = again.handle.getState()?.outcome === 'install-failed';
-    await again.handle.checkNow(); again.handle.stop();
+    await again.handle.checkNow(); again.handle.applyOnRestart(); again.handle.stop();
     const b = rig({ dir, current: '0.4.19', onCheck: async () => null });
     const applied = b.handle.getState(); b.handle.stop();
     writeFileSync(join(dir, 'auto-update-state.json'), '{"appId":"chaos","pendingVers');
     let halfOk = true;
-    try { const c = rig({ dir, onCheck: async () => null }); halfOk = c.handle.getState() === null; c.handle.stop(); } catch { halfOk = false; }
+    try { const c = rig({ dir, onCheck: async () => null }); halfOk = c.handle.getState()?.pendingVersion === null && !c.handle.applyOnRestart(); c.handle.stop(); } catch { halfOk = false; }
     return {
       'staged before install': staged?.pendingVersion === '0.4.19' && staged.outcome === 'installing',
       'restart on A = install-failed': restartFailed,
@@ -258,26 +277,26 @@ const auScenes: Record<string, () => Promise<Checks>> = {
     };
   }),
   // Clock skew ±decades: the updater has no time-gated decision → still checks, verifies, installs.
-  'DRC-AU-LOCAL-CLOCK-SKEW': () => withDir(async (dir) => {
+  'DRC-AU-LOCAL-CLOCK-SKEW': (root) => withDir(root, async (dir) => {
     const out: Checks = {};
     for (const when of ['1970-01-02T00:00:00Z', '2099-01-01T00:00:00Z']) {
       const sub = join(dir, when.slice(0, 4)); mkdirSync(sub);
       const it = installer(sub, '0.4.19');
       const r = rig({ dir: sub, onCheck: offering(it.info), now: () => new Date(when) });
-      await r.handle.checkNow(); r.handle.stop();
+      await r.handle.checkNow(); r.handle.applyOnRestart(); r.handle.stop();
       out[`${when.slice(0, 4)} installs verified build`] = r.calls.install === 1;
     }
     return out;
   }),
   // User deletes the app-data folder between checks / the cached installer disappears.
-  'DRC-AU-LOCAL-CACHE-DELETED': () => withDir(async (dir) => {
+  'DRC-AU-LOCAL-CACHE-DELETED': (root) => withDir(root, async (dir) => {
     const data = join(dir, 'userdata'); mkdirSync(data);
     const r1 = rig({ dir: data, onCheck: failingWith('getaddrinfo ENOTFOUND x') });
     await r1.handle.checkNow(); r1.handle.stop();
     rmSync(data, { recursive: true, force: true });
     const it = installer(dir, '0.4.19');
     const r2 = rig({ dir: data, onCheck: offering(it.info) });
-    await r2.handle.checkNow(); r2.handle.stop();
+    await r2.handle.checkNow(); r2.handle.applyOnRestart(); r2.handle.stop();
     const gone = installer(dir, '0.4.20'); rmSync(gone.file);
     const r3 = rig({ dir: join(dir, 'u3'), onCheck: offering(gone.info) });
     let threw = false;
@@ -297,7 +316,7 @@ const auScenes: Record<string, () => Promise<Checks>> = {
     return { 'second launch exits': second === 'exited-secondary', 'upgrade launch exits': upgrade === 'exited-for-upgrade', 'primary stays': primary === 'primary' };
   },
   // App quits (or restarts) while a check/download is in flight → nothing installs afterwards.
-  'DRC-AU-FLOW-QUIT-MID-CHECK': () => withDir(async (dir) => {
+  'DRC-AU-FLOW-QUIT-MID-CHECK': (root) => withDir(root, async (dir) => {
     const it = installer(dir, '0.4.19');
     let release: () => void = () => {};
     const gate = new Promise<void>((res) => { release = res; });
@@ -308,14 +327,14 @@ const auScenes: Record<string, () => Promise<Checks>> = {
     return { 'install 0 after stop': r.calls.install === 0, 'no pending version': (r.handle.getState()?.pendingVersion ?? null) === null };
   }),
   // Three releases in a row (A→B→C→D) across restarts: one receipt, last applied = D, no pending, no leftover files in app-data.
-  'DRC-AU-FLOW-THREE-UPDATES': () => withDir(async (dir) => {
+  'DRC-AU-FLOW-THREE-UPDATES': (root) => withDir(root, async (dir) => {
     const data = join(dir, 'userdata'); mkdirSync(data);
     const versions = ['0.4.18', '0.4.19', '0.4.20', '0.4.21'];
     let installs = 0;
     for (let i = 0; i < 3; i++) {
       const it = installer(dir, versions[i + 1]!);
       const r = rig({ dir: data, current: versions[i], onCheck: offering(it.info) });
-      await r.handle.checkNow(); installs += r.calls.install; r.handle.stop();
+      await r.handle.checkNow(); r.handle.applyOnRestart(); installs += r.calls.install; r.handle.stop();
     }
     const fin = rig({ dir: data, current: '0.4.21', onCheck: async () => null });
     const s = fin.handle.getState(); fin.handle.stop();
@@ -327,30 +346,39 @@ const auScenes: Record<string, () => Promise<Checks>> = {
     };
   }),
   // No infinite retry: after a failure only the regular interval checks again (one call per tick).
-  'DRC-AU-FLOW-NO-RETRY-STORM': () => withDir(async (dir) => {
-    const r = rig({ dir, ready: true, onCheck: failingWith('connect ETIMEDOUT 10.0.0.1:443') });
+  'DRC-AU-FLOW-NO-RETRY-STORM': (root) => withDir(root, async (dir): Promise<Checks> => {
+    let time = T0.getTime();
+    const r = rig({ dir, ready: true, now: () => new Date(time), onCheck: failingWith('connect ETIMEDOUT 10.0.0.1:443') });
     await new Promise((res) => setTimeout(res, 30));
     const before = r.calls.check;
-    r.tick(); await new Promise((res) => setTimeout(res, 10));
-    r.tick(); await new Promise((res) => setTimeout(res, 10));
-    return { 'no self-retry after failure': before === 1, 'one check per tick': r.calls.check === 3, 'install 0': r.calls.install === 0 };
+    for (let i = 0; i < 2; i++) {
+      time += 4 * 60 * 60 * 1000;
+      r.tick();
+      if (r.calls.check !== i + 2) { r.handle.stop(); return { 'interval initiated check': false }; }
+      await Promise.all([r.handle.checkNow(), r.handle.checkNow()]);
+    }
+    r.handle.stop();
+    return { 'no self-retry after failure': before === 1, 'one check per tick including concurrent requests': r.calls.check === 3 && r.statuses.length === 3, 'install 0': r.calls.install === 0 };
   }),
-  // One clear line + next step per cause: the doctor keys on the kind, the menu names the cause and the action.
-  'DRC-AU-GUIDANCE-ONE-LINE': async () => {
-    const causes: Array<[string, string]> = [
-      ['offline', 'getaddrinfo ENOTFOUND updates.invalid'],
-      ['proxy-cert', 'net::ERR_CERT_AUTHORITY_INVALID'],
-      ['disk-full', 'ENOSPC: no space left on device, write'],
-      ['file-locked', 'EBUSY: resource busy or locked, open'],
-      ['no-permission', 'EACCES: permission denied, open'],
-    ];
-    const kinds = causes.map(([, msg]) => classifyUpdateCheckFailure(msg));
-    const labels = causes.map(([, msg], i) => updateStatusMenuItems({ ok: false, at: T0.toISOString(), kind: kinds[i]!, message: msg }, () => {})[0]?.label ?? '');
-    return {
-      'each cause has its own symptom code': new Set(kinds).size === causes.length && !kinds.includes('error'),
-      'menu line differs per cause': new Set(labels).size === causes.length,
-    };
-  },
+  // One clear line + next step per cause: the doctor keys on the kind, the menu offers the next step.
+  'DRC-AU-GUIDANCE-ONE-LINE': (root) => withDir(root, async (dir) => {
+    const checks: Checks = {};
+    for (const [message, kind, label] of [
+      ['getaddrinfo ENOTFOUND updates.invalid', 'network', 'Update check failed · Try again'],
+      ['net::ERR_CERT_AUTHORITY_INVALID', 'tls-intercepted', 'Update blocked by a company proxy certificate · Ask IT'],
+      ['ENOSPC: no space left on device, write', 'disk-full', 'Update check failed · Try again'],
+      ['EBUSY: resource busy or locked, open', 'file-locked', 'Update check failed · Try again'],
+      ['EACCES: permission denied, open', 'no-permission', 'Update check failed · Try again'],
+    ] as const) {
+      const r = rig({ dir, onCheck: failingWith(message) });
+      await r.handle.checkNow();
+      const items = updateStatusMenuItems(last(r), () => {});
+      checks[kind] = failedAs(r, kind) && r.statuses.length === 1 && items.length === 1
+        && items[0]?.label === label && r.calls.install === 0;
+      r.handle.stop();
+    }
+    return checks;
+  }),
 };
 
 // ── DRC-REMEDY scenes (ports · Ed25519 test keys) ────────────────────────────────────────────────────────────────────
@@ -385,7 +413,10 @@ export async function remedyManifestChecks(ports: RemedyPorts): Promise<Checks> 
   return {
     'genuine accepted': run(m(6), good).ok === true,
     'other key refused': refused(run(m(6), other)),
-    'byte-flipped manifest refused': refused(run(m(6), good, (b) => { b[b.length - 3] ^= 1; })),
+    'byte-flipped manifest refused': refused(run(m(6), good, (b) => {
+      // Keep the JSON valid so a parser alone cannot catch the tampering.
+      b.write('"sequence":7', b.indexOf('"sequence":6'));
+    })),
     'empty signature refused': refused(v({ ...base, manifestBytes: signed(m(6), good).bytes, signature: new Uint8Array(0) })),
     'rollback (older sequence) refused': refused(run(m(4), good)),
     'replay (same sequence) refused': refused(run(m(5), good)),
@@ -395,14 +426,14 @@ export async function remedyManifestChecks(ports: RemedyPorts): Promise<Checks> 
   };
 }
 
-export async function remedyMirrorChecks(ports: RemedyPorts): Promise<Checks> {
+export async function remedyMirrorChecks(ports: RemedyPorts, root = tmpdir()): Promise<Checks> {
   if (!ports.fetchPart) return notWired('fetchPart');
   const f = ports.fetchPart;
   const bytes = Buffer.from('remedy-part-bytes');
   const part = { name: 'wsl-fix.ps1', sha256: sha256(bytes), size: bytes.length };
   const calls: Record<string, number> = {};
   const mirror = (id: string, get: () => Promise<Uint8Array>): RemedyMirror => ({ id, get: async () => { calls[id] = (calls[id] ?? 0) + 1; return get(); } });
-  const dir = mkdtempSync(join(tmpdir(), 'drc-m-'));
+  const dir = mkdtempSync(join(root, 'drc-m-'));
   try {
     const dest = (n: string) => join(dir, n);
     const tampered = Buffer.from(bytes); tampered[0] ^= 1;
@@ -421,8 +452,8 @@ export async function remedyMirrorChecks(ports: RemedyPorts): Promise<Checks> {
       mirror('npm2', async () => new Uint8Array(0)),
     ] });
     return {
-      'falls through to the good mirror': a.ok === true && a.mirror === 'npm' && existsSync(dest('a')),
-      'each mirror tried once': Object.values(before).every((n) => n === 1),
+      'falls through to the good mirror': a.ok === true && a.mirror === 'npm' && existsSync(dest('a')) && readFileSync(dest('a')).equals(bytes),
+      'each mirror tried once': ['cdn', 'azure', 'github', 'npm'].every((id) => before[id] === 1),
       'all bad = one-line refusal': !b.ok && oneLine((b as { line: string }).line),
       'all bad = nothing written': !existsSync(dest('b')) && readdirSync(dir).every((n) => n === 'a'),
       'all bad = one attempt per mirror (no loop)': ['cdn2', 'azure2', 'github2', 'npm2'].every((id) => calls[id] === 1),
@@ -450,10 +481,10 @@ export async function remedyPreflightChecks(ports: RemedyPorts): Promise<Checks>
   };
 }
 
-export async function remedyOfflineKitChecks(ports: RemedyPorts): Promise<Checks> {
+export async function remedyOfflineKitChecks(ports: RemedyPorts, root = tmpdir()): Promise<Checks> {
   if (!ports.openOfflineKit) return notWired('openOfflineKit');
   const o = ports.openOfflineKit;
-  const dir = mkdtempSync(join(tmpdir(), 'drc-k-'));
+  const dir = mkdtempSync(join(root, 'drc-k-'));
   try {
     const key = testKey();
     const missing = await o({ kitFile: join(dir, 'none.kit'), trustedKeys: [key.pub], lastSeenSequence: 0, now: T0 });
@@ -466,19 +497,32 @@ export async function remedyOfflineKitChecks(ports: RemedyPorts): Promise<Checks
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 
-const remedyScenes: Record<string, () => Promise<Checks>> = {
+const remedyScenes: Record<string, (root: string) => Promise<Checks>> = {
   'DRC-REMEDY-MANIFEST': () => remedyManifestChecks(remedyPorts()),
-  'DRC-REMEDY-MIRRORS': () => remedyMirrorChecks(remedyPorts()),
+  'DRC-REMEDY-MIRRORS': (root) => remedyMirrorChecks(remedyPorts(), root),
   'DRC-REMEDY-PREFLIGHT': () => remedyPreflightChecks(remedyPorts()),
-  'DRC-REMEDY-OFFLINE-KIT': () => remedyOfflineKitChecks(remedyPorts()),
+  'DRC-REMEDY-OFFLINE-KIT': (root) => remedyOfflineKitChecks(remedyPorts(), root),
 };
 
-export const simWorldScenarios: readonly SimWorldScenario[] = Object.entries({ ...auScenes, ...remedyScenes }).map(([id, body]) => ({
+const cases: readonly SimWorldScenario[] = Object.entries({ ...auScenes, ...remedyScenes }).map(([id, body]) => ({
   id,
   title: `DOCTOR-REMEDY-CHAOS ${id}`,
   async run(ctx) {
     let checks: Checks;
-    try { checks = await body(); } catch (error) { checks = { [`battery ran without throwing (${error instanceof Error ? error.message.split('\n')[0] : String(error)})`]: false }; }
+    try { checks = await body(ctx.universeRoot ?? tmpdir()); } catch (error) { checks = { [`battery ran without throwing (${error instanceof Error ? error.message.split('\n')[0] : String(error)})`]: false }; }
     return verdict(id, checks, ctx.recorder);
   },
 }));
+
+// The cell entry runs the same independently selectable cases, including the wired remedy ports.
+export const simWorldScenarios: readonly SimWorldScenario[] = [...cases, {
+  id: 'DOCTOR-REMEDY-CHAOS',
+  title: 'Desktop update and remedy chaos',
+  async run(ctx) {
+    for (const scene of cases) {
+      const result = await scene.run(ctx);
+      if (!result.ok) return result;
+    }
+    return { ok: true };
+  },
+}];

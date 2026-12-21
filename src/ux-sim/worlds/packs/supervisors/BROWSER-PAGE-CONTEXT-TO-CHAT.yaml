@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: BROWSER-PAGE-CONTEXT-TO-CHAT
+    module: src/ux-sim/sim-world/supervisors/BROWSER-PAGE-CONTEXT-TO-CHAT.ts

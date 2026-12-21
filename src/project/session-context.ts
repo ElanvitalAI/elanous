@@ -114,6 +114,12 @@ function instructionFilesFor(projectId: string, folder: string): InstructionFile
   }
 }
 
+/** PROJECT-CHAT-READ — the line every project turn carries after its passages. */
+export const PROJECT_READ_HINT = 'Project files: the passages above are excerpts. When they do not show every row or column the question '
+  + 'needs (status, dates, owners, amounts), call project_read (query = the key word, e.g. «지연»; or file = the cited file) '
+  + 'before answering — it reads the whole sheet and shows the rows as a table. Do not search for other tools first, and '
+  + 'say a fact is missing only after project_read found nothing.';
+
 /**
  * DESKTOP-PROJECT-KNOWLEDGE — the retrieved-passages block for this turn of a project conversation (desktop chat,
  * eln TUI, any ACP brain: they all build their turn here). Undefined when the session has no project, nothing
@@ -128,7 +134,10 @@ export function resolveSessionProjectKnowledge(sessionId: string | undefined, us
     // retrieved, and one evidence row «Read: <file>» per file is left for the Project screen (no hint is written by hand).
     const reading = getProjectContextReceptor().read(projectId, userText, { kind: 'chat', sessionId });
     if (reading?.passages.length) debug.log('project.knowledge', 'turn-retrieved', { hits: reading.passages.length, chars: reading.passagesBlock?.length ?? 0 });
-    return reading?.passagesBlock;
+    if (!reading?.passagesBlock) return undefined;
+    // PROJECT-CHAT-READ (예행 3 D10) — the passages are excerpts; the project's read tool is named here so a partial
+    // excerpt leads to reading the rows at step one, not to tool discovery and «cannot tell».
+    return `${reading.passagesBlock}\n\n${PROJECT_READ_HINT}`;
   } catch (error) {
     debug.log('project.knowledge', 'turn-retrieval-failed', { reason: error instanceof Error ? error.message : String(error) }, { level: 'warn' });
     return undefined;

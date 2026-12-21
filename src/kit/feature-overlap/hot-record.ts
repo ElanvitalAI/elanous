@@ -21,9 +21,11 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
-export type HotRowKind = 'predict' | 'actual' | 'alert' | 'review' | 'land';
+export type HotRowKind = 'predict' | 'actual' | 'alert' | 'review' | 'land' | 'retire';
 export interface HotRow {
   readonly at: string; readonly kind: HotRowKind; readonly cell: string;
+  readonly pid?: number;
+  readonly head?: string;
   readonly pr?: number; readonly seat?: string;
   readonly files?: readonly string[];
   /** predict / actual: the hot files of `files` that are registries (merge by key) */
@@ -39,6 +41,7 @@ export interface HotRow {
   readonly synthetic?: boolean;
 }
 export interface HotRecord {
+  readonly pid?: number;
   readonly cell: string; pr: number | null; seat: string | null;
   predicted: string[]; actual: string[] | null; registry: string[]; lead: number | null;
   alerts: string[]; forecast: 'auto' | 'semantic' | null;
@@ -63,16 +66,21 @@ export function hotRecords(rows: readonly HotRow[]): Map<string, HotRecord> {
   const m = new Map<string, HotRecord>();
   for (const r of rows) {
     const rec = m.get(r.cell) ?? { cell: r.cell, pr: null, seat: null, predicted: [], actual: null, registry: [], lead: null, alerts: [], forecast: null, semantic: false, merged: false, closed: false };
+    if (r.kind === 'retire') { rec.closed = true; m.set(r.cell, rec); continue; }
+    if (r.kind === 'actual' && r.head) { rec.closed = false; rec.alerts = []; rec.forecast = null; }
     if (r.pr !== undefined) rec.pr = r.pr;
     if (r.seat) rec.seat = r.seat;
-    if (r.kind === 'predict') { rec.predicted = [...(r.files ?? [])]; rec.registry = [...(r.registry ?? [])]; rec.lead = r.lead ?? null; }
+    if (r.kind === 'predict') { if (r.cell.startsWith('fleet:')) rec.closed = false; rec.predicted = [...(r.files ?? [])]; rec.registry = [...(r.registry ?? [])]; rec.lead = r.lead ?? null; }
     if (r.kind === 'actual') { rec.actual = [...(r.files ?? [])]; rec.registry = [...new Set([...rec.registry, ...(r.registry ?? [])])]; }
     if (r.kind === 'alert' && r.other) rec.alerts.push(r.other);
     if (r.kind === 'review' && r.forecast) rec.forecast = r.forecast;
     if (r.kind === 'land' && r.result === 'semantic-conflict') rec.semantic = true;
     if (r.kind === 'land' && r.result === 'auto-merged') rec.merged = true;
     if (r.kind === 'land' && r.result === 'landed') rec.closed = true;
-    m.set(r.cell, rec);
+    m.set(r.cell, r.pid ? { ...rec, pid: r.pid } : rec);
+  }
+  for (const r of m.values()) if (r.pid && !r.closed) {
+    try { process.kill(r.pid, 0); } catch (e) { if ((e as NodeJS.ErrnoException).code === 'ESRCH') r.closed = true; }
   }
   return m;
 }
@@ -109,6 +117,8 @@ export function dspPredict(rows: readonly HotRow[], i: PredictInput, now: Date):
 
 /** An `actual` row when the record's PR files are new or changed · null otherwise. */
 export function actualRow(rows: readonly HotRow[], cell: string, pr: number, files: readonly string[], hot: readonly string[], registries: readonly string[], now: Date): HotRow | null {
+  // The train owns the complete file list once it has seen this PR. Land only supplies older prediction-only records.
+  if (rows.some(r => r.pr === pr && r.head)) return null;
   const rec = hotRecords(rows).get(cell);
   if (!rec) return null;
   const hotFiles = files.filter(f => hot.includes(f) || rec.predicted.includes(f)).sort();
@@ -118,10 +128,11 @@ export function actualRow(rows: readonly HotRow[], cell: string, pr: number, fil
 
 /** The record a PR belongs to: a record cell id named in the PR's title / branch / body (word-bounded) · null = none. */
 export function matchRecordCell(rows: readonly HotRow[], pr: { number: number; title?: string; headRef?: string | null; body?: string | null }): string | null {
+  for (let i = rows.length - 1; i >= 0; i--) if (rows[i]!.pr === pr.number) return rows[i]!.cell;
   const hay = `${pr.title ?? ''}\n${pr.headRef ?? ''}\n${pr.body ?? ''}`.toUpperCase();
   for (const r of hotRecords(rows).values()) {
     if (r.pr === pr.number) return r.cell;
-    if (r.pr !== null || r.closed) continue;
+    if (r.pr !== null || r.closed || r.pid || r.cell.startsWith('fleet:')) continue;
     const id = r.cell.toUpperCase();
     const at = hay.indexOf(id);
     if (at >= 0 && !/[A-Z0-9-]/.test(hay[at + id.length] ?? '') && !/[A-Z0-9-]/.test(hay[at - 1] ?? '')) return r.cell;

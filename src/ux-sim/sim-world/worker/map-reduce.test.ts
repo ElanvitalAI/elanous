@@ -1,5 +1,6 @@
 // SIM-WORLD worker · MAP-REDUCE@1 — five scenes green over seeds 1..5 · registered in the worker pack with green expectations.
 import { describe, expect, test } from 'bun:test';
+import { readSimWorldExpectTable } from '../expect-load.js';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
@@ -17,7 +18,7 @@ describe('MAP-REDUCE@1 sim pack', () => {
     const worlds = join(import.meta.dir, '../../worlds');
     const pack = parseYaml(readFileSync(join(worlds, 'sim-world-worker.yaml'), 'utf8')) as { scenarios: { id: string; module: string }[] };
     expect(pack.scenarios.filter((s) => s.module === 'src/ux-sim/sim-world/worker/map-reduce.ts').map((s) => s.id)).toEqual(IDS);
-    const table = JSON.parse(readFileSync(join(worlds, 'expect', 'worker.json'), 'utf8')) as { entries: Record<string, { expect: string }> };
+    const table = readSimWorldExpectTable(join(worlds, 'sim-world-expect.json'));
     expect(IDS.map((id) => table.entries[`worker/${id}`]?.expect)).toEqual(['green', 'green', 'green', 'green', 'green']);
     expect(simWorldScenarios.map((s) => s.id)).toEqual(IDS);
   });

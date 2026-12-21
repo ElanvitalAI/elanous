@@ -1,3 +1,4 @@
+import { watchNumbers } from '../director-catch/axes.js';
 import { installLag } from '../pipeline-check/install-lag.js';
 // kit/liaison live ports — LIAISON-MAP (B)·(C): the pulse's throughput run writes the ONE situation file every turn reads, and
 // turns its «land graph landed 0 · PRs ready» constraint into the land-stall incident (opened while it holds · resolved when it
@@ -163,6 +164,9 @@ export function writeSituation(
       const own = wp.livePullPolicy().policy.ownership;
       readyToClaimPerH = readyClaimsPerHour(listChecklist(version, releaseLedgerRoot()).history, nowMs, own?.split ? { offPool: (id) => !!wp.offPoolLane(id, own), writerClaims: true } : {});
     } } catch { /* checklist unavailable */ }
+    // SUPPLY-KPI-PICKABLE-PER-IDLE: BRD's control KPI — the conductor's own pick predicate over the release line ÷ idle bodies
+    let supply: import('../supply-pickable/live.js').SupplyPickableReading | null = null;
+    try { supply = (require('../supply-pickable/live.js') as typeof import('../supply-pickable/live.js')).liveSupplyPickable(stateRoot, nowMs); } catch { supply = null; }
     try { blockResolveP50Min = blockResolveLatency(readCellBlockRows(cellBlocksPath(stateRoot)), nowMs); } catch { /* ledger unavailable */ }
     try {
       const tick = JSON.parse(readFileSync(join(stateRoot, 'loop-agents', 'fleet-conductor', 'last-tick.json'), 'utf8'));
@@ -183,7 +187,9 @@ export function writeSituation(
       const inv = require('../pr-aging/inventory.js') as typeof import('../pr-aging/inventory.js');
       inventory = inv.readInventoryMeasures(join(stateRoot, 'land-graph', 'pr-triage.json'), Number.isFinite(nowMs) ? nowMs : Date.now());
     } catch { /* unread → unmeasured */ }
-    const s = { opsInstallLagMin: installLag(nowMs), readyToClaimPerH, blockResolveP50Min, fleetGoalsDonePerHour, fleetGoalsToPrRatio, ...deskKpi, ...inventory, prescriptionConsumeP50Min: readPrescriptionLatency(stateRoot, nowMs),
+    const s = { ...watchNumbers(stateRoot, nowMs), opsInstallLagMin: installLag(nowMs), readyToClaimPerH,
+      pickablePerIdle: supply?.pickablePerIdle ?? null, pickableGoals: supply?.pickableGoals ?? null, pickableIdle: supply?.idleBodies ?? null,
+      pickableWhy: supply?.pickableWhy ?? null, pickableFloor: supply?.pickableFloor ?? null, blockResolveP50Min, fleetGoalsDonePerHour, fleetGoalsToPrRatio, ...deskKpi, ...inventory, prescriptionConsumeP50Min: readPrescriptionLatency(stateRoot, nowMs),
       ...situationFrom(tp, { openBlocks, judgeWaitMin, openIncidents, reviewWaiting, reviewSlots }), lastInstall, reviewQueue, reviewWaitingOverSlots, reviewDeadRows, ...pipe,
       handSwitch, handSwitchP50: handSwitch?.p50Min ?? null, repairLane, hqStandby, maintenance, ...res, ...(aExecutionKpi !== undefined ? { aExecutionKpi } : {}) };
     mkdirSync(dir, { recursive: true });

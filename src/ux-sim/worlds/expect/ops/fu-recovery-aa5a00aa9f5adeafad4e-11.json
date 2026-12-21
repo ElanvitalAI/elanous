@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FU-RECOVERY-AA5A00AA9F5ADEAFAD4E-11": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Immediate capacity refusals refresh exhausted gate pools without retrying busy hosts."
+    }
+  }
+}

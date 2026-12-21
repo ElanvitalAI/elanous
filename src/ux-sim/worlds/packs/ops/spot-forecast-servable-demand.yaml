@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: SPOT-FORECAST-SERVABLE-DEMAND
+    module: src/ux-sim/sim-world/ops/spot-forecast-servable-demand.ts

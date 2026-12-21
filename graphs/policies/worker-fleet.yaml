@@ -127,14 +127,7 @@ drivers:
     continue:
       max_continues: 4
       per_turn_wall_min: 15
-    # CHILD-HARNESS-BG-SUBAGENT-WAIT (fleet 12-04: ~10 capsules ended «병렬로 진행 중» with background subagents alive → push 0).
-    # In a capsule child, turn end = work end: the `eln agent --json` process waits for its live background subagents and runs
-    # one more same-session turn with their results (src/worker/capsule-background-wait.ts) — at most max_rounds times.
-    background_wait:
-      poll_ms: 2000
-      max_wait_min: 30
-      max_rounds: 3
-      result_chars: 1500
+    background_wait: capsule-background-wait.yaml
     salvage_push: capsule-salvage-push.yaml
     # SPOT-SHIP-VIA-HQ (12-04 live: spot batch fc-202612041328-1spot passed implement · gate · judge, then open-pr died «gh: command
     # not found» — a spot image has no gh and no GitHub login, and GitHub credentials are never copied between hosts). A capsule the
@@ -148,16 +141,7 @@ drivers:
       from: graph
       runtime: graph-ship
       branch_prefix: capsule/
-    # CAPSULE-RULES-GATE-BEFORE-PR (fleet 12-04: capsule PRs RED in pregate on rules-and-ratchets): before the capsule hands its
-    # PR over (own · salvage draft), the parent runs `git diff --check <merge-base>` ⊕ test_argv with ELANOUS_GATE_BASE_SHA at the
-    # PR head · mechanical reds → the land autofix fixers (src/land-graph/autofix.ts) → commit → rerun (≤ autofix_rounds) → plain
-    # push only when green · still red → «rules-gate red: …» on the end · cannot run → «unmeasured» (never blocks).
-    rules_gate:
-      remote: origin
-      main_ref: main
-      test_argv: [bun, test, test/rules-contract.test.ts]
-      timeout_min: 15        # one rules test run (pregate's rules step takes 2–6 min on a gate host)
-      autofix_rounds: 1      # the land autofix lane fixes in one pass; a second red is not mechanical
+    rules_gate: capsule-rules-gate.yaml
     repair_target: capsule-repair-target.yaml
     cost: { rss_mb: null, minutes: null, source: 'pilot pending (CAPSULE-LADDER-RAM-PER-RESULT)' }
   ta:
@@ -240,12 +224,14 @@ profile:
   assign_order: [subscription, flat, metered]
   # which idle workers can take a cell — THE idle count (src/worker/profile.ts isIdleWorker): the census KPI line, its per
   # body/brain/host columns and the assignment order all read this one rule. body = a WorkerBody · family_prefix (optional) =
-  # only brains whose family starts with it. A hand on any brain · a harness child on an ACP subscription brain (it was opened
-  # with params.model claude:/agy: and is paced by its own window — AGY-ACP-DSP-WORKER). An idle worker of any other body
-  # (pod tab · seat tab · Elan) is `parked`: counted, never offered a cell.
+  # only brains whose family starts with it. Keep harness children limited to ACP and Codex.
   assignable:
     - { body: hand }
     - { body: harness-child, family_prefix: 'acp:' }
+    - { body: harness-child, family_prefix: codex }
+    - { body: subagent }
+    - { body: mission }
+    - { body: elan }
 
 # WORKER-UNIFY-ONE-DOOR (대표 12-03 22:1x «워커 통합 구현») — the ONE assignment door (src/worker/assign.ts assignWork). DSP's
 # hand turn, `eln work next` (pull), the fleet spawn and `eln agent mission` hand a cell or a goal to a worker through it:

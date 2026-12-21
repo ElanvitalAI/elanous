@@ -69,6 +69,7 @@ describe('liveness — all green', () => {
     expect(r.rings.filter((x: { state: string }) => x.state !== 'ok')).toEqual([]);
     expect(w.sent).toEqual([]);
     expect(r.card).toBeNull();
+    expect(w.lines).toEqual([r.summary]);
     expect(w.lines[0]).toContain('9/9 ok');
     expect(readdirSync(join(w.dr, 'decisions'))).toEqual([]);
     expect(existsSync(join(w.dr, 'failover-request.json'))).toBe(false);
@@ -122,7 +123,7 @@ describe('liveness — one scene per broken ring', () => {
 });
 
 describe('liveness — unmeasured is never green', () => {
-  test('no systemctl · gcloud denied → those rings unmeasured (not ok) · no card by default', async () => {
+  test('no systemctl · gcloud denied → those rings unmeasured (not ok) · one combined card', async () => {
     const w = world({ noSystemctl: true, noGcloud: true });
     const rc = await w.run();
     const r = report(w);
@@ -134,7 +135,7 @@ describe('liveness — unmeasured is never green', () => {
     expect(r.broken).toEqual([]);
     expect(r.ok).toBe(false);
     expect(rc).toBe(1);
-    expect(w.sent).toEqual([]); // alert policy is independent of the health verdict
+    expect(w.sent).toHaveLength(1);
     expect(w.lines[0]).toContain('unmeasured');
   });
 });

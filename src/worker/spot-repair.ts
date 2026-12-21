@@ -1,4 +1,6 @@
 // HQ owns both GitHub operations. The worker receives only a bundle and the pinned SHA.
+import { loadShipToHqPolicy } from './capsule-ship-to-hq.js';
+import { workerFleetPolicyPath } from './fleet-policy.js';
 import { randomUUID } from 'node:crypto';
 import { createReadStream, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -25,7 +27,7 @@ export async function sendRepairBundle(repo: string, pr: number, read: ReadPr, p
   const dir = mkdtempSync(join(tmpdir(), 'repair-bundle-'));
   const file = join(dir, 'head.bundle');
   try {
-    git('fetch', '-q', '--no-tags', '--no-write-fetch-head', '--refmap=', policy.ship.remote, `refs/heads/${target.branch}:${ref}`);
+    git('fetch', '-q', '--no-tags', '--no-write-fetch-head', '--refmap=', policy.ship.remote, `refs/heads/${target.branch}:${ref}`, `refs/heads/main:${ref}-main`);
     if (git('rev-parse', ref) !== target.head) throw new Error('repair head moved before bundle');
     // The merge base is in the bundled history, even when the worker cannot fetch the PR base.
     let comparison: string | undefined;
@@ -39,10 +41,16 @@ export async function sendRepairBundle(repo: string, pr: number, read: ReadPr, p
     if (workerHead && /^[a-f0-9]{40}$/.test(workerHead)) {
       try { base = git('merge-base', workerHead, target.head); } catch { /* full bundle */ }
     }
-    git('bundle', 'create', file, ref, ...(base && base !== target.head ? [`^${base}`] : []));
+    git('bundle', 'create', file, ref, ref + '-main', ...(base && base !== target.head ? [`^${base}`] : []));
+    // A prerequisite (often main itself) has no advertised bundle ref. Import objects and pin both known commits.
+    const main = git('rev-parse', ref + '-main');
     const child = open(`file=$(mktemp) || exit 1
 trap 'rm -f "$file"' EXIT
-cat > "$file" && git fetch -q --no-tags --no-write-fetch-head "$file" ${ref}:refs/heads/capsule-base/${target.head}`);
+cat > "$file" && git bundle unbundle "$file" >/dev/null &&
+git update-ref refs/heads/capsule-base/${target.head} ${target.head} &&
+prior=$(git rev-parse -q --verify refs/remotes/origin/main || true) &&
+{ [ -z "$prior" ] || git merge-base --is-ancestor "$prior" ${main}; } &&
+git update-ref refs/remotes/origin/main ${main} "$prior"`);
     const [r] = await Promise.all([collectChild(child, null, { keepStdin: true, timeoutMs: policy.ship.timeoutSec * 1000, capBytes: 65536 }),
       pipeline(createReadStream(file), child.stdin)]);
     if (r.code !== 0) throw new Error(`repair bundle import failed: ${r.stderr.slice(-300)}`);
@@ -50,6 +58,7 @@ cat > "$file" && git fetch -q --no-tags --no-write-fetch-head "$file" ${ref}:ref
   } finally {
     rmSync(dir, { recursive: true, force: true });
     git('update-ref', '-d', ref);
+    git('update-ref', '-d', ref + '-main');
   }
 }
 
@@ -70,4 +79,22 @@ export function finishSpotRepair(repo: string, host: string, target: RepairTarge
   return ship.ok
     ? { ...envelope, summary: `CHILD_RESULT ${envelope.id} pr=${target.pr} head=${ship.head.slice(0, 12)} tests=gate via HQ` }
     : { ...envelope, state: 'failed', summary: `repair: stranded ${branch} ${expectedHead} — not on ${target.branch} · ${ship.detail}` };
+}
+
+// Bind a new PR to the capsule namespace and exact commit. A worker cannot select an arbitrary HQ destination.
+export function finishSpotImplementation(repo: string, host: string, goal: string, policy: FleetConductorPolicy,
+  envelope: BatchEnvelope, gh?: Parameters<typeof liveShipToHq>[3]): BatchEnvelope {
+  if (envelope.state !== 'done') return envelope;
+  const receipt = /^CAPSULE_SHIP (\S+) branch=([\w./-]+) head=([a-f0-9]{40})$/.exec(envelope.summary.trim().split('\n').at(-1)!);
+  const prefix = loadShipToHqPolicy(workerFleetPolicyPath()).branchPrefix;
+  if (!receipt || receipt[1] !== envelope.id || !receipt[2]!.startsWith(prefix) || !/^[\w-]+$/.test(receipt[2]!.slice(prefix.length)))
+    return { ...envelope, state: 'failed', summary: 'missing or mismatched HQ implementation receipt' };
+  const branch = receipt[2]!, expectedHead = receipt[3]!;
+  const ship = liveShipToHq({ host, branch, expectedHead, goalId: expectedHead,
+    title: policy.ship.titlePrefix + ' ' + goal.trim().split('\n')[0]!.slice(0, 90),
+    body: ['HQ shipped capsule ' + envelope.id + ' from ' + host, '', envelope.summary.slice(-600)].join('\n'),
+  }, policy, repo, gh);
+  return ship.ok
+    ? { ...envelope, summary: `CHILD_RESULT ${envelope.id} pr=${ship.pr} head=${ship.head} via HQ` }
+    : { ...envelope, state: 'failed', summary: `implementation: stranded ${branch} ${expectedHead} · ${ship.detail}` };
 }

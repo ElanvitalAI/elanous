@@ -62,7 +62,7 @@ test('successful probe writes capacity and heartbeat; unreachable probe does not
   expect(event!.actor.meta).toMatchObject({ capacity: { cores: 18, load1: 7.6, memAvailGb: 8, diskFreeGb: 1 }, lastHeartbeatAt: now.toISOString() });
   const later = new Date('2026-12-11T00:01:00Z');
   const [repeat] = hostFactsEvents([probe], [{ id: event!.actor.id, meta: event!.actor.meta! }], {}, later);
-  expect(repeat!.actor.meta?.lastHeartbeatAt).toBe(later.toISOString());
+  expect(repeat).toBeUndefined();
   const [down] = hostFactsEvents([{ ...probe, reachable: false, ncpu: null, load1: null }], [], {}, now);
   expect(down!.actor.meta?.capacity).toBeUndefined();
   expect(down!.actor.meta?.lastHeartbeatAt).toBeUndefined();

@@ -1,0 +1,109 @@
+# RTCU-DESKTOP-SCENARIO-SUITE (0.4.23) — the eight first-class desktop flows × every declared OS, as deterministic scenarios.
+# Read by src/land-graph/desktop-scenario-suite.ts: every release candidate (cut sha) replays each flow on each OS and the
+# receipts fold into ONE gate table. Model 0 · screen = UIA (Windows) / AX (macOS) selectors replayed from a recording.
+#
+# Declaration rules (parseSuite refuses anything else, naming the field):
+#   · `os` lists the OS ids; `backends` names the accessibility backend of each; `hosts` names the host TAG each OS runs on
+#     (a tag, never a host name — the caller resolves tags to the test hosts that are up; none up = «missing», never a pass).
+#   · every flow declares its own step list per OS — the code never branches on an OS name.
+#   · step `do`: launch · wait · click · expect · absent · menu · vault_login. There is NO typing step: the login flow signs in
+#     through the vault (`vault_login` — a vault reference, the credential never reaches the screen) and a flow with
+#     `vault_login` must say `credential: vault`. Keys named text · password · username · secret · token · user are refused.
+#   · `menu` steps evaluate the declaration in `menu_file` for that OS (`platforms:` filter · a submenu with no visible child
+#     is hidden): `present` entries must be shown, `absent` entries must not be. Entry form: «Menu > Item» or «Menu > Submenu > Item».
+schema: 1
+os: [win32, darwin]
+backends: { win32: uia, darwin: ax }
+# Opt-in SSH subsystem on dedicated test machines only. Each request is one JSON step.
+hosts: { win32: 'capability:desktop-test-win', darwin: 'capability:desktop-test-mac' }
+step_timeout_ms: 15000
+menu_file: graphs/policies/desktop-app-menu.yaml
+flows:
+  - id: first-run
+    title: First run — install lands on the first window with no WSL prompt
+    win32:
+      - { id: launch, do: launch, selector: "Elanous Setup" }
+      - { id: first-window, do: wait, selector: "Window[name~='Elanous']" }
+      - { id: no-wsl, do: absent, selector: "Text[name~='Install WSL']" }
+    darwin:
+      - { id: launch, do: launch, selector: "Elanous.app" }
+      - { id: first-window, do: wait, selector: "AXWindow[title~='Elanous']" }
+      - { id: no-wsl, do: absent, selector: "AXStaticText[value~='WSL']" }
+  - id: login
+    title: Login — the test account signs in through the vault, nothing is typed on screen
+    credential: vault
+    win32:
+      - { id: open-sign-in, do: click, selector: "MenuItem[name='Sign in to Elanous…']" }
+      - { id: vault-sign-in, do: vault_login, account_ref: desktop-test-account }
+      - { id: signed-in, do: expect, selector: "Text[name~='Signed in']" }
+    darwin:
+      - { id: open-sign-in, do: click, selector: "AXMenuItem[title='Sign in to Elanous…']" }
+      - { id: vault-sign-in, do: vault_login, account_ref: desktop-test-account }
+      - { id: signed-in, do: expect, selector: "AXStaticText[value~='Signed in']" }
+  - id: chat-turn
+    title: Chat — one turn from the composer to the answer card
+    win32:
+      - { id: composer, do: click, selector: "Edit[name='Message']" }
+      - { id: send, do: click, selector: "Button[name='Send']" }
+      - { id: answer, do: expect, selector: "Group[name='Answer card']" }
+    darwin:
+      - { id: composer, do: click, selector: "AXTextArea[title='Message']" }
+      - { id: send, do: click, selector: "AXButton[title='Send']" }
+      - { id: answer, do: expect, selector: "AXGroup[title='Answer card']" }
+  - id: right-browser
+    title: Right-hand browser — opens beside the chat and closes again
+    win32:
+      - { id: open, do: click, selector: "MenuItem[name~='Browser']" }
+      - { id: pane, do: expect, selector: "Pane[name='Browser']" }
+      - { id: close, do: click, selector: "Button[name='Close the Right Panel']" }
+    darwin:
+      - { id: open, do: click, selector: "AXMenuItem[title~='Browser']" }
+      - { id: pane, do: expect, selector: "AXGroup[title='Browser']" }
+      - { id: close, do: click, selector: "AXButton[title='Close the Right Panel']" }
+  - id: atelier-3d-card
+    title: Atelier canvas — the 3D card renders in the Work panel
+    win32:
+      - { id: open-work, do: click, selector: "Tab[name='Work']" }
+      - { id: card, do: expect, selector: "Group[name='3D card']" }
+    darwin:
+      - { id: open-work, do: click, selector: "AXRadioButton[title='Work']" }
+      - { id: card, do: expect, selector: "AXGroup[title='3D card']" }
+  - id: auto-update
+    title: Auto update A → B — the older build offers the update and restarts on the newer one
+    win32:
+      - { id: launch-a, do: launch, selector: "Elanous (build A)" }
+      - { id: offer, do: expect, selector: "Text[name~='Update ready']" }
+      - { id: restart-b, do: wait, selector: "Window[name~='build B']" }
+    darwin:
+      - { id: launch-a, do: launch, selector: "Elanous.app (build A)" }
+      - { id: offer, do: expect, selector: "AXStaticText[value~='Update ready']" }
+      - { id: restart-b, do: wait, selector: "AXWindow[title~='build B']" }
+  - id: wsl
+    title: WSL add and return — Windows adds the Linux side and comes back; macOS shows no WSL entry and stays on the chat
+    win32:
+      - { id: entry, do: menu, present: ["File > Development environment > Linux side (WSL)…"], absent: [] }
+      - { id: add, do: click, selector: "MenuItem[name='Linux side (WSL)…']" }
+      - { id: back, do: expect, selector: "Window[name~='Elanous'] Group[name='Chat']" }
+    darwin:
+      - { id: entry, do: menu, present: [], absent: ["File > Development environment", "File > Development environment > Linux side (WSL)…"] }
+      - { id: chat, do: expect, selector: "AXWindow[title~='Elanous'] AXGroup[title='Chat']" }
+  - id: menu-two-level
+    title: Menu two levels — the declared entries show per OS
+    win32:
+      - id: declared
+        do: menu
+        present:
+          - "File > Open Folder as Project…"
+          - "File > Development environment"
+          - "File > Development environment > Add Rust development environment…"
+          - "File > Development environment > Linux side (WSL)…"
+        absent: []
+    darwin:
+      - id: declared
+        do: menu
+        present:
+          - "File > Open Folder as Project…"
+        absent:
+          - "File > Development environment"
+          - "File > Development environment > Add Rust development environment…"
+          - "File > Development environment > Linux side (WSL)…"

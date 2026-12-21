@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/HOST-CLASS-FROM-LEDGER": {
+      "expect": "green",
+      "greenSince": "2026-12-21 HOST-CLASS-FROM-LEDGER",
+      "reason": "Spot and paid are read from the ledger row (preemptible · billing:spot · paid), never from a host-name shape or a code list: a paid VM no list named is paid, a spot registered without the spot- name is boot-gated, kept out of the mesh and of on-demand spend, an owned host whose name starts with spot- is none of that, and a spot row carries cloud:<provider> from its own offer."
+    }
+  }
+}

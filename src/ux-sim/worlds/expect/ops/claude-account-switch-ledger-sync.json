@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "entries": {
-    "ops/CLAUDE-ACCOUNT-SWITCH-LEDGER-SYNC": {
+    "ops/CLAUDE-ACCOUNT-SWITCH-LEDGER-SYNC-PACE": {
       "expect": "green",
       "greenSince": "2026-12-18",
       "reason": "Account switch isolation, deduplication and unreadable identity fail closed."

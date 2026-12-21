@@ -70,6 +70,7 @@ interface RawPregateReceipt {
   head?: unknown;
   base?: unknown;
   host?: unknown;
+  retryOfHost?: unknown;
   status?: unknown;
   focused?: unknown;
   rawDir?: unknown;
@@ -177,6 +178,9 @@ export function readPregateReceipt(
       dir,
       ...(deltaDepth !== undefined ? { deltaDepth } : {}),
       head: r.head,
+      ...(!r.host && opts.defaultHost ? { inferredHost: true } : {}),
+      ...(typeof r.retryOfHost === 'string' ? { retryOfHost: r.retryOfHost } : {}),
+      passedSteps: steps.flatMap(s => s?.exit === 0 && typeof s.name === 'string' ? [s.name] : []),
       host: typeof r.host === 'string' && r.host ? r.host : (opts.defaultHost ?? ''),
       focused: Array.isArray(r.focused) ? r.focused.filter((x): x is string => typeof x === 'string') : [],
       rawDir: typeof r.rawDir === 'string' ? r.rawDir : '',

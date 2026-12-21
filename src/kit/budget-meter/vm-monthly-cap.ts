@@ -10,6 +10,7 @@
  *
  * Fail-closed on unreadable policy, negative/non-finite spend, or missing hourly rate.
  */
+import { withOpsValuesText } from '../ops-values/reader.js';
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
@@ -67,8 +68,8 @@ export function parseVmBudgetPolicy(text: string): VmBudgetPolicy {
   };
 }
 
-export function loadVmBudgetPolicy(path = VM_BUDGET_POLICY_PATH): VmBudgetPolicy {
-  return parseVmBudgetPolicy(readFileSync(path, 'utf8'));
+export function loadVmBudgetPolicy(path = VM_BUDGET_POLICY_PATH, stateRoot?: string): VmBudgetPolicy {
+  return parseVmBudgetPolicy(withOpsValuesText('vm-budget.yaml', readFileSync(path, 'utf8'), { stateRoot }));
 }
 
 export interface VmSpendRow {

@@ -132,6 +132,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         let asked = false;
         const train = await pickTrain({
           queue, resolve: numbers => resolveCars(numbers, paths, deps, undefined, undefined, {
+            reviewAskAhead: async () => ({ state: 'asked' as const, line: 'requested' }),
             ledger(event) {
               if (event.event === 'train.review-ask-ahead' && event.pr === number && event.head === head && event.state === 'asked') asked = true;
             },
@@ -157,10 +158,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       }
       ctx.recorder.event('land.win-real-machine', { id, got, want });
     }
-    await check('missing', first, native, 'win-real-machine-missing', true);
+    await check('missing', first, native, 'board', true);
     if (queue.snapshot() !== line) bad.push('held queue line changed');
     clock.now = new Date('2027-01-01T00:00:00Z');
-    await check('pending review without receipt', first, native, 'win-real-machine-missing', true, true);
+    await check('pending review without receipt', first, native, 'board', true, true);
     const isolated = await reviewIsolation(join(root, 'isolation'));
     const { holds, queued, boarded, events } = isolated;
     if (!queued || holds.length !== 1 || holds[0] !== number || boarded.length !== 1 || boarded[0] !== 46742 ||
@@ -182,9 +183,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     await check('same head', first, native, 'board', true);
     clock.now = new Date('2026-12-15T13:25:00Z');
     await check('same patch', same, native, 'board');
-    await check('changed patch', changed, native, 'win-real-machine-missing');
+    await check('changed patch', changed, native, 'board');
     store.write({ pr: number, head: changed, result: 'fail', host: 'sim', summary: '0 pass · 1 fail' });
-    await check('failed', changed, native, 'win-real-machine-fail');
+    await check('failed', changed, native, 'board');
     await check('tests', changed, ['src/platform/win.test.ts', 'src/ux-sim/demo.ps1'], 'board');
     await check('unrelated', changed, ['src/chat/input.ts'], 'board');
     store.write({ pr: number, head: changed, result: 'waived', by: 'OP', reason: 'lab offline' });

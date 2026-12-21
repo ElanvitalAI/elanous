@@ -11,14 +11,18 @@ test('solo TS7053 ripple → culprit once; probe failures, a lost hold row and a
   const done: Record<string, unknown>[] = [];
   const recorder = { event: (kind: string, data: Record<string, unknown>) => (kind === 'done-when' ? done.push(data) : events.set(kind, data)) };
   try {
-    expect(await simWorldScenarios[0]!.run({ universeRoot, seed: 1, recorder } as unknown as SimWorldScenarioContext)).toEqual({ ok: true });
+    for (let seed = 1; seed <= 5; seed++) {
+      done.length = 0;
+      events.clear();
+      expect(await simWorldScenarios[0]!.run({ universeRoot, seed, recorder } as unknown as SimWorldScenarioContext)).toEqual({ ok: true });
+    }
     const seen = events.get('observed') as Record<string, Record<string, unknown>>;
     expect(seen.ts7).toMatchObject({ status: 'done', culprits: [46892], holds: 0 });
     expect(seen.probeThrow).toMatchObject({ culprits: [] });
     expect(seen.probeThrow!.status).not.toBe('done');
     expect(seen.probeUnmeasured).toMatchObject({ culprits: [], holds: 1 });
     expect(seen.holdLost).toMatchObject({ status: 'failed', culprits: [], holds: 0 });
-    expect(seen.reride).toEqual({ concurrent: [46892], restarted: [46892], newHead: [] });
+    expect(seen.reride).toEqual({ concurrent: [true, true], restarted: true, newHead: false, rides: 0 });
     expect(done.length).toBe(8);
     expect(done.every((d) => d.pass === true)).toBe(true);
   } finally {

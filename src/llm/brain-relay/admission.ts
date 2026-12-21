@@ -26,6 +26,7 @@ export class RelayAdmission {
   private readonly perCapsule = new Map<string, number>();
   private readonly queues = new Map<string, Waiter[]>();
   private readonly coolUntil = new Map<string, number>();
+  private readonly payerUntil = new Map<string, number>();
   private readonly now: () => number;
 
   constructor(private policy: RelayPolicy, private readonly deps: AdmissionDeps = {}) { this.now = deps.now ?? Date.now; }
@@ -61,15 +62,25 @@ export class RelayAdmission {
   exhaust(backend: string, resetAt: string): void {
     const payer = this.policy.backends[backend]?.payer;
     const until = Date.parse(resetAt);
+    if (!payer || !Number.isFinite(until)) return;
+    this.payerUntil.set(payer, Math.max(this.payerUntil.get(payer) ?? 0, until));
     for (const b of Object.values(this.policy.backends)) {
-      if (payer && b.payer === payer) this.coolDown(b.id, 'Provider quota exhausted', until);
+      if (b.payer === payer) this.refuseQueue(b.id, 'Provider quota exhausted');
     }
-    if (payer) this.deps.reportQuota?.(payer, until);
+    this.deps.reportQuota?.(payer, until);
+  }
+
+  private cooldownEnd(backend: string, payer: string): number {
+    return Math.max(this.coolUntil.get(backend) ?? 0, this.payerUntil.get(payer) ?? 0);
   }
 
   /** A backend answered 429 / quota: refuse it for `cooldown_sec` (queued waiters are told now — they fall back, not wait). */
   coolDown(backend: string, why: string, until = this.now() + this.policy.cooldownSec * 1000): void {
     this.coolUntil.set(backend, Math.max(this.coolUntil.get(backend) ?? 0, until));
+    this.refuseQueue(backend, why);
+  }
+
+  private refuseQueue(backend: string, why: string): void {
     const q = this.queues.get(backend) ?? [];
     this.queues.set(backend, []);
     for (const w of q) this.settle(w, { ok: false, refusal: 'cooling-down', detail: why });
@@ -78,7 +89,7 @@ export class RelayAdmission {
   snapshot(): { backend: string; running: number; max: number; queued: number; coolingDownSec: number }[] {
     return Object.values(this.policy.backends).map(b => ({
       backend: b.id, running: this.running.get(b.id) ?? 0, max: b.maxSessions, queued: this.queues.get(b.id)?.length ?? 0,
-      coolingDownSec: Math.max(0, Math.ceil(((this.coolUntil.get(b.id) ?? 0) - this.now()) / 1000)),
+      coolingDownSec: Math.max(0, Math.ceil((this.cooldownEnd(b.id, b.payer) - this.now()) / 1000)),
     }));
   }
 
@@ -124,7 +135,7 @@ export class RelayAdmission {
     const b = this.policy.backends[backend];
     if (!b) return { ok: false, refusal: 'unknown-backend', detail: `«${backend}» is not an hq_relay backend` };
     if (!this.policy.enabled || !b.enabled) return { ok: false, refusal: 'disabled', detail: `hq_relay backend ${backend} is off` };
-    const cool = this.coolUntil.get(backend) ?? 0;
+    const cool = this.cooldownEnd(backend, b.payer);
     if (cool > this.now()) return { ok: false, refusal: 'cooling-down', detail: `${backend} answered a limit · ${Math.ceil((cool - this.now()) / 1000)} s left` };
     const factor = this.deps.payerFactor?.(b.payer) ?? null;
     if (factor === 0) return { ok: false, refusal: 'payer-at-cap', detail: `payer ${b.payer} is at its cap (mix.yaml pace factor 0)` };

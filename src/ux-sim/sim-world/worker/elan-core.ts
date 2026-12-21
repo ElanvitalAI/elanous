@@ -438,3 +438,27 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
   { id: 'V5-CORE-STEER', title: 'a note from another surface (another process · eln elan steer) → ledger inbox → the live organ at the next tick · unknown Elan refused', run: steerAnySurface },
   { id: 'V5-CORE-ARG', title: 'L2 in-vocabulary add-node by the Elan itself: receipt (what · why · signal · hashes) · auto rollback on a bad first run · kept when it helps · one-command rollback · out of vocabulary = proposal', run: argGrowth },
 ];
+
+// Two distinct siblings report the same failure. Observe the remaining sibling's
+// actual dispatch and the next generation's memory-backed choice.
+export async function repeatedUnionFailure(ctx: SimWorldScenarioContext, host: NonNullable<ElanWorld['host']>): Promise<SimWorldScenarioOutcome> {
+  const R = rig(ctx, organ => organ === 'subagent' ? 'fail' : 'ok');
+  try {
+    const deps = R.deps({ worldGuide: async () => ({ ...R.world('federation'), host }) });
+    const items = ['part-a', 'part-b', 'part-c'];
+    const first = await run(REQ(ctx.seed, { items }), deps);
+    if (typeof first === 'string') return fail('start', first);
+    const failed = first.organs.filter(o => !o.ok);
+    const spared = first.organs.filter(o => o.unit === items[2]);
+    ctx.recorder.event('union.siblings', { organs: first.organs });
+    if (first.verdict !== 'done' || failed.length !== 2 || new Set(failed.map(o => o.unit)).size !== 2 ||
+        failed.some(o => o.organ !== 'subagent') || spared.length !== 1 || spared[0]?.organ !== 'hand' || !spared[0].ok)
+      return fail('sibling lesson', JSON.stringify(first.organs));
+    const next = await run(REQ(ctx.seed, { items: ['part-d'] }), deps);
+    if (typeof next === 'string') return fail('resume', next);
+    ctx.recorder.event('union.recall', { recalled: next.recalled, organs: next.organs });
+    if (next.id !== first.id || !next.lessonApplied || !next.recalled.includes('template:lesson.rung') ||
+        organsOf(next) !== 'hand:true') return fail('warm lesson', JSON.stringify(next.organs));
+    return { ok: true };
+  } finally { R.close(); }
+}

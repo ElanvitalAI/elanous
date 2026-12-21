@@ -514,8 +514,38 @@ export function graphSubagentDoor(dispatch: AgentDispatch, grok: import('../llm/
       const { weightedPick } = await import('../kit/resource-facts/llm-mix.js');
       const picked = weightedPick(weights, Object.keys(weights), `${req.runId}:${req.node}`);
       const useGrok = picked === 'grok' && payerCurve('grok') > 0 && grok.available();
-      const r = await dispatch({ description: `${req.node} (${req.runId})`, prompt: handoffBrief(req), run_in_background: false },
-        { awaitResult: true, ...(useGrok ? { provider: grok } : {}), ...(req.signal ? { signal: req.signal } : {}) });
+      // Without a tool dispatchAgent is text-only. The verifier can only run the
+      // fixed focused-test graph on the immutable handoff, never a supplied shell command.
+      const focused = req.focusedTest && req.handoffRef;
+      let execution: Promise<string> | undefined;
+      const verify = async () => {
+        const { runGraph } = await import('./runner.js');
+        const root = mkdtempSync(join(tmpdir(), 'body-focused-'));
+        try {
+          const workdir = join(root, 'work');
+          mkdirSync(workdir);
+          const result = await runGraph(join(import.meta.dir, '../../graphs/work/focused-test.yaml'), {
+            quiet: true, input: { ask: req.focusedTest, context: { workdir, artifacts: req.artifactsDir, handoff_ref: req.handoffRef } },
+            deps: { root }, signal: req.signal,
+          });
+          return result.status === 'done' ? 'PASS' : 'FAIL';
+        } finally { rmSync(root, { recursive: true, force: true }); }
+      };
+      const r = await dispatch({ description: `${req.node} (${req.runId})`, prompt: handoffBrief(req), run_in_background: false,
+        ...(req.focusedTest ? { isolation: 'cwd' } : {}) },
+        { awaitResult: true, ...(req.focusedTest ? { cwd: req.workdir } : {}),
+          ...(focused ? {
+            hostTools: [{ name: 'Bash', description: 'Run only the requested bun test on the handoff',
+              parameters: { type: 'object', properties: { command: { type: 'string', enum: [`bun test ./${req.focusedTest}`] } }, required: ['command'] } }],
+            dispatchTool: async (name: string, args: Record<string, unknown>) => {
+              if (name !== 'Bash' || args.command !== `bun test ./${req.focusedTest}`) throw new Error('Only the focused test is allowed');
+              return execution ??= verify();
+            },
+          } : {}),
+          ...(useGrok ? { provider: grok } : {}), ...(req.signal ? { signal: req.signal } : {}) });
+      if (focused && (!execution || await execution !== String(r.output).trim())) {
+        return { ended: 'error', text: 'The verification reply lacks a matching focused test result' };
+      }
       return { ended: 'ok', text: String(r.output ?? '') };
     } catch (e) {
       return { ended: 'error', text: e instanceof Error ? e.message : String(e) };

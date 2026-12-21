@@ -29,7 +29,7 @@ const rhythmPath = (root = repoRoot()): string => join(root, 'graphs', 'triggers
 export const handPoolSnapshotPath = (stateRoot = elanousStateRoot()): string => join(stateRoot, 'loop-agents', 'guardian', 'hand-pool.json');
 
 /** OPS-VALUES-LEDGER-DOORS: the YAML default with the ledger overlay on top (`eln ops-value set burst-actuators.yaml#hand_pool.…`) —
- *  max_hands · min_hands · step move without a PR (the money keys stay YAML until OPS-VALUES-MONEY-KEYS). */
+ *  max_hands · min_hands · step and the daily budget move without a PR. */
 export function liveHandPoolScalePolicy(path = handPoolPolicyPath(), stateRoot?: string): HandPoolScalePolicy {
   return parseHandPoolScalePolicy(withOpsValues('burst-actuators.yaml', parse(readFileSync(path, 'utf8')), { stateRoot }));
 }

@@ -1,0 +1,11 @@
+graph_id: hand-harvest
+version: 1
+entry_node: preserve
+terminal_nodes: [saved, refused]
+unit: { inputs: [ask, context, prior], outputs: [result, evidence], exits: [saved, refused] }
+nodes:
+  - { node_id: preserve, kind: git, recipe: 'handler:preserve', max_visits: 1 }
+  - { node_id: saved, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: refused, kind: gate, recipe: none, max_visits: 1 }
+edges:
+  - { from: preserve, on: outcome, map: { saved: saved, refused: refused } }

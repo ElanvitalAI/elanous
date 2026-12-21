@@ -13,6 +13,7 @@ export interface ReviewBrainRequest {
 }
 
 export interface PlacedReviewBrain {
+  readonly pull?: { host: string; budget: number };
   readonly reviewer: Reviewer;
   readonly account: string;
   readonly fallback?: string;

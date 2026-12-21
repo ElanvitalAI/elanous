@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MSB1-REMOTE-FETCH-RC255": {
+      "expect": "green",
+      "greenSince": "2026-12-20 MSB1-REMOTE-FETCH-RC255 (this PR)",
+      "reason": "A remote rc 255 with a TSC_SLOT memory refusal is receipt reason remote-mem-wait and job why infra remote-mem-wait (rc null). The desk avoids only that host and places the retry on another host. A real ssh rc 255 stays rc 255. The pre-repair passthrough is RED."
+    }
+  }
+}

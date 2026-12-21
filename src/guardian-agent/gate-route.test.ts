@@ -28,6 +28,6 @@ describe('PREGATE-HOST-BALANCE — self gate --remote follows the guardian route
   };
   test('unnamed --remote → routed host', async () => { expect((await run(true, 'minih'))[0]).toBe('minih'); });
   test('explicit host wins over the route', async () => { expect((await run('msb1', 'minih'))[0]).toBe('msb1'); });
-  test('no fresh route → gateRemote.host', async () => { expect((await run(true, null))[0]).toBe(settings.host); });
-  test('an invalid routed name is ignored', async () => { expect((await run(true, '-oProxyCommand=x'))[0]).toBe(settings.host); });
+  test('no eligible host leaves the check unmeasured', async () => { expect(await run(true, null)).toEqual([]); });
+  test('an invalid route sends no work', async () => { expect(await run(true, '-oProxyCommand=x')).toEqual([]); });
 });

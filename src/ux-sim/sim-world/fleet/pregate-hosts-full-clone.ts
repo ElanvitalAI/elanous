@@ -36,7 +36,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     ctx.recorder.event('pregate.world-admission', { admitted });
 
     const cli = join(ctx.universeRoot, 'world-facts');
-    writeFileSync(cli, '#!/bin/sh\n[ "$*" = "world facts get hosts.pregate-shards --json" ] || exit 2\nprintf "%s\\n" "$SIM_ADMITTED"\n', { mode: 0o700 });
+    writeFileSync(cli, '#!/bin/sh\n[ "$*" = "world facts get hosts.pregate-placement --json" ] || exit 2\nprintf "%s\\n" "$SIM_ADMITTED"\n', { mode: 0o700 });
     const env = { ...process.env, RES_FACTS_CLI: cli, RES_HOST_LEDGER: '', RES_ADMITTED_HOSTS: '', SIM_ADMITTED: JSON.stringify(admitted) };
     const repo = join(ctx.universeRoot, 'upstream');
     const git = (...args: string[]) => execFileSync('git', args, { encoding: 'utf8', timeout: 15_000 }).trim();

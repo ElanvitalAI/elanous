@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-BROWSER-AGENT-DOOR": {
+      "expect": "green",
+      "reason": "The existing CLI drives the desktop tools and resumes remote handoff.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

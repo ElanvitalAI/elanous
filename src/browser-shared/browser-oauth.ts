@@ -7,6 +7,9 @@
 
 /** One approval to drive. */
 export interface OAuthRequest {
+  readonly remoteHost?: string;
+  /** Internal cancellation; never accepted from bridge arguments. */
+  readonly signal?: AbortSignal;
   /** The provider's sign-in / consent URL (https). */
   readonly url: string;
   /** The callback is any http URL on these hosts (a loopback the caller replays); reaching it ends the run. */
@@ -16,6 +19,7 @@ export interface OAuthRequest {
   /** Buttons that may be pressed, in order of preference (consent / authorize pages only). */
   readonly approveButtons: readonly string[];
   /** Text that means «a person must act here» (password · 2-step verification). */
+  readonly signedOutMarkers?: readonly string[];
   readonly humanMarkers: readonly string[];
   /** Steps (clicks) at most before the run gives the page to the person. */
   readonly maxSteps: number;
@@ -33,6 +37,8 @@ export type OAuthVerdict =
 
 /** Read a request from tool / bridge arguments; a malformed one is refused with a reason. */
 export function parseOAuthRequest(args: Record<string, unknown>, defaults: { maxSteps: number }): OAuthRequest | { refused: string } {
+  if (args.remoteHost !== undefined && (typeof args.remoteHost !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(args.remoteHost)))
+    return { refused: 'remoteHost must be a host alias from world facts' };
   const url = typeof args.url === 'string' ? args.url : '';
   try { if (new URL(url).protocol !== 'https:') return { refused: 'the sign-in URL must be https' }; } catch { return { refused: 'url must be a sign-in URL' }; }
   const list = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string' && x.trim() !== '').slice(0, 40) : []);
@@ -41,9 +47,11 @@ export function parseOAuthRequest(args: Record<string, unknown>, defaults: { max
   const steps = typeof args.maxSteps === 'number' && Number.isFinite(args.maxSteps) ? Math.max(1, Math.min(40, Math.floor(args.maxSteps))) : defaults.maxSteps;
   return {
     url,
+    remoteHost: typeof args.remoteHost === 'string' ? args.remoteHost : undefined,
     callbackHosts,
     account: typeof args.account === 'string' && args.account.trim() ? args.account.trim() : null,
     approveButtons: list(args.approveButtons),
+    signedOutMarkers: list(args.signedOutMarkers),
     humanMarkers: list(args.humanMarkers),
     maxSteps: steps,
     autoHosts: list(args.autoHosts).map((h) => h.toLowerCase()),
@@ -68,6 +76,8 @@ export interface OAuthPageFacts {
   readonly buttons: readonly string[];
   /** Visible account rows on a chooser (an email in their text). */
   readonly accounts: readonly string[];
+  readonly challenge?: boolean;
+  readonly signedOut?: boolean;
   readonly chooser: boolean;
 }
 
@@ -83,6 +93,8 @@ export const OAUTH_FACTS_EXPRESSION = `(() => {
     text,
     buttons: clickables.map(label).filter((t) => t && t.length <= 60).slice(0, 40),
     accounts: clickables.map(label).filter((t) => emails.test(t)).slice(0, 20),
+    challenge: Array.from(document.querySelectorAll('input[type=password],input[autocomplete=one-time-code],iframe[src*="captcha" i],iframe[title*="captcha" i]')).some(vis),
+    signedOut: Array.from(document.querySelectorAll('input[autocomplete=username],input[type=email]')).some(vis),
     chooser: /Choose an account|계정 선택|Use another account|다른 계정 사용/.test(text),
   };
 })()`;
@@ -102,6 +114,7 @@ export function oauthClickExpression(text: string, contains: boolean): string {
 }
 
 export type OAuthStep =
+  | { do: 'no-session' }
   | { do: 'click'; text: string; contains: boolean }
   | { do: 'human'; detail: string }
   | { do: 'ambiguous'; detail: string }
@@ -121,15 +134,21 @@ export function onAutoHost(pageUrl: string, autoHosts: readonly string[]): boole
 
 /** The next move on a page: a person's page first, a page off the provider's hosts is the person's too, then the account
  *  chooser, then a consent button; otherwise wait. */
-export function oauthNextStep(facts: OAuthPageFacts, req: Pick<OAuthRequest, 'account' | 'approveButtons' | 'humanMarkers'> & { autoHosts?: readonly string[] }, pageUrl?: string): OAuthStep {
-  const marker = req.humanMarkers.find((m) => facts.text.includes(m));
+export function oauthNextStep(facts: OAuthPageFacts, req: Pick<OAuthRequest, 'account' | 'approveButtons' | 'humanMarkers' | 'signedOutMarkers'> & { autoHosts?: readonly string[] }, pageUrl?: string): OAuthStep {
+  const marker = req.humanMarkers.find((m) => facts.text.toLowerCase().includes(m.toLowerCase()));
   if (marker) return { do: 'human', detail: marker };
   if (pageUrl !== undefined && !onAutoHost(pageUrl, req.autoHosts ?? [])) return { do: 'human', detail: `a page outside the sign-in (${(() => { try { return new URL(pageUrl).hostname; } catch { return pageUrl.slice(0, 40); } })()})` };
+  if (facts.challenge) return { do: 'human', detail: 'Verification required' };
+  if (req.signedOutMarkers?.length && !facts.chooser &&
+      (facts.signedOut || req.signedOutMarkers.some(m => facts.text.includes(m)))) return { do: 'no-session' };
   if (facts.chooser) {
     const want = req.account?.toLowerCase() ?? null;
     const hits = want ? facts.accounts.filter((a) => a.toLowerCase().includes(want)) : [];
-    if (hits.length !== 1) return { do: 'ambiguous', detail: req.account ?? '(no account given)' };
+    if (hits.length !== 1 || !want || !hits[0]!.toLowerCase().match(/[\w.+-]+@[\w.-]+/g)?.includes(want)) return { do: 'ambiguous', detail: req.account ?? '(no account given)' };
     return { do: 'click', text: req.account!, contains: true };
+  }
+  if (req.account && facts.text.toLowerCase().match(/[\w.+-]+@[\w.-]+/g)?.some(email => email !== req.account!.toLowerCase())) {
+    return { do: 'ambiguous', detail: 'Check the signed-in account' };
   }
   for (const b of req.approveButtons) if (facts.buttons.includes(b)) return { do: 'click', text: b, contains: false };
   return { do: 'wait' };

@@ -1,0 +1,21 @@
+graph_id: machine-phase
+version: 1
+unit: { inputs: [], outputs: [], entries: [join, registry], exits: [done, failed] }
+entry_node: join
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: join, kind: agent, recipe: 'handler:machine', max_visits: 1 }
+  - { node_id: verify, kind: judge, recipe: 'handler:machine', max_visits: 1 }
+  - { node_id: registry, kind: agent, recipe: 'handler:machine', max_visits: 1 }
+  - { node_id: delete-device, kind: agent, recipe: 'handler:machine', max_visits: 1 }
+  - { node_id: terminate, kind: agent, recipe: 'handler:machine', max_visits: 1 }
+  - { node_id: reuse, kind: agent, recipe: 'handler:machine', max_visits: 1 }
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+edges:
+  - { from: join, on: outcome, map: { ok: verify, error: failed } }
+  - { from: verify, on: outcome, map: { ok: done, error: failed } }
+  - { from: registry, on: outcome, map: { ok: delete-device, error: failed } }
+  - { from: delete-device, on: outcome, map: { ok: terminate, error: failed } }
+  - { from: terminate, on: outcome, map: { ok: reuse, error: failed } }
+  - { from: reuse, on: outcome, map: { ok: done, error: failed } }

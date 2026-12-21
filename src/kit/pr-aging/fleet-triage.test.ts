@@ -3,14 +3,15 @@
 // merge-tree · grey zone → agy judge · protections never overridden. Expectations are independent literals.
 import { describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   applyFleet, fleetDue, fleetFactsCommand, fleetTriageRows, parseFleetFacts, parseFleetTriagePolicy, parseJudgeVerdicts,
   type FleetEffects, type FleetFacts, type FleetPr, type JudgeItem,
 } from './fleet-triage.js';
-import { prAgingPolicyPath } from './index.js';
+import { cleanupOf } from './cleanup.js';
+import { livePrTriagePolicy, type TriagePr, prAgingPolicyPath } from './index.js';
 
 import { simWorldScenarios } from '../../ux-sim/sim-world/fleet/pr-triage-fleet-organ.js';
 import type { SimWorldScenarioContext } from '../../ux-sim/sim-world/types.js';
@@ -54,12 +55,21 @@ describe('git facts on a real repository', () => {
       // PR 2 and PR 3: the identical change on two branches (same patch-id)
       git(w, 'checkout', '-q', base); git(w, 'checkout', '-qb', 'p2'); writeFileSync(join(w, 'c.txt'), 'new\n'); git(w, 'add', '.'); git(w, 'commit', '-qm', 'p2');
       git(w, 'checkout', '-q', base); git(w, 'checkout', '-qb', 'p3'); writeFileSync(join(w, 'c.txt'), 'new\n'); git(w, 'add', '.'); git(w, 'commit', '-qm', 'p3 same change');
+      const packs = join(w, 'src/ux-sim/worlds/packs/fleet');
+      const register = (file: string, subject: string) => {
+        mkdirSync(packs, { recursive: true });
+        writeFileSync(join(packs, file), 'scenarios:\n  - id: UNIQUE-SCENE\n');
+        git(w, 'add', '.'); git(w, 'commit', '-qm', subject);
+      };
+      git(w, 'checkout', '-qb', 'scene');
+      register('candidate.yaml', 'candidate');
       // PR 4: conflicts with main's b.txt
       git(w, 'checkout', '-q', base); git(w, 'checkout', '-qb', 'p4'); writeFileSync(join(w, 'b.txt'), 'theirs\n'); git(w, 'commit', '-qam', 'p4');
       git(w, 'checkout', '-q', 'main'); writeFileSync(join(w, 'a.txt'), 'one\ntwo\n'); writeFileSync(join(w, 'b.txt'), 'ours\n'); git(w, 'commit', '-qam', 'main lands p1 + edits b');
-      git(w, 'push', '-q', origin, 'main', 'p1:refs/pull/1/head', 'p2:refs/pull/2/head', 'p3:refs/pull/3/head', 'p4:refs/pull/4/head');
+      register('landed.yaml', 'Ship (SHIPPED-CELL) (#123)');
+      git(w, 'push', '-q', origin, 'main', 'p1:refs/pull/1/head', 'p2:refs/pull/2/head', 'p3:refs/pull/3/head', 'p4:refs/pull/4/head', 'scene:refs/pull/5/head');
       git(root, 'clone', '-q', origin, clone);
-      const r = spawnSync('sh', ['-c', fleetFactsCommand(clone, [1, 2, 3, 4, 9], 30)], { encoding: 'utf8' });
+      const r = spawnSync('sh', ['-c', fleetFactsCommand(clone, [1, 2, 3, 4, 5, 9], 30, new Map([[2, 'SHIPPED-CELL'], [3, 'SHIPPED-CELL-X']]))], { encoding: 'utf8' });
       expect(r.status).toBe(0);
       const f = parseFleetFacts(r.stdout);
       expect(f.get(1)!.inMain).toBe(true);
@@ -67,6 +77,9 @@ describe('git facts on a real repository', () => {
       expect(f.get(2)!.patchId).toBe(f.get(3)!.patchId);
       expect(f.get(2)!.patchId).not.toBe('');
       expect(f.get(4)!.conflict).toBe(true);
+      expect(f.get(2)?.landed).toBe('cell SHIPPED-CELL');
+      expect(f.get(3)?.landed).toBeUndefined();
+      expect(f.get(5)?.landed).toBe('scene fleet/UNIQUE-SCENE');
       expect(f.has(9)).toBe(false); // no such ref → no facts → never closed by facts
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
@@ -151,3 +164,22 @@ for (const scene of simWorldScenarios) test(scene.id, async () => {
     expect(await scene.run({ universeRoot, recorder: { event() {} } } as unknown as SimWorldScenarioContext)).toEqual({ ok: true });
   } finally { rmSync(universeRoot, { recursive: true, force: true }); }
 }, 30000);
+
+test('cleanup requires matching current evidence and uses the newest activity for RED', () => {
+  const fleet = mk({ pr: 1, author: POL.agentAuthors[0]!, headRef: POL.agentBranchPrefixes[0] + 'cleanup' });
+  const old = Date.parse('2026-12-09T00:00:00Z');
+  const p: TriagePr = { ...fleet, cell: null, title: 'Proof (TEST-CELL)', green: null, held: false,
+    updatedAt: new Date(old).toISOString(), headAt: { at: old, source: 'commit' }, reviewFail: false,
+    redAt: old, sameHeadRed: true, redSteps: ['tsc'], olderReceipt: false, landRefusals: [] };
+  const policy = livePrTriagePolicy()!;
+  const plan = (patch: Partial<TriagePr>, facts: Partial<FleetFacts> = {}) =>
+    cleanupOf({ ...p, ...patch }, fleet, fact(1, facts), policy, POL, +NOW, 24)?.action;
+  expect(plan({}, { conflict: true })).toBe('recover');
+  expect(plan({ updatedAt: NOW.toISOString() })).toBeUndefined();
+  expect(plan({ redAt: +NOW })).toBeUndefined();
+  expect(plan({ sameHeadRed: false })).toBeUndefined();
+  expect(plan({}, { head: h(2), landed: 'cell TEST-CELL' })).toBeUndefined();
+  expect(plan({ held: true }, { landed: 'cell TEST-CELL' })).toBeUndefined();
+  expect(plan({ reviewFail: null }, { conflict: true })).toBeUndefined();
+  expect(plan({ body: 'Cell: DIFFERENT-CELL' }, { landed: 'cell TEST-CELL' })).toBe('recover');
+});

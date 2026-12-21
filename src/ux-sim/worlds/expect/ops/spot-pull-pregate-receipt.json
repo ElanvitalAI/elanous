@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/SPOT-PULL-PREGATE-RECEIPT": {
+      "expect": "green",
+      "reason": "Detached pregate runs via long-poll envelope pull and SHA-256-verified receipt upload over the authenticated tailnet relay with zero SSH launch/poll/ack calls, settling PREGATE-GREEN immediately while refusing tampered, spoofed, and stale uploads and requeuing unclaimed envelopes.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

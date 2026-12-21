@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "hands/TRAIN-CULPRIT-REBOARD-AFTER-HANDOFF": {
+      "expect": "green",
+      "greenSince": "2026-12-21 #48512",
+      "reason": "A successor drops the stale culprit reservation while preserving file locks. Handoff and cold restart exclude the same head and admit a new push."
+    }
+  }
+}

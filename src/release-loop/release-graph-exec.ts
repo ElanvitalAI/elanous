@@ -1,6 +1,6 @@
 import { activateRoster, readRoster, rosterOffBoard } from '../kit/work-pull/index.js';
 import { resourceFacts } from '../kit/resource-facts/facts.js';
-import { hostsFor } from '../kit/resource-facts/route.js';
+import { hasRetirementInfo, hostsByTag, hostsFor, workerHosts } from '../kit/resource-facts/route.js';
 import { DEFAULT_RELEASE_PAGES_HOST } from '../kit/resource-facts/defaults.js';
 /**
  * Release graph executor — the rocket-launch countdown (내부 문서 `release-loop-agent` §A7 · RELEASE-ROCKET L-0…L-9)
@@ -92,6 +92,8 @@ export interface BoardFlipResult { kind: 'flipped' | 'already' | 'refused'; curr
 export interface ReleaseClock { rehearsalAt: string; hardRehearsalAt?: string; cutAt: string; publishAt: string; demoAt?: string }
 
 export interface StepState {
+  /** Preserve the Mac failure while the independent Windows feed finishes. */
+  deferredMacFailure?: { reason: string; cause?: string };
   status: StepStatus;
   readyAt?: string;
   /** Shadow prediction timestamp, preserved when the step is queued for live execution. */
@@ -170,6 +172,7 @@ export interface RunState {
   /** A live fallback card has been posted for this run. */
   pregateFallbackCarded?: boolean;
   prepareHqCarded?: boolean;
+  desktopCandidate?: string;
   rolloverAtCutDone?: boolean;
   /** Deterministic cut event id recorded when cut rollover ran (prevents duplicate rollover on re-injection). */
   cutRolloverEventId?: string;
@@ -246,6 +249,8 @@ export interface PlanOptions {
   railHosts?: string;
   /** Active HQ from resource facts. Null represents a local plan without a known HQ identity. */
   railHqHost?: string | null;
+  /** Isolated plans can supply the same snapshot used for HQ and peer admission. */
+  railFacts?: ReturnType<typeof resourceFacts>;
 }
 /** Release tail defaults (a Linux HQ sets the config keys). The rail step targets the active HQ (resource facts) plus
  *  release.graph.railHosts (#43408) — there is no default rail list (SOLD-HOST-MBP-IN-CODE-DEFAULTS: the old one named a sold host).
@@ -264,10 +269,23 @@ export function lintDesktopSteps(steps: StepDef[]) {
   for (const id of ['desktop-build', 'desktop-win-sign', 'desktop-win-feed-stage', 'desktop-feed-publish']) {
     const matches = steps.filter(step => step.id === id);
     const step = matches[0];
-    if (matches.length !== 1 || !step?.quick || !step.cmd || !step.needs.includes(previous))
+    if (matches.length !== 1 || !step?.quick || !step.hard || !step.cmd || !step.needs.includes(previous))
       throw new Error(`release graph requires quick ${previous} → ${id}`);
     previous = id;
   }
+}
+
+// A zero exit from a wrapper cannot attest to signing or CDN verification.
+function verifiedDesktopReceipt(state: RunState, id: string, receipt?: Record<string, unknown>): boolean {
+  if (id !== 'desktop-win-sign' && id !== 'desktop-feed-publish') return true;
+  if (!receipt || receipt.version !== state.version || !receipt.commit || receipt.outcome === 'fail') return false;
+  try {
+    if (receipt.commit !== readFileSync(join(dirname(state.prepDir), 'cut.sha'), 'utf8').trim()) return false;
+  } catch { return false; }
+  return id === 'desktop-win-sign'
+    ? receipt.windowsSigned === 'signed' && receipt.signed === true && receipt.signature === 'valid' &&
+      receipt.timestamped === true && !!receipt.assetsDir && !!receipt.sha256
+    : receipt.feedStatus === 'done' && !!receipt.feedRunId;
 }
 
 export function desktopReleaseWarning(state: RunState): string | undefined {
@@ -275,7 +293,7 @@ export function desktopReleaseWarning(state: RunState): string | undefined {
     const step = state.steps[id];
     return step && (step.status === 'skipped' || step.status === 'failed' || (step.exit != null && step.exit !== 0));
   });
-  if (failed) return `⚠ Windows 서명 설치본 및 피드 게시 미확인 · ${failed.id} · ${state.version}`;
+  if (failed) return `⚠ Windows signed installer and feed publication unconfirmed · ${failed.id} · ${state.version}`;
 }
 
 /** The rail ledger (graphs/policies/stage-ledger/rail.yaml) refuses an actorless install — the release graph rails as REL. */
@@ -316,8 +334,16 @@ export function releaseSteps(version: string, clock: ReleaseClock, files: { note
   // and fails loudly as advisory (soft-fail card) instead.
   const noPregateHost = !pregateHost;
   const pagesHost = opts.pagesHost ?? RELEASE_TAIL_DEFAULTS.pagesHost;
-  const railHost = (opts.railHqHost === undefined ? resourceFacts().activeHqHost : opts.railHqHost) ?? 'local';
-  const railHosts = [...new Set([railHost, ...(opts.railHosts?.trim().split(/\s+/u).filter(Boolean) ?? [])])].join(' ');
+  const facts = opts.railFacts ?? (opts.railHqHost === undefined || opts.railHosts ? resourceFacts({ fresh: true }) : undefined);
+  const registry = facts && hasRetirementInfo(facts)
+    ? { ...facts, hosts: facts.hosts.filter(h => h.source === 'ledger' && h.health === 'healthy' && h.registryHealth === 'ready') }
+    : undefined;
+  const hq = registry?.activeHqHost;
+  const active = hq && hostsByTag('role:hq', { facts: registry }).includes(hq) ? hq : null;
+  const railHost = (opts.railHqHost === undefined ? active : opts.railHqHost) ?? 'local';
+  const peers = new Set(registry ? workerHosts({ facts: registry }) : []);
+  const requested = opts.railHosts?.trim().split(/\s+/u) ?? [];
+  const railHosts = [...new Set([railHost, ...requested.filter(h => h === 'local' || peers.has(h))])].join(' ');
   // docs: deploy-pages refuses a HEAD that is not on origin/main (the cut commit never is) — build from origin/main itself.
   const DW = q(join(home, 'docs-main'));
   const DR = q(join(home, 'docs-result.json'));
@@ -531,6 +557,7 @@ export interface ExecDeps {
   planOptions?: PlanOptions & PlanPaths;
   /** Legacy simulation option. The notes command reads the fixed cut directly. */
   readNextNotes?(): string | null;
+  desktopAtCut?(cut: string, dir: string): Promise<import('../land-graph/desktop-scenario-suite.js').GateTable>;
   /** CURRENT-RELEASE-ONE-SOURCE: flip the current board after the real publish of `published` (throws = retry next tick).
    *  Absent = no writer wired (sims): the step records «unwired» and is done. */
   rolloverAtCut?(version: string): string[];
@@ -958,7 +985,9 @@ async function tickLocked(version: string, deps: ExecDeps): Promise<TickSummary>
       if (checked.has(id)) return true;
       const ancestor = byId.get(id);
       const status = state.steps[id];
-      if (!ancestor || !status || !satisfied(status, ancestor, mode, nowMs)) return false;
+      const independentSign = step.id === 'desktop-win-sign' && id === 'desktop-build' &&
+        status?.status === 'failed' && status.deferredMacFailure;
+      if (!ancestor || !status || (!independentSign && !satisfied(status, ancestor, mode, nowMs))) return false;
       checked.add(id);
       return ancestorsSatisfied(ancestor, checked);
     });
@@ -971,19 +1000,26 @@ async function tickLocked(version: string, deps: ExecDeps): Promise<TickSummary>
     if (mode !== 'live') { log({ kind: 'would-wake', to: 'REL', step, body, ...extra }); return; }
     try { log({ kind: 'wake', to: 'REL', step, id: deps.post('REL', 'request', body), ...extra }); } catch (e) { log({ kind: 'wake-failed', step, error: String(e) }); }
   };
-  const card = (step: string, key: string, body: string) => {
+  const card = (step: string, key: string, body: string, cause?: string) => {
     if (mode !== 'live') { log({ kind: 'would-card', step, key, body }); return; }
+    // Resumes reset step state. Only a successfully posted blocker counts across attempts.
+    if (cause) {
+      try {
+        if (readLedger(deps.stateRoot, version).some(row =>
+          row.kind === 'card' && row.step === step && row.key === key && row.cause === cause)) return true;
+      } catch { /* A damaged journal must not suppress a blocker. */ }
+    }
     try {
-      log({ kind: 'card', step, key, id: deps.post('OP', 'request', body), body });
+      log({ kind: 'card', step, key, ...(cause ? { cause } : {}), id: deps.post('OP', 'request', body), body });
       return true;
     } catch (e) { log({ kind: 'card-failed', step, key, error: String(e) }); }
   };
-  const stop = (step: string, by: string, reason: string, noncritical = false) => {
+  const stop = (step: string, by: string, reason: string, noncritical = false, blockerCause?: string) => {
     if (state.hardStop) return;
     state.hardStop = { at, by, reason, step, ...(noncritical ? { noncritical: true } : {}) };
     log({ kind: 'hard-stop', step, reason });
     wake(step, `[release graph NO-GO · ${version}] ${step}: ${reason} — REL standby summon: fix, then \`eln release graph mark ${version} ${step} --by REL --ref <receipt>\` or \`eln release graph run ${version} --resume ${step}\`.`);
-    card(step, `hard:${step}`, `[release graph NO-GO · ${version}] ${step}: ${reason}; REL woken. Resume: eln release graph run ${version} --resume ${step}`);
+    card(step, `hard:${step}`, `[release graph NO-GO · ${version}] ${step}: ${reason}; REL woken. Resume: eln release graph run ${version} --resume ${step}`, blockerCause);
   };
 
   // 0a. Auto-switch: a normal run blocked only by a non-critical refusal becomes the quick-surgery publish at publish − auto_surgery_before_publish_minutes.
@@ -1111,6 +1147,13 @@ async function tickLocked(version: string, deps: ExecDeps): Promise<TickSummary>
           }
         } catch { /* corrupt optional step receipt does not erase exit=0 completion */ }
       }
+      if (mode === 'live' && !verifiedDesktopReceipt(state, step.id, stepReceipt)) {
+        const reason = `${step.id} exited successfully without a valid receipt for this cut`;
+        st.status = 'failed';
+        log({ kind: 'step-failed', step: step.id, exit, hard: true, causeKind: 'invalid-receipt', cause: reason });
+        stop(step.id, 'graph', reason);
+        continue;
+      }
       st.status = 'done';
       st.by = 'graph';
       log({ kind: 'step-done', step: step.id, exit, ...(stepReceipt ?? {}) });
@@ -1127,26 +1170,38 @@ async function tickLocked(version: string, deps: ExecDeps): Promise<TickSummary>
       continue;
     }
     if (step.hard) {
+      const desktopBuild = step.id === 'desktop-build' || step.id === 'desktop-win-sign';
+      let windowsSigned = 'missing';
       let causeKind: string | undefined;
       let cause: string | undefined;
       const receiptPath = join(logs, `${step.id}.receipt.json`);
       if (existsSync(receiptPath)) {
         try {
           const parsed = JSON.parse(readFileSync(receiptPath, 'utf8')) as Record<string, unknown>;
+          if (parsed?.windowsSigned === 'signed' || parsed?.windowsSigned === 'unsigned') windowsSigned = parsed.windowsSigned;
           if (typeof parsed?.causeKind === 'string' && parsed.causeKind) causeKind = parsed.causeKind;
           if (typeof parsed?.cause === 'string' && parsed.cause) cause = parsed.cause;
         } catch { /* ignore unreadable failure receipt */ }
       }
+      if (desktopBuild && !cause) cause = rc === null ? 'Process gone without a receipt' : `No failure receipt (exit ${exit})`;
       // Never promote raw child logs to public blocker cards: they can contain credentials.
       const causeDetail = cause ? ` (${causeKind ? `${causeKind}: ` : ''}${cause})` : '';
       st.status = 'failed';
       const logPath = join(logs, `${step.id}.log`);
       log({
         kind: 'step-failed', step: step.id, exit, log: logPath, hard: true,
+        ...(desktopBuild ? { windowsSigned } : {}),
         ...(causeKind ? { causeKind } : {}), ...(cause ? { cause } : {}),
       });
       const diagnostic = step.id === 'cut' ? await firstCutImportDiagnostic(logPath) : undefined;
-      stop(step.id, 'graph', `${step.id} exited ${exit}${rc === null ? ' (process gone without rc)' : ''}${causeDetail}${diagnostic ? ` · ${diagnostic} (see ${logPath})` : ''}`);
+      const pathDetail = desktopBuild ? ` · windows-signed=${windowsSigned}` : '';
+      const reason = `${step.id} exited ${exit}${rc === null ? ' (process gone without rc)' : ''}${causeDetail}${pathDetail}`;
+      if (step.id === 'desktop-build' && state.steps['desktop-win-sign']?.status === 'pending') {
+        st.deferredMacFailure = { reason, cause };
+        log({ kind: 'desktop-mac-stop-deferred', step: step.id, reason });
+        continue;
+      }
+      stop(step.id, 'graph', reason + (diagnostic ? ` · ${diagnostic} (see ${logPath})` : ''), false, desktopBuild ? cause : undefined);
     } else if (strict) {
       st.status = 'failed';
       log({ kind: 'step-failed', step: step.id, exit, hard: false, noncritical: true });
@@ -1170,6 +1225,21 @@ async function tickLocked(version: string, deps: ExecDeps): Promise<TickSummary>
       log({ kind: 'cut-rollover', step: 'cut', eventId: cutEventId, copied });
     } catch (error) {
       log({ kind: 'cut-rollover-failed', step: 'cut', eventId: cutEventId, error: String(error) });
+    }
+  }
+  // Advisory evidence only. A new cut completion, even for the same SHA, gets a new run.
+  if (mode === 'live' && state.kind !== 'rehearsal' && state.steps.cut?.status === 'done' && deps.desktopAtCut) {
+    const home = dirname(state.prepDir);
+    try {
+      const cut = readFileSync(join(home, 'cut.sha'), 'utf8').trim();
+      const candidate = [cut, state.steps.cut.endedAt ?? state.steps.cut.actualAt].join(':');
+      if (state.desktopCandidate !== candidate) {
+        const table = await deps.desktopAtCut(cut, join(home, 'desktop-scenario-suite'));
+        log({ kind: 'desktop-gate-input', step: 'cut', table });
+        state.desktopCandidate = candidate;
+      }
+    } catch {
+      log({ kind: 'desktop-gate-unavailable', step: 'cut', reason: 'Check cut.sha and the desktop scenario ledger' });
     }
   }
   // 2b. Board flip (CURRENT-RELEASE-ONE-SOURCE): once publish is REALLY done (graph exit 0 · REL detected · marked — never a
@@ -1237,10 +1307,12 @@ async function tickLocked(version: string, deps: ExecDeps): Promise<TickSummary>
         // A waived exit can unblock the rest of the release, never a signed feed.
         const desktop = desktopPlan.steps.find(node => node.id === step.id);
         if (desktop && mode === 'live') {
-          const prior = state.steps[desktop.needs]!;
+          const need = step.id === 'desktop-win-sign' && state.steps[desktop.needs]?.deferredMacFailure
+            ? 'verify' : desktop.needs;
+          const prior = state.steps[need]!;
           // DESKTOP-GATE-RESPECT-VERIFY-SOFTFAIL: verify is advisory — its soft-fail waiver or a hand mark passes the
           // desktop tail unless the verify receipt names a desktop hard cause (graphs/policies/release-desktop-steps.yaml).
-          const gate = desktop.needs === 'verify' ? desktopVerifyGate(prior, readVerifyReceipt(logs), desktopPlan.verify_gate) : null;
+          const gate = need === 'verify' ? desktopVerifyGate(prior, readVerifyReceipt(logs), desktopPlan.verify_gate) : null;
           if (gate ? !gate.pass : prior.status === 'skipped' || (prior.exit != null && prior.exit !== 0)) {
             st.status = 'skipped'; st.by = 'graph'; st.endedAt = at;
             if (gate) rmSync(join(logs, DESKTOP_GATE_FILE), { force: true }); // a blocked verdict never leaves an old pass behind
@@ -1370,6 +1442,7 @@ async function tickLocked(version: string, deps: ExecDeps): Promise<TickSummary>
       mkdirSync(logs, { recursive: true });
       const logPath = join(logs, `${step.id}.log`); const rcPath = join(logs, `${step.id}.rc`);
       rmSync(rcPath, { force: true });
+      if (desktopPlan.steps.some(node => node.id === step.id)) rmSync(join(logs, `${step.id}.receipt.json`), { force: true });
       // DESKTOP-GATE-RESPECT-VERIFY-SOFTFAIL: a new verify attempt voids the previous attempt's receipt and desktop verdict.
       if (step.id === desktopPlan.steps[0]?.needs) for (const file of [VERIFY_RECEIPT_FILE, DESKTOP_GATE_FILE]) rmSync(join(logs, file), { force: true });
       try {
@@ -1382,6 +1455,12 @@ async function tickLocked(version: string, deps: ExecDeps): Promise<TickSummary>
         if (step.hard) stop(step.id, 'graph', `${step.id} could not start: ${String(e)}`);
       }
     }
+  }
+
+  const mac = state.steps['desktop-build'];
+  if (mac?.status === 'failed' && mac.deferredMacFailure &&
+      ['done', 'skipped'].includes(state.steps['desktop-feed-publish']?.status ?? '')) {
+    stop('desktop-build', 'graph', mac.deferredMacFailure.reason, false, mac.deferredMacFailure.cause);
   }
 
   // 4. Phase clocks (advisory late cards).

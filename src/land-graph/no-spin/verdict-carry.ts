@@ -1,3 +1,4 @@
+import { landOverlap } from '../../kit/land-overlap/index.js';
 /**
  * LAND-NO-SPIN (a) — smart receipts for check verdicts. «Never recompute a verdict whose input identity is unchanged.»
  * A train check shard (tsc · ratchet · isolation) measured a set of cars on a main. The same shard for the same cars — each car
@@ -30,9 +31,10 @@ function glob(p: string): { match(path: string): boolean } {
 export function baseTouches(changed: readonly string[] | null, own: readonly string[], dep: { readonly own: boolean; readonly globs: readonly string[] }, maxFiles: number): { touched: boolean; why: string } {
   if (changed === null) return { touched: true, why: 'base diff unreadable' };
   if (changed.length > maxFiles) return { touched: true, why: `base diff ${changed.length} files > ${maxFiles}` };
-  const ownSet = new Set(own);
+  const hit = landOverlap({ files: dep.own ? own : [] }, { files: changed });
+  if (hit.paths.length) return { touched: true, why: `main changed own file ${hit.paths[0]}` };
+  if (hit.ratchets.length) return { touched: true, why: `main changed ratchet ${hit.ratchets[0]}` };
   for (const f of changed) {
-    if (dep.own && ownSet.has(f)) return { touched: true, why: `main changed own file ${f}` };
     const g = dep.globs.find((p) => glob(p).match(f));
     if (g) return { touched: true, why: `main changed ${f} (${g})` };
   }
@@ -115,12 +117,15 @@ export function pregateCarryTouched(git: (args: readonly string[]) => { status: 
   const deps = [...own, ...old.focused];
   const changed = names(old.base, main);
   const t = baseTouches(changed, deps, { own: true, globs: [] }, maxFiles);
-  if (!t.touched) return null;
+  if (!t.touched && changed) {
+    const impact = landOverlap({ head: newHead, files: deps }, { head: main, files: changed }, git);
+    return impact.verdict === 'disjoint' ? null : 'Main changed affected roots or ratchet scope';
+  }
   const why = `base ${old.base.slice(0, 12)}→main ${main.slice(0, 12)}: ${t.why}`;
   // SMART-RECEIPT-GAPS-PREGATE: a dep file main changed whose bytes at the new head equal the measured head's is not a touch.
   if (!same?.enabled || !old.head || changed === null || changed.length > maxFiles) return why;
-  const depSet = new Set(deps);
-  const hit = changed.filter((f) => depSet.has(f));
+  const { paths: hit } = landOverlap({ files: deps }, { files: changed });
+  if (!hit.length) return why;
   // What main changed after the new head's merge-base would reach the landed tree but not the head — those stay touched.
   const after = names(newBase, main);
   if (after === null) return why;
@@ -128,6 +133,7 @@ export function pregateCarryTouched(git: (args: readonly string[]) => { status: 
   const equal = sameBlobs(git, old.head, newHead, hit);
   if (equal === null) return `${why} (content compare unreadable)`;
   const real = hit.filter((f) => afterSet.has(f) || !equal.has(f) || (same.isSecurity?.(f) ?? false));
+  if (!real.length && landOverlap({ head: newHead, files: deps }, { head: main, files: changed.filter(f => !equal.has(f)) }, git).verdict !== 'disjoint') return why;
   return real.length ? `base ${old.base.slice(0, 12)}→main ${main.slice(0, 12)}: main changed own file ${real[0]}` : null;
 }
 

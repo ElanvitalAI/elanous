@@ -1,3 +1,4 @@
+import { reviewWorld } from './review-placement.fixture.js';
 // REVIEW-REMOTE-PLACEMENT: `self review` picks where its body runs — mshq (review_cap 0) → remote · remote down → wait (run 0).
 import { afterAll, describe, expect, test } from 'bun:test';
 import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -22,6 +23,7 @@ const HOSTS: PlacementHost[] = [
   { host: 'gcp1', cap: 0, load1: 0, ncpu: 8 },      // 출처: #43111 test fixture — review_cap 0 is never picked
   { host: 'mshq', cap: 0, load1: 140, ncpu: 18 },   // 출처: #43111 test fixture — 12-06 18:5x mshq (review_cap 0 · load 140)
 ];
+afterAll(reviewWorld([...HOSTS, { host: 'host-b' }]));
 const policy = loadReviewPlacementPolicy();
 
 function sim(o: { localCap: number | null; refuse?: Set<string>; hosts?: PlacementHost[]; allow?: number[] }) {

@@ -72,6 +72,7 @@ export function registerTriggersAfterUpdate(prefix: string, runner: TriggerRegis
 }
 
 export interface SelfUpdateDeps {
+  readinessHosts?: readonly import('../kit/resource-facts/types.js').HostFact[];
   railSeams?: RailSeams;
   railProbe?: RailProbePorts;
   triggerRegisterRunner?: TriggerRegisterRunner;
@@ -2241,6 +2242,11 @@ async function runSelfUpdateCore(options: SelfUpdateOptions, deps: SelfUpdateDep
       if (rail && !rail.io) return reject(rail.errors.join(' · '));
       if (rail && railRestartBlocked(deps))
         return reject('live restart blocked');
+      if (!options.dryRun) {
+        const { railCanary } = await import('../kit/host-readiness/rail-canary.js');
+        const refusal = await railCanary(checkout, head.stdout.trim(), deps.stateDir, deps.readinessHosts);
+        if (refusal) return reject(refusal);
+      }
       // PWA-RUNTIME-LEAN: the package must carry THIS commit's PWA so the
       // installed copy never builds in place (~750MB apps/pwa/node_modules).
       // An out whose build marker names another commit is rebuilt here, not

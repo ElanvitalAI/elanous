@@ -27,6 +27,7 @@ import type { WorkingDirState, FsEntry } from '../working-dir/index.js';
 import type { FileSortMode } from '../workspace-types.js';
 import type { SshHost } from './ssh-hosts.js';
 import {
+  execSsh, sshBaseArgv,
   listRemoteDir,
   readRemoteFile,
   type SshFsDeps,
@@ -223,3 +224,14 @@ export function remoteBadge(ws: WorkingDirState): string | null {
 }
 
 export const _testing = { mapEntry, parentDir, sortEntries };
+
+// Use the same CLI on the other side. Only a catalog verb enters the shell command.
+export async function remoteBrowserCommand(host: string, verb: string, args: Record<string, unknown>, deps: SshFsDeps) {
+  if (!/^[a-z0-9][a-z0-9._-]*$/i.test(host) || !/^[a-z_]+$/.test(verb)) throw Error('Invalid browser destination');
+  const result = await execSsh([...sshBaseArgv('ssh', deps), host,
+    `elanous browser ${verb} --args - --json --no-wait`], deps, JSON.stringify(args));
+  if ('timeout' in result || ![0, 1].includes(result.exitCode)) throw Error('Remote browser unavailable');
+  const reply = JSON.parse(result.stdout) as Record<string, unknown>;
+  if (reply?.ok !== (result.exitCode === 0)) throw Error('Invalid remote browser result');
+  return reply;
+}

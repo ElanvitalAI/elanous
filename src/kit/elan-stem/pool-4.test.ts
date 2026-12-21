@@ -65,12 +65,12 @@ test('reset fails → apoptosis: the failing step is named, the error is reporte
 test('stemRepair: a released cell can take the next PR (sequential reuse) through the repair edge', async () => {
   const rows: { event: string }[] = [];
   let warm: StemCell[] = [cell('w1')];
-  const repair = stemRepair(async (car) => ({ outcome: 'merged' }), {
-    body: 'stem', policy: () => policy, cells: () => warm, execPath: true,
+  const repair = stemRepair(async () => { throw new Error('cold path'); }, {
+    body: 'stem', policy: () => policy, cells: () => warm, execPath: async (cell, car) => ({ outcome: 'merged', detail: cell.id + '/' + car.pr }),
     ledger: (r) => rows.push(r as { event: string }), now: () => now,
   });
   const out1 = await repair({ pr: 44001, head: 'a'.repeat(40) });
-  expect(out1.outcome).toBe('merged');
+  expect(out1).toEqual({ outcome: 'merged', detail: 'w1/44001' });
   // w1's job released → the same warm cell serves the next PR (sequential reuse — the plan differentiates it again)
   const planRow = (rows.filter((r) => r.event === 'elan.stem.plan' && (r as { cell?: string }).cell) as { cell?: string }[]).map((r) => r.cell);
   expect(planRow).toEqual(['w1']);

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-48063-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-19",
+      "reason": "Run the Parallels retry scenario and verify train admission with stale, red and matching green receipt fixtures."
+    }
+  }
+}

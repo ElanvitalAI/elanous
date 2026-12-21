@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-HOT-FILE-SPLIT-WORKER-711844-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "All 66 original worker expectations resolve unchanged across feature files. Deleting a moved row yields unlisted."
+    }
+  }
+}

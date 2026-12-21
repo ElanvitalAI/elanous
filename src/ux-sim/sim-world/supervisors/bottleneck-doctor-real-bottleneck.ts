@@ -171,9 +171,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
           capacity: () => [],
         };
         const input = { vars: { stateRoot: join(ctx.universeRoot, `council-event-${index}`) } };
-        const gather = await runCouncilNode({ nodeInput: { operation: 'gather' }, input, outputs: {} }, io);
+        // the node's return is a union over every operation (board · core4 rows carry no table) — this scene reads gather / prescribe
+        const gather = await runCouncilNode({ nodeInput: { operation: 'gather' }, input, outputs: {} }, io) as { table?: Parameters<typeof frontRed>[0] };
         if (!gather.table || !frontRed(gather.table)) throw new Error('Council gather did not select a stage');
-        const council = await runCouncilNode({ nodeInput: { operation: 'prescribe' }, input, outputs: { gather } }, io);
+        const council = await runCouncilNode({ nodeInput: { operation: 'prescribe' }, input, outputs: { gather } }, io) as { signal?: string };
         return { doctor: tick.cause, reason: tick.cause_reason, council: council.signal };
       }));
       const expected = ['review_tick_health', 'test_run_oldest_wait'];

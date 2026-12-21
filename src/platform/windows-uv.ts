@@ -1,8 +1,9 @@
 import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join, win32, posix } from 'node:path';
 import { parse } from 'yaml';
+import { lockStage } from './windows-uv-lock.js';
 import { loadShellProfilesPolicy } from './default-shell.js';
 import { declaredPythonVersion, elanousVenvDir, managedPythonRoot, parseRequirements, REPO_ROOT, resolvePython, windowsVenvPython } from '../python/resolve-python.js';
 
@@ -120,11 +121,41 @@ export function windowsPython(host: Host, readPolicy?: (file: string) => string)
     try { removeStaging(dir, { recursive: true, force: true, ...CLEANUP_RETRY }); return undefined; }
     catch (e) { return `${dir} (${(e as NodeJS.ErrnoException)?.code ?? 'error'})`; }
   }
-  /** WIN-DOCTOR-FIX-ROW-ISOLATION: this run's own folders only — a lock left by an earlier run or another worker is not touched here
-   *  (sweeping other runs' staging = WIN-DOCTOR-STAGING-SWEEP-LOCK). */
+  function finishStage(stage: string, release: () => void, warnings: string[]) {
+    const kept = cleanup(stage);
+    release();
+    if (kept) warnings.push(kept);
+    else {
+      try { unlinkSync(stage + '.lock'); }
+      catch (e) { warnings.push(stage + '.lock (' + (e as NodeJS.ErrnoException).code + ')'); }
+    }
+  }
+
+  function sweep(notes: string[]) {
+    const parent = path.dirname(venv);
+    try {
+      for (const entry of readdirSync(parent, { withFileTypes: true })) {
+        if (!entry.isDirectory() || !/^\.venv-staging-[a-zA-Z0-9_-]+$/.test(entry.name)) continue;
+        const stage = path.join(parent, entry.name);
+        try {
+          if (!lstatSync(stage + '.lock').isFile()) continue;
+          const release = lockStage(stage, false);
+          if (release) {
+            const kept: string[] = [];
+            finishStage(stage, release, kept);
+            if (kept.length) notes.push('Could not remove previous staging residue: ' + kept.join(', '));
+          } else {
+            notes.push(`Skipped locked previous staging residue: ${stage}`);
+          }
+        } catch { /* Another repair may have finished since enumeration. */ }
+      }
+    } catch { /* The parent may not exist yet. */ }
+  }
+
   function repair(): State {
     const left: string[] = [];
     const notes: string[] = [];
+    sweep(notes);
     const state = repairOnce(left, notes);
     const warning = [state.warning, ...notes, left.length ? msg.stagingLeft(left.join(', ')) : ''].filter(Boolean).join(' · ');
     return warning ? { ...state, warning } : state;
@@ -181,6 +212,12 @@ export function windowsPython(host: Host, readPolicy?: (file: string) => string)
     if (!invoke('python', 'install', pin, '--no-bin', '--no-registry')) return failed('uv python install');
     const parent = path.dirname(venv);
     const stage = mkdtempSync(path.join(parent, STAGING_PREFIX));
+    const release = lockStage(stage, true);
+    if (!release) {
+      const kept = cleanup(stage);
+      if (kept) left.push(kept);
+      return failed('uv staging lock');
+    }
     const backup = path.join(parent, '.venv-backup-' + randomUUID());
     try {
       if (!invoke('venv', '--relocatable', '--no-project', '--managed-python', '--python', pin, stage)) return failed('uv venv');
@@ -219,8 +256,7 @@ export function windowsPython(host: Host, readPolicy?: (file: string) => string)
       return replace ? { ok: false, value: `${step} · ${msg.restored} — ${pythonFixLine}` } : result;
     } finally {
       // A locked staging folder must not hide the result above (12-18 arm64: the EPERM thrown here stopped every later doctor line).
-      const kept = cleanup(stage);
-      if (kept) left.push(kept);
+      finishStage(stage, release, left);
     }
   }
   return { inspect, repair, venv, pin, uvVersion: asset.version };

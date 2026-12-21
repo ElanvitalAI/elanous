@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/JUDGE-VIA-FLEET-BODY": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Fleet evidence recovers after preemption, scales to eight slots and drains spot demand while the butler alone signs."
+    }
+  }
+}

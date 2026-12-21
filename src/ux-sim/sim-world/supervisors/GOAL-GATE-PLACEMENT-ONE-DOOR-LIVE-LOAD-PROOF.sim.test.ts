@@ -76,7 +76,7 @@ test('guardian world events drive all four live doors, queue and lease recovery'
     seed([0.6, 0.1, 0.4]);
     expect(lease(new Date(), 'active').status).toBe('granted');
     expect(review()).toMatchObject({ hosts: ['warm', 'hot'] });
-    expect(rows().at(-1).skipped.idle).toBe('no free slots');
+    expect(rows().at(-1).skipped.idle).toBe('room-0');
     seed([2, 1, 1.2]);
     expect(review().kind).toBe('wait');
     expect(rows().at(-1)).toMatchObject({ chosen: null, why: expect.stringContaining('queued') });
@@ -109,8 +109,8 @@ test('guardian world events drive all four live doors, queue and lease recovery'
     expect(take(7).ok).toBe(true);
     expect(entries.map(e => e.pid)).toEqual([7]);
     process.env.RESOURCE_FACTS_LEDGER = join(root, 'missing');
-    expect(review()).toMatchObject({ hosts: names });
-    expect(rows().at(-1).why).toContain('fallback');
+    expect(review().kind).toBe('wait');
+    expect(rows().at(-1).why).toContain('queued');
   } finally {
     for (const [k, v] of saved) if (v === undefined) delete process.env[k]; else process.env[k] = v;
     resetResourceFactsCache();
@@ -151,7 +151,7 @@ test.each(['M1 lane', 'M2 express', 'M3 skipped'])('dispatchOnce preserves %s', 
     if (scenario === 'M3 skipped') {
       expect(report.launched).toEqual([]);
       expect(events.find(e => e.ev === 'placement')).toMatchObject({ key: job.key, chosen: null,
-        skipped: { hot: 'job ineligible', idle: 'avoided', warm: 'no free slots' } });
+        skipped: { hot: 'job ineligible', idle: 'avoided', warm: 'room-0' } });
     }
   } finally {
     if (saved === undefined) delete process.env.RESOURCE_FACTS_LEDGER;

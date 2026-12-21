@@ -35,6 +35,8 @@ export interface HandWorkspacePolicy {
   readonly legacyHomeEntries?: Readonly<Record<string, readonly string[]>>;
   /** WORKSPACE-BY-NEED: the folder under the root that holds per-job scratch folders (`_jobs` · never a seat name). */
   readonly jobsDir: string;
+  /** WORKER-WORKTREE-ON-DATA-DISK: on a host with a separate data disk mounted at `mount`, the hand root is <mount>/<dir>. */
+  readonly dataDisk: { readonly on: boolean; readonly dir: string; readonly mount: string | null };
 }
 
 export type HandWorkspaceErrorCode = 'bad-seat' | 'bad-kind' | 'bad-id' | 'outside-root' | 'disk-low' | 'not-writable' | 'policy';
@@ -54,7 +56,7 @@ const posNum = (v: unknown, l: string): number => (typeof v === 'number' && Numb
 const segment = (v: unknown, l: string): string => (typeof v === 'string' && SEG_RE.test(v) && v !== '.' && v !== '..' ? v : fail(`${l} must be one plain folder name`));
 
 /** Parse and validate graphs/policies/hand-workspace.yaml (fail-closed — a bad policy names itself, never guesses). */
-export function parseHandWorkspacePolicy(text: string): HandWorkspacePolicy {
+export function parseHandWorkspacePolicy(text: string, opts: { dataMount?: string | null } = {}): HandWorkspacePolicy {
   const raw = parseYaml(text) as Record<string, unknown> | null;
   if (!raw || typeof raw !== 'object' || raw.version !== 1) fail('version must be 1');
   const r = raw as Record<string, unknown>;
@@ -83,8 +85,12 @@ export function parseHandWorkspacePolicy(text: string): HandWorkspacePolicy {
     if (!Array.isArray(entries)) return fail(`legacy_home_entries.${h} must list folder names`);
     return [h, entries.map((entry, i) => segment(entry, `legacy_home_entries.${h}[${i}]`))];
   }));
+  const dd = (r.data_disk ?? {}) as Record<string, unknown>;
+  const mount = opts.dataMount ?? null;
+  if (mount !== null && (!isAbsolute(mount) || mount.split('/').includes('..'))) fail('data mount must be absolute');
+  const dataDisk = { on: dd.on === true, dir: dd.dir === undefined ? 'elanous-hands' : segment(dd.dir, 'data_disk.dir'), mount };
   return {
-    version: 1, root, hostRoots, layout, kinds,
+    version: 1, root, hostRoots, layout, kinds, dataDisk,
     dirMode: Number.parseInt(modeText, 8),
     minFreeMb: posNum(r.min_free_mb, 'min_free_mb'),
     limits: { maxWorktreesPerSeat: posNum(lim.max_worktrees_per_seat, 'limits.max_worktrees_per_seat'), maxSeatMb: posNum(lim.max_seat_mb, 'limits.max_seat_mb') },
@@ -98,13 +104,21 @@ export function parseHandWorkspacePolicy(text: string): HandWorkspacePolicy {
   };
 }
 
+/** The data-disk mount point has one source: host-readiness.yaml checks.disk.data_mount (missing file or key = no data disk). */
+function readDataMount(path: string): string | null {
+  try {
+    const m = ((parseYaml(readFileSync(path, 'utf8')) as { checks?: { disk?: { data_mount?: unknown } } } | null)?.checks?.disk?.data_mount);
+    return typeof m === 'string' && m.trim() ? m.trim() : null;
+  } catch { return null; }
+}
+
 let cached: { path: string; mtimeMs: number; policy: HandWorkspacePolicy } | null = null;
 /** Read the policy file (cached by mtime). */
 export function loadHandWorkspacePolicy(path = DEFAULT_HAND_WORKSPACE_POLICY_PATH): HandWorkspacePolicy {
   let mtimeMs = -1;
   try { mtimeMs = statSync(path).mtimeMs; } catch { fail(`unreadable ${path}`); }
   if (cached && cached.path === path && cached.mtimeMs === mtimeMs) return cached.policy;
-  const policy = parseHandWorkspacePolicy(readFileSync(path, 'utf8'));
+  const policy = parseHandWorkspacePolicy(readFileSync(path, 'utf8'), { dataMount: readDataMount(join(dirname(path), 'host-readiness.yaml')) });
   cached = { path, mtimeMs, policy };
   return policy;
 }
@@ -123,16 +137,53 @@ export interface HandRootOpts {
   readonly hqRoot?: string;
   readonly homeDir?: string;
   readonly policy?: HandWorkspacePolicy;
+  /** Data-disk probe. Default: the live probe, only for this host's own HQ (a scratch HQ in tests keeps its own tree). */
+  readonly dataDisk?: DataDiskProbe;
 }
 
-/** The one hand root of a host (pure). */
-export function handRoot(opts: HandRootOpts = {}): string {
+export interface DataDiskProbe {
+  /** `path` is a directory on a different device than its parent (a folder left by an unmounted volume is not a disk). */
+  readonly isMountPoint: (path: string) => boolean;
+  /** `path` (or its nearest existing ancestor) can be written. */
+  readonly isWritable: (path: string) => boolean;
+}
+
+export const liveDataDiskProbe: DataDiskProbe = {
+  isMountPoint: (p) => { try { const s = statSync(p); return s.isDirectory() && s.dev !== statSync(dirname(resolve(p))).dev; } catch { return false; } },
+  isWritable: (p) => { try { accessSync(nearestExisting(p), constants.W_OK); return true; } catch { return false; } },
+};
+
+/** used = root on the data disk · absent = no data disk mounted · not-writable = mounted but read-only → fell back · off = not asked. */
+export type DataDiskState = 'used' | 'absent' | 'not-writable' | 'off';
+export interface HandRootChoice {
+  readonly root: string;
+  readonly source: 'host-override' | 'data-disk' | 'hq';
+  readonly dataDisk: DataDiskState;
+  readonly mount: string | null;
+}
+
+/** Where this host's hand root lives and why: host override › data disk (mounted · writable) › under the HQ folder. */
+export function handRootChoice(opts: HandRootOpts = {}): HandRootChoice {
   const policy = opts.policy ?? loadHandWorkspacePolicy();
   const host = opts.host ?? shortHost();
+  const mount = policy.dataDisk?.mount ?? null;
   const override = policy.hostRoots[host];
-  if (override) return resolve(override);
-  if (isAbsolute(policy.root)) return resolve(policy.root);
-  return resolve(opts.hqRoot ?? join(opts.homeDir ?? homedir(), HQ_DIR), policy.root);
+  if (override) return { root: resolve(override), source: 'host-override', dataDisk: 'off', mount };
+  const home = opts.homeDir ?? homedir();
+  const hq = opts.hqRoot ?? join(home, HQ_DIR);
+  const base = { root: isAbsolute(policy.root) ? resolve(policy.root) : resolve(hq, policy.root), source: 'hq' as const, mount };
+  const ownHq = resolve(home) === resolve(homedir()) && resolve(hq) === resolve(homedir(), HQ_DIR);
+  const probe = opts.dataDisk ?? (ownHq ? liveDataDiskProbe : null);
+  if (!policy.dataDisk?.on || !mount || !probe) return { ...base, dataDisk: 'off' };
+  if (!probe.isMountPoint(mount)) return { ...base, dataDisk: 'absent' };
+  const root = join(resolve(mount), policy.dataDisk.dir);
+  if (!probe.isWritable(root)) return { ...base, dataDisk: 'not-writable' };
+  return { root, source: 'data-disk', dataDisk: 'used', mount };
+}
+
+/** The one hand root of a host. */
+export function handRoot(opts: HandRootOpts = {}): string {
+  return handRootChoice(opts).root;
 }
 
 export interface HandWorkspacePaths {
@@ -230,6 +281,8 @@ export interface EnsureHandWorkspaceResult extends HandWorkspacePaths {
   readonly freeMb: number | null;
   /** The marker was written or changed now (a new registration). */
   readonly registeredNow: boolean;
+  /** Why the root is where it is (data disk used · absent · read-only fallback). */
+  readonly rootChoice: HandRootChoice;
 }
 
 /**
@@ -239,6 +292,7 @@ export interface EnsureHandWorkspaceResult extends HandWorkspacePaths {
 export function ensureHandWorkspace(input: EnsureHandWorkspaceInput, deps: HandWorkspaceDeps = liveHandWorkspaceDeps): EnsureHandWorkspaceResult {
   const policy = input.policy ?? loadHandWorkspacePolicy();
   if (!(HAND_KINDS as readonly string[]).includes(input.kind)) throw new HandWorkspaceError('bad-kind', `hand workspace: unknown kind ${input.kind} (${HAND_KINDS.join(' · ')})`);
+  const rootChoice = handRootChoice({ ...input, policy });
   const paths = handWorkspacePaths(input.seat, { ...input, policy });
   const want = [paths.seatDir, ...policy.kinds[input.kind].map((k) => ({ work: paths.workDir, tmp: paths.tmpDir, logs: paths.logsDir, worktrees: paths.worktreesDir })[k])];
   for (const p of want) assertInsideHandRoot(p, { ...input, policy, host: paths.host, seat: paths.seat });
@@ -266,7 +320,7 @@ export function ensureHandWorkspace(input: EnsureHandWorkspaceInput, deps: HandW
     const marker: HandWorkspaceMarker = { schema: 'hand-workspace/1', seat: paths.seat, host: paths.host, kinds, createdAt: prev?.createdAt ?? at, updatedAt: at };
     try { deps.writeText(markerPath, `${JSON.stringify(marker)}\n`); registeredNow = true; } catch { /* marker is a record, never a stop */ }
   }
-  return { ...paths, kind: input.kind, created: missing, freeMb, registeredNow };
+  return { ...paths, kind: input.kind, created: missing, freeMb, registeredNow, rootChoice };
 }
 
 // ── status ────────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -287,6 +341,8 @@ export interface HandWorkspaceStatus {
   readonly schema: 'hand-workspace-status/1';
   readonly host: string;
   readonly root: string;
+  /** Why the root is where it is — `dataDisk: not-writable` is the fallback row an operator acts on. */
+  readonly rootChoice?: HandRootChoice;
   readonly rootExists: boolean;
   readonly freeMb: number | null;
   readonly seats: readonly HandSeatStatus[];
@@ -339,7 +395,8 @@ export interface HandStatusInput extends HandRootOpts {
 export function handWorkspaceStatus(input: HandStatusInput, deps: HandStatusDeps = liveHandStatusDeps): HandWorkspaceStatus {
   const policy = input.policy ?? loadHandWorkspacePolicy();
   const host = input.host ?? shortHost();
-  const root = handRoot({ ...input, policy, host });
+  const rootChoice = handRootChoice({ ...input, policy, host });
+  const root = rootChoice.root;
   const nowMs = deps.now().getTime();
   const only = input.seat ? normalizeHandSeat(input.seat) : null;
   const names = (deps.list(root) ?? []).filter((n) => !n.startsWith('.') && n !== policy.jobsDir && deps.isDir(join(root, n)) && (!only || n === only)).sort();
@@ -384,7 +441,7 @@ export function handWorkspaceStatus(input: HandStatusInput, deps: HandStatusDeps
       if (entries) outsideRoot.push({ root: 'source', path: source, entries });
     }
   }
-  return { schema: 'hand-workspace-status/1', host, root, rootExists: deps.isDir(root), freeMb: deps.freeMb(root), seats, unregistered, outsideRoot };
+  return { schema: 'hand-workspace-status/1', host, root, rootChoice, rootExists: deps.isDir(root), freeMb: deps.freeMb(root), seats, unregistered, outsideRoot };
 }
 
 /** Provision remote folders through the installed CLI, with the host's policy and registration. */

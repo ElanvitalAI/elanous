@@ -9,13 +9,13 @@ import { landingPolicy } from '../../../loops/rail-landing-policy.js';
 import { defaultMsgStorePath, openMsgStore } from '../../../msg/msg-store.js';
 import { scene } from './GOAL-RAIL-EVENT-DRIVEN-INSTALL-PROOF.test.js';
 
-test('C1 continuous ops arrivals reach a decision at the lag deadline', async () => {
+test('C1 continuous ops arrivals reach a decision at the batch deadline', async () => {
   const s = scene();
   const p = landingPolicy();
   s.land(0);
-  s.land(p.lag_card_min - 1);
-  expect(await s.tick(p.lag_card_min - 1)).toBe(0);
-  expect(await s.tick(p.lag_card_min)).toBe(1);
+  s.land(p.spacing_min - 1);
+  expect(await s.tick(p.spacing_min - 1)).toBe(0);
+  expect(await s.tick(p.spacing_min)).toBe(1);
   expect(s.decisions()).toEqual(['auto']);
   expect(s.calls.map(c => c.sha)).toEqual([s.main()]);
 }, 60000);
@@ -29,7 +29,7 @@ test('C1 divergent local main does not hide the fetched operations head', async 
   const remote = s.main();
   s.rewind(local);
   expect(s.facts()).toMatchObject({ 'rail.mainSha': remote, 'rail.opsAhead': true, 'rail.installPending': true });
-  await s.tick(1 + landingPolicy().debounce_min, { beforeFetch: () => s.rewind(remote) });
+  await s.tick(1 + landingPolicy().spacing_min, { beforeFetch: () => s.rewind(remote) });
   expect(s.calls.map(c => c.sha)).toEqual([remote]);
 }, 60000);
 
@@ -37,12 +37,12 @@ for (const choice of ['approve', 'timeout']) test('C1 risky install after counci
   const s = scene();
   s.land(0, 'src/auth/access.ts');
   const p = landingPolicy();
-  await s.tick(p.debounce_min);
+  await s.tick(p.spacing_min);
   expect(s.calls).toEqual([]);
   const [card] = s.ledger.list({ status: 'open' });
   expect(card).toBeDefined();
   if (choice === 'approve') s.ledger.decide(card!.id, 'a', { kind: 'auto', agent: p.owner, delegation: 'simulation' });
-  await s.tick(p.debounce_min + p.council.deadline_min);
+  await s.tick(p.spacing_min + p.council.deadline_min);
   expect(s.decisions()).toEqual([choice === 'approve' ? 'council-approve' : 'council-timeout-default']);
   expect(s.calls.map(c => c.sha)).toEqual([s.main()]);
 }, 60000);

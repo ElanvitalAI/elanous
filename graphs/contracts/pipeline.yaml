@@ -40,8 +40,8 @@ stages:
   pregate:
     liaison_stage: pregate
     A: GATE-DESK
-    input:  { ledger: gate-desk/jobs, rows: [queued], from: [HANDS, TRAIN-MANAGER, JUDGE-BUTLER] }
-    output: { ledger: seat-state/RES/evidence/PREGATE-GREEN, rows: [receipt], to: [TRAIN-MANAGER, JUDGE-BUTLER] }
+    input:  { ledger: gate-desk/jobs, rows: [queued], from: [HANDS, TRAIN-MANAGER, REVIEW-LOOP] }
+    output: { ledger: seat-state/RES/evidence/PREGATE-GREEN, rows: [receipt], to: [TRAIN-MANAGER, REVIEW-LOOP] }
     kpi: { name: pregate_waiting, measure: awaitingPregate }
     demand: GATE-DESK
     supply: { slots_stage: test }
@@ -52,7 +52,7 @@ stages:
     liaison_stage: 리뷰
     A: REVIEW-LOOP
     input:  { ledger: stage-ledger/review, rows: [requested], from: [TRAIN-MANAGER] }
-    output: { ledger: stage-ledger/review, rows: [result], to: [TRAIN-MANAGER, JUDGE-BUTLER] }
+    output: { ledger: stage-ledger/review, rows: [result], to: [TRAIN-MANAGER, REVIEW-LOOP] }
     kpi: { name: review_waiting, measure: reviewWaitingOverSlots }   # 슬롯 한 바퀴로 못 받는 대기(상황판 · 리뷰 단계 원장) — 0 이어야
     demand: REVIEW-LOOP
     supply: { slots_stage: review }
@@ -60,12 +60,12 @@ stages:
     # 공급(리뷰어 반쪽 × per_reviewer_slots) · 서명 상한 = 자원 계획 simCaps(max) — 수호자 서명
     knob: { actor: REVIEW-LOOP, name: scale_max_parallel, step: 4, max: 16 }
     decision_kind: review
-    exceptions: { first: REVIEW-LOOP, capacity: COS, resource: GUARDIAN, standard: JUDGE-BUTLER, agent_down: loop-exception, first_class: OP }
+    exceptions: { first: REVIEW-LOOP, capacity: COS, resource: GUARDIAN, standard: REVIEW-LOOP, agent_down: loop-exception, first_class: OP }
   land:
     liaison_stage: 착지
     A: TRAIN-MANAGER
     input:  { ledger: land-graph, rows: [ready], from: [GATE-DESK, REVIEW-LOOP] }
-    output: { ledger: land-graph, rows: [landed], to: [JUDGE-BUTLER, RELEASE-ROCKET] }
+    output: { ledger: land-graph, rows: [landed], to: [REVIEW-LOOP, RELEASE-ROCKET] }
     kpi: { name: lands_per_hour, measure: landsPerH }
     demand: TRAIN-MANAGER       # 수요 원천(열차 ready 원장)으로 바꾸기 = LAND-CAPACITY-AUTOSCALE · 수호자 land waiting 은 읽기만
     supply: { slots_stage: land }
@@ -74,7 +74,7 @@ stages:
     exceptions: { first: TRAIN-MANAGER, capacity: COS, resource: GUARDIAN, agent_down: loop-exception, first_class: OP }
   judge:
     liaison_stage: 판정
-    A: JUDGE-BUTLER
+    A: REVIEW-LOOP
     input:  { ledger: land-graph, rows: [landed], from: [TRAIN-MANAGER] }
     output: { ledger: release-checklist, rows: [green], to: [BRD, RELEASE-ROCKET] }
     kpi: { name: greens_per_hour, measure: greensPerH }   # 판정 단계 KPI(초록/h) · 판정-대기 judge_queue_median_wait 은 같은 A 의 둘째 줄(kpi_tree 판정-대기)
@@ -82,7 +82,7 @@ stages:
     supply: { from_demand: ceiling }   # 판정 캡슐 동시 상한 = 집사 자신의 capacity ceiling(last-scale maxParallel · 수호자 host room 이 묶음)
     knob: { actor: JUDGE-BUTLER, name: scale_max_parallel, step: 4, max: 16 }
     decision_kind: judge
-    exceptions: { first: JUDGE-BUTLER, capacity: COS, resource: GUARDIAN, agent_down: loop-exception, first_class: OP }
+    exceptions: { first: REVIEW-LOOP, capacity: COS, resource: GUARDIAN, agent_down: loop-exception, first_class: OP }
 
 # 파이프라인 용량(COS) · 공급(수호자) — 단계 밖 두 영역의 KPI 와 결정 종류.
 # TC-ORG-REPARENT (대표 12-17 «TC 밑에 조율자» · 내부 문서 `TC-SUPER-ELAN` §4.9): 단계 A 의 liaison-map up(지휘선) = TC ·
@@ -99,7 +99,7 @@ landable:
   - { id: same-head-receipt,   refuse: [no-receipt, stale-head, receipt-security-repair], owner: GATE-DESK }
   - { id: receipt-green,       refuse: [pregate-red, baseline-failing-focused, no-focused-stage, focused-unreadable, tsc-timeout, ratchet-unmeasured], owner: AUTHOR }
   - { id: contract-scene,      refuse: [contract-scene-absent], owner: AUTHOR }
-  - { id: no-security-finding, refuse: [security-finding],        owner: JUDGE-BUTLER }
+  - { id: no-security-finding, refuse: [security-finding],        owner: REVIEW-LOOP }
   - { id: no-must-fix,         refuse: [review-must-fix],         owner: AUTHOR }
   - { id: security4-reviewed,  refuse: [review-required],         owner: REVIEW-LOOP }
 land_time: [head-moved, gh-error, main-moved-overlap, land-error, merge-conflict, stale-base-revert, needs-finisher,

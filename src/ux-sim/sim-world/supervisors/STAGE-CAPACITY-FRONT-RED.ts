@@ -81,7 +81,7 @@ function universe(ctx: SimWorldScenarioContext, name: string, s: Shape): string 
 function doctorPick(table: StageTable | undefined) {
   const { policy, risk, owners } = loadDoctor();
   const facts: Facts = { at: T0, overloadedHosts: [], throughputAt: iso(-1),
-    metrics: { lands_per_hour: 7, greens_per_hour: 12, 'target:lands_per_hour': 30, 'target:greens_per_hour': 10 },
+    metrics: { lands_per_hour: table?.stages.find(s => s.id === 'land')?.value ?? 7, greens_per_hour: 12, 'target:lands_per_hour': 30, 'target:greens_per_hour': 10 },
     risk: { at: iso(0), schema: risk.schema, phase: 'doctor', sources: { land: { ok: true, error: null, fields: {}, dists: { refusals: { 'merge-conflict': 20 } }, raw: null } } } as Facts['risk'],
     ...(table ? { capacity: table } : {}) };
   return decide(facts, policy, risk, { landsPerHour: 30, greensPerHour: 10 }, owners).candidates[0];
@@ -90,7 +90,7 @@ function doctorPick(table: StageTable | undefined) {
 function stages(ctx: SimWorldScenarioContext): SimWorldScenarioOutcome | null {
   const today = stageCapacityTick(universe(ctx, 'today', TODAY), T0, 30, BASE);
   const line = today.stages.map(s => `${s.id}:${s.value}/${s.target}${s.red ? '!' : ''}`).join(' ');
-  if (today.verdict.front !== 'supply' || line !== `supply:0/24! hands:3/20 impl:0/77.7 pregate:2/55.5 review:5/55.5 judge:null/${today.stages.find(s => s.id === 'judge')!.target} train:11/32 land:7/30 rail-install:null/1`)
+  if (today.verdict.front !== 'supply' || line !== `supply:0/24! hands:3/14 impl:0/77.7 pregate:2/55.5 review:5/55.5 judge:null/${today.stages.find(s => s.id === 'judge')!.target} train:11/32 land:7/30 rail-install:null/1`)
     return fail('TODAY: supply front (claimable 0 · 9 idle hands waiting) · later stages below target but not piled (starved)', { line, verdict: today.verdict, rates: today.rates });
   if (today.owner !== liaisonOwner('TC 기술 파이프라인 조율') || today.stages[0]!.owner !== liaisonOwner('공급')) return fail('TODAY: owner TC · stage owners from liaison-map', today);
   const breached = today.organs.filter(o => o.breached).map(o => `${o.actor}.${o.kpi}`);
@@ -104,6 +104,27 @@ function stages(ctx: SimWorldScenarioContext): SimWorldScenarioOutcome | null {
   if (impl.verdict.front !== 'impl') return fail('IMPL: claimable 400 · 30 working → front = impl', impl.verdict);
   const pick = doctorPick(impl);
   if (pick?.cause_key !== 'stage-capacity:impl' || pick.owner !== liaisonOwner('구현-공급') || pick.stage !== 'impl') return fail('IMPL: the doctor names impl → its owner (not the merge-conflict share)', pick);
+  // A long review wait can coexist with zero author output. Preserve both rows across ticks.
+  const mixed = { ...TODAY, claimable: 400, working: 30, idle: 1, history: 600, reviewPending: 40, pregateRunning: 2 };
+  const root = universe(ctx, 'mixed', mixed);
+  const first = stageCapacityTick(root, T0, 30, BASE);
+  const waited = first.stages.find(s => s.id === 'review');
+  if (!waited?.red || !waited.waitP50Min || first.verdict.front !== 'impl' || doctorPick(first)?.cause_key !== 'stage-capacity:impl')
+    return fail('Review wait must not displace zero implementation output', { verdict: first.verdict, waited });
+  const next = T0 + 60_000;
+  stageCapacityTick(root, next, 7, BASE);
+  const latest = readLatestTable(root, next, 1);
+  const rows = readFileSync(join(root, 'stage-capacity', 'desired.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line) as StageTable);
+  if (rows.length !== 2 || rows[0]?.verdict.front !== 'impl' || rows[1]?.verdict.state !== 'clear' ||
+      rows.some(row => row.owner !== first.owner) || latest?.at !== iso(1) || latest.landTarget !== 7 ||
+      latest.stages.find(s => s.id === 'review')?.target === waited.target)
+    return fail('Both TC ticks persist and the latest targets follow the landing goal', rows.map(row => row.verdict));
+  const busy = { ...BASE, pregateWaiting: 30, pregateRoom: 0 };
+  for (const [name, claimable, landsPerHour] of [['missing', null, 7], ['met', 400, 30]] as const) {
+    const t = stageCapacityTick(universe(ctx, name, { ...mixed, claimable }), T0, 30, { ...busy, landsPerHour });
+    if (!t.requests.some(q => q.stage === 'pregate') || doctorPick(t)?.cause_key?.startsWith('stage-capacity:'))
+      return fail('Keep overload visible to the council without a throughput prescription', { name, pick: doctorPick(t) });
+  }
   const old = doctorPick(undefined);
   if (old?.stage !== 'land') return fail('IMPL: without the table the same facts pick land (the 12-18 answer)', old);
   const review = stageCapacityTick(universe(ctx, 'review', { ...TODAY, claimable: 400, submitsLastHour: 80, greensLastHour: 60, working: 30, idle: 1, history: 600, reviewPending: 40, pregateRunning: 2 }), T0, 30, { ...BASE, idleWithWork: 0 });
@@ -209,6 +230,9 @@ async function council(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOu
   clock += 60 * 60_000;
   const g2 = await run('gather');
   if (g2.due !== 0) return fail('COUNCIL: 1 h later → not due (every_min 120)', g2);
+  // CAPACITY-COUNCIL-SKIP-GOAL: the skipped window still touches the trigger goal (checked.json) — done, not «missed»
+  const checked = JSON.parse(readFileSync(join(root, 'stage-capacity', 'council', 'checked.json'), 'utf8')) as { at: string; due: number };
+  if (checked.at !== new Date(clock).toISOString() || checked.due !== 0) return fail('COUNCIL: skip window touches checked.json (trigger goal)', checked);
   clock += 55 * 60_000;
   const g3 = await run('gather');
   if (g3.due !== 1) return fail('COUNCIL: 115 min after (slack 10) → due', g3);

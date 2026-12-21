@@ -1,6 +1,7 @@
 import { describe, test, expect } from 'bun:test';
 import {
   buildInterjectionMessage, capInterjectionText, wrapUserQuery,
+  stripQueueModelContext, withHeldMailContext, withInterruptedOnPurposeContext, withPassiveResultContext,
   INTERJECTION_NOTE, INTERRUPT_NOTE, UNFINISHED_TASKS_REMINDER,
 } from './interjection.js';
 
@@ -134,4 +135,10 @@ describe('federation seat mail is a work order; unknown senders stay untrusted',
     expect(message.split('</federation_work_order>')).toHaveLength(2);
     expect(message).not.toContain('<user_query>');
   });
+});
+
+test('a quiet seat keeps the next human request separate from held mail and passive results', () => {
+  const request = '목표를 바꿔 주세요.';
+  const carried = withHeldMailContext(withPassiveResultContext(request, ['작업 완료']), '결정 필요\n\n📬 검토 요청');
+  expect(stripQueueModelContext(withInterruptedOnPurposeContext(carried))).toBe(request);
 });

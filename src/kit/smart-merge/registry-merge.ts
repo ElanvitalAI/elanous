@@ -18,7 +18,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { parse as parseYaml, parseDocument } from 'yaml';
+import { isMap, isScalar, parse as parseYaml, parseDocument } from 'yaml';
 import { additions } from './append-merge.js';
 import { parseDiff3 } from './conflict-ladder.js';
 
@@ -83,10 +83,16 @@ function mergeKeyedList(base: unknown, ours: unknown[], theirs: unknown[], path:
 }
 
 /** Structural 3-way merge · `clash` collects every key path both sides changed differently. */
-export function mergeValue(base: V, ours: V, theirs: V, path: string, clash: string[], keys: readonly string[] = listKeys()): V {
+export function mergeValue(base: V, ours: V, theirs: V, path: string, clash: string[], keys: readonly string[] = listKeys(), sections?: readonly string[]): V {
   if (isDeepStrictEqual(ours, theirs)) return ours;
   if (isDeepStrictEqual(base, ours)) return theirs;
   if (isDeepStrictEqual(base, theirs)) return ours;
+  // Descend only through declared ledger maps. Different versions of a record
+  // (or an unrelated policy field such as writers) require author review.
+  if (sections && (!sections.length || !isObj(ours) || !isObj(theirs))) {
+    clash.push(path || '(root)');
+    return theirs;
+  }
   if (Array.isArray(ours) && Array.isArray(theirs)) {
     const keyed = mergeKeyedList(base, ours, theirs, path, clash, keys);
     if (keyed) return keyed;
@@ -111,7 +117,8 @@ export function mergeValue(base: V, ours: V, theirs: V, path: string, clash: str
         if (isDeepStrictEqual(bv, present)) continue;
         clash.push(`${path}.${key}`); out[key] = present; continue;
       }
-      out[key] = mergeValue(bv === MISSING ? undefined : bv, ov, tv, `${path}.${key}`, clash, keys);
+      const child = sections?.filter(s => s.split('.')[0] === key).map(s => s.slice(key.length + 1));
+      out[key] = mergeValue(bv === MISSING ? undefined : bv, ov, tv, `${path}.${key}`, clash, keys, child);
     }
     return out;
   }
@@ -222,6 +229,41 @@ function clashLines(keys: readonly string[], ...texts: string[]): string[] {
   return out.slice(0, 12);
 }
 
+let maps: Record<string, string[]> | undefined;
+export function ledgerMaps(path: string): readonly string[] {
+  try { maps ??= parseYaml(readFileSync(REGISTRY_POLICY_PATH, 'utf8'))?.registry_files?.key_maps ?? {}; }
+  catch { return []; }
+  return maps?.[path] ?? [];
+}
+
+// Give git an unchanged line between adjacent edits, even for single-line flow records.
+// Only anchor existing keys. New entries stay whole insertion blocks with their comments.
+function ledgerText(sections: readonly string[], texts: string[]): string[] {
+  const docs = texts.map(t => parseDocument(t));
+  const offsets = texts.map(() => new Map<number, string>());
+  for (const section of sections) {
+    docs.forEach((doc, side) => {
+      const map = doc.getIn(section.split('.'), true);
+      if (!isMap(map) || map.flow) return;
+      for (const { key } of map.items) {
+        if (!isScalar(key) || !key.range) continue;
+        const line = texts[side]!.lastIndexOf('\n', key.range[0] - 1) + 1;
+        offsets[side]!.set(line, JSON.stringify([section, key.value]));
+      }
+    });
+  }
+  const existing = new Set(offsets[0]!.values());
+  return texts.map((text, i) => {
+    let out = '', start = 0;
+    for (const [at, key] of [...offsets[i]!].sort(([a], [b]) => a - b)) {
+      if (!existing.has(key)) continue;
+      out += text.slice(start, at) + '\x01ledger ' + key + '\n';
+      start = at;
+    }
+    return out + text.slice(start);
+  });
+}
+
 /**
  * Registry 3-way merge of one file. `ours` = the PR side, `theirs` = main (the order only decides which new lines come
  * first in an append hunk: main's). ok → the text (every untouched line kept byte-identical) · semantic → the clashing keys.
@@ -231,14 +273,16 @@ export function mergeRegistry(path: string, base: string, ours: string, theirs: 
   const [b, o, t] = [base, ours, theirs].map(x => parseStructured(path, x));
   if (!b!.ok || !o!.ok || !t!.ok) return { ok: false, semantic: false, why: 'a side does not parse' };
   const clash: string[] = [];
-  const value = mergeValue(b!.v, o!.v, t!.v, '', clash);
+  const sections = isYaml(path) ? ledgerMaps(path) : [];
+  const sides = sections.length ? ledgerText(sections, [base, ours, theirs]) : [base, ours, theirs];
+  const value = mergeValue(b!.v, o!.v, t!.v, '', clash, listKeys(), sections.length ? sections : undefined);
   if (clash.length) return { ok: false, semantic: true, keys: [...new Set(clash)], lines: clashLines(clash, ours, theirs) };
   const norm = isJson(path) ? normalizeJsonCommas : (x: string) => x;
-  const merged = mergeFile(norm(ours), norm(base), norm(theirs));
+  const merged = mergeFile(norm(sides[1]!), norm(sides[0]!), norm(sides[2]!));
   if (merged === null) return { ok: false, semantic: false, why: 'git merge-file failed' };
   const unioned = unionHunks(merged);
   if (unioned === null) return { ok: false, semantic: false, why: 'a text hunk is not an append (no line-preserving form)' };
-  const text = isJson(path) ? denormalizeJsonCommas(unioned) : unioned;
+  const text = isJson(path) ? denormalizeJsonCommas(unioned) : sections.length ? unioned.replace(/^\x01ledger .*\n/gm, '') : unioned;
   const back = parseStructured(path, text);
   if (!back.ok || !isDeepStrictEqual(canonical(back.v), canonical(value))) return { ok: false, semantic: false, why: 'the line merge does not parse to the structural value' };
   return { ok: true, text };

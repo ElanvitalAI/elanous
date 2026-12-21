@@ -42,7 +42,7 @@ export function registerButlerCommands(loop: Command): void {
         const { liveContext, configuredVoiceLlm } = await import('./live.js');
         const { voiceOnce } = await import('./agent.js');
         const { loadCards } = await import('./cards.js');
-        const ctx = liveContext();
+        const ctx = await liveContext(new Date(), {}, 1);
         try { reply = toLoopVoiceReply(await voiceOnce({ view: ctx.view, ports: ctx.ports, llm: configuredVoiceLlm(), cards: loadCards() }, toVoiceMessage(input, new Date()))); }
         finally { ctx.close(); }
       } catch (e) { reply = { text: `[${stageLabel('JUDGE-BUTLER')}] Voice failed — ${e instanceof Error ? e.message : String(e)} · JUD 에 직접`, evidence: [], actions: [] }; process.exitCode = 1; }

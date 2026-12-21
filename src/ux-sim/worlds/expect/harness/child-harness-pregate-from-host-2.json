@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "harness/CHILD-HARNESS-PREGATE-FROM-HOST-2": {
+      "expect": "green",
+      "greenSince": "2026-12-19",
+      "reason": "Host registration, per-host receipts and injected failures are asserted."
+    }
+  }
+}

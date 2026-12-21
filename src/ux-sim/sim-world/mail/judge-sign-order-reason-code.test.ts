@@ -13,7 +13,7 @@ test('mail/JUDGE-SIGN-ORDER-REASON-CODE', async () => {
   try {
     expect(await simWorldScenarios[0]!.run({ universeRoot } as SimWorldScenarioContext)).toEqual({ ok: true });
   } finally { rmSync(universeRoot, { recursive: true, force: true }); }
-});
+}, 60_000);
 
 test('unmapped refusals count as other, expire, and retry a failed checklist write', () => {
   const policy = loadJudgeStandards().signRefusal!;

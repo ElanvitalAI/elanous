@@ -1,5 +1,5 @@
 schema: 1
 world: ops
 scenarios:
-  - id: CLAUDE-ACCOUNT-SWITCH-LEDGER-SYNC
+  - id: CLAUDE-ACCOUNT-SWITCH-LEDGER-SYNC-PACE
     module: src/ux-sim/sim-world/ops/claude-account-switch-ledger-sync.ts

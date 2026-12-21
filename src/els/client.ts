@@ -79,7 +79,8 @@ export function requestEls(socketPath: string, request: ElsRequest, timeoutMs = 
           try { outgoing = { ...request, runtime: JSON.parse(process.env.ELN_SEAT_RUNTIME) }; }
           catch { /* malformed declarations are rejected by the server */ }
         }
-        const serialized = `${JSON.stringify(outgoing)}\n`;
+        const wire = outgoing.op === 'close' && outgoing.duplicate ? { ...outgoing, op: 'close-idle-duplicate' } : outgoing;
+        const serialized = `${JSON.stringify(wire)}\n`;
         writeAttempted = true;
         socket.write(serialized);
       } catch (error) {

@@ -30,6 +30,7 @@ export type RouteLookup = (id: string) => { readonly provider: string; readonly 
 export interface ElanBrain {
   /** The declaration that chose it (grade name or route id · null = the policy default steps). */
   readonly declared: string | null;
+  readonly routerReason?: string;
   readonly grade: string | null;
   readonly route: string;
   readonly family: string;
@@ -99,7 +100,7 @@ export function elanBrain(decl: { readonly member?: string | null; readonly temp
     skipped.push(...c.skipped.filter(s => !s.why.startsWith('ranked after')));
     if ('route' in c) {
       const e = eligible.find(x => x.id === c.route)!;
-      return { declared, grade, route: e.id, family: e.family.family, channel: e.family.channel, model: `${e.family.prefix}${e.modelId}`, skipped };
+      return { declared, grade, route: e.id, routerReason: c.why, family: e.family.family, channel: e.family.channel, model: `${e.family.prefix}${e.modelId}`, skipped };
     }
   }
   return { refused: `no brain for ${decl.agent} (${declared ?? 'default steps'}): ${skipped.map(s => `${s.route} — ${s.why}`).join(' · ') || 'no steps'}`, skipped };

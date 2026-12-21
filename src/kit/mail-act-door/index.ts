@@ -112,7 +112,7 @@ export function unmappedRef(doors: readonly DoorPolicy[], m: Pick<DoorMail, 'ref
     const ref = m.refs.find(r => r.startsWith(door.namespace!));
     if (!ref) continue;
     const have = door.intents.map(i => `${i.ref}${i.arg ? `<${i.arg}>` : ''}`).join(' · ');
-    return { door, ref, reply: `[${door.owner} · ${door.id} 문] 행동 문 없음 — ref «${ref}» 에 붙은 지렛대가 없다 · 집행 0 · 있는 지렛대: ${have} · 새 지렛대는 coordinator-authority.yaml organs.${door.owner.toLowerCase()} ⊕ 이 문 YAML 에 계약으로 추가` };
+    return { door, ref, reply: `[${door.owner} · ${door.id}] No action door for «${ref}». Nothing executed. Available refs: ${have}` };
   }
   return null;
 }

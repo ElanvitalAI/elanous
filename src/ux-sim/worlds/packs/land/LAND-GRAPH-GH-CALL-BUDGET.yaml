@@ -1,0 +1,5 @@
+schema: 1
+world: land
+scenarios:
+  - id: LAND-GRAPH-GH-CALL-BUDGET
+    module: src/ux-sim/sim-world/land/LAND-GRAPH-GH-CALL-BUDGET.ts

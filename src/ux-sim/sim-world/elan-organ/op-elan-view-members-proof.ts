@@ -48,6 +48,7 @@ function seedOrganTree(repo: string): void {
     writeFileSync(join(repo, 'graphs', 'loop-agents', agent, 'agent.yaml'), `id: ${agent}\n`);
   }
   mkdirSync(join(repo, 'graphs', 'triggers'), { recursive: true });
+  writeFileSync(join(repo, 'graphs', 'triggers', 'stage-meter.yaml'), 'graph_id: stage-meter\n'); // the doctor feed = TC stage meter (대표 12-21)
   writeFileSync(join(repo, 'graphs', 'triggers', 'op-landing-auditor.yaml'), 'id: op-landing-auditor\n');
   // op-ceo-tick.yaml and op-inspector remain absent → grey «아직 착지 전» member chips
 }
@@ -98,7 +99,7 @@ export async function probeOpElanViewMembers(root: string, recorder?: SimWorldRe
   ]);
   mkdirSync(join(unionState, 'loop-agents', 'steward-mail'), { recursive: true });
   writeFileSync(join(unionState, 'loop-agents', 'steward-mail', 'last-tick.json'), JSON.stringify({ at: kstIso('12:17') }));
-  writeJsonl(join(unionState, 'loop-agents', 'bottleneck-doctor', 'observations.jsonl'), [
+  writeJsonl(join(unionState, 'stage-meter', 'observations.jsonl'), [
     {
       at: kstIso('12:16'),
       outcome: 'ongoing',
@@ -106,6 +107,7 @@ export async function probeOpElanViewMembers(root: string, recorder?: SimWorldRe
       metrics: { review_tick_health: 74, lands_per_hour: 11, greens_per_hour: 9, 'target:lands_per_hour': 50, 'target:greens_per_hour': 10 },
     },
   ]);
+  mkdirSync(join(unionState, 'loop-agents', 'bottleneck-doctor'), { recursive: true });
   writeFileSync(join(unionState, 'loop-agents', 'bottleneck-doctor', 'state.json'), JSON.stringify({ episodes: [] }));
   mkdirSync(join(unionState, 'loop-agents', 'fed-auditor'), { recursive: true });
   writeFileSync(join(unionState, 'loop-agents', 'fed-auditor', 'state.json'), JSON.stringify({ lastTickAt: kstIso('12:19') }));
@@ -188,7 +190,7 @@ export async function probeOpElanViewMembers(root: string, recorder?: SimWorldRe
   // run-doctor state is also missing; landing-audit.jsonl is unreadable (directory → EISDIR).
   mkdirSync(join(corruptState, 'elan', 'organs', 'op', 'landing-audit.jsonl'), { recursive: true });
   // Doctor & Org remain valid so their timeline rows still merge.
-  writeJsonl(join(corruptState, 'loop-agents', 'bottleneck-doctor', 'observations.jsonl'), [
+  writeJsonl(join(corruptState, 'stage-meter', 'observations.jsonl'), [
     { at: kstIso('12:04'), outcome: 'ongoing', cause: 'review_tick_health', metrics: { review_tick_health: 70, lands_per_hour: 11, greens_per_hour: 9 } },
     { at: kstIso('12:16'), outcome: 'ongoing', cause: 'review_tick_health', metrics: { review_tick_health: 74, lands_per_hour: 11, greens_per_hour: 9 } },
   ]);
@@ -235,7 +237,7 @@ export async function probeOpElanViewMembers(root: string, recorder?: SimWorldRe
   );
   const mergedLines = corruptFrame.lines.map(l => l.trimEnd());
   check(
-    mergedLines.includes('  ◆ 12:16 Doctor · ongoing · review_tick_health 74 · 착지 11/h 초록 9/h ×2 (12:04부터)'),
+    mergedLines.includes('  ◆ 12:16 Meter · ongoing · review_tick_health 74 · 착지 11/h 초록 9/h ×2 (12:04부터)'),
     'healthy members failed to merge when sibling ledgers were missing/unreadable',
   );
   recorder?.event('op-elan-view.members-corrupt', { corruptStates, mergedCount: corruptSnap.entries.length });

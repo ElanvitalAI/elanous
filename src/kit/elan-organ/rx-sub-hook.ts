@@ -10,6 +10,7 @@
 //    reason. A torn ledger = one incident line, act 0 on that organ. Verification stays the TC sweep's (verify on the row's KPI).
 // 세 얼굴: 관측 = owedRx ⊕ <state>/elan/rx-levers/<ACTOR>.jsonl (each pull / hand-up) ⊕ rx-read-incidents.jsonl / 판단 근거 = the lever
 //   table ⊕ the authority decision ⊕ its per_hour_max / 수복과 인계 = closeRx done → TC sweep verified · hand-up → COS → OP.
+import { organId } from '../../loop-agent/organ-id.js';
 import { withFileLockSync } from '../../storage/file-lock.js';
 import { appendLine as appendReceipt, readRx } from '../elan-ledger/rx.js';
 import { judgeGuards, judgeDemand } from './judge-caps.js';
@@ -17,7 +18,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { appendRx, cardRx, closeRx, loadElanLedgerPolicy, rxPath, type ElanLedgerPolicy, type RxRow } from '../elan-ledger/index.js';
 import { owedRx, type OwedRx } from './rx-actor.js';
-import { leverLogPath, leverPullsInHour } from './lever-pulls.js';
+import { leverHistory, leverLogPath, leverPullsInHour } from './lever-pulls.js';
 
 const MIN_MS = 60_000; // not-policy: unit conversion
 const HOUR_MS = 60 * MIN_MS; // not-policy: «per hour» = 60 min
@@ -68,7 +69,7 @@ export function loadAuthority(organ: string, id: string, path = AUTHORITY_PATH):
   const d = doc.organs?.[organ]?.decisions?.[id];
   if (!d || typeof d.owner !== 'string') return null;
   const guards = judgeGuards(d);
-  return { owner: d.owner.toUpperCase(), guards, perHourMax: guards?.floor ?? (typeof d.per_hour_max === 'number' && d.per_hour_max >= 0 ? d.per_hour_max : null) };
+  return { owner: organId(d.owner), guards, perHourMax: guards?.floor ?? (typeof d.per_hour_max === 'number' && d.per_hour_max >= 0 ? d.per_hour_max : null) };
 }
 
 /** The family and cause a TC row id names · null = not a lever-table row. */
@@ -116,7 +117,7 @@ function lastLeverResult(path: string, rx: string): string | null {
 /** The sub's tick hook. `levers` = the lever ids this body has wired (absent id = handed up with the reason). Never throws for one row. */
 export function subRxTick(o: { stateRoot: string; actor: string; now: Date; levers: Readonly<Record<string, Lever>>;
   policy?: RxLeverPolicy; authority?: (organ: string, id: string) => Authority | null; organIds?: readonly string[]; ledger?: ElanLedgerPolicy }): SubRxResult {
-  const actor = o.actor.trim().toUpperCase();
+  const actor = organId(o.actor);
   const pol = o.policy ?? loadRxLeverPolicy();
   const table = pol.levers[actor];
   const ledger = o.ledger ?? loadElanLedgerPolicy();
@@ -154,7 +155,7 @@ export function subRxTick(o: { stateRoot: string; actor: string; now: Date; leve
       return;
     }
     // the ledger's convention (kit/elan-ledger sweepRx): the chain stays whole · `step` = the index of the next owner after this one
-    let i = r.step; while (i < r.succession.length && r.succession[i]!.toUpperCase() === actor) i += 1;
+    let i = r.step; while (i < r.succession.length && organId(r.succession[i]!) === actor) i += 1;
     const next = r.succession[i] ?? null;
     const row: RxRow = next
       ? { ...r, actor: next, step: i + 1, status: 'handoff', due: new Date(o.now.getTime() + ledger.rx.handoffDueMin * MIN_MS).toISOString(), at, why: `${actor}: ${why} → ${next}` }
@@ -199,10 +200,11 @@ export function subRxTick(o: { stateRoot: string; actor: string; now: Date; leve
     if (!a?.owner.trim()) { noDoor(r, c, `no authority owner for ${pol.organ}.${rule.authority}`); continue; }
     // A spent chain is eligible only for the structural card above. Never retry a pull or handoff.
     if (r.status === 'escalated') continue;
-    if (a.owner !== actor) { handUp(r, `no authority for ${rule.lever} (coordinator-authority ${pol.organ}.${rule.authority} owner ${a?.owner ?? 'undeclared'})`); continue; }
+    if (organId(a.owner) !== actor) { handUp(r, `no authority for ${rule.lever} (coordinator-authority ${pol.organ}.${rule.authority} owner ${a?.owner ?? 'undeclared'})`); continue; }
     const fn = o.levers[rule.lever];
     if (!fn) { handUp(r, `lever ${rule.lever} not wired in ${actor}'s body`); continue; }
-    const before = lastLeverResult(log, r.id);
+    const before = leverHistory(o.stateRoot, actor, 'rx-levers')
+      .map(path => lastLeverResult(path, r.id)).find(result => result !== null);
     if (before === 'pulled') { receipt(r, 'done', `${rule.lever}: pulled on an earlier tick (closed now)`); pulled.push({ rx: r.id, lever: rule.lever, why: 'pulled on an earlier tick' }); continue; }
     if (before === 'intent') { handUp(r, `lever ${rule.lever} began on an earlier tick with no result logged (died mid-pull) — not pulled twice`); continue; }
     // #47378 r1 m1: one count over both doors (this hook ⊕ the own-breach door) — the authority's per_hour_max is the lever's, not the door's

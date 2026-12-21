@@ -652,7 +652,7 @@ export class TelegramBot {
      *  plain-text retry on parse errors. Default false keeps
      *  existing callers (refusal messages, error banners) untouched. */
     markdown?: boolean;
-    replyMarkup?: { inline_keyboard: readonly (readonly { text: string; callback_data: string }[])[] };
+    replyMarkup?: { inline_keyboard: readonly (readonly ({ text: string; callback_data: string } | { text: string; url: string })[])[] };
   } = {}): Promise<{ messageId: number } | void> {
     if (!text) return;
 
@@ -873,7 +873,7 @@ export class TelegramBot {
     replyTo?: number;
     parseMode?: 'MarkdownV2' | 'HTML';
     threadId?: number;
-    replyMarkup?: { inline_keyboard: readonly (readonly { text: string; callback_data: string }[])[] };
+    replyMarkup?: { inline_keyboard: readonly (readonly ({ text: string; callback_data: string } | { text: string; url: string })[])[] };
   }): Promise<{ messageId: number } | undefined> {
     const body: Record<string, unknown> = { chat_id: chatId, text };
     if (opts.replyTo) body.reply_to_message_id = opts.replyTo;

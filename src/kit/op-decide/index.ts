@@ -168,5 +168,5 @@ export function digestDue(lastAtMs: number | null, nowMs: number, p: OpDecidePol
 export function digestBody(rows: readonly DecisionRow[], p: OpDecidePolicy): { n: number; body: string } {
   const by = (t: Tier) => rows.filter(r => r.tier === t).length;
   const lines = rows.slice(-p.digest.max_rows).map(r => `${r.at.slice(11, 16)}Z ${r.tier} ${r.kind} ${r.subject} rc=${r.rc ?? '-'} · ${r.reason} · undo: ${r.undo}`);
-  return { n: rows.length, body: [`집행 ${by('act')} · 크리티컬 카드 ${by('critical')} · 제안 ${by('proposal')}`, ...lines].join('\n') };
+  return { n: rows.length, body: [`Actions ${by('act')} · Critical ${by('critical')} · Proposals ${by('proposal')}`, ...lines].join('\n') };
 }

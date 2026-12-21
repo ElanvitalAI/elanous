@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-MAIN-KNOWN-FAILING-TESTS-CLEAR-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-MAIN-KNOWN-FAILING-TESTS-CLEAR-PROOF.ts }

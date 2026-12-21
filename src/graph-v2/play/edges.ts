@@ -11,8 +11,10 @@
 //
 // 세 얼굴: 관측 = one EdgeRow per scenario (axis · target · status · invariants · playId) / 판단 근거 = the three invariants over
 //          the Play's own facts (path · boundary calls) / 수복과 인계 = count over the policy cap is refused before any Play.
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import type { EdgeAxis, EdgeReport, EdgeRow, PlayAssumptionSet, PlayStub } from '../../nexus/api/weave-play-wire.js';
-import { loadPlayGraph, playWeave, type PlayDetail } from './play.js';
+import { loadPlayGraph, playDir, playWeave, type PlayDetail } from './play.js';
 import { loadWeavePlayPolicy, type WeavePlayPolicy } from './policy.js';
 import type { ScreenRecording } from './screen-recording.js';
 
@@ -99,6 +101,25 @@ export function judgeEdgeInvariants(status: EdgeRow['status'], detail: PlayDetai
   return { settled, visitsWithinCap, effectsOnce };
 }
 
+/** Why one edge Play never produced a `play.json` — kept under its Play id so the id in a badge still explains itself. */
+export interface EdgeFailure { readonly playId: string; readonly graphId: string; readonly error: string; readonly lines?: readonly string[] }
+/** Beside — not inside — the Play directory: a Play that died while its directory was being made has none to write into. */
+const failureFile = (root: string, playId: string): string => { playDir(root, playId); return join(root, 'weave-play-failures', `${playId}.json`); };
+
+function recordEdgeFailure(root: string, failure: EdgeFailure): void {
+  try {
+    const file = failureFile(root, failure.playId);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, JSON.stringify(failure, null, 2));
+  } catch { /* disk trouble must not hide the row: it still carries the error text */ }
+}
+
+/** The recorded refusal or throw of an edge Play (undefined when the id has none) — `GET …/play/<playId>` reads it. */
+export function readEdgeFailure(root: string, playId: string): EdgeFailure | undefined {
+  try { return JSON.parse(readFileSync(failureFile(root, playId), 'utf8')) as EdgeFailure; }
+  catch { return undefined; }
+}
+
 /** Generate and play N edge scenarios; a scenario whose Play is refused or throws is a failed row (never dropped). */
 export async function runEdgeScenarios(input: {
   readonly yaml: string; readonly root: string; readonly set: PlayAssumptionSet; readonly count: number; readonly seed: number;
@@ -115,11 +136,17 @@ export async function runEdgeScenarios(input: {
   const rows: EdgeRow[] = [];
   for (const [i, scenario] of scenarios.entries()) {
     const playId = `edge-${graphId}-${input.seed}-${batch}-${i + 1}`.replace(/[^A-Za-z0-9._-]/g, '-').slice(0, 128);
-    const out = await playWeave({ yaml: input.yaml, root: input.root, setOverride: scenario.set, playId, policy, by: 'edge-gen', ...(input.recipes !== undefined ? { recipes: input.recipes } : {}),
-      ...(input.screenRecordings ? { screenRecordings: input.screenRecordings } : {}) });
+    let out: Awaited<ReturnType<typeof playWeave>>;
+    try {
+      out = await playWeave({ yaml: input.yaml, root: input.root, setOverride: scenario.set, playId, policy, by: 'edge-gen', ...(input.recipes !== undefined ? { recipes: input.recipes } : {}),
+        ...(input.screenRecordings ? { screenRecordings: input.screenRecordings } : {}) });
+    } catch (error) {
+      out = { ok: false, error: `play-threw: ${error instanceof Error ? error.message : String(error)}` };
+    }
     if (!out.ok) {
+      recordEdgeFailure(input.root, { playId, graphId, error: out.error, ...(out.lines ? { lines: out.lines } : {}) });
       rows.push({ id: scenario.id, seed: scenario.seed, axis: scenario.axis, target: scenario.target, status: 'failed',
-        invariants: { settled: false, visitsWithinCap: true, effectsOnce: true }, pass: false, playId });
+        invariants: { settled: false, visitsWithinCap: true, effectsOnce: true }, pass: false, playId, error: out.error });
       continue;
     }
     const invariants = judgeEdgeInvariants(out.play.status, out.detail);
@@ -131,9 +158,7 @@ export async function runEdgeScenarios(input: {
 }
 
 /** A ledger badge counts invariant passes, including safe stops at a confirmation. */
-export async function playLedgerEdges(yaml: string, root: string, screenRecordings: readonly ScreenRecording[]) {
-  const policy = loadWeavePlayPolicy();
-  const count = Math.min(policy.edges.axes.length, policy.edges.maxCount);
-  return runEdgeScenarios({ yaml, root, screenRecordings, policy, count,
+export async function playLedgerEdges(yaml: string, root: string, screenRecordings: readonly ScreenRecording[], policy: WeavePlayPolicy = loadWeavePlayPolicy()) {
+  return runEdgeScenarios({ yaml, root, screenRecordings, policy, count: policy.edges.ledgerCount,
     seed: policy.sim.defaultSeed, set: { name: policy.sim.defaultSet } });
 }

@@ -87,7 +87,18 @@ export function runOutOfTrainMergeDetect(agentId: string, live: Omit<OutOfTrainL
       const landGit = (require('./land-challenge-door.js') as typeof import('./land-challenge-door.js')).liveLandGit(policy.ref);
       git = (args) => landGit(args, now.getTime());
     }
-    return outOfTrainTick(policy, liveOutOfTrainDoors({ ...live, git }), now.getTime()).facts;
+    const tick = outOfTrainTick(policy, liveOutOfTrainDoors({ ...live, git }), now.getTime());
+    // Force land: observe the first-parent diff on discovery, before the alert grace period.
+    const c = tick.classes;
+    if (c) for (const commit of [...c.pending, ...c.exempt, ...c.outOfTrain.map(o => o.commit)]) {
+      if (!commit.pr || commit.firstSeenMs !== now.getTime()) continue;
+      const diff = git(['diff', '--name-only', commit.sha + '^1', commit.sha]);
+      if (diff.ok) {
+        const { landedDiff } = require('../../land-graph/pre-rebase.js') as typeof import('../../land-graph/pre-rebase.js');
+        landedDiff(live.stateRoot, { pr: commit.pr, at: new Date(commit.atMs).toISOString(), files: diff.lines });
+      } else tick.facts.push('Pre-rebase diff unavailable: ' + diff.why);
+    }
+    return tick.facts;
   } catch (e) {
     return [`OUT-OF-TRAIN 틱 예외: ${e instanceof Error ? e.message : String(e)}`];
   }

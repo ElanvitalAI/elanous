@@ -104,4 +104,4 @@ budget:
   llm_turns_per_hour: 0
 levels:
   start: live
-  values: [live, shadow, off]
+  values: [live, off]

@@ -58,6 +58,8 @@ export async function serveLandTrain(policy: LandTrainPolicy, paths: LivePaths,
   const queueFile = landTrainQueuePath(paths.stateRoot, env);
   const dropped = queueDropReader(queueDropFile(queueFile));
   const now = deps.now ?? Date.now;
+  const { regateRepairs } = await import('../land-graph/train/regate-repair.js');
+  const repairs = regateRepairs(paths.stateRoot, queueFile, deps.queue, deps.ledger, now);
   const source = liveGreenSource(paths, github, env, policy.check.timeoutSec * 1000);
   // TRAIN-STALE-PR-EVICT (graphs/policies/land-train.yaml intake.stale_evict): old PRs refused for one cause N× leave the queue → BRD.
   const se = policy.intake.staleEvict;
@@ -84,6 +86,7 @@ export async function serveLandTrain(policy: LandTrainPolicy, paths: LivePaths,
   return serveQueue({
     currentPolicy: trainPolicyReader(paths.stateRoot),
     ...deps,
+    dropForRepair: repairs.drop,
     publishDemand(waiting, oldestWaitMinutes, at) {
       const cap = slots.liveLandSlots({ stateRoot: paths.stateRoot, now: at })?.cap ?? slots.liveStageSlotsPolicy().stages.land!.start;
       if (!slots.recordStageSignal({ at: new Date(at).toISOString(), stage: 'land', source: 'train', waiting, cap,
@@ -122,6 +125,7 @@ export async function serveLandTrain(policy: LandTrainPolicy, paths: LivePaths,
       if (!dirty && at - lastSweep < tickMs) return;
       dirty = false;
       lastSweep = at;
+      await repairs.flush();
       return intake.sweep(busy, parked);
     },
     wait: (ms) => clock ? clock.wait(ms) : new Promise<void>((resolve) => {
@@ -258,7 +262,8 @@ export function registerLandTrainCommand(land: Command, statusIo: {
         // SERVE-UPGRADE-SELF-RESTART: the install this process booted from, read now (graphs/policies/serve-upgrade-watch.yaml)
         const suw = await import('../kit/serve-upgrade-watch/index.js');
         const probe = suw.liveInstallProbe();
-        const upgradePolicy = suw.loadServeUpgradePolicy();
+        const { opsNumber } = await import('../kit/ops-values/reader.js');
+        const upgradePolicy = { ...suw.loadServeUpgradePolicy(), drainWarnSec: opsNumber('serve-upgrade-watch.yaml#drain_warn_sec', paths.stateRoot) };
         const ledger = (e: Record<string, unknown>) => ports.ledger(e);
         const managed = process.env.ELANOUS_LAND_TRAIN_WORKER === '1' && !!process.send;
         delete process.env.ELANOUS_LAND_TRAIN_WORKER;
@@ -289,6 +294,7 @@ export function registerLandTrainCommand(land: Command, statusIo: {
           return;
         }
         const upgrade = suw.createUpgradeWatch({ service: 'land-train-serve', probe, policy: upgradePolicy, eventPrefix: 'train', ledger });
+        let drain: Promise<void> | undefined;
         const handoff = managed ? trainWorker({
           identity: probe?.running.id ?? 'source', installed: () => probe?.installed(), retryMs: upgradePolicy.checkEverySec * 1000, ledger,
           reserveFile: `${file}.handoff.json`,
@@ -296,7 +302,13 @@ export function registerLandTrainCommand(land: Command, statusIo: {
         await handoff?.ready;
         const landDeps = (await import('./land-graph-cli.js')).defaultLandDeps();
         const { trainDepartureLease } = await import('../land-graph/train/serve-fence.js');
+        const { individualLane } = await import('../land-graph/train/individual.js');
+        const individual = individualLane(ports, paths.seatState);
+        ports.ledger = individual.trainLedger;
+        const { serveMainStatus } = await import('../land-graph/train/main-refresh.js');
+        const stopMain = serveMainStatus(paths.stateRoot, live.mainVerifier(paths.stateRoot, [], paths.repo));
         const res = await serveLandTrain(policy, paths, {
+          individual,
           queue,
           mainRatchet: ports.mainRatchet,
           claimTake: liveClaimTake(paths.stateRoot),
@@ -316,17 +328,39 @@ export function registerLandTrainCommand(land: Command, statusIo: {
           landed: (pr) => edges.baseLanded(pr),
           reviewAskAhead: live.liveReviewAskAhead(policy, paths),
           ...trainIdentityPorts(live, paths),
-          // ELAN-HSC-POOL: the pool plan decides first (elan.stem.plan) · the cold child runs until ELAN-HSC-EXEC-PATH (no live cell source yet)
+          // Only reuse this process on a routable worker with a warm checkout. Keep the writer guard on both paths.
           repair: stemRepair(live.liveRepair(policy.check.timeoutSec * 1000), { body: policy.intake.repairBody, policy: () => loadStemPolicy(),
-            cells: () => [], execPath: false, ledger: (e) => ports.ledger(e), now: () => Date.now() }),
+            cells: () => {
+              const { resourceFacts, hostsFor } = require('../kit/resource-facts/index.js') as typeof import('../kit/resource-facts/index.js');
+              const { liveFleetIdentity, sameFleetHost } = require('../worker/fleet-hq.js') as typeof import('../worker/fleet-hq.js');
+              const host = require('node:os').hostname() as string;
+              if (liveFleetIdentity(host).hqIdentity !== 'other') return [];
+              const facts = resourceFacts({ fresh: true });
+              const worker = hostsFor('ta-launch', { facts }).find(h => sameFleetHost(h, host));
+              return worker && require('node:fs').existsSync(paths.repo) && !facts.hosts.find(h => h.host === worker)?.preemptible
+                ? [{ id: worker, host: worker, hostClass: 'fleet', lineage: 'stem', jobs: 0 }] : [];
+            },
+            execPath: (_cell, car) => live.liveRepair(policy.check.timeoutSec * 1000, { stateRoot: paths.stateRoot,
+              spawnRepair: async pr => {
+                const { runWarmSmartMerge } = await import('./land-graph-cli.js');
+                const result = await runWarmSmartMerge(pr, car.head);
+                return { rc: 0, out: JSON.stringify(result) };
+              } })(car), ledger: (e) => ports.ledger(e), now: () => Date.now() }),
           runTrain: (cars, hooks) => runLandTrain(cars, ports, hooks?.pickPolicy ?? policy, hooks),
           rememberDrillCase: ports.rememberLesson,
           ledger: (e) => ports.ledger(e),
           breaker: ns.breaker, card: ns.card, loopOwner: ns.loopOwner,
-          handoff,
+          handoff: handoff && {
+            ...handoff, get wake() { return handoff.wake; },
+            async release(next, reservations) {
+              const accepted = await handoff.release(next, reservations);
+              if (accepted) drain = stopMain();
+              return accepted;
+            },
+          },
           compositionHold: () => compositionHoldFile(compositionHoldPathOf(file)),
           upgrade: handoff ? { pending: () => handoff.pending(upgrade.pending()), restart: handoff.retired } : upgrade,
-        });
+        }).finally(() => drain ?? stopMain());
         // A managed worker exits after its own work and parked-car requeues settle.
         if (res.upgrade) process.exit(handoff ? 0 : upgrade.exitCode);
       } catch (e) { console.error(`land train serve: ${e instanceof Error ? e.message : String(e)}`); if (process.send && process.connected) process.disconnect?.(); process.exitCode = 1; }
@@ -368,8 +402,7 @@ export function registerLandTrainCommand(land: Command, statusIo: {
         const ports = live.livePorts(policy, paths);
         let boarded: typeof cars = [];
         const pin = await ports.mainRatchet.pin();
-        const eligible = cars.filter(c => (pin === undefined || pin === c.pr) && ports.mainRatchet.allows(c.pr));
-        for (const c of cars) if (!eligible.includes(c)) skipped.push({ pr: c.pr, why: 'main ratchet red: waiting for repair', transient: true });
+        const eligible = [...cars].sort((a, b) => Number(b.pr === pin) - Number(a.pr === pin));
         liveClaimTake(paths.stateRoot)(eligible, accepted => {
           checkBoarding(); // Resolution and ratchet checks may have awaited a new hold.
           boarded = accepted;
@@ -377,7 +410,18 @@ export function registerLandTrainCommand(land: Command, statusIo: {
         });
         for (const c of eligible) if (!boarded.includes(c)) skipped.push({ pr: c.pr, why: 'single-PR claim or claim lock busy', transient: true });
         let res;
-        try { res = await runLandTrain(boarded, ports, policy); }
+        try {
+          res = await runLandTrain(boarded, ports, policy);
+          // One-shot runs have no serveQueue consumer to forward confirmed failures.
+          if (res.culprits.length) {
+            const { culpritRepair } = await import('../land-graph/train/queue.js');
+            const { submitRepair } = await import('../land-graph/train/regate-repair.js');
+            for (const car of res.culprits) {
+              const ticket = await submitRepair(culpritRepair(car), paths.stateRoot, ports.now());
+              ports.ledger({ event: 'train.recovery', pr: car.pr, head: car.head, ticket: ticket.id });
+            }
+          }
+        }
         finally { if (boarded.length) ports.ledger({ event: 'train.serve-done', cars: boarded.map(c => c.pr) }); }
         console.log(o.json ? JSON.stringify({ ...res, skipped }) : [
           `land train · ${res.status} · landed ${res.landed.map((l) => '#' + l.pr).join(' ') || '—'} · checks ${res.kpis.checks} (wasted ${res.kpis.wastedChecks}) · checks/landing ${res.kpis.checksPerLanding ?? '-'}`,

@@ -13,14 +13,15 @@ const policy = parseLandTrainPolicy(loadLandTrainPolicyFile());
 const slots = loadLandChecksPolicy().slots!;
 function gate(gb: number, index: number): HostFact {
   return { host: `fixture-${index}`, roles: ['gate'], preemptible: true, paid: false, paidApproved: true,
-    hq: false, health: 'healthy', priority: index, ncpu: null, note: null, source: 'ledger',
+    hq: false, health: 'healthy', priority: index, ncpu: 32, load1: index, loadAt: new Date().toISOString(), memAvailGb: 64,
+    readiness: { at: new Date().toISOString(), verdict: 'ready', failed: [] }, note: null, source: 'ledger',
     guardian: { capacity: { memGb: gb } } };
 }
 const small = gate(16, 0), large = gate(32, 1);
 
 function scene() {
   const root = mkdtempSync(join(tmpdir(), 'train-floor-'));
-  const paths = { ledgerFile: join(root, 'train.jsonl'), tools: root, repo: root } as LivePaths;
+  const paths = { stateRoot: root, ledgerFile: join(root, 'train.jsonl'), tools: root, repo: root } as LivePaths;
   const commands: string[] = [];
   return {
     [Symbol.dispose]() { rmSync(root, { recursive: true, force: true }); },
@@ -34,7 +35,8 @@ function scene() {
       const ranked = facts.map(f => f.host);
       const car = { pr: commands.length + 1, head: 'head', files: [], changedLines: 1, priorRefusals: 0, receipt: '' };
       return runShard(paths, policy, kind, { host: ranked[0]!, spot: true }, 'commit', 'main', [car], undefined, undefined, {
-        gates: ranked, resources: { facts, ranked, slots: floor },
+        // Keep the main verifier's reserved gate outside the train candidates under test.
+        gates: ranked, resources: { facts: [gate(64, -1), ...facts], ranked, slots: floor },
         execute: async (_, args, opts) => {
           commands.push(kind === 'tsc' ? opts.env!.LAND_TSC_HOSTS! : args[args.indexOf('--hosts') + 1]!);
           return { rc, out };

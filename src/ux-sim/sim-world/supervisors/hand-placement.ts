@@ -15,7 +15,7 @@ export const simWorldScenarios: SimWorldScenario[] = [{
     let now = start;
     const at = new Date(start).toISOString();
     const fact = (host: string, load1: number): HostFact => ({
-      host, load1, loadAt: at, ncpu: 4, roles: host === gate ? ['hand'] : [], tags: host === gate ? ['role:gate', 'role:hand'] : ['role:hand'],
+      host, load1, loadAt: at, ncpu: 4, roles: ['hand'], tags: host === gate ? ['role:gate', 'role:hand'] : ['role:hand'],
       paid: false, paidApproved: false, health: 'healthy', source: 'ledger', hq: false, priority: 1, note: null,
       readiness: { at, verdict: 'ready', failed: [] },
     });
@@ -24,6 +24,7 @@ export const simWorldScenarios: SimWorldScenario[] = [{
     const probes: string[] = [];
     const fail = (): never => { throw Error('unexpected write'); };
     const deps: SpawnDeps = {
+      elsTarget: () => true,
       now: () => now, log: () => {}, hqSsh: () => '', gateDomain: () => undefined, hqSeatsRoot: fail,
       elnBin: '', elsBin: '', sleep: fail, readScreen: fail, screenClass: fail, workEvents: fail,
       paceById: fail, codexAccountOrder: fail, releaseCell: fail, panes: async () => panes,

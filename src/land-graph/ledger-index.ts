@@ -9,7 +9,7 @@ function decode(line: string): LedgerRow | null {
 
 function emptyIndex() {
   return {
-    live: [] as LedgerRow[], synthetic: [] as LedgerRow[],
+    latest: new Map<number, LedgerRow>(), live: [] as LedgerRow[], synthetic: [] as LedgerRow[],
     landed: new Map<number, string>(), decisions: new Map<number, LedgerRow>(),
   };
 }
@@ -20,6 +20,7 @@ let cached: { path: string; state: JsonlTailState<LedgerRow>; index: Index } | u
 function add(index: Index, row: LedgerRow) {
   if (row.synthetic) { index.synthetic.push(row); return; }
   index.live.push(row);
+  index.latest.set(row.pr, row);
   if (row.event === 'landed') index.landed.set(row.pr, row.head);
   if (row.event === 'decision') index.decisions.set(row.pr, row);
 }
@@ -39,6 +40,12 @@ export function indexLandLedger(path: string) {
     rows(synthetic?: boolean): LedgerRow[] {
       const rows = synthetic === undefined ? tail.rows : synthetic ? index.synthetic : index.live;
       return last && (synthetic === undefined || !!last.synthetic === synthetic) ? [...rows, last] : rows.slice();
+    },
+    generation(pr: number) {
+      return last && !last.synthetic && last.pr === pr ? last : index.latest.get(pr);
+    },
+    landedHead(pr: number) {
+      return last?.event === 'landed' && !last.synthetic && last.pr === pr ? last.head : index.landed.get(pr) ?? null;
     },
     landedHeads() {
       const heads = new Map(index.landed);

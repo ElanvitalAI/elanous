@@ -4,7 +4,7 @@
     "supervisors/GOAL-CAPACITY-REFUSAL-ESCALATE-PROOF": {
       "expect": "green",
       "greenSince": "2026-12-19 CAPACITY-REFUSAL-ESCALATE",
-      "reason": "After the shipped count of same-purpose scale-up refusals inside the window, escalateRefusals reads the RES spot decision and land tally: a launch inside the window is supply (no card); kept/stale/unreadable raises one OP card per purpose per day naming the spot reason; an infra-RED majority raises one OP card naming infra as the cause; a grant between refusals resets the streak — real ledger rows and policy over seeds 1..2."
+      "reason": "Two same-purpose refusals wake guarded spot supply. A ready worker closes the request, failed supply opens one OP incident, and the doctor pins the refusal streak with the measured infra-RED ratio."
     }
   }
 }

@@ -24,7 +24,7 @@ manifest:
     facts: []
   provides:
     agent: run-doctor
-    kpis: [re_success_ratio, hand_stall_p50_min, stalled_hands_over_10m, hands_stalled_min, stall_to_resolve_p50, hands_idle_with_work]
+    kpis: [re_success_ratio, hand_stall_p50_min, stalled_hands_over_10m, hands_stalled_min, stall_to_resolve_p50, hands_idle_with_work, stuck_hand_reap_minutes, stuck_hands_open, harvested_commit_ratio, heal_success_ratio]
     nodes: [run-doctor.observe]   # tier ② — src/loop-agent/bodies/run-doctor.ts (+ its tests · sim world supervisors)
 identity:
   id: run-doctor
@@ -96,6 +96,10 @@ kpis:
   - { name: hands_stalled_min, consumer: RUN-DOCTOR, tier: info, at_most: $policies.hands_stalled_min_max, unit: "분", from: { file: hand-stall-kpi.json, path: handsStalledMin } }
   - { name: stall_to_resolve_p50, consumer: RUN-DOCTOR, tier: info, at_most: $policies.stall_to_resolve_p50_max, unit: "분", from: { file: hand-stall-kpi.json, path: stallToResolveP50 } }
   - { name: hands_idle_with_work, consumer: DSP, tier: info, at_most: $policies.hands_idle_with_work_max, unit: "손", from: { file: hand-stall-kpi.json, path: handsIdleWithWork } }
+  - { name: stuck_hand_reap_minutes, consumer: RUN-DOCTOR, tier: info, at_most: $policies.stuck_hand_reap_minutes, unit: "minutes (p90)", from: { file: hand-reap-kpi.json, path: stuck_hand_reap_minutes } }
+  - { name: stuck_hands_open, consumer: RUN-DOCTOR, tier: info, at_most: $policies.stuck_hands_open_max, unit: "overdue hands", from: { file: hand-reap-kpi.json, path: stuck_hands_open } }
+  - { name: heal_success_ratio, consumer: RUN-DOCTOR, tier: info, at_least: $policies.heal_success_ratio_min, unit: "ratio", from: { file: hand-reap-kpi.json, path: heal_success_ratio } }
+  - { name: harvested_commit_ratio, consumer: RUN-DOCTOR, tier: info, at_least: $policies.harvested_commit_ratio_min, unit: "ratio", from: { file: hand-reap-kpi.json, path: harvested_commit_ratio } }
   - { name: deputy_takeover_min, consumer: RUN-DOCTOR, tier: info, at_most: $policies.deputy_takeover_max_min, unit: "분", source: pending, note: "수호자 duty:late → RUN-DOCTOR 대리 인수까지 · 측정원 = CORE-ELAN-DUTY-SLA-RECOVERY" }
 # LOOP-V5-RECEPTOR-AUTOWIRE (대표 12-02 21:5x «기존 감독자들에게 신호 · 서로 조정») — 이 감독자가 답하는 엘란(Elan) 신호 종류(수용체).
 # 받는 이는 여기 적지 않는다 — 넥서스 세계 안내(eln world guide · graphs/policies/world-guide.yaml)가 오늘의 R&R 로 푼다. 매 틱 상황 꼬리에
@@ -156,7 +160,7 @@ wake:
   registered_as: run-doctor-agent
   trigger:
     condition:
-      predicate: {"kind":"state-changed","parts":[{"file":"{seatState}/RES/evidence/PREGATE-RED"},{"file":"{stateRoot}/run-ledger"},{"file":"{stateRoot}/pipeline-check/last.json"},{"file":"{stateRoot}/steward/cell-blocks.jsonl"}]}
+      predicate: {"kind":"state-changed","parts":[{"file":"{stateRoot}/failure-inbox.jsonl"},{"federation_view":"hand-triage.yaml#period_min"},{"file":"{seatState}/RES/evidence/PREGATE-RED"},{"file":"{stateRoot}/run-ledger"},{"file":"{stateRoot}/pipeline-check/last.json"},{"file":"{stateRoot}/steward/cell-blocks.jsonl"}]}
       cooldown_min: 2
       max_wait_min: 5   # RUN-DOCTOR-HAND-STALL-OWNER: a hand on an approval window must not wait 30 min for the next look
       on_max_wait: fire

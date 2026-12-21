@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-OP-CEO-TICK-DECIDE-RC1-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-OP-CEO-TICK-DECIDE-RC1-PROOF.ts }

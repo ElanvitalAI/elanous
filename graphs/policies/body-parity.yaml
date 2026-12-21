@@ -1,0 +1,2 @@
+# Required body IDs in the hetero-body contract. Never substitute a fallback.
+bodies: [codex, claude-acp, agy, subagent, child-harness, grok]

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-JUDGE-EVENT-DRIVEN-FLOW-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21 JUDGE-EVENT-DRIVEN-FLOW",
+      "reason": "Receipt events sign 60 cells within policy without a sweep or duplicate write."
+    }
+  }
+}

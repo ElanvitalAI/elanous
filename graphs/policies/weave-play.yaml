@@ -31,6 +31,9 @@ sim:
 edges:
   default_count: 12
   max_count: 64
+  # A screen-ledger badge always plays this many rows (clamped to max_count on read) — the N/5 denominator does not
+  # follow the axes list.
+  ledger_count: 5
   axes: [node-fail, node-timeout, flaky-boundary, empty-trigger, clock-skew]
   # flaky-boundary: how many calls of the picked boundary fail before it answers.
   flaky_fail_first: 2

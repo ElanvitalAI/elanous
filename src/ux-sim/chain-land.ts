@@ -131,7 +131,7 @@ export async function simulateChainLand(input: ChainLandInput): Promise<ChainLan
       observeEnqueue: () => {},
       observe: () => {},
       trainGateRunner: gateRunner,
-      trainGateSettings: gateSettings,
+      trainGateSettings: { ...gateSettings, candidates: () => [gateSettings.host!] },
     };
     const enqueued: number[] = [];
     for (const number of input.prNumbers) {

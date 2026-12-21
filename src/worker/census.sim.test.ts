@@ -44,7 +44,7 @@ const registry: RegistryFacts[] = [
   row({ id: 'ta-run-4', kind: 'pane-agent', actualState: 'working', updatedAt: iso(4), capabilitiesJson: '{"fleet":{"driver":"ta"},"cellId":"DRAFT-ZERO"}' }),
   row({ id: 'worker-p1', kind: 'cli', actualState: 'idle', updatedAt: iso(1), owner: 'HAND-01' }),
   // an idle harness child opened on an ACP brain (fleet params.model agy:… · AGY-ACP-DSP-WORKER) — assignable like a hand ·
-  // an idle harness child on a metered/active-pool brain — idle but not offered a cell (parked)
+  // an idle Codex child also takes a cell
   row({ id: 'w-acp-idle', kind: 'pane-agent', actualState: 'idle', updatedAt: iso(40), owner: 'DSP',
     capabilitiesJson: '{"fleet":{"driver":"child-harness"},"model":"agy:gemini-4-hydrogen-high"}' }),
   row({ id: 'w-codex-idle', kind: 'pane-agent', actualState: 'idle', updatedAt: iso(60), owner: 'DSP',
@@ -77,12 +77,12 @@ describe('WORKER-UNIFY-V2 census — one join over every worker kind', () => {
     expect([h17.state, h17.host, h17.brain?.family]).toEqual(['idle', 'aws2', 'acp:agy']);
   });
 
-  test('ONE KPI row: idle 5 (local grok · local glm · VM claude · VM agy · ACP harness child) · the unanswered host is unobserved, not idle', () => {
+  test('ONE KPI row: idle 6 (four hands and two harness children) · the unanswered host is unobserved, not idle', () => {
     const k = census().kpi;
-    expect([k.workers, k.idle, k.working, k.stalled, k.parked, k.needsApproval, k.unobserved]).toEqual([12, 5, 4, 1, 2, 0, 1]);
+    expect([k.workers, k.idle, k.working, k.stalled, k.parked, k.needsApproval, k.unobserved]).toEqual([12, 6, 4, 1, 1, 0, 1]);
     expect(k.byBody).toEqual({
       hand: { idle: 4, working: 1, stalled: 0, parked: 0 },
-      'harness-child': { idle: 1, working: 1, stalled: 0, parked: 1 },
+      'harness-child': { idle: 2, working: 1, stalled: 0, parked: 0 },
       elan: { idle: 0, working: 1, stalled: 0, parked: 0 },
       mission: { idle: 0, working: 0, stalled: 1, parked: 0 },
       pod: { idle: 0, working: 0, stalled: 0, parked: 1 },
@@ -90,31 +90,31 @@ describe('WORKER-UNIFY-V2 census — one join over every worker kind', () => {
     });
     expect(k.byBrain['acp:claude/subscription']).toEqual({ idle: 1, working: 1, stalled: 0, parked: 0 });
     expect(k.byBrain['acp:agy/subscription']).toEqual({ idle: 2, working: 0, stalled: 0, parked: 0 });
-    expect(k.byBrain['codex/subscription']).toEqual({ idle: 0, working: 1, stalled: 0, parked: 1 });
+    expect(k.byBrain['codex/subscription']).toEqual({ idle: 1, working: 1, stalled: 0, parked: 0 });
     expect(k.byBrain['glm/flat']).toEqual({ idle: 1, working: 0, stalled: 0, parked: 0 });
     expect(k.byHost.gcp3).toEqual({ idle: 1, working: 0, stalled: 0, parked: 0 });
     expect(census().unobserved).toEqual([{ seat: 'HAND-40', host: 'minih' }]);
-    expect(formatKpiLine(k).startsWith('workers 12 · idle 5 · working 4 · stalled 1 · parked 2 · needs-approval 0 · unobserved 1 · brain idle/working/stalled/parked: ')).toBe(true);
+    expect(formatKpiLine(k).startsWith('workers 12 · idle 6 · working 4 · stalled 1 · parked 1 · needs-approval 0 · unobserved 1 · brain idle/working/stalled/parked: ')).toBe(true);
   });
 
-  test('12-03 mismatch: the KPI idle and the per-brain / per-body / per-host idle columns are one predicate — they sum to the same 5', () => {
+  test('12-03 mismatch: the KPI idle and the per-brain / per-body / per-host idle columns are one predicate — they sum to the same 6', () => {
     const k = census().kpi;
     const sum = (t: Record<string, { idle: number }>): number => Object.values(t).reduce((n, c) => n + c.idle, 0);
-    expect([k.idle, sum(k.byBrain), sum(k.byBody), sum(k.byHost), census().assignable.length]).toEqual([5, 5, 5, 5, 5]);
+    expect([k.idle, sum(k.byBrain), sum(k.byBody), sum(k.byHost), census().assignable.length]).toEqual([6, 6, 6, 6, 6]);
     // every live worker lands in exactly one bucket
     expect(k.idle + k.working + k.stalled + k.parked).toBe(12);
   });
 
-  test('one assignment order over the one idle set: subscription windows first (family order claude → agy → grok · longest idle first within a family), then the flat plan', () => {
+  test('one assignment order over the one idle set: subscription windows first (family order codex → claude → agy → grok · longest idle first within a family), then the flat plan', () => {
     // WORKER-UNIFY-ONE-DOOR: within subscription, assign.family_order puts the agy hand (HAND-17) before the grok hand (HAND-01).
-    expect(census().assignable.map((p) => p.id)).toEqual(['HAND-24', 'w-acp-idle', 'HAND-17', 'HAND-01', 'HAND-05']);
+    expect(census().assignable.map((p) => p.id)).toEqual(['w-codex-idle', 'HAND-24', 'w-acp-idle', 'HAND-17', 'HAND-01', 'HAND-05']);
   });
 
-  test('assigning two ready cells takes the first two — the ACP claude hand on gcp3 and the idle ACP harness child', () => {
+  test('assigning two ready cells takes the first two — the Codex harness child and the ACP hand', () => {
     const c = census();
     const ready = ['WORKER-LEGACY-EXPIRE-WAVE1', 'SHELL-WORKER-SESSION'];
     const plan = ready.map((cell, i) => `${cell}→${c.assignable[i]!.id}`);
-    expect(plan).toEqual(['WORKER-LEGACY-EXPIRE-WAVE1→HAND-24', 'SHELL-WORKER-SESSION→w-acp-idle']);
+    expect(plan).toEqual(['WORKER-LEGACY-EXPIRE-WAVE1→w-codex-idle', 'SHELL-WORKER-SESSION→HAND-24']);
   });
 
   test('the stalled mission (25 min without a beat · policy 20) signals once per episode', () => {
@@ -157,6 +157,6 @@ describe('census policy (worker-fleet.yaml profile.assign_order)', () => {
   test('no policy: idle workers keep longest-idle order (no billing preference invented)', () => {
     const c = census();
     const since = new Map([['HAND-24', min(50)], ['HAND-01', min(30)], ['HAND-17', min(10)], ['HAND-05', min(90)]]);
-    expect(assignableOrder(c.assignable, since, null).map((p) => p.id)).toEqual(['HAND-05', 'HAND-24', 'HAND-01', 'HAND-17', 'w-acp-idle']);
+    expect(assignableOrder(c.assignable, since, null).map((p) => p.id)).toEqual(['HAND-05', 'HAND-24', 'HAND-01', 'HAND-17', 'w-acp-idle', 'w-codex-idle']);
   });
 });

@@ -1,0 +1,3 @@
+# Shipped in the bootstrap source bundle; clamped at the local probe boundary.
+scratch_used_percent: 85
+runtime_probe_ms: 5000

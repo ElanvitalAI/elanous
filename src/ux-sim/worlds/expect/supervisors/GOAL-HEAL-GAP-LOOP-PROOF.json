@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-HEAL-GAP-LOOP-PROOF": {
+      "expect": "green",
+      "reason": "The real readiness sweep repairs the kit, hands residual capability gaps to HEAL with recipe ETAs, and converges only after measurement.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

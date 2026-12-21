@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FLEET-CANARY-OBSERVE-DELAY-SCENE-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21 FLEET-CANARY-OBSERVE-DELAY-SCENE",
+      "reason": "A late canary harvest keeps bulk held until the next observation verifies it."
+    }
+  }
+}

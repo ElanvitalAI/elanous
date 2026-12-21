@@ -74,6 +74,11 @@ export function defaultExecDeps(stateRoot: string, over: Partial<ExecDeps> = {})
     // RELEASE-CUT-TRIGGER-OWNER ④a: the next board is the next SCHEDULED version (0.3.40 → 0.4.1), not +1 (the 11-30 cut
     // copied 3 cells to a 0.3.41 board nobody reads); +1 only when no later row is scheduled. RELEASE-LINE-SINGLE-SOURCE: the
     // same `nextReleaseAfter` the dev bump uses (policy transition → schedule → +1) — one answer for flip · rollover · bump.
+    desktopAtCut: async (cut, dir) => {
+      const { desktopAtCut } = await import('../land-graph/desktop-scenario-suite.js');
+      const { resourceFacts } = await import('../kit/resource-facts/index.js');
+      return desktopAtCut(cut, dir, resourceFacts({ fresh: true }).hosts);
+    },
     rolloverAtCut: (version) => [...rolloverAtCutBoard({ from: version, to: nextReleaseAfter(version).version, by: 'release-graph' }).moved],
     // RELEASE-CUT-TRIGGER-OWNER ③: a hand cut already in place (cut.sha ⊕ its worktree) is adopted, never cut twice. The
     // worktree is the one the cut step would create — from the plan paths actually in use (an override's repo wins).

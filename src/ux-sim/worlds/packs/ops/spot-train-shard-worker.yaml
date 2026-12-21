@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: SPOT-TRAIN-SHARD-WORKER
+    module: src/ux-sim/sim-world/ops/spot-train-shard-worker.ts

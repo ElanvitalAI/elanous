@@ -3,11 +3,11 @@ import { tmpdir } from 'node:os';
 import { takesSlot } from './graph-nodes.js';
 import { claimSlotScene, openPrDedupScene } from '../../ux-sim/sim-world/supervisors/mission-harvest-claim-slot-dedup.js';
 
-test('MISSION-HARVEST-CLAIM-NO-SLOT · 5 slots · 2 live batches ⊕ 3 done-claim missions → room 3 (was 0)', () => {
-  expect(claimSlotScene(tmpdir())).toEqual({ before: 0, after: 3, cap: 5, placed: 2, ended: 3 });   // 출처: #47133 장면 — 12-17 06:56 msb1 실측 꼴(cap 5 · 지휘자 묶음 2 · done-claim 3)
+test('MISSION-HARVEST-CLAIM-NO-SLOT · 5 slots · 2 live batches ⊕ 3 done-claim missions → room 3 (was 0)', async () => {
+  expect(await claimSlotScene(tmpdir())).toMatchObject({ before: 0, after: 3, cap: 5, placed: 2, ended: 3 });   // 출처: #47133 장면 — 12-17 06:56 msb1 실측 꼴(cap 5 · 지휘자 묶음 2 · done-claim 3)
 });
-test('MISSION-HARVEST-CLAIM-NO-SLOT · a running claimed mission keeps its slot', () => {
-  expect(claimSlotScene(tmpdir(), { running: true })).toMatchObject({ after: 2, placed: 3, ended: 3 });
+test('MISSION-HARVEST-CLAIM-NO-SLOT · a running claimed mission keeps its slot', async () => {
+  expect(await claimSlotScene(tmpdir(), { running: true })).toMatchObject({ after: 2, placed: 3, ended: 3 });
 });
 for (const via of ['ancestor', 'patch-id'] as const) {
   test(`MISSION-HARVEST-OPEN-PR-DEDUP · head in open PR (${via}) → linked · 0 new PRs`, () => {
@@ -22,8 +22,8 @@ test('MISSION-HARVEST-OPEN-PR-DEDUP · a failed PR read · an unreadable snapsho
   // the live shape (#47133 r1b): lenient openPrs = [] but the strict harvest read has no snapshot → still held
   expect(openPrDedupScene(tmpdir(), 'strict-missing')).toMatchObject({ ships: 0, linked: 0, unread: 1, status: 'placed' });
 });
-test('MISSION-HARVEST-CLAIM-NO-SLOT · a mission resumed outside the conductor takes its slot again', () => {
-  expect(claimSlotScene(tmpdir(), { resume: true })).toMatchObject({ after: 2, ended: 2 });
+test('MISSION-HARVEST-CLAIM-NO-SLOT · a mission resumed outside the conductor takes its slot again', async () => {
+  expect(await claimSlotScene(tmpdir(), { resume: true })).toMatchObject({ after: 2, ended: 2 });
 });
 test('MISSION-HARVEST-OPEN-PR-DEDUP · head not in the PR · no PR naming the cell → ships as before', () => {
   expect(openPrDedupScene(tmpdir(), 'absent')).toMatchObject({ ships: 1, linked: 0 });

@@ -25,7 +25,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { parse as parseYaml } from 'yaml';
 import {
-  acquireLease, activeLease, foldLeases, recordLeaseReceipt, releaseLease,
+  acquireLease, activeLease, activeWipSeats, foldLeases, reclaimSilentWriter, recordLeaseReceipt, releaseLease,
   type CellWriterLease, type LeaseAssignment, type LeaseStore,
 } from '../nexus/cell-writer-lease.js';
 import { workerProfilePolicyPath, type WorkerBilling, type WorkerProfile } from './profile.js';
@@ -173,7 +173,7 @@ function isFleetBatchGone(seat: string, batch?: FleetBatchLiveness): boolean {
   return pid > 0 && pid <= 0x7fff_ffff && batch.isGone(pid);
 }
 
-export interface StaleLease { readonly lease: CellWriterLease; readonly why: 'holder-gone' | 'holder-idle' }
+export interface StaleLease { readonly lease: CellWriterLease; readonly why: 'holder-gone' | 'holder-idle' | 'lease-expired' }
 
 /**
  * Live leases whose holder no longer works the cell:
@@ -296,7 +296,7 @@ export const goalCell = (key: string): OfferCell => ({ id: `goal:${key.trim()}`,
 
 export type AssignTarget = { readonly cell: OfferCell } | { readonly goal: string; readonly key: string };
 
-export interface BackendOk { readonly ok: true; readonly worker: string; readonly host?: string | null; readonly detail?: string }
+export interface BackendOk { readonly ok: true; readonly model?: string; readonly worker: string; readonly host?: string | null; readonly detail?: string }
 export type BackendAnswer = BackendOk | { readonly ok: false; readonly detail: string };
 
 export interface AssignBackends {
@@ -352,6 +352,9 @@ export async function assignWork(req: AssignRequest, deps: AssignDeps): Promise<
   const cell = cellOf(req.target);
   const pre = offerable(cell, { rows: deps.leases.read(), nowMs, silenceMin: deps.silenceMin, policy: deps.policy });
   if (!pre.ok) return { ...pre, released };
+  // A partial census cannot prove absence. The writer's own silence deadline still applies.
+  const expired = reclaimSilentWriter(deps.leases, cell.version, cell.id, nowMs, deps.silenceMin);
+  if (expired) released.push({ lease: expired, why: 'lease-expired' });
   if ('goal' in req.target && deps.decompose) {
     let d: { readonly launch: true } | { readonly launch: false; readonly detail: string };
     try { d = await deps.decompose(req.target); } catch (error) { d = { launch: false, detail: `decompose threw: ${error instanceof Error ? error.message : String(error)}` }; }
@@ -390,8 +393,8 @@ export async function assignWork(req: AssignRequest, deps: AssignDeps): Promise<
   }
   // the same seat renews the row with the spawned worker's id (one row per cell · the latest wins).
   acquireLease(deps.leases, { version: cell.version, cell: cell.id, seat: req.owner, worktree: '', head: 'unknown', nowMs,
-    assignment: { ...pending, worker: answer.worker, host: answer.host ?? pending.host } }, deps.silenceMin);
-  return { ok: true, backend, worker: answer.worker, brain: brain.model, host: answer.host ?? pending.host, cell: cell.id, released, detail: answer.detail ?? `${backend} ${brain.family}` };
+    assignment: { ...pending, brain: answer.model ?? pending.brain, worker: answer.worker, host: answer.host ?? pending.host } }, deps.silenceMin);
+  return { ok: true, backend, worker: answer.worker, brain: answer.model ?? brain.model, host: answer.host ?? pending.host, cell: cell.id, released, detail: answer.detail ?? `${backend} ${brain.family}` };
 }
 
 async function safeCall(f: () => Promise<BackendAnswer> | BackendAnswer): Promise<BackendAnswer> {
@@ -461,6 +464,8 @@ export interface RepairCellClaim {
 
 export interface RepairClaimReadResult {
   readonly claims: ReadonlyMap<number, RepairCellClaim>;
+  /** Present only for a complete ledger read. Missing data cannot establish author inactivity. */
+  readonly activeSeats?: ReadonlySet<string>;
   readonly error?: string;
 }
 
@@ -566,13 +571,14 @@ export function readRepairCellClaims(opts?: {
       badLines++;
     }
   }
-  const claims = activeRepairCellClaims(rows, opts?.nowMs ?? Date.now(), silenceMin, opts?.batch);
+  const nowMs = opts?.nowMs ?? Date.now();
+  const claims = activeRepairCellClaims(rows, nowMs, silenceMin, opts?.batch);
   if (badLines > 0) {
     const line = `claim ledger corrupt rows (${badLines} skipped, fail-open): ${leasePath}`;
     noteIssue(line);
     return { claims, error: line };
   }
-  return { claims };
+  return { claims, activeSeats: activeWipSeats(rows, nowMs, silenceMin) };
 }
 
 /** Live wiring of the door's shared parts: the nexus lease ledger ⊕ the silence window ⊕ the policy. */

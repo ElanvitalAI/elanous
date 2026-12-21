@@ -5,7 +5,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse } from 'yaml';
 import { elanousStateRoot } from '../../autopilot/state-paths.js';
-import { applyOverlay, checkValue, expiryPoints, getPath, parseValueText, rowLive, ruleFor, splitKey, type OpsRegistry, type OpsValue, type OpsValueRow } from './index.js';
+import { requiresMoneyApproval, boundedMoney, applyOverlay, checkValue, expiryPoints, getPath, parseValueText, rowLive, ruleFor, splitKey, type OpsRegistry, type OpsValue, type OpsValueRow } from './index.js';
 import { buildCache, invalidateOpsValues, loadOpsRegistry, opsRegistryPath, policiesDir, readersDir, repoRoot, resolveOpsValues, snapshotState, writeCacheFile, type Resolved } from './reader.js';
 import { OpsValueStore } from './store.js';
 
@@ -37,11 +37,17 @@ async function wholeFileCheck(file: string): Promise<WholeFileCheck> {
   if (file === 'pregate-host-spread.yaml') { const m = await import('../resource-facts/host-spread.js'); const t = await text(); return doc => { m.parseHostSpreadPolicy(t(doc)); }; }
   if (file === 'gate-pool-elastic.yaml') { const m = await import('../../res-graphs/gate-pool-elastic.js'); const t = await text(); return doc => { m.parseGatePoolElasticPolicy(t(doc)); }; }
   if (file === 'fleet-conductor.yaml') { const m = await import('../fleet-conductor/index.js'); const t = await text(); return doc => { m.parseFleetConductorPolicyText(t(doc)); }; }
+  // FLEET-CANARY-OBSERVE-ONLY: 12-21 a gate turned off under required 1 made canaryPolicy throw and killed the fleet read node for 2.4h
+  if (file === 'fleet-canary.yaml') { const m = await import('../pr-steward/fleet-canary.js'); const t = await text(); return doc => { m.canaryPolicy(t(doc)); }; }
   if (file === 'ready-pool.yaml') { const m = await import('../../res-graphs/ready-pool.js'); const t = await text(); return doc => { m.parseReadyPoolPolicy(t(doc)); }; }
   if (file === 'tick-spawn.yaml') return doc => {
     const d = (doc ?? {}) as Record<string, unknown>;
     if (typeof d.max_children === 'number' && typeof d.max_children_ceiling === 'number' && d.max_children_ceiling < d.max_children) throw new Error(`max_children_ceiling ${d.max_children_ceiling} < max_children ${d.max_children}`);
   };
+  if (file === 'guardian-spot-workers.yaml') {
+    const { parseSpotBidPolicy } = await import('../../res-graphs/spot-workers.js');
+    return doc => { parseSpotBidPolicy(doc); };
+  }
   if (file === 'guardian-spot-workers/fleet.yaml') return doc => {
     const f = ((doc ?? {}) as { fleet?: { min_workers?: unknown; max_workers?: unknown } }).fleet ?? {};
     if (typeof f.min_workers === 'number' && typeof f.max_workers === 'number' && f.max_workers < f.min_workers) throw new Error(`fleet.max_workers ${f.max_workers} < fleet.min_workers ${f.min_workers}`);
@@ -68,7 +74,7 @@ export function auditRefOf(why: string, ref?: string | null): string | null {
   if (r) return r;
   return /\b((?:crown|decision|dec)-[A-Za-z0-9][\w.:-]*)/u.exec(why)?.[1] ?? null;
 }
-export interface WriteOut { readonly ok: boolean; readonly error?: string; readonly rev?: number; readonly prev?: OpsValue | null; readonly yamlDefault?: unknown; readonly value?: OpsValue }
+export interface WriteOut { readonly ok: boolean; readonly warning?: string; readonly forbidden?: boolean; readonly error?: string; readonly rev?: number; readonly prev?: OpsValue | null; readonly yamlDefault?: unknown; readonly value?: OpsValue }
 export interface DoorDeps {
   readonly stateRoot?: string; readonly root?: string; readonly now?: Date;
   readonly expectedRev?: number;
@@ -105,23 +111,30 @@ async function writeDoor(op: 'set' | 'unset', w: WriteIn, deps: DoorDeps): Promi
       const refuse = (e: string, v: unknown): WriteOut => { store.reject(w.key, v, by || '-', why || '-', `${op}: ${e}`, now.toISOString(), { ref }); return { ok: false, error: e }; };
       if (reg.deferred[w.key] !== undefined) return refuse(`${w.key} is not ledger-adjustable yet (${reg.deferred[w.key]}) — its YAML stays canonical`, w.value);
       if (!rule || !sp) return refuse(`${w.key} is not a registered operating value (graphs/policies/ops-values.yaml keys) — a rule change is a PR`, w.value);
-      if (!reg.writers.includes(by)) return refuse(`--by ${by || '(none)'} may not write operating values (writers: ${reg.writers.join(' · ')})`, w.value);
+      if (requiresMoneyApproval(rule)) {
+        if (w.key !== rule.pattern) return refuse('Use the canonical money key', w.value);
+        const quote = /\bCEO\b[^«“"\n]*(?:«([^»\n]+)»|“([^”\n]+)”|"([^"\n]+)")/iu.exec(why);
+        if (!['CROWN', 'DIRECTOR'].includes(by) || !quote?.slice(1).some(text => text?.trim()))
+          return { ...refuse('Money requires CROWN or DIRECTOR and a CEO quote in --why (CEO «…»)', w.value), forbidden: true };
+      } else if (!reg.writers.includes(by) && !(by === 'RECOVERY' && w.key === 'land-train.yaml#train.max_cars' && (op === 'unset' || w.value === 1))) return refuse(`--by ${by || '(none)'} may not write operating values (writers: ${reg.writers.join(' · ')})`, w.value);
       if (!why) return refuse('--why is required (the CEO line or the reason)', w.value);
       if (docError) return refuse(docError, w.value);
       const live = store.current().filter(r => r.key !== w.key && rowLive(r, now.getTime()));
       const current = store.get(w.key);
+      if (by === 'RECOVERY' && current && current.by !== by && rowLive(current, now.getTime()))
+        return refuse('Another operator owns this override', w.value);
       if (deps.expectedKeyRev !== undefined && (current?.rev ?? 0) !== deps.expectedKeyRev)
         return refuse(`${w.key} changed since observation`, w.value);
       if (deps.expectedRev !== undefined && current?.rev !== deps.expectedRev) return refuse('operating value changed during write', w.value);
       const prevRow = current; const prev = prevRow?.value ?? null;
       // OPS-VALUE-AUDIT-WHY: «before» = the value readers saw — an expired ledger row no longer applies (the YAML default did)
       const yamlNow = (rule && sp ? getPath(doc, sp.path) ?? null : null) as OpsValue | null;
-      const before = (prevRow && rowLive(prevRow, now.getTime()) ? prevRow.value : yamlNow) as OpsValue | null;
+      const before = boundedMoney(rule, prevRow && rowLive(prevRow, now.getTime()) ? prevRow.value : yamlNow) as OpsValue | null;
       if (op === 'unset') {
         if (prev === null) return refuse(`${w.key} has no ledger value (already the YAML default)`, null);
         const bad = transitionError(reg, rule.file, doc, live, now.getTime(), check);
         if (bad) return refuse(bad, null);
-        return { ok: true, rev: store.unset(w.key, by, why, now.toISOString(), { before, after: yamlNow, ref })!, prev };
+        return { ok: true, rev: store.unset(w.key, by, why, now.toISOString(), { before, after: boundedMoney(rule, yamlNow) as OpsValue | null, ref })!, prev };
       }
       if (w.untilMs !== undefined && w.untilMs !== null && w.untilMs <= now.getTime()) return refuse('--until is in the past', w.value);
       let value: OpsValue;
@@ -174,7 +187,7 @@ export function showRows(deps: DoorDeps = {}): { rows: ShowRow[]; resolved: Reso
       const def = defOf(rule.file, sp.path);
       const led = resolved.rows.find(r => r.key === key) ?? null;
       const live = !!led && rowLive(led, now.getTime());
-      rows.push({ key, owner: rule.owner, yamlDefault: def, ledger: led, effective: live ? led!.value : def, source: led ? (live ? 'ledger' : 'expired') : 'yaml' });
+      rows.push({ key, owner: rule.owner, yamlDefault: def, ledger: led, effective: boundedMoney(rule, live ? led!.value : def), source: led ? (live ? 'ledger' : 'expired') : 'yaml' });
     }
     for (const key of Object.keys(reg.deferred).sort()) {
       const sp = splitKey(key)!; const def = defOf(sp.file, sp.path);
@@ -186,4 +199,10 @@ export function showRows(deps: DoorDeps = {}): { rows: ShowRow[]; resolved: Reso
     for (const f of readdirSync(readersDir(stateRoot))) if (f.endsWith('.json')) { try { readers[f.slice(0, -5)] = JSON.parse(readFileSync(join(readersDir(stateRoot), f), 'utf8')); } catch { /* */ } }
   } catch { /* none yet */ }
   return { rows, resolved, snapshot: snapshotState(stateRoot, resolved.rev), readers, error };
+}
+
+export function readHistory(key: string | undefined, limit: number) {
+  const store = OpsValueStore.open(elanousStateRoot(), { readonly: true });
+  try { return store?.history(key, limit) ?? []; }
+  finally { store?.close(); }
 }

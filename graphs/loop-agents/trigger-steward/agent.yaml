@@ -28,7 +28,7 @@ identity:
 rights: { profile: coordinator }
 supervisor:
   duty: escalation-parent
-space: SUP
+# space: derived — GRD-SPACE-ORG-RENAME (대표 12-21): liaison-map up: GUARDIAN → the GRD space (owners.ts upSpace) · write space: here only for an exception
 homeostasis:
   tick: { kind: json, file: last-tick.json, path: at }
   duties:

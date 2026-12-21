@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-REPAIR-48249-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-20",
+      "reason": "Tick holds missing staffing targets, separates review retries from author work and preserves unknown dispositions."
+    }
+  }
+}

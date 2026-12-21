@@ -1,11 +1,17 @@
 // CHILD-HARNESS-PARALLEL-BATCH — sim scene through the REAL fleet door (createWorkerFleet ⊕ the registry) with a simulated
 // child-harness driver whose capsules are in-memory worktrees. Scene: 5 goals, 2 write the same file, a 16 GiB host.
 // Expect: at most 3 capsules at once · the two hot goals run one after another in input order · 5 envelopes · 0 residue.
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { runSimWorlds } from '../ux-sim/sim-world/kernel.js';
 import { expect, test } from 'bun:test';
+import { EventEmitter } from 'node:events';
+import type { ChildProcess } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { driveSiPipeline } from '../self-implement/stages/si-engine.js';
+import { graphRunEventLedgerPath, readGraphRunEvents } from '../graph-runner/graph-run-event-ledger.js';
+import { createChildHarnessFleetDriver, type ChildHarnessHost } from './fleet-child-harness.js';
+import { buildWorkerBrief, resolveBriefPolicy } from './worker-brief.js';
 import { WorkerRegistryStore } from '../nexus/worker-registry/store.js';
 import { createWorkerFleet, type FleetDriver } from './fleet.js';
 import { loadFleetBatchPolicy, runFleetBatch } from './fleet-batch.js';
@@ -70,6 +76,64 @@ test('sim: 5 goals · 2 share a file · 16 GiB → 3 at once · hot lane in orde
   expect(r.worktreesLeft).toBe(0);
   expect(fleet.kpi({ landings: 0 })).toMatchObject({ capsulesEnded: 5, worktreesLeft: 0 });
   expect(r.summary).toBe('batch child-harness · goals 5 · slots 3 (ram) · lanes 4 (serial 1) · max concurrent 3 · done 5 · GB·h/PR unmeasured · idle RSS 0.0 MiB · worktrees left 0 · local one-laptop · cost table unmeasured');
+});
+
+// The child process boundary is simulated, but the production child-harness driver and SI graph driver are real.
+// The child executes actual runGraph with deterministic step closures; no git, LLM, network or PR is created.
+test('sim: fleet child-harness goal persists a real si-pipeline graph run and node lifecycle', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'fleet-graph-sim-'));
+  const repo = join(root, 'repo'); mkdirSync(repo);
+  const store = new WorkerRegistryStore(':memory:');
+  let graphRoot = ''; let calls = 0;
+  const host: ChildHarnessHost = {
+    git: (_cwd, args) => {
+      if (args[0] === 'worktree' && args[1] === 'add') mkdirSync(args[4]!, { recursive: true });
+      if (args[0] === 'worktree' && args[1] === 'remove') rmSync(args.at(-1)!, { recursive: true, force: true });
+      return args[0] === 'rev-parse' ? 'base0\n' : '';
+    },
+    start(argv, _cwd, env) {
+      calls++;
+      expect(argv.slice(argv.indexOf('self'), argv.indexOf('self') + 2)).toEqual(['self', 'implement']);
+      // a code child receives the goal plus the policy verify_how block — the same brief the driver writes
+      expect(readFileSync(argv[argv.indexOf('--feature-file') + 1]!, 'utf8').trim()).toBe(
+        buildWorkerBrief({ goal: 'one graph goal' }, resolveBriefPolicy()).trim());
+      graphRoot = env.ELANOUS_STATE_DIR!;
+      const child = new EventEmitter() as EventEmitter & { stdout: EventEmitter; stderr: EventEmitter; kill: () => boolean };
+      child.stdout = new EventEmitter(); child.stderr = new EventEmitter(); child.kill = () => true;
+      void driveSiPipeline({
+        runId: 'fleet-sim', graphStateRoot: graphRoot, hasMainSync: () => false,
+        reworkStep: async () => 'implement', implementStep: async () => 'gate',
+        gateStep: async () => 'review', reviewStep: async () => 'land',
+        enterLandPhase: () => ({ mainSyncStep: async () => 'open-pr', regateStep: async () => 'open-pr',
+          openPrStep: async () => 'pr-opened', mergeStep: async () => 'merged',
+          getLandResult: () => ({ stage: 'pr-opened', ok: true, prUrl: 'https://github.com/o/r/pull/42', prNumber: 42 }) }),
+        getIterationResult: () => undefined,
+      }).then(result => {
+        child.stdout.emit('data', Buffer.from(JSON.stringify({ ...result, runId: 'fleet-sim' }) + '\n'));
+        child.emit('close', 0);
+      }, error => { child.stderr.emit('data', Buffer.from(String(error))); child.emit('close', 1); });
+      return child as unknown as ChildProcess;
+    },
+    rssBytes: () => null,
+  };
+  try {
+    const fleet = createWorkerFleet({ store, drivers: [createChildHarnessFleetDriver(host)] });
+    const result = await runFleetBatch({ goals: [{ goal: 'one graph goal' }], kind: 'child-harness', params: { repo },
+      owner: 'sim', fleet, host: { hostname: 'sim', totalRamMb: 16384, freeRamMb: 16384, cpus: 8, load1: 0 },
+      policy: loadFleetBatchPolicy(), sleep: () => new Promise(resolve => setTimeout(resolve, 2)) });
+    expect(calls).toBe(1);
+    expect(result.envelopes[0]!.state).toBe('done');
+    expect(result.envelopes[0]!.summary).toContain('engine graph');
+    expect(result.envelopes[0]!.summary).toContain('graph-run si-fleet-sim');
+    const state = JSON.parse(readFileSync(join(graphRoot, 'graph-runs', 'si-pipeline', 'si-fleet-sim.json'), 'utf8'));
+    expect(state).toMatchObject({ graphId: 'si-pipeline', runId: 'si-fleet-sim', status: 'done' });
+    expect(state.path).toEqual(['implement', 'gate', 'review', 'open-pr', 'pr-opened']);
+    const events = readGraphRunEvents(graphRunEventLedgerPath(graphRoot, 'si-pipeline', 'si-fleet-sim'));
+    for (const node of ['implement', 'gate', 'review', 'open-pr']) {
+      expect(events.some(e => e.type === 'node-arrival' && e.source.nodeId === node)).toBe(true);
+      expect(events.some(e => e.type === 'node-leave' && e.source.nodeId === node)).toBe(true);
+    }
+  } finally { store.close(); rmSync(root, { recursive: true, force: true }); }
 });
 
 test('fleet/FLEET-BATCH-REMOTE-CONCURRENCY', async () => {

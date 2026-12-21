@@ -142,11 +142,18 @@ export type SpawnFn = (shell: string, args: string[], opts: {
 //   ✅ 그래서 «부를 때» 싣는다. 같은 저장소의 `src/pty-shell/registry.ts` 가 이미 쓰는 패턴이다.
 //   ⚠️ 이것은 PTY 를 «고치는» 것이 아니다 — PTY 가 필요한 경로는 여전히 여기서 실패한다.
 //      바뀌는 것은 ***「PTY 가 필요 없는 경로까지 같이 죽던 것」*** 하나다.
-const defaultSpawn: SpawnFn = (shell, args, o) => {
-  // eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any
-  const pty: any = require('node-pty');
-  return pty.spawn(shell, args, o as any) as NodePtyHandle;
-};
+function loadNodePty(): { spawn: SpawnFn } {
+  // Bun treats a guarded require as optional. Only loading is guarded, so spawn errors propagate.
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any
+    const pty: any = require('node-pty');
+    return pty;
+  } catch (cause) {
+    throw new Error('Terminal preview requires a working node-pty installation.', { cause });
+  }
+}
+
+const defaultSpawn: SpawnFn = (shell, args, o) => loadNodePty().spawn(shell, args, o);
 
 /** node-pty 네이티브 `resize(fd, cols, rows)` 를 임의의 master fd(우리 dup)에 부른다. 'ok' 또는 실패 사유. */
 export function resizeMasterFd(fd: number, cols: number, rows: number): string {

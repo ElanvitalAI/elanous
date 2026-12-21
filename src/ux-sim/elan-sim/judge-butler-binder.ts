@@ -92,7 +92,13 @@ export function bindJudgeButler(compiled: NonNullable<ReturnType<JudgeButlerTick
         post(key, to, body) {
           // Status digests are observable but are not requests or changes to the board.
           if (key.startsWith('butler-digest:')) return null;
-          emit(key.split(':')[0]!, { kind: 'mail', to, detail: body });
+          const effect = key.split(':')[0]!;
+          if (effect === 'hold-owner-mail' && !compiled.actions.some(a =>
+            a.id === effect && a.channel === 'mail' && a.target === 'l0')) {
+            unknown.push(`${effect}: missing declared L0 mail action`);
+            return null;
+          }
+          emit(effect, { kind: 'mail', to, detail: body });
           return ++mailId;
         },
         expireHolds: () => [],

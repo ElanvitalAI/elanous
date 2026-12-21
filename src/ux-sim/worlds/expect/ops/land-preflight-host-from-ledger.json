@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/LAND-PREFLIGHT-HOST-FROM-LEDGER": {
+      "expect": "green",
+      "greenSince": "2026-12-21 LAND-PREFLIGHT-HOST-FROM-LEDGER",
+      "reason": "The land preflight host comes from the placement door (real hostsFor/hostAllowed over a world ledger): with no --remote it takes the routable ready host; a --remote naming a host the ledger holds not-ready is refused with that reason; with nothing routable it refuses instead of falling back to a host named in code."
+    }
+  }
+}

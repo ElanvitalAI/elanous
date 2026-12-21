@@ -31,7 +31,7 @@ import { liveCoverPorts } from '../../../kit/elan-organ/super-cover.js';
 import { loadOpDecide, type OpDecidePolicy, type WorktreeFact } from '../../../kit/op-decide/index.js';
 import { postToDecideInbox, runOpDecide, type OpDecidePorts } from '../../../kit/op-decide/live.js';
 import { ceoTick, groupLoadCauses, loadMandate, type CeoFacts } from '../../../kit/op-mandate/index.js';
-import { runCeoTick } from '../../../kit/op-mandate/live.js';
+import { readTicks, runCeoTick } from '../../../kit/op-mandate/live.js';
 import type { SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome } from '../types.js';
 
 const T0 = Date.parse('2026-12-17T17:00:00.000Z'); // 02:00 KST 12-18
@@ -52,7 +52,7 @@ function world(ctx: SimWorldScenarioContext, name: string, o: { crown?: boolean 
   return { root, sent, door, ports, ledger };
 }
 const isCard = (a: readonly string[]) => a[0] === 'msg' && a.includes('decision') && a.at(-1)!.startsWith('[OP 엘란 · 크리티컬');
-const isDigest = (a: readonly string[]) => a[0] === 'msg' && a.at(-1)!.startsWith('[OP 엘란 · 사후보고');
+const isDigest = (a: readonly string[]) => a[0] === 'msg' && a.at(-1)!.startsWith('[OP decision report');
 const noDeadMail = (sent: readonly string[][]) => !sent.some(a => a.includes('CLAUDE-OP') || a.includes('OP-DECIDE') || a.includes('DIRECTOR'));
 
 function tmNoTarget(ctx: SimWorldScenarioContext, p: OpDecidePolicy): SimWorldScenarioOutcome | null {
@@ -123,7 +123,7 @@ function org(ctx: SimWorldScenarioContext, p: OpDecidePolicy): SimWorldScenarioO
   postToDecideInbox(w.root, { from: 'RUN-DOCTOR', key: 'ask:retire-zombie', body: 'REVIEW-LOOP no acts in 48 turns — retire or swap brain', ask: { kind: 'org', subject: 'REVIEW-LOOP' } }, p);
   const r = runOpDecide({ root: w.root, nowMs: min(0), heal: null, door: w.door, ports: w.ports, policy: p });
   const digest = w.sent.find(isDigest);
-  if (r.rows[0]?.tier !== 'proposal' || !/OP-ORG-CHANGE-DOOR/u.test(r.rows[0].reason) || w.sent.some(isCard) || !digest || !/제안 1/u.test(digest.at(-1)!))
+  if (r.rows[0]?.tier !== 'proposal' || !/OP-ORG-CHANGE-DOOR/u.test(r.rows[0].reason) || w.sent.some(isCard) || !digest || !/Proposals 1/u.test(digest.at(-1)!))
     return fail('ORG: no ledger door yet → a proposal row in the digest · never a card', { rows: r.rows, sent: w.sent });
   return null;
 }
@@ -162,12 +162,65 @@ const healthy: CeoFacts = {
   hq: { loadPerCpu: 0.5, rebooting: false }, elans: [], kpis: [{ name: 'lands_per_hour', stage: 'land', value: 50, target: 50 }], patterns: [], budgetOverrun: null,
 };
 
+function seedReports(root: string, m: ReturnType<typeof loadMandate>) {
+  const seed = (f: string) => { mkdirSync(dirname(join(root, f)), { recursive: true }); writeFileSync(join(root, f), '{}'); };
+  for (const f of m.inputs.guardian_diagnosis?.files ?? []) seed(f);
+  for (const f of Object.values(m.inputs.elan_reports?.elans ?? {})) seed(join('loop-agents', f));
+}
+
+async function mailbox(ctx: SimWorldScenarioContext, p: OpDecidePolicy): Promise<SimWorldScenarioOutcome | null> {
+  const { Command } = await import('commander');
+  const { registerMsgCommands } = await import('../../../cli/msg-cli.js');
+  const { mailPolicy } = await import('../../../kit/elan-organ/coordinator-mail.js');
+  const w = world(ctx, 'mailbox', { worktrees: WTS });
+  const m = loadMandate();
+  seedReports(w.root, m);
+  const mandate = { ...m, symptoms: { ...m.symptoms, 'hq-overload': { ...m.symptoms['hq-overload']!, ladder: ['CLAUDE-OP'] } } };
+  const noReader = mailPolicy().route.noReader;
+  const path = defaultMsgStorePath(w.root);
+  const errors: string[] = [];
+  const inbox = () => {
+    const store = openMsgStore(path);
+    try { return store.list('OP', 0, 10, { includeAcked: true }); } finally { store.close(); }
+  };
+  // Replay the exact emitted argv through the CLI. A successful self-wake has no inbox row.
+  for (const minute of [0, 59, 60]) {
+    const start = w.sent.length;
+    if (minute === 59) postToDecideInbox(w.root, { from: 'TC', key: 'ask:budget', body: 'Change budget',
+      ask: { kind: 'kpi', vars: { budget_vm: '1' } } }, p);
+    if (minute === 60) postToDecideInbox(w.root, { from: 'TC', key: 'stalled:GATE-DESK', body: 'Restart' }, p);
+    await runCeoTick({ root: w.root, nowMs: min(minute), version: 'sim', mandate, decide: w.ports, door: w.door,
+      noReader, ports: { fedKpi: () => ({ landedPerHour: 50, aux: { greens: 10 } }),
+        loadPerCpu: () => minute === 0 ? 2.72 : 0,
+        hqCauses: mm => groupLoadCauses(mm.hq_overload, [], [{ seat: 'OP', count: 97 }]) } });
+    for (const argv of w.sent.slice(start).filter(a => a[0] === 'msg')) {
+      const program = new Command();
+      registerMsgCommands(program, {
+        callerSeat: () => 'OP', openStore: () => openMsgStore(path),
+        out: { log: () => {}, error: line => errors.push(line) }, setExitCode: code => errors.push(String(code)),
+        registerLogSink: async () => {},
+        wake: async (address, msgId) => ({ wake: 'none', source: 'unresolved', address, msgId, result: 'skipped-test-universe' }),
+      });
+      await program.parseAsync(argv, { from: 'user' });
+    }
+    const mail = inbox();
+    const reports = mail.filter(x => x.kind === 'report');
+    if (mail.length !== (minute === 0 ? 1 : minute === 59 ? 2 : 3) || reports.length !== (minute === 60 ? 2 : 1) || mail.filter(x => x.kind === 'decision').length !== (minute === 0 ? 0 : 1))
+      return fail('MAILBOX: one report per active hour and only the budget card', { minute, mail, errors });
+  }
+  const ticks = readTicks(w.root, m);
+  const rows = w.ledger(p);
+  if (ticks.length !== 3 || ticks[0]?.heal?.owner !== 'OP-DECIDE' || ticks[0].heal.orders?.[0]?.owner !== 'OP-DECIDE'
+    || !noDeadMail(w.sent) || rows.map(r => r.tier).join() !== 'act,act,critical,act'
+    || !inbox().some(x => x.kind === 'report' && x.body.includes('GATE-DESK') && x.body.includes('critical') && !x.body.includes('worktree-sweep')))
+    return fail('MAILBOX: OP owns the prescription and the next report covers only new decisions', { ticks: ticks.map(t => t.heal), rows, mail: inbox() });
+  return null;
+}
+
 async function tick(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcome | null> {
   const m = loadMandate();
   const w = world(ctx, 'tick', { worktrees: WTS });
-  const seed = (f: string) => { mkdirSync(dirname(join(w.root, f)), { recursive: true }); writeFileSync(join(w.root, f), '{}'); };
-  for (const f of m.inputs.guardian_diagnosis?.files ?? []) seed(f);
-  for (const f of Object.values(m.inputs.elan_reports?.elans ?? {})) seed(join('loop-agents', f));
+  seedReports(w.root, m);
   const row = await runCeoTick({ root: w.root, nowMs: min(0), version: 'sim', mandate: m, door: w.door, noReader: ['CLAUDE-OP', 'DIRECTOR'], decide: w.ports,
     ports: { fedKpi: () => ({ landedPerHour: 50, aux: { greens: 10 } }), loadPerCpu: () => 2.72,
       hqCauses: mm => groupLoadCauses(mm.hq_overload, [{ pcpu: 110, cmd: 'bun test src/kit' }], [{ seat: 'OP', count: 97 }]) } }) as { heal: { orders?: { decide?: boolean }[] } | null; rc?: number; decide?: { rows: { kind: string; tier: string }[] } };
@@ -180,7 +233,7 @@ async function tick(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutco
   if (last.heal?.owner !== 'OP-DECIDE' || last.heal.door !== 'decide' || last.heal.argv.length) return fail('TICK: an Elan dead past its ladder → OP-DECIDE (no mail)', last.heal);
   const legacy = { ...m, symptoms: { ...m.symptoms, 'kpi-below-target': { ...m.symptoms['kpi-below-target']!, ladder: ['CLAUDE-OP'] } } };
   const nr = ceoTick({ facts: { ...healthy, kpis: [{ name: 'lands_per_hour', stage: 'land', value: 14, target: 30 }] }, mandate: legacy, prev: [], nowMs: min(0), version: 'sim', noReader: ['CLAUDE-OP'] });
-  if (nr.heal?.door !== 'decide') return fail('TICK: a no-reader ladder rung (CLAUDE-OP) is decided by OP, never mailed', nr.heal);
+  if (nr.heal?.door !== 'decide' || nr.heal.owner !== 'OP-DECIDE') return fail('TICK: a no-reader ladder rung (CLAUDE-OP) is decided by OP, never mailed', nr.heal);
   const d = world(ctx, 'tick-relaunch');
   const rr = runOpDecide({ root: d.root, nowMs: min(0), heal: last.heal, dev: last.deviations[0]!, door: d.door, ports: d.ports });
   if (rr.rows[0]?.kind !== 'relaunch' || rr.rows[0].tier !== 'act' || d.sent[0]?.join(' ') !== 'loop trigger tick --only guardian') return fail('TICK: OP re-fires the dead Elan itself', { rows: rr.rows, sent: d.sent });
@@ -294,7 +347,7 @@ async function scene(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutc
   const p = loadOpDecide();
   for (const s of [tmNoTarget, gateStall, budgetCheck, unknown, kpi, org, worktrees, r1b, cover, mutant]) { const r = s(ctx, p); if (r) return r; }
   const t = await tick(ctx); if (t) return t;
-  return { ok: true };
+  return await mailbox(ctx, p) ?? { ok: true };
 }
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [

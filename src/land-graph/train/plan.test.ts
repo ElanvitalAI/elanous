@@ -21,7 +21,7 @@ describe('policy', () => {
   test('the repo policy parses', () => {
     const p = parseLandTrainPolicy(readFileSync(join(import.meta.dir, '../../../graphs/policies/land-train.yaml'), 'utf8'));
     expect(p.train.maxCars).toBe(8);
-    expect(p.isolate.maxEjects).toBe(2);
+    expect(p.isolate.maxEjects).toBe(0);
     expect([p.classes.scene.maxCars, p.classes.hub.maxCars]).toEqual([12, 1]);
     expect(p.classes.scene.pattern.test('src/ux-sim/sim-world/land/x.ts')).toBe(true);
     expect(p.classes.scene.pattern.test('src/simple/x.ts')).toBe(false);

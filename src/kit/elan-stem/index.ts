@@ -8,8 +8,8 @@
 // A: planHematopoiesis (pure · no IO). Target per lineage = clamp(min, ⌈Σ signal × weight⌉ (+ busy), max) under host/budget room;
 //    no demand for idle_zero_minutes → back to min (heavy lineages min 0); refuse_hosts cells are refused; one job per cell;
 //    a recipe differentiates only an idle cell of its own lineage; the same recipe ⊕ same input past pool.runaway_max inside
-//    pool.runaway_window_min is refused (the built-in supervisor — no runaway). Execution (the remote path · results into the HQ
-//    ledger) is the predecessor cell ELAN-HSC-EXEC-PATH; `stemRepair` records the decision and runs the cold path until then.
+//    pool.runaway_window_min is refused (the built-in supervisor — no runaway). A warm worker executes smart-merge in process.
+//    An execution failure is recorded without launching a second writer.
 // 세 얼굴: 관측 = ledger rows elan.stem.plan · elan.stem.cold-fallback · elan.stem.runaway /
 //          판단 근거 = graphs/elans/hematopoiesis.yaml (pool.runaway_*) ⊕ graphs/policies/land-train.yaml intake.repair_body /
 //          수복과 인계 = no warm cell or no exec path → the existing cold smart-merge child · runaway → that recipe stops differentiating.
@@ -316,17 +316,18 @@ export type RepairFn = (car: { pr: number; head: string }) => Promise<{ outcome:
 export interface StemRepairDeps {
   readonly body: 'stem' | 'cold';
   readonly policy: () => StemPolicy;
-  /** Warm cells the pool holds (until ELAN-HSC-EXEC-PATH lands there is no live source: []). */
+  /** Warm cells the pool holds. */
   readonly cells: () => readonly StemCell[];
   /** Whether a differentiated cell can actually run the recipe (the exec path · ELAN-HSC-EXEC-PATH). */
-  readonly execPath: boolean;
+  readonly execPath: false | ((cell: StemCell, car: Parameters<RepairFn>[0]) => ReturnType<RepairFn>);
   readonly ledger: (row: Record<string, unknown>) => void;
   readonly now: () => number;
 }
 
-/** Wrap the cold smart-merge repair: with `stem` the pool plan decides first (recorded), the cold child runs until the exec path exists. */
+/** Wrap the cold smart-merge repair: with `stem` the pool plan decides first (recorded), only unplaced work goes cold. */
 export function stemRepair(cold: RepairFn, d: StemRepairDeps): RepairFn {
   if (d.body === 'cold') return cold;
+  const busy = new Set<string>();
   const history: Differentiation[] = [];
   let inFlight = 0;
   let lastDemandMs: number | null = null;
@@ -338,12 +339,14 @@ export function stemRepair(cold: RepairFn, d: StemRepairDeps): RepairFn {
       // The runaway key is the PR, not pr@head: serve never re-sends the same head (repairedHead), a repair loop shows up as new
       // heads of one PR (#43885 review r1). The memory keeps only the runaway window (a long-running serve must not grow it).
       const input = String(car.pr);
+      let cells: readonly StemCell[];
       let plan: PoolPlan;
       let policy: StemPolicy;
       try {
         policy = d.policy();
         while (history.length && nowMs - history[0]!.at >= policy.runawayWindowMin * 60_000) history.shift();
-        plan = planHematopoiesis({ policy, signals: { needs_merge: inFlight }, cells: d.cells(), jobs: [{ recipe: 'smart-merge', input }], history, nowMs, lastDemandMs });
+        cells = d.cells().filter(c => !busy.has(c.id));
+        plan = planHematopoiesis({ policy, signals: { needs_merge: inFlight }, cells, jobs: [{ recipe: 'smart-merge', input }], history, nowMs, lastDemandMs });
       } catch (e) {
         // The plan is an added layer — a broken policy must never stop the repair itself (#43885 review r1): record and go cold.
         d.ledger({ event: 'elan.stem.plan-error', pr: car.pr, head: car.head, error: String(e instanceof Error ? e.message : e).slice(0, 240) });
@@ -358,7 +361,20 @@ export function stemRepair(cold: RepairFn, d: StemRepairDeps): RepairFn {
         return { outcome: 'refused', detail: runaway.why };
       }
       history.push({ at: nowMs, recipe: 'smart-merge', input });
-      if (!diff || !d.execPath) d.ledger({ event: 'elan.stem.cold-fallback', pr: car.pr, head: car.head, reason: diff ? 'exec-path-pending ELAN-HSC-EXEC-PATH' : 'no warm stem cell · exec-path-pending ELAN-HSC-EXEC-PATH' });
+      const cell = cells.find(c => c.id === diff?.cellId);
+      if (cell && d.execPath) {
+        busy.add(cell.id);
+        try {
+          const result = await d.execPath(cell, car);
+          d.ledger({ event: 'elan.stem.executed', cell: cell.id, pr: car.pr, ...result });
+          return result;
+        } catch (error) {
+          const detail = String(error).slice(0, 240);
+          d.ledger({ event: 'elan.stem.exec-error', cell: cell.id, pr: car.pr, detail });
+          return { outcome: 'refused', detail };
+        } finally { busy.delete(cell.id); }
+      }
+      d.ledger({ event: 'elan.stem.cold-fallback', pr: car.pr, head: car.head, reason: diff ? 'execution unavailable' : 'no warm stem cell' });
       return await cold(car);
     } finally { inFlight--; }
   };

@@ -290,17 +290,26 @@ function stageInstaller(receipt: InstallerLocation, policy: FeedPolicy, app: App
   writeFileSync(join(folder, policy.windows_manifest), stringify({ ...feed, publisherName: publisher }));
   // Bind the signing rail evidence to the feed key. Untrusted staging JSON alone never grants approval.
   const win32 = { version, signature: 'valid', timestamped: true, sha256: asset.sha256, publisherName: publisher, app, url: new URL(policy.windows_stable_path + asset.name, policy.public_feed_base).href };
-  const prior = live?.channels.stable;
-  const stable = { ...prior, version: prior?.version ?? version, win32 };
-  for (const platform of ['darwin', 'linux'] as const) {
-    const entry = prior?.[platform];
-    if (entry && !entry.version) stable[platform] = { ...entry, version: stable.version };
-  }
-  const unsigned = { v: 1, channels: { ...live?.channels, stable }, published_at, kid };
+  const channels = windowsChannels(live, win32);
+  const unsigned = { v: 1, channels, published_at, kid };
   const bytes = Buffer.from(canonical(unsigned));
   const signature = signer.sign(bytes);
   writeFileSync(join(stagedDir, 'pointer.json'), JSON.stringify({ ...unsigned, signature }));
   return stagedDir;
+}
+
+type FeedPointer = PublishPlan['pointer'];
+
+/** Rebuild the only channel change covered by the Windows grant against the latest live pointer. */
+export function windowsChannels(live: FeedPointer | undefined,
+  win32: NonNullable<FeedPointer['channels'][string]['win32']> & { version: string }) {
+  const prior = live?.channels.stable;
+  const stable = { ...prior, version: prior?.version ?? win32.version, win32 };
+  for (const platform of ['darwin', 'linux'] as const) {
+    const entry = prior?.[platform];
+    if (entry && !entry.version) stable[platform] = { ...entry, version: stable.version };
+  }
+  return { ...live?.channels, stable };
 }
 
 export function validateWindowsFeed(pointer: PublishPlan['pointer'], policy: FeedPolicy, app: App,
@@ -405,13 +414,13 @@ export async function runWindowsFeedNode(context: GraphContext, deps: {
       feedKey = readWindowsFeedKey(deps.run, deps.trustedKeys);
     } catch (error) {
       if (error instanceof FeedKeyMissing) {
-        // Only the feed waits. One deduplicated issuance request per commit; nothing is issued here.
+        // Only the feed waits. One deduplicated issuance request; nothing is issued here.
         deferred.push(...apps.map(app => ({ app, reason: 'feed-key-missing' as const })));
         let raised = false;
         try {
           const limits = windowsSignPolicy();
           const result = (deps.run ?? runWinSignCommand)('eln', ['decisions', 'raise',
-            '--title', 'Desktop 피드 서명 키 발급 필요', '--category', 'publish',
+            '--title', '서명 키 없음 · 발급 문 = 👑 결정 카드', '--category', 'publish',
             '--s', `발행 커밋 ${manifest.sourceCommit}`, '--c', 'Windows 피드 포인터를 서명할 키가 금고에 없습니다.',
             '--pending-question', '근거: eln secret desktop-update-key 에 발급된 키 없음\n무엇이 바뀌나: 키 발급 후 다음 발행부터 Windows 피드를 서명합니다.\n기본값 시 결과: Windows 피드 게시만 보류합니다.',
             '--option', 'a=발급:사람이 키를 발급합니다.', '--option', 'b=보류:Windows 피드를 계속 보류합니다.', '--recommend', 'a',
@@ -432,8 +441,9 @@ export async function runWindowsFeedNode(context: GraphContext, deps: {
         const receipt = signingReceipt(context, policy, app, out);
         if (receipt.version !== manifest.version || receipt.commit !== manifest.sourceCommit) throw new Error('Wrong signed release');
         const live = await readLivePointer(windowsPolicy(policy, app), deps.fetchFeed ?? fetch);
-        const stagedDir = stageInstaller(receipt, policy, app, secrets, live?.pointer, new Date(), deps.verifier ?? {},
-          'outcome' in receipt ? receipt : undefined, feedKey!);
+        const stagedDir = 'outcome' in receipt
+          ? stageWindowsFeed(receipt, policy, app, secrets, feedKey!, live?.pointer, new Date(), deps.verifier)
+          : stageInstaller(receipt, policy, app, secrets, live?.pointer, new Date(), deps.verifier ?? {}, undefined, feedKey!);
         feeds.push({ app, stagedDir });
       } catch {
         refused.push(app);

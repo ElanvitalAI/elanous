@@ -1,0 +1,338 @@
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { withOpsValuesText } from '../kit/ops-values/reader.js';
+import { parse } from 'yaml';
+import { readDeclaration } from '../cli/federation-command-inputs.js';
+import { elsHostsPath, loadHostRegistry } from '../els/hosts.js';
+import { effectiveInstanceRoot } from '../instance/resolve.js';
+import { loadElanLedgerPolicy, rxPath } from '../kit/elan-ledger/policy.js';
+import { appendRxOnce, rxRow } from '../kit/elan-ledger/rx.js';
+import { loadReadinessPolicy, readinessCurrent } from '../kit/host-readiness/index.js';
+import { loadReadinessContract } from '../kit/host-readiness/contract.js';
+import type { SweepReport } from '../kit/host-readiness/live.js';
+import { raise, readIncidents, resolve, type IncidentIo } from '../kit/incident/index.js';
+import { liveIncidentIo, msgStoreMail } from '../kit/incident/live.js';
+import { readPolicyFile, resolveFacts } from '../kit/resource-facts/facts.js';
+import type { HostFact } from '../kit/resource-facts/types.js';
+import { hostRowOf, writeHost, type ReconcileReport } from '../resource-ledger/host-registry.js';
+import { readResourceLedger, recordWorldEventsWith, resourceLedgerPath } from '../resource-ledger/resource-ledger.js';
+import { foldWorld } from '../resource-ledger/world-registry.js';
+import type { WorldActor } from '../resource-ledger/world-types.js';
+import { seatOfFolder } from '../seat/seat-identity.js';
+import { acquireLockAsync } from '../storage/file-lock.js';
+
+import { busyHosts, hygiene, type Bodies } from './heal-body.js';
+
+import { repairSanity, type RepairPorts } from './heal-sanity.js';
+
+type Policy = { idle_min: number; watch_min: number; pinned_hours: number; pinned_cpu: number; interval_min: number; disk_passes: number; pane_timeout_ms: number; max_age_min: number; roles: Record<string, string[]> };
+function policy(): Policy {
+  const p: Policy = parse(withOpsValuesText('guardian-host-sanity.yaml', readFileSync(join(import.meta.dir, '../../graphs/policies/guardian-host-sanity.yaml'), 'utf8')));
+  const clamp = (v: number, min: number, max: number) => {
+    if (!Number.isFinite(v)) throw Error('Invalid guardian sanity policy');
+    return Math.max(min, Math.min(max, Math.floor(v)));
+  };
+  return { ...p, idle_min: clamp(p.idle_min, 1, 1440), watch_min: clamp(p.watch_min, 1, 1440),
+    pinned_hours: clamp(p.pinned_hours, 1, 168), pinned_cpu: clamp(p.pinned_cpu, 90, 100),
+    roles: loadReadinessPolicy().roleChecks ?? {}, interval_min: clamp(p.interval_min, 1, 1440), disk_passes: clamp(p.disk_passes, 2, 100),
+    pane_timeout_ms: clamp(p.pane_timeout_ms, 100, 60000), max_age_min: clamp(p.max_age_min, 1, 1440) };
+}
+
+type Pane = { pid?: number; host: string; address: string; state: string; cwd?: string; title?: string; reach?: string };
+type Disk = { at: string; status: string; freeMbNow: number | null; freedBytes: number };
+export type Sources = {
+  policy: Policy; registry?: readonly HostFact[]; actors?: readonly WorldActor[];
+  federation?: { hosts: string[]; seats: Record<string, string>; path: string };
+  els?: { hosts: string[]; path: string }; panes?: Pane[];
+  census?: ReconcileReport; readiness?: SweepReport; disks: Map<string, Disk[]>;
+};
+type Kind = 'ghost-vm-actor' | 'shadow-actor' | 'declared-not-registered' | 'registered-not-declared'
+  | 'retired-still-running' | 'untagged-provider' | 'readiness-gap' | 'disk-gc-stuck' | 'seat-ambiguous' | 'census-unavailable';
+export type Finding = { kind: Kind; host: string; detail: string; command?: string; action?: 'off' | 'degrade' | 'tag' | 'retire'; instance?: string };
+const quote = (s: string) => "'" + s.replaceAll("'", "'\\''") + "'";
+const retired = (state?: string) => state === 'retired' || state === 'removed';
+
+export function hostLedgerSanity(s: Omit<Sources, 'policy'> & {
+  policy: Pick<Policy, 'roles' | 'disk_passes'> & Partial<Policy>;
+}): Finding[] {
+  const out: Finding[] = [];
+  const mirrorRoles = new Set([...loadReadinessContract().bundles?.values() ?? []]
+    .filter(b => b.enforced && b.requires.includes('gate_mirror')).flatMap(b => b.roles));
+  const byId = new Map(s.actors?.map(a => [a.id, a]));
+  const rows = new Map(s.registry?.map(h => [h.host, h]));
+  const blind = new Set(s.census?.unavailable);
+  for (const provider of blind) out.push({ kind: 'census-unavailable', host: '*', detail: provider });
+  const measured = (provider: string) => !blind.has(provider) && s.census?.measured.includes(provider);
+  for (const source of [s.federation, s.els]) {
+    if (!source || !s.registry) continue;
+    const seats = Object.entries(source === s.federation ? s.federation.seats : {});
+    const declared = new Set([...source.hosts, ...seats.map(([, h]) => h)]);
+    for (const host of new Set([...declared, ...rows.keys()])) {
+      const row = rows.get(host);
+      const active = !!row && !retired(row.state);
+      if (active === declared.has(host) || (source === s.els && row?.hq && active)) continue;
+      const bound = seats.filter(([, h]) => h === host).map(([seat]) => seat);
+      out.push({ kind: active ? 'registered-not-declared' : 'declared-not-registered', host,
+        detail: [source.path, ...bound].join(' '), command: `vi ${quote(source.path)} && eln federation lint` });
+    }
+  }
+  for (const [host, h] of rows) {
+    const actors = [byId.get('host:' + host), byId.get('vm:' + host)].filter((a): a is WorldActor => !!a)
+      .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
+    const tags = h.tags ?? [];
+    const hits = s.census?.matches?.filter(i => i.host === host && measured(i.provider)) ?? [];
+    const hit = hits.length === 1 ? hits[0] : undefined;
+    if (retired(h.state)) {
+      for (const a of actors) if (a.state === 'live' || a.declaredState === 'live')
+        out.push({ kind: 'ghost-vm-actor', host, detail: a.id, action: 'off' });
+      for (const d of s.census?.drift ?? []) {
+        if (d.host !== host || d.kind !== 'retired-still-running' || !measured(d.provider)) continue;
+        if (hits.length && !hits.some(i => i.provider === d.provider && i.state.toLowerCase() === 'running')) continue;
+        const spot = tags.includes('billing:spot') && !tags.some(t => t === 'billing:owned' || t === 'billing:ondemand') && hit?.provider === d.provider && hit.id;
+        out.push({ kind: d.kind, host, detail: d.provider, ...(spot ? { action: 'retire', instance: spot } : {}) });
+      }
+      continue;
+    }
+    const [winner, older] = actors;
+    if (winner && older && (winner.declaredState !== older.declaredState || JSON.stringify(winner.meta) !== JSON.stringify(older.meta)))
+      out.push({ kind: 'shadow-actor', host, detail: older.id, command: `eln world show ${quote(older.id)}` });
+    if (tags.includes('billing:spot') && !tags.some(t => t.startsWith('cloud:'))) {
+      const safe = hit && !blind.size && !tags.includes('billing:ondemand') && !tags.includes('billing:owned') && hit.state.toLowerCase() === 'running';
+      out.push({ kind: 'untagged-provider', host, detail: safe ? hit.provider : 'unknown', ...(safe ? { action: 'tag' } : {}) });
+    }
+    // Route reservations can already read as degraded while the actual registry still says ready.
+    const health = hostRowOf(actors, host)?.health;
+    const degrade = !health || health === 'ready' ? 'degrade' : undefined;
+    const newest = older && winner ? winner.meta : undefined;
+    const roles = new Set(newest && (Array.isArray(newest.roles) || Array.isArray(newest.tags))
+      ? [...(Array.isArray(newest.roles) ? newest.roles : []), ...(Array.isArray(newest.tags) ? newest.tags : [])
+        .filter(t => typeof t === 'string' && t.startsWith('role:')).map(t => t.slice(5))]
+      : [...h.roles, ...tags.filter(t => t.startsWith('role:')).map(t => t.slice(5))]);
+    const required = new Set([...roles].flatMap(role => s.policy.roles[role] ?? []));
+    if ([...roles].some(role => mirrorRoles.has(role))) required.add('gate_mirror');
+    const row = readinessCurrent(h);
+    const gaps = row?.passed ? [...required].filter(id => !row.passed!.includes(id)) : [];
+    if (row?.verdict === 'not-ready') out.push({ kind: 'readiness-gap', host, detail: row.failed.join(', '), action: degrade });
+    else if (gaps.length)
+      // READINESS-GAP-LANE-ONLY (12-21): a role-check gap closes that role's lanes (readinessBlocks · lane contract) — the whole host is
+      // degraded only when no role it serves is left (12-21 08:56 gh·codex for role:hand degraded all 5 gate spots → land train 0 hosts).
+      out.push({ kind: 'readiness-gap', host, detail: gaps.join(', '),
+        ...([...roles].every(role => (s.policy.roles[role] ?? []).some(id => (gaps as readonly string[]).includes(id))) ? { action: degrade } : {}) });
+    const passes = s.disks.get(host)?.slice(-s.policy.disk_passes);
+    if (passes?.length === s.policy.disk_passes && passes.every((d, i) => d.freedBytes === 0 && d.freeMbNow !== null
+      && ['held', 'pressure'].includes(d.status) && (!i || d.freeMbNow < passes[i - 1]!.freeMbNow!)))
+      out.push({ kind: 'disk-gc-stuck', host, detail: passes.map(d => d.freeMbNow).join(' > ') + ' MiB', action: degrade });
+  }
+  const seats = new Map<string, Set<string>>();
+  for (const p of s.panes ?? []) {
+    if (!p.host || !p.address || p.reach === 'down' || !['working', 'idle', 'blocked'].includes(p.state)) continue;
+    const seat = seatOfFolder(p.cwd ?? '') ?? /\|\s*([\w-]+)\s*$/.exec(p.title ?? '')?.[1]?.toUpperCase();
+    if (!seat) continue;
+    const key = p.host + '/' + seat;
+    if (!seats.has(key)) seats.set(key, new Set());
+    seats.get(key)!.add(p.address);
+  }
+  for (const [key, ids] of seats) if (ids.size > 1) out.push({ kind: 'seat-ambiguous', host: key.split('/')[0]!,
+    detail: key + ' ' + [...ids].join(' '), command: [...ids].map(id => 'els pane read ' + quote(id)).join(' && ')
+      + ' && printf \'Enter the stale pane address to close, or press Enter to cancel > \' && read -r stale && case "$stale" in ' + [...ids].map(quote).join('|') + ') els pane close "$stale" ;; esac' });
+  return out;
+}
+
+type Options = {
+  repair?: RepairPorts;
+  apply?: boolean; scheduled?: boolean; now?: Date; root?: string; ledger?: string; io?: IncidentIo;
+  federation?: () => Sources['federation']; panes?: () => Pane[];
+  retire?: (host: string, provider: string, instance: string) => Promise<void>;
+};
+
+async function retireSpot(host: string, provider: string, instance: string) {
+  const spot = await import('../res-graphs/spot-workers.js');
+  const d = spot.liveDeps();
+  const workers = spot.loadFleet(d.root).workers.filter(w => w.host === host);
+  const w = workers[0];
+  if (workers.length !== 1 || w?.market !== 'spot' || w.provider !== provider || w.instanceId !== instance)
+    throw Error('Spot fleet identity mismatch');
+  const result = await spot.nodeRetire(d, host);
+  if (result.outcome !== 'ok' || !Array.isArray(result.done) || !result.done.includes(host)) throw Error('Retirement unconfirmed');
+}
+
+export async function sanityTick(o: Options = {}) {
+  let now = o.now ?? new Date();
+  const root = o.root ?? effectiveInstanceRoot(), ledger = o.ledger ?? resourceLedgerPath();
+  const p = policy(), dir = join(root, 'host-registry'), file = join(dir, 'sanity.json');
+  const unknown: string[] = [], errors: string[] = [];
+  const read = <T>(name: string, fn: () => T) => {
+    try { return fn(); } catch (e) { unknown.push(name + ': ' + String(e)); return undefined; }
+  };
+  const report = <T extends { at: string }>(name: string, valid: (r: T) => boolean): T | undefined => read(name, () => {
+    const r: T = JSON.parse(readFileSync(join(root, name, 'last.json'), 'utf8'));
+    if (!valid(r)) throw Error('Incomplete report');
+    const age = (o.now?.getTime() ?? Date.now()) - Date.parse(r.at);
+    if (!(age >= 0 && age <= p.max_age_min * 60000)) throw Error('Stale report');
+    return r;
+  });
+  if (o.apply) mkdirSync(dir, { recursive: true });
+  const lock = o.apply ? await acquireLockAsync(file + '.lock', { breakDeadHolder: true }) : undefined;
+  try {
+    let last: { since?: Record<string, number>; bodies?: Bodies; at?: string; retired?: string[] } = {};
+    if (o.apply) try { last = JSON.parse(readFileSync(file, 'utf8')); }
+    catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; }
+    if (o.scheduled && last.at && now.getTime() - Date.parse(last.at) < p.interval_min * 60000)
+      return { outcome: 'ok', skipped: true, findings: [], unknown, errors };
+    if (o.scheduled && o.apply && !o.ledger) try {
+      const { scheduledSweep } = await import('../../graphs/loop-agents/guardian/nodes/host-readiness.js');
+      if ((await scheduledSweep(root, p.interval_min * 60000)).outcome !== 'ok') errors.push('Readiness sweep failed');
+    } catch (e) { errors.push('Readiness: ' + String(e)); }
+    now = o.now ?? new Date();
+    const federation = read('federation', o.federation ?? (() => {
+      const { config, path } = readDeclaration();
+      if (!config || !path) throw Error('Declaration unavailable');
+      return { path, hosts: Object.keys(config.hosts), seats: Object.fromEntries(Object.entries(config.seats).map(([k, v]) => [k, v.host])) };
+    }));
+    const els = read('els', () => {
+      const path = elsHostsPath(root);
+      if (!existsSync(path)) throw Error('Missing hosts file');
+      const r = loadHostRegistry(path);
+      if (r.problem || r.rejected.length) throw Error('Invalid hosts file');
+      return { path, hosts: r.hosts.filter(h => h.kind !== 'herdr').map(h => h.name) };
+    });
+    const panes = read('panes', o.panes ?? (() => {
+      const r = spawnSync('els', ['pane', 'list'], { encoding: 'utf8', timeout: p.pane_timeout_ms });
+      if (r.status !== 0) throw r.error ?? Error('Pane list failed');
+      const rows = JSON.parse(r.stdout).result.panes;
+      if (!Array.isArray(rows)) throw Error('Invalid pane list');
+      return rows as Pane[];
+    }));
+    const disks = new Map<string, Disk[]>();
+    const registryFacts = (actors: readonly WorldActor[]) => {
+      const facts = o.ledger ? { policy: null, warning: null } : readPolicyFile();
+      if (facts.warning) unknown.push(facts.warning);
+      return resolveFacts({ actors, now, ledger: null, policy: facts.policy });
+    };
+    const world = read('registry', () => {
+      const events = readResourceLedger(ledger);
+      if (!events.length) throw Error('Empty ledger');
+      for (const e of events) {
+        if (e.event !== 'world-actor' || !['host', 'vm'].includes(e.actor.kind) || !e.actor.meta?.diskGc) continue;
+        const host = e.actor.host ?? e.actor.id.slice(e.actor.id.indexOf(':') + 1);
+        const d = e.actor.meta.diskGc as Disk;
+        const history = disks.get(host) ?? [];
+        const age = now.getTime() - Date.parse(d.at);
+        if (history.at(-1)?.at !== d.at && age >= 0 && age <= p.max_age_min * 60000) history.push(d);
+        disks.set(host, history.slice(-p.disk_passes));
+      }
+      const actors = foldWorld(events, now).actors.filter(a => a.kind === 'host' || a.kind === 'vm');
+      const f = registryFacts(actors);
+      return { actors, registry: [...f.hosts, ...f.retiredHosts ?? []] };
+    });
+    const census = report<ReconcileReport>('host-registry/reconcile', r =>
+      [r.measured, r.unavailable, r.drift, r.matches ?? []].every(Array.isArray)
+      && (r.matches ?? []).every(m => typeof m.state === 'string'));
+    const sources = { ...world, policy: p, disks, federation, els, panes, census };
+    const findings = hostLedgerSanity(sources);
+    const result = { at: now.toISOString(), findings, unknown, errors };
+    if (!o.apply) return { outcome: 'ok', ...result };
+    const by = 'GUARDIAN', done = new Set(last.retired);
+    const io = o.io ?? liveIncidentIo(root, msgStoreMail(by));
+    const open = new Set(io && readIncidents(io).filter(i => i.state !== 'resolved').map(i => i.key));
+    const rx = loadElanLedgerPolicy();
+    for (const kind of new Set(findings.map(f => f.kind))) try {
+      const group = findings.filter(f => f.kind === kind), key = 'host-sanity:' + kind;
+      const detail = group.map(f => f.host + ' ' + f.detail).join(', ');
+      if (!open.has(key) && (!io || raise(io, { key, owner: by, by, severity: 'P1', detail: kind + ' ' + detail }, now).outcome === 'refused'))
+        errors.push(key + ' incident refused');
+      appendRxOnce(rxPath(root, 'guardian', {}, rx), group.flatMap(f => f.command ? [rxRow({
+        id: key + ':' + f.host + ':' + f.detail, elan: by, actor: 'OP', kpi: kind, symptom: f.host + ' ' + f.detail,
+        door: f.command, verify: kind + ' == 0', due: new Date(now.getTime() + rx.rx.handoffDueMin * 60000).toISOString(),
+      }, now, rx)] : []));
+    } catch (e) { errors.push(kind + ': ' + String(e)); }
+    const ghosts = findings.filter(f => f.action === 'off');
+    if (ghosts.length) recordWorldEventsWith(ledger, events => {
+      const actors = foldWorld(events, now).actors;
+      return ghosts.flatMap(f => {
+        const a = actors.find(x => x.id === f.detail);
+        if (!a || a.declaredState !== 'live' || !retired(hostRowOf(actors, f.host)?.state)) return [];
+        return [{ event: 'world-actor' as const, at: result.at, by, actor: { id: a.id, kind: a.kind, mode: 'owner' as const, owner: by, declaredState: 'off' as const } }];
+      });
+    });
+    const degraded = new Set<string>();
+    const updated = new Map<string, readonly string[]>();
+    for (const { host, kind, action, detail, instance } of findings) try {
+      if (!action || action === 'off' || (action === 'degrade' && degraded.has(host))) continue;
+      const current = hostRowOf(world?.actors ?? [], host);
+      if (!current?.registered) throw Error('Missing registry actor');
+      if (action === 'retire' && instance) {
+        const key = [host, detail, instance, census?.at].join('/');
+        if (!done.has(key) && retired(current.state)) {
+          const actors = foldWorld(readResourceLedger(ledger), now).actors;
+          const live = registryFacts(actors).retiredHosts?.find(h => h.host === host);
+          if (!live?.tags?.includes('billing:spot') || !retired(hostRowOf(actors, host)?.state)
+            || live.tags.some(t => t === 'billing:ondemand' || t === 'billing:owned' || (t.startsWith('cloud:') && t !== 'cloud:' + detail)))
+            throw Error('Retirement requires a matching spot registry row');
+          await (o.retire ?? retireSpot)(host, detail, instance);
+          done.add(key);
+        }
+      } else if (current.state === 'active') {
+        if (action === 'degrade' && current.health && current.health !== 'ready') continue;
+        if (action === 'tag' && current.tags.some(t => t.startsWith('cloud:'))) continue;
+        const plan = writeHost({ host, by, reason: kind + ' ' + detail, ...(action === 'tag'
+          ? { op: 'tag', addTags: ['cloud:' + detail] } : { op: 'set', health: 'degraded' }) }, { ledgerPath: ledger, now,
+          guard: row => !!row?.registered && row.state === 'active' && row.health === current.health
+            && JSON.stringify(row.tags) === JSON.stringify(updated.get(host) ?? current.tags) });
+        if (plan.result !== 'applied' && plan.result !== 'noop') throw Error(plan.why);
+        if (plan.result === 'applied' && plan.after) updated.set(host, plan.after.tags);
+        if (action === 'degrade') degraded.add(host);
+      }
+    } catch (e) { errors.push(host + ': ' + String(e)); }
+    const since: Record<string, number> = {};
+    // An unreadable input is not evidence that its previous findings closed.
+    for (const [key, start] of Object.entries(last.since ?? {})) {
+      const kind = key.split('/')[0]!;
+      if (!world || kind === 'seat-ambiguous' && !panes || kind.includes('declared') && (!els || !federation)
+        || kind === 'census-unavailable' && !census) since[key] = start;
+    }
+    const overdue: string[] = [];
+    for (const f of findings) {
+      const key = [f.kind, f.host, f.kind === 'seat-ambiguous' ? f.detail.split(' ')[0] :
+        f.kind.includes('declared') || f.kind === 'census-unavailable' ? f.detail : ''].join('/');
+      since[key] = last.since?.[key] ?? +now;
+    }
+    for (const [key, start] of Object.entries(since)) if (+now - start >= p.watch_min * 60000) overdue.push(key);
+    if (io) {
+      const key = 'heal:sanity-overdue';
+      if (overdue.length) {
+        if (raise(io, { key, by: 'WATCH', owner: 'HEAL', severity: 'P1', detail: overdue.join(', ') }, now).outcome === 'refused')
+          errors.push('WATCH incident refused');
+      } else if (!unknown.length && open.has(key)) resolve(io, key, { by: 'WATCH', why: 'No overdue findings' }, now);
+    }
+    if (findings.length && (!o.ledger || o.repair?.census && o.repair.seats && o.repair.close))
+      await repairSanity(sources, findings, root, ledger, now, o.repair ?? {}, errors);
+    else if (o.ledger && o.repair?.mirror)
+      await repairSanity(sources, findings.filter(f => f.kind === 'readiness-gap'), root, ledger, now, o.repair, errors);
+    const bodies: Bodies = {};
+    if (!o.ledger && o.scheduled && world) {
+      const workers = world.registry.filter(h => !h.hq && h.state === 'active' && h.health !== 'unhealthy');
+      const queue = workers.slice();
+      await Promise.all(Array.from({ length: Math.min(queue.length, loadReadinessPolicy().sweep.concurrency) }, async () => {
+        while (queue.length) {
+          const { host } = queue.shift()!;
+          try { bodies[host] = await hygiene(host, root, +now, p, last.bodies?.[host], () => busyHosts(root).has(host),
+            undefined, undefined, (panes ?? []).flatMap(p => p.host === host && p.state === 'idle' && p.pid ? [p.pid] : [])); }
+          catch (e) { unknown.push(host + ': ' + String(e)); }
+        }
+      }));
+    }
+    const capabilityTagDrift = o.ledger ? undefined : report<SweepReport>('host-readiness', r =>
+      Number.isInteger(r.capabilityTagDrift) && r.measured > 0)?.capabilityTagDrift ?? null;
+    const saved = { ...result, capabilityTagDrift, since, sanityOpen: Object.keys(since).length, overdue, bodies: o.scheduled ? bodies : last.bodies, outcome: errors.length ? 'fail' : 'ok', retired: [...done].filter(k => !census || k.endsWith('/' + census.at)) };
+    writeFileSync(file + '.tmp', JSON.stringify(saved));
+    renameSync(file + '.tmp', file);
+    return saved;
+  } finally { lock?.release(); }
+}
+
+if (import.meta.main) {
+  const r = await sanityTick({ apply: true, scheduled: true });
+  console.log(JSON.stringify({ outcome: r.outcome, findings: r.findings.length, unknown: r.unknown, errors: r.errors }));
+}

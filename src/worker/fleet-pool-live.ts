@@ -318,6 +318,8 @@ export interface LiveRunReport {
 
 /** Run step tasks through one pool over the live world until every task is answered. */
 export async function runFleetPool(input: {
+  readonly onOutput?: (taskId:string, content:string) => void;
+  readonly signal?: AbortSignal;
   readonly tasks: readonly LivePoolTask[];
   readonly hosts: readonly string[];
   readonly universe?: string;
@@ -378,6 +380,7 @@ export async function runFleetPool(input: {
     say(`launch ${t.id} ${a.accepted ? (a.placement.kind === 'run' ? `→ ${a.placement.body.id}` : `waits: ${a.placement.reason}`) : `refused: ${a.reason}`}`);
   }
   while (notes.length < input.tasks.length) {
+    if (input.signal?.aborted) { pool.cancel("Deadline reached"); break; }
     await new Promise<void>((r) => setTimeout(r, policy.tickS * 1000));
     const held = new Set(pool.snapshot().leases.map((l) => l.host));
     await world.refresh(held);
@@ -386,6 +389,7 @@ export async function runFleetPool(input: {
     say(`tick live ${s.live} queued ${s.queued} by body ${JSON.stringify(s.liveByBody)} delivered ${s.delivered}`);
   }
   const s = pool.snapshot();
+  for (const n of notes) if (n.ok && n.ref) input.onOutput?.(n.taskId, store.get(n.ref.slice("mem://".length)) ?? "");
   const wallSec = Math.round((Date.now() - t0) / 1000);
   const total = stepTasks.reduce((n, t) => n + t.steps * t.stepSec, 0);
   return {

@@ -50,6 +50,9 @@ close_proposal:
 #   candidate no cell ⊕ (same head as another open PR · or head unchanged ≥ candidate_idle_hours) → close-candidate list only
 #   wait     everything else (counted)
 triage:
+  lead_batch_size: 5
+  cleanup_stale_hours: 12
+  room_max_age_min: 30
   green_statuses: [LIGHT_PASS_NOT_FULL_GATE, GATES_PASS_REVIEW_REQUIRED]   # SUMMARY.json status of a PREGATE-GREEN receipt
   ready_base: main
   pregate_fresh_hours: 24

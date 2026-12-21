@@ -1,6 +1,6 @@
 // DR-GOLDEN-IMAGE — hq-golden-bake.sh against a fake gcloud (no cloud call). Expected values are literals written here,
 // not read from the script or the policy, so a changed default shows up as a failing case.
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -11,7 +11,10 @@ const UP_SCRIPT = join(import.meta.dir, 'hq-cloud-up.sh');
 const DOWN_SCRIPT = join(import.meta.dir, 'hq-cloud-down.sh');
 const STARTUP_SCRIPT = join(import.meta.dir, 'hq-cloud-startup.sh');
 const SCAN_SCRIPT = join(import.meta.dir, 'golden-secret-scan.sh');
-import { DR_TOOLS, FAKE_GCLOUD } from './hq-golden-bake.test-fixture.js';
+import { DR_TOOLS, FAKE_GCLOUD, workerFixture } from './hq-golden-bake.test-fixture.js';
+
+// The real builder and boot canary spawn multiple Bun processes on shared workers.
+setDefaultTimeout(60_000);
 
 let dir: string;
 let repo: string;
@@ -25,7 +28,7 @@ function run(args: string[], env: Record<string, string> = {}) {
     env: {
       ...process.env,
       PATH: `${join(dir, 'bin')}:${process.env.PATH}`,
-      FAKE_LOG: log,
+      ELANOUS_SEAT_STATE: dir, FAKE_LOG: log,
       FAKE_SHA: sha,
       DR_DIR: join(dir, 'dr'),
       ELANOUS_STATE_DIR: dir,
@@ -56,6 +59,7 @@ beforeEach(() => {
   mkdirSync(join(dir, 'bin'));
   writeFileSync(join(dir, 'bin', 'gcloud'), FAKE_GCLOUD);
   chmodSync(join(dir, 'bin', 'gcloud'), 0o755);
+  workerFixture(dir);
   log = join(dir, 'calls.log');
   ledger = join(dir, 'dr', 'golden-ledger.tsv');
   repo = join(dir, 'repo');
@@ -117,7 +121,7 @@ describe('hq-golden-bake.sh', () => {
     expect(r.rc).toBe(0);
     expect(r.last.outcome).toBe('ok');
     expect(r.calls).toMatch(/instances stop elanous-hq-golden-builder-/);
-    expect(r.calls).toMatch(/images create elanous-hq-golden-\d{8}-\d{4} --source-disk=elanous-hq-golden-builder-/);
+    expect(r.calls).toMatch(/images create elanous-hq-golden-\d{8}-\d{4}-candidate --source-disk=elanous-hq-golden-builder-/);
     expect(r.calls).toMatch(/instances delete elanous-hq-golden-builder-/);
     expect(r.calls).toContain('images delete elanous-hq-golden-d4');
     expect(r.calls).not.toContain('images delete elanous-hq-golden-d3');
@@ -148,20 +152,27 @@ describe('hq-golden-bake.sh', () => {
     const r = run(['--apply', '--boot-test']);
     expect(r.rc).toBe(0);
     expect(r.last).toMatchObject({ outcome: 'ok', promoted: true });
-    const dep = r.calls.indexOf('--state=DEPRECATED');
+    const dep = r.calls.indexOf('-candidate --source-disk');
     const boot = r.calls.indexOf('instances create elanous-hq-golden-boottest-');
-    const act = r.calls.indexOf('--state=ACTIVE');
+    const act = r.calls.indexOf('--source-image=');
     expect(dep).toBeGreaterThan(-1); // 출처: 내부 문서 `HQ-STANDBY-SWITCH` (indexOf found)
     expect(boot).toBeGreaterThan(dep);
     expect(act).toBeGreaterThan(boot);
   });
 
-  test('a failed boot test keeps the unverified image deprecated and never promotes it', () => {
+  test('a missing official guard blocks family publication even without --boot-test', () => {
+    const r = run(['--apply'], { FAKE_GUARD: 'missing:guard' });
+    expect(r.calls).toContain('worker-readiness');
+    expect(r.rc).toBe(1);
+    expect(r.calls).not.toContain('--family=');
+  });
+
+  test('a failed boot test removes the unverified candidate and never promotes it', () => {
     const r = run(['--apply', '--boot-test', '--refresh-warm'], { FAKE_BOOT_BAD: '1' });
     expect(r.rc).toBe(1);
     expect(r.last.outcome).toBe('fail');
-    expect(r.calls).toMatch(/images add-labels elanous-hq-golden-\d{8}-\d{4} --labels=boot=fail/);
-    expect(r.calls).not.toContain('--state=ACTIVE');
+    expect(r.calls).toMatch(/images delete elanous-hq-golden-\d{8}-\d{4}-candidate/);
+    expect(r.calls).not.toContain('--source-image=');
     expect(r.calls).not.toContain('instances create hq-cloud');
   });
 
@@ -174,16 +185,11 @@ describe('hq-golden-bake.sh', () => {
     expect(r.calls).not.toMatch(/images delete elanous-hq-golden-d/);
   });
 
-  test('a failed warm refresh rolls the standby back to its previous image and fails the bake', () => {
-    const upLog = join(dir, 'up.log');
-    const fakeUp = join(dir, 'fake-up.sh');
-    writeFileSync(fakeUp, `#!/bin/bash\necho "$*" >> ${upLog}\ncase " $* " in *" --image elanous-hq-golden-prev "*) echo '{"ready":true}';; *) echo '{"ready":false,"note":"ssh not ready"}';; esac\n`);
-    const r = run(['--apply', '--boot-test', '--refresh-warm'], { DR_HQ_UP_SCRIPT: fakeUp, FAKE_PREV_IMG: 'elanous-hq-golden-prev' });
+  test('a rejected ledger append never reports a completed bake', () => {
+    const r = run(['--apply'], { GOLDEN_LEDGER: join(dir, 'dr') });
     expect(r.rc).toBe(1);
-    expect(r.last.outcome).toBe('fail');
-    expect(r.last.error).toContain('rolled-back:elanous-hq-golden-prev');
-    const calls = readFileSync(upLog, 'utf8').trim().split('\n');
-    expect(calls[calls.length - 1]).toContain('--image elanous-hq-golden-prev');
+    expect(r.last).toEqual({ outcome: 'fail', error: 'golden ledger write failed' });
+    expect(r.calls).not.toContain('images create');
   });
 
   test('a repo bundle that cannot be made or sent bakes no image', () => {
@@ -240,15 +246,15 @@ describe('hq-golden-bake.sh', () => {
     expect(r.rc).toBe(1);
     expect(r.calls).toContain('/usr/local/bin/hq-cloud-startup.sh');
     expect(r.calls).not.toMatch(/compute scp .*hq-cloud-startup\.sh .*boottest/);
-    expect(r.calls).not.toContain('--state=ACTIVE');
+    expect(r.calls).not.toContain('--source-image=');
   });
 
   test('G4: a boot test whose image lacks the DR tools fails and never promotes', () => {
     const r = run(['--apply', '--boot-test'], { FAKE_G4_TOOLS_MISSING: '1' });
     expect(r.rc).toBe(1);
     expect(r.calls).toContain('hq-cloud-startup.sh');
-    expect(r.calls).not.toContain('--state=ACTIVE');
-    expect(r.calls).toMatch(/images add-labels elanous-hq-golden-\d{8}-\d{4} --labels=boot=fail/);
+    expect(r.calls).not.toContain('--source-image=');
+    expect(r.calls).toMatch(/images delete elanous-hq-golden-\d{8}-\d{4}-candidate/);
   });
 
   test('a repo bundle that fails to copy bakes no image', () => {
@@ -353,7 +359,7 @@ describe('hq-cloud-up.sh readiness', () => {
     writeFileSync(fail, '#!/bin/bash\nexit 1\n');
     chmodSync(fail, 0o755);
     for (const hook of [fail, join(dir, 'no-join')]) {
-      const r = runScript(UP_SCRIPT, ['--provision', '--replace', '--image', 'elanous-hq-golden-x'], { DR_TAILNET_JOIN: hook });
+      const r = runScript(UP_SCRIPT, ['--provision', '--image', 'elanous-hq-golden-x'], { DR_TAILNET_JOIN: hook });
       expect(r.rc).toBe(1);
       expect(r.last.ready).toBe(false);
       expect(r.last.note).toContain('provision: tailnet');
@@ -362,21 +368,23 @@ describe('hq-cloud-up.sh readiness', () => {
     }
   });
   test('the warm standby VM runs as the restore identity, not the creator SA (DR-1213 G1)', () => {
-    const r = runScript(UP_SCRIPT, ['--provision', '--replace', '--image', 'elanous-hq-golden-x']);
+    const r = runScript(UP_SCRIPT, ['--provision', '--image', 'elanous-hq-golden-x']);
     expect(r.rc).toBe(0);
     expect(r.calls).toMatch(/instances create hq-cloud .*--service-account hq-dr-restore@pearlplaygroud\.iam\.gserviceaccount\.com/);
-    const otherProject = runScript(UP_SCRIPT, ['--provision', '--replace', '--image', 'elanous-hq-golden-x'], { DR_GCP_PROJECT: 'other-project' });
+    writeFileSync(log, ''); // Each independent creation starts with an empty fake cloud.
+    const otherProject = runScript(UP_SCRIPT, ['--provision', '--image', 'elanous-hq-golden-x'], { DR_GCP_PROJECT: 'other-project' });
     expect(otherProject.rc).toBe(0);
     expect(otherProject.calls).toContain('--service-account hq-dr-restore@other-project.iam.gserviceaccount.com');
-    const over = runScript(UP_SCRIPT, ['--provision', '--replace', '--image', 'elanous-hq-golden-x'], { DR_VM_SA: 'other@p.iam.gserviceaccount.com' });
+    writeFileSync(log, '');
+    const over = runScript(UP_SCRIPT, ['--provision', '--image', 'elanous-hq-golden-x'], { DR_VM_SA: 'other@p.iam.gserviceaccount.com' });
     expect(over.calls).toMatch(/--service-account other@p\.iam\.gserviceaccount\.com/);
   });
   test('a provision that fails after create deletes its new VM so a rollback provision is not refused', () => {
-    const r = runScript(UP_SCRIPT, ['--provision', '--replace', '--image', 'elanous-hq-golden-x'], { FAKE_ELN_MISSING: '1' });
+    const r = runScript(UP_SCRIPT, ['--provision', '--image', 'elanous-hq-golden-x'], { FAKE_ELN_MISSING: '1' });
     expect(r.rc).toBe(1);
     expect(r.last.ready).toBe(false);
     expect(r.calls).toMatch(/instances delete hq-cloud .*--delete-disks=all/);
-    const back = runScript(UP_SCRIPT, ['--provision', '--replace', '--image', 'elanous-hq-golden-prev']);
+    const back = runScript(UP_SCRIPT, ['--provision', '--image', 'elanous-hq-golden-prev']);
     expect(back.rc).toBe(0);
     expect(back.last.ready).toBe(true);
   });
@@ -420,6 +428,13 @@ describe('hq-cloud-startup.sh (G4 · scene ② unattended)', () => {
     return { rc: r.status, last, launched, decFile };
   }
   const put = (body: string) => writeFileSync(join(dir, 'dec.json'), body);
+
+  test('the startup probe reads an approved decision without launching promotion', () => {
+    put(dec({}));
+    const r = boot({ DR_STARTUP_PROBE: '1' });
+    expect(r.last.outcome).toBe('pull-ok');
+    expect(r.launched).toBe('');
+  });
 
   test('no decision on dream is a no-op (boot test · planned move)', () => {
     put('');
@@ -632,3 +647,6 @@ describe('hq-cloud-tailnet-join.sh (DR-GOLDEN-DAILY-REVIVE)', () => {
     expect(noDir.last).toMatchObject({ pull: false, step: 'pull' });
   });
 });
+
+// Keep the board evidence command inclusive of the scheduled recipe and the disk swap.
+import '../../src/ux-sim/sim-world/supervisors/GOAL-DR-GOLDEN-DAILY-REVIVE-PROOF.sim.test.js';

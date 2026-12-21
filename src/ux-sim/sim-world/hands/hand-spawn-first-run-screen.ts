@@ -12,6 +12,7 @@ export async function runFirstRun(screens: string[], model = 'agy', readSequence
   const screen = () => readSequence ? readSequence[Math.min(reads++, readSequence.length - 1)]! : screens[Math.min(index, screens.length - 1)]!;
   let fed = 'version: 1\nhosts:\n  hosta: {ssh: hosta}\nseats: {}\nspaces:\n  HND: {seats: []}\n';
   const deps: SpawnDeps = {
+    elsTarget: () => true,
     ...(probe ? { healthRoot: probe.root } : {}),
     run(argv, stdin) {
       if (argv[0] === 'ssh') {

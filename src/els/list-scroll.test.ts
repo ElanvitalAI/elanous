@@ -26,6 +26,7 @@ const agents: LoopAgentListEntry[] = [
   { id: 'memory-steward', address: 'MEMORY-STEWARD', state: 'alive', level: 'live', lastTickAt: '2026-12-01T08:13:00.000Z', unread: null, wake: { id: 'memory-steward-agent', status: 'exception', error: 'graph run failed: ended at failed' } },
 ];
 
+// LEAD-DISPLAY-NAME · GRD-SPACE-ORG-RENAME: rows show the liaison-map display name (DSP → DISPATCH · BRD → SUPPLY · MEMORY-STEWARD → MEMORY)
 describe('loop agents tab «↻ loops (N)» — loop agents only', () => {
   test('literal screen: header, totals line, position, exception (wake trigger) row first, cursor on it', () => {
     const shown = loopAgentsListLines('sup', agents, TOTALS, initialListState, NOW, 140, 24, false);
@@ -34,17 +35,17 @@ describe('loop agents tab «↻ loops (N)» — loop agents only', () => {
       '  loop agents 3 · triggers 40 (25 from cron) · exceptions 1',
       '  1–3 / 3 · page 1/1 · read-only · ↑↓ PgUp/PgDn g/G wheel · n/p page · / search · e exceptions · a all · Enter open',
       '─'.repeat(140),
-      '› ● MEMORY-STEWARD memory-steward · alive · tick 30m · wake exception · ✕ graph run failed: ended at failed',
-      '  ● DSP            dsp · alive · tick 3m · unread 2 · wake done',
-      '  ● BRD            brd · never · tick —',
+      '› ● MEMORY   memory-steward · alive · tick 30m · wake exception · ✕ graph run failed: ended at failed',
+      '  ● DISPATCH dsp · alive · tick 3m · unread 2 · wake done',
+      '  ● SUPPLY   brd · never · tick —',
     ]);
     expect(shown.ids).toEqual(['memory-steward', 'dsp', 'brd']);
   });
   test('colour: the exception row dot and the header are red; never-ticked is dim', () => {
     const lines = loopAgentsListLines('SUP', agents, TOTALS, initialListState, NOW, 140, 24, true).lines;
     expect(lines[0]!.startsWith('\u001b[31m● ↻ loops (3)')).toBe(true);
-    expect(lines[4]).toContain('\u001b[31m●\u001b[0m MEMORY-STEWARD');
-    expect(lines[6]).toContain('\u001b[2m●\u001b[0m BRD');
+    expect(lines[4]).toContain('\u001b[31m●\u001b[0m MEMORY ');
+    expect(lines[6]).toContain('\u001b[2m●\u001b[0m SUPPLY');
   });
   test('no trigger row is in the loop agents tab', () => {
     const text = loopAgentsListLines('SUP', agents, TOTALS, initialListState, NOW, 140, 24, false).lines.join('\n');

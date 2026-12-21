@@ -6,7 +6,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeF
 import { dirname, join } from 'node:path';
 import { planHandSupply, type SupplyFacts } from './supply.js';
 import { parse } from 'yaml';
-import { distinctPanes, liveHosts, observePlacement, rankHands, type Pressure } from './placement.js';
+import { distinctPanes, handCandidates, liveHosts, observePlacement, rankHands, type Pressure } from './placement.js';
 import { sampleBrains, type BrainHealth } from './spawn-health.js';
 import { loadHandsModels, resolveModel, HAND_SPAWN_POLICY_FILE, parseHandSpawnPolicy, readHandSpawnDoc, matchesHand, openCellOf } from './index.js';
 import { parseConvergePolicy, runConverge, managedFrom, type ConvergeDeps, type LiveHand } from './converge.js';
@@ -14,12 +14,13 @@ import { parseConvergePolicy, runConverge, managedFrom, type ConvergeDeps, type 
 export function managedLedgerPath(stateRoot: string): string { return join(stateRoot, 'hand-spawn', 'managed.jsonl'); }
 export function convergeSnapshotPath(stateRoot: string): string { return join(stateRoot, 'loop-agents', 'guardian', 'hand-converge.json'); }
 
-function readManaged(path: string): Array<{ event: string; seat: string }> {
+function readManaged(path: string): Array<{ event: string; seat: string; host?: string }> {
   if (!existsSync(path)) return [];
   return readFileSync(path, 'utf8').split('\n').filter(Boolean).flatMap((l) => { try { return [JSON.parse(l) as { event: string; seat: string }]; } catch { return []; } });
 }
 
 interface TickIo extends Pick<ConvergeDeps, 'desired' | 'spawn' | 'stop' | 'openCell'> {
+  spotRoot?: string;
   supply?: SupplyFacts;
   weights?: ConvergeDeps['weights'];
   hosts?: typeof liveHosts;
@@ -29,6 +30,14 @@ interface TickIo extends Pick<ConvergeDeps, 'desired' | 'spawn' | 'stop' | 'open
   now(): number;
   panes(): Promise<readonly LiveHand[] | null>;
   federation: { read(): string | null };
+}
+
+async function reclaimedSpots(root?: string) {
+  const { seatStateRoot } = await import('../../seat/seat-identity.js');
+  const { resRoot } = await import('../../res-graphs/burst.js');
+  const { loadFleet } = await import('../../res-graphs/spot-workers.js');
+  return loadFleet(root ?? resRoot(process.env.ELANOUS_SEAT_STATE ?? seatStateRoot())).workers
+    .filter(w => !w.fixed && (w.state === 'gone' || w.state === 'retired')).map(w => w.host);
 }
 
 export async function runHandConvergeTick(io?: TickIo) {
@@ -43,20 +52,41 @@ export async function runHandConvergeTick(io?: TickIo) {
   const ledger = managedLedgerPath(stateRoot);
   const out = convergeSnapshotPath(stateRoot);
   const facts = io ? io.hosts?.() ?? [] : liveHosts();
+  // Only an explicit terminal fleet row can release a missing hand. A failed census is not a reclaim.
+  const reclaimed = new Set(io && !io.spotRoot ? [] : await reclaimedSpots(io?.spotRoot));
+  const candidates = handCandidates(facts.filter(f => !reclaimed.has(f.host)));
   const desired = (io?.desired ?? (() => { try { return (require('../op-phase/live.js') as typeof import('../op-phase/live.js')).phaseValue('GUARDIAN', policy.knob, policy.desiredDefault); } catch { return policy.desiredDefault; } }))();
   const panesBefore = await deps.panes();
   const initial = panesBefore ? distinctPanes(panesBefore).filter(p => matchesHand(p.seat, spawnPolicy.hostCap.match)) : null;
+  const stop = io?.stop ?? (async (seat: string) => live.stopHand({ seat }, spawnPolicy, remote!));
+  const record: ConvergeDeps['record'] = row => {
+    mkdirSync(dirname(ledger), { recursive: true });
+    appendFileSync(ledger, JSON.stringify({ at: new Date(deps.now()).toISOString(), by: 'GUARDIAN:hand-converge', ...row }) + '\n');
+  };
+  const harvested: string[] = [];
+  const harvestFailed: string[] = [];
+  if (initial && reclaimed.size) {
+    const latest = new Map(readManaged(ledger).map(row => [row.seat, row]));
+    for (const [seat, row] of latest) {
+      if (row.event !== 'spawned' || !row.host || !reclaimed.has(row.host) || initial.some(p => p.seat === seat)) continue;
+      if (remote && !remote.registry.rows().some(r => r.address === seat && r.host === row.host)) continue;
+      const result = await stop(seat);
+      if (result.outcome !== 'stopped') { harvestFailed.push(result.line); continue; }
+      record({ event: 'stopped', seat, host: row.host });
+      harvested.push(seat);
+    }
+  }
   const supply = planHandSupply(stateRoot, policy.models, desired, initial, deps.federation.read(), deps.now(), io?.supply);
   const snapshot = await runConverge(policy, {
     desired: () => desired,
     live: async () => initial,
     managed: () => managedFrom(readManaged(ledger)),
     openCell: io?.openCell ?? ((seat) => openCellOf(remote!.workEvents(deps.now() - 7 * 24 * 3_600_000), seat)),
-    hosts: () => [...live.federationHosts(deps.federation.read())],
-    ...(io && !io.hosts ? {} : { order: (hosts: readonly string[], placed: readonly LiveHand[]) => {
+    hosts: () => candidates.eligible,
+    order: (hosts: readonly string[], placed: readonly LiveHand[]) => {
       const { ranked, refused } = rankHands(hosts, facts, placed, spawnPolicy.hostCap, deps.now());
-      return { hosts: ranked.map(r => r.host), refused };
-    } }),
+      return { hosts: ranked.map(r => r.host), refused: [...candidates.refused, ...refused] };
+    },
     weights: io?.weights ?? (() => {
       const next = supply.queue.shift();
       return next ? { [next]: 1 } : {};
@@ -65,8 +95,8 @@ export async function runHandConvergeTick(io?: TickIo) {
       try { const r = await live.spawnLive({ host, model, account: supply.accounts[model], claimWaitMin: policy.claimWaitMin }); return { outcome: r.outcome, ...(r.seat ? { seat: r.seat } : {}), line: r.line }; }
       catch (e) { return { outcome: 'failed', line: e instanceof Error ? e.message : String(e) }; }
     }),
-    stop: io?.stop ?? (async (seat) => { const r = await live.stopHand({ seat }, spawnPolicy, remote!); return { outcome: r.outcome, line: r.line }; }),
-    record: (row) => { mkdirSync(dirname(ledger), { recursive: true }); appendFileSync(ledger, `${JSON.stringify({ at: new Date(deps.now()).toISOString(), by: 'GUARDIAN:hand-converge', ...row })}\n`); },
+    stop,
+    record,
     now: () => new Date(deps.now()),
   });
   // Sample after moves, so a repaired brain clears the alarm on this tick.
@@ -80,7 +110,8 @@ export async function runHandConvergeTick(io?: TickIo) {
     const result = remote!.run([...live.SSH, '--', host, 'ps -Ao pid=,ppid=,pcpu=']);
     return result.status === 0 ? result.stdout : '';
   });
-  const snap = { ...snapshot, ...placement, at: new Date(now).toISOString(), brains };
+  const handHosts = panes && distinctPanes(panes).filter(p => matchesHand(p.seat, spawnPolicy.hostCap.match)).map(p => p.host);
+  const snap = { ...snapshot, ...placement, handHosts, harvested, harvestFailed, at: new Date(now).toISOString(), brains };
   mkdirSync(dirname(out), { recursive: true });
   const tmp = `${out}.tmp-${process.pid}`; writeFileSync(tmp, `${JSON.stringify(snap, null, 2)}\n`); renameSync(tmp, out);
   return snap;

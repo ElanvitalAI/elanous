@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/JUDGE-BUTLER-SHARD-ELASTIC": {
+      "expect": "green",
+      "greenSince": "2026-12-21 JUDGE-BUTLER-SHARD-ELASTIC",
+      "reason": "Unique yellow demand drives active decision workers across the threshold, cap and drain."
+    }
+  }
+}

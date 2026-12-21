@@ -3,6 +3,8 @@ import { dirname, join } from 'node:path';
 import { parse } from 'yaml';
 
 const modules = {
+  rules_gate: 'capsule-rules-gate.yaml',
+  background_wait: 'capsule-background-wait.yaml',
   repair_target: 'capsule-repair-target.yaml',
   salvage_push: 'capsule-salvage-push.yaml',
 } as const;

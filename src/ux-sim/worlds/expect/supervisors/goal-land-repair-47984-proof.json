@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-47984-PROOF": {
+      "expect": "green",
+      "reason": "Judge cadence preserves fenced shard writes and only a green receipt for the repaired head permits landing.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

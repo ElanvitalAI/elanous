@@ -319,6 +319,8 @@ export function createElsCore(deps: ElsCoreDeps) {
   // attach stream (a person at the keyboard · `personInput`) or any machine lane (send · do · send-keys · a pane-credential
   // attach). `status` reports both clocks, so a program in the pane (the loop-agent view) can tell a person's Enter from a
   // machine's before it speaks for the person. Memory only: a restart starts both at «never».
+  const openedAt = new Map<string, number>();
+  const attachedViews = new Map<string, Set<object>>();
   const personKeyAt = new Map<string, number>();
   const popupControllers = new Map<string, string>();
   const popupInputRefused: ElsResult = { exitCode: 1, message: 'Use els term send to prepare popup terminal input, or take control to type.' };
@@ -806,7 +808,7 @@ export function createElsCore(deps: ElsCoreDeps) {
         try { const screen = deps.restoreScreen?.(paneId); return screen === undefined || screen === '' ? undefined : screen; } catch { return undefined; }
       };
       const adoptLive = (pane: Pane, adopted: ElsPty, state: PaneState): Pane => {
-        ptys.set(pane.id, adopted);
+        ptys.set(pane.id, adopted); openedAt.set(pane.id, now());
         const adoptedId = adopted.id;
         adopted.onExit(() => {
           if (!recordExit(pane.id, adoptedId, adopted)) return;
@@ -1048,7 +1050,7 @@ export function createElsCore(deps: ElsCoreDeps) {
         try { pty.kill(); } catch { /* already gone */ }
         return { exitCode: 1, message: `els new: ${message(error)}` };
       }
-      ptys.set(paneId, pty);
+      ptys.set(paneId, pty); openedAt.set(paneId, now());
       watchCwd(paneId, pty);
       const createdPane = journal.panes.find((row) => row.id === paneId);
       if (createdPane?.place?.runtime === 'pod') {
@@ -1345,7 +1347,11 @@ export function createElsCore(deps: ElsCoreDeps) {
       const name = clean(input.name);
       if (!name) return { exitCode: 2, message: 'els rename: a non-empty name is required' };
       const tabs = journal.tabs.map((row) => row.id === tab.id ? { ...row, label: name } : row);
-      try { commit({ ...journal, tabs }); } catch (error) { return { exitCode: 1, message: `els rename: not saved: ${message(error)}` }; }
+      // LEAD-DISPLAY-NAME (대표 12-21 09:2x «탭 label · 패널 title 이 갈라졌다»): a one-pane tab's pane title follows its label · in a split
+      // tab only the panes that carried the old label follow (a pane named on its own keeps its name).
+      const own = journal.panes.filter((row) => row.tabId === tab.id);
+      const panes = journal.panes.map((row) => row.tabId === tab.id && (own.length === 1 || row.title === tab.label) ? { ...row, title: name } : row);
+      try { commit({ ...journal, tabs, panes }); } catch (error) { return { exitCode: 1, message: `els rename: not saved: ${message(error)}` }; }
       return { exitCode: 0, message: `els rename: tab ${tab.id} renamed to ${name}` };
     },
 
@@ -1667,6 +1673,12 @@ export function createElsCore(deps: ElsCoreDeps) {
       return { exitCode: 0, message: JSON.stringify({ hits, errors }, null, 2) };
     },
 
+    trackView(pane: string, socket: object) {
+      const views = attachedViews.get(pane) ?? new Set<object>();
+      attachedViews.set(pane, views);
+      views.add(socket);
+      return () => { if (views.delete(socket) && !views.size) attachedViews.delete(pane); };
+    },
     /** ELS-PANE-STATUS: what the pane is doing (JSON PaneStatus) — read from the live PTY; unknown + reason otherwise. */
     async status(ref: string): Promise<ElsResult> {
       const hit = resolve(ref);
@@ -1681,7 +1693,7 @@ export function createElsCore(deps: ElsCoreDeps) {
       const reason = unavailableCwds.get(hit.pane.id);
       // LOOP-TAB-TALK: who wrote the newest bytes (epoch ms · absent = never since this server started)
       const person = personKeyAt.get(hit.pane.id); const machine = machineInputAt.get(hit.pane.id);
-      const keys = { ...(person === undefined ? {} : { personKeyAt: person }), ...(machine === undefined ? {} : { machineInputAt: machine }) };
+      const keys = { attached: attachedViews.has(hit.pane.id), ...(person === undefined ? {} : { personKeyAt: person }), ...(machine === undefined ? {} : { machineInputAt: machine }) };
       return { exitCode: 0, message: JSON.stringify(fg ? { ...status, kind: fg.kind, pid: fg.pid, ...keys } : reason ? { ...status, reason, ...keys } : { ...status, ...keys }) };
     },
 
@@ -2120,10 +2132,23 @@ export function createElsCore(deps: ElsCoreDeps) {
      * `close`: stop the pane's PTY (if live) and remove the pane — and its tab when it was the tab's last pane — from
      * the journal. The workspace stays (close it with `closeWorkspace`). A failed save is reported; memory keeps the change.
      */
+    closeDuplicate(ref: string, guard: { keep: string; seat: string; idleMs: number }): ElsResult {
+      const hit = resolve(ref), canonical = typeof guard.keep === 'string' && resolve(guard.keep);
+      const { seat, idleMs } = guard;
+      if (!hit || !canonical || hit.pane.id !== ref || canonical.pane.id !== guard.keep || hit.pane.id === canonical.pane.id || !seat || paneSeat(hit.pane) !== seat ||
+        paneSeat(canonical.pane) !== seat || !livePty(canonical.pane) || !livePty(hit.pane) ||
+        !Number.isSafeInteger(idleMs) || idleMs <= 0 || attachedViews.has(hit.pane.id) ||
+        now() - Math.max(openedAt.get(hit.pane.id) ?? Infinity, personKeyAt.get(hit.pane.id) ?? 0,
+          machineInputAt.get(hit.pane.id) ?? 0) < idleMs)
+        return { exitCode: 1, message: 'Duplicate identity, attachment or idle guard refused' };
+      return this.close(hit.pane.id, 'HEAL idle duplicate');
+    },
+
     close(ref: string, reason?: string): ElsResult {
       const hit = resolve(ref);
       if (!hit) return { exitCode: 1, message: `els close: unknown pane ${ref}` };
       const paneId = hit.pane.id;
+      openedAt.delete(paneId);
       popupControllers.delete(paneId);
       const pty = ptys.get(paneId);
       unwatchCwd(paneId);

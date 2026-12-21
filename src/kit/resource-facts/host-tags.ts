@@ -17,7 +17,7 @@ import { HOST_ROLES, type HostHealth, type HostFact } from './types.js';
 
 export const REGISTRY_STATES = ['active', 'retired', 'removed'] as const;
 export type RegistryState = typeof REGISTRY_STATES[number];
-export const REGISTRY_HEALTH = ['ready', 'degraded', 'down', 'sanitizing', 'onboarding', 'retired'] as const;
+export const REGISTRY_HEALTH = ['ready', 'degraded', 'down', 'standby', 'sanitizing', 'onboarding', 'retired'] as const;
 export type RegistryHealth = typeof REGISTRY_HEALTH[number];
 
 /** GUARDIAN-GCP-SA: which GCP projects the census reads, as which service account, through which caller accounts. */
@@ -46,7 +46,7 @@ export interface HostTagSchema {
     /** a still-billing retired VM's estimated cost per day by provider (`default` for the rest) — the remnant_cost KPI. */
     readonly remnantUsdPerDay: Readonly<Record<string, number>>;
     /** CLOUD-INVENTORY-RECONCILE: every provider the full census must measure · the cloud-only deadline · the cost table cadence. */
-    readonly inventory?: { readonly providers: readonly string[]; readonly cloudOnlyDeadlineMin: number; readonly costReportEveryH: number };
+    readonly inventory?: { readonly excluded?: Readonly<Record<string, string>>; readonly providers: readonly string[]; readonly cloudOnlyDeadlineMin: number; readonly costReportEveryH: number };
     /** GUARDIAN-GCP-SA: the GCP census door — projects read as GUARDIAN's own SA (`{project}` in impersonate) through the callers in order. */
     readonly gcpCensus?: GcpCensusDoor };
 }
@@ -140,6 +140,10 @@ export function parseHostTagSchema(text: string, path = hostRegistryPolicyPath()
         const inv = rec(r.inventory, 'reconcile.inventory');
         return { inventory: {
           providers: strs(inv.providers, 'reconcile.inventory.providers'),
+          excluded: Object.fromEntries(Object.entries(rec(inv.excluded ?? {}, 'reconcile.inventory.excluded')).map(([provider, reason]) => {
+            if (typeof reason !== 'string' || !reason.trim()) throw new Error(`host-registry policy: census exclusion ${provider} needs a reason and owner`);
+            return [provider, reason.trim()];
+          })),
           cloudOnlyDeadlineMin: positive(inv.cloud_only_deadline_min, 'reconcile.inventory.cloud_only_deadline_min'),
           costReportEveryH: positive(inv.cost_report_every_h, 'reconcile.inventory.cost_report_every_h'),
         } };
@@ -194,7 +198,7 @@ export function effectiveTags(declared: readonly string[], roles: readonly strin
 }
 
 /** Pure: the registry health a host reads as — explicit, else mapped back from its route health. */
-const REG_RANK: Readonly<Record<string, number>> = { ready: 0, onboarding: 1, sanitizing: 1, degraded: 1, down: 2, retired: 3 };
+const REG_RANK: Readonly<Record<string, number>> = { ready: 0, onboarding: 1, sanitizing: 1, degraded: 1, standby: 2, down: 2, retired: 3 };
 export function registryHealthOf(explicit: string | null | undefined, routeHealth: HostHealth, schema: HostTagSchema | null): string {
   const fromRoute = schema?.routeToHealth[routeHealth] ?? (routeHealth === 'healthy' ? 'ready' : routeHealth === 'unknown' ? 'unmeasured' : routeHealth === 'unhealthy' ? 'down' : 'degraded');
   if (!explicit) return fromRoute;
@@ -247,7 +251,7 @@ export function ratchetGateHosts(hosts: readonly HostFact[], schema: HostTagSche
     /^[a-z0-9][a-z0-9_.-]*$/iu.test(h.host)
     && !h.hq && (!h.paid || h.paidApproved)
     && matchesSelector({ host: h.host, tags: effectiveTags(h.tags ?? [], h.roles, schema),
-      state: h.state ?? 'active', registryHealth: h.registryHealth ?? registryHealthOf(null, h.health, schema) }, 'role:gate', schema))
+      state: h.state ?? 'active', registryHealth: h.registryHealth ?? registryHealthOf(null, h.health, schema) }, schema.purposeTags.tsc ?? 'role:gate', schema))
     .map(h => h.host));
   return requested === undefined ? [...eligible] : [...new Set(requested)].filter(h => eligible.has(h));
 }

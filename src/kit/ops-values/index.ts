@@ -3,11 +3,10 @@
 //
 // Pure core: the registry (which keys · type · range · deferred keys) · a write check · the overlay (YAML default ← ledger value) ·
 // the expiry points a transition must stay valid across. No I/O here — store.ts (the world.db tables) and live.ts (reader hook · door).
-// Scope (OP 12-18 r1d split): throughput keys only. Money keys (budgets · $/h · Claude hand scale) are `deferred` — refused by the door
-// (still YAML-canonical) until OPS-VALUES-MONEY-KEYS adds signed writes and the remote cache.
+// Budgets and paid counts require a CEO quote at the write door. Rate maps remain deferred.
 // 세 얼굴: 관측 = `eln ops-value show/history` · 판단 근거 = the registry ⊕ the ledger row · 수복과 인계 = refusal named (key · range).
 
-export const OPS_VALUE_TYPES = ['int', 'number', 'bool', 'string', 'map-int', 'map-number'] as const;
+export const OPS_VALUE_TYPES = ['int', 'paid-int', 'number', 'money', 'bool', 'string', 'map-int', 'map-number'] as const;
 export type OpsValueType = (typeof OPS_VALUE_TYPES)[number];
 export type OpsValue = number | boolean | string | Readonly<Record<string, number>>;
 export interface OpsKeyRule {
@@ -16,6 +15,7 @@ export interface OpsKeyRule {
   readonly file: string;
   readonly path: readonly string[];
   readonly type: OpsValueType;
+  readonly currency?: 'KRW' | 'USD';
   readonly min?: number;
   readonly max?: number;
   readonly sum?: number;
@@ -26,7 +26,7 @@ export interface OpsKeyRule {
 export interface OpsRegistry {
   readonly writers: readonly string[];
   readonly keys: readonly OpsKeyRule[];
-  /** keys that are operating values but NOT ledger-adjustable yet (money · OPS-VALUES-MONEY-KEYS) → the door refuses them by name */
+  /** keys that are operating values but NOT ledger-adjustable yet → the door refuses them by name */
   readonly deferred: Readonly<Record<string, string>>;
 }
 
@@ -61,7 +61,18 @@ export function parseOpsRegistry(doc: unknown): OpsRegistry {
     };
     const allowed = Array.isArray(r.allowed) ? r.allowed.filter((x): x is string => typeof x === 'string' && !!x) : undefined;
     if (r.allowed !== undefined && !allowed?.length) throw new Error(`ops-values.yaml: keys.${pattern}.allowed must list strings`);
-    const rule: OpsKeyRule = { pattern, file: sp.file, path: sp.path, type: r.type as OpsValueType, min: num('min'), max: num('max'), sum: num('sum'), ...(allowed ? { allowed } : {}), owner: typeof r.owner === 'string' ? r.owner : undefined };
+    const currency = r.type === 'money' ? r.currency : undefined;
+    const min = num('min'), max = num('max');
+    if (r.type === 'paid-int' && (min === undefined || min < 0 || !Number.isSafeInteger(min) || !Number.isSafeInteger(max)))
+      throw Error(`Invalid paid count bounds for ${pattern}`);
+    if (r.type === 'money' && ((currency !== 'KRW' && currency !== 'USD') || min === undefined ||
+        max === undefined || min < 0 || (currency === 'KRW' && (!Number.isSafeInteger(min) || !Number.isSafeInteger(max)))))
+      throw Error(`Invalid money currency or bounds for ${pattern}`);
+    const rule: OpsKeyRule = {
+      pattern, file: sp.file, path: sp.path, type: r.type as OpsValueType, min, max, sum: num('sum'),
+      ...(currency === 'KRW' || currency === 'USD' ? { currency } : {}),
+      ...(allowed ? { allowed } : {}), owner: typeof r.owner === 'string' ? r.owner : undefined,
+    };
     if (rule.min !== undefined && rule.max !== undefined && rule.min > rule.max) throw new Error(`ops-values.yaml: keys.${pattern} min above max`);
     keys.push(rule);
   }
@@ -103,7 +114,7 @@ export function setPath(doc: unknown, path: readonly string[], value: unknown): 
 export function parseValueText(rule: OpsKeyRule, text: string): OpsValue {
   const t = text.trim();
   switch (rule.type) {
-    case 'int': case 'number': { const n = Number(t); if (t === '' || !Number.isFinite(n)) throw new Error(`${rule.pattern}: ${text} is not a number`); return n; }
+    case 'money': case 'paid-int': case 'int': case 'number': { const n = Number(t); if (t === '' || !Number.isFinite(n)) throw new Error(`${rule.pattern}: ${text} is not a number`); return n; }
     case 'bool': if (t === 'true' || t === 'false') return t === 'true'; throw new Error(`${rule.pattern}: expects true | false`);
     case 'string': return t;
     default: {
@@ -119,12 +130,12 @@ export function parseValueText(rule: OpsKeyRule, text: string): OpsValue {
 export function checkValue(rule: OpsKeyRule, key: string, value: unknown, yamlDefault: unknown): string | null {
   if (yamlDefault === undefined) return `${key}: no such path in graphs/policies/${rule.file} (the overlay never adds structure) — refused`;
   const range = (n: number, what: string): string | null => {
-    if (rule.type.endsWith('int') && !Number.isInteger(n)) return `${what}=${n} must be a whole number — refused`;
+    if ((rule.type.endsWith('int') || rule.currency === 'KRW') && !Number.isInteger(n)) return `${what}=${n} must be a whole number — refused`;
     if ((rule.min !== undefined && n < rule.min) || (rule.max !== undefined && n > rule.max)) return `${what}=${n} outside [${rule.min ?? '-∞'}, ${rule.max ?? '∞'}] (ops-values.yaml ${rule.pattern}) — refused`;
     return null;
   };
   switch (rule.type) {
-    case 'int': case 'number':
+    case 'money': case 'paid-int': case 'int': case 'number':
       if (typeof value !== 'number' || !Number.isFinite(value)) return `${key} must be a number`;
       return range(value, key);
     case 'bool': return typeof value === 'boolean' ? null : `${key} must be true | false`;
@@ -184,20 +195,34 @@ export interface OverlayResult {
   readonly notes: readonly string[];
 }
 
+export const requiresMoneyApproval = (rule: OpsKeyRule): boolean => rule.type === 'money' || rule.type === 'paid-int';
+
+export function boundedMoney(rule: OpsKeyRule, value: unknown): unknown {
+  if (!requiresMoneyApproval(rule) || typeof value !== 'number' || !Number.isFinite(value)) return value;
+  return Math.max(rule.min!, Math.min(rule.max!, rule.currency === 'KRW' || rule.type === 'paid-int' ? Math.trunc(value) : value));
+}
+
 /** Pure: the YAML document of `file` with every live ledger value of that file on top (never adds structure · never throws). */
 export function applyOverlay(reg: OpsRegistry, file: string, doc: unknown, rows: readonly OpsValueRow[], nowMs: number): OverlayResult {
   let out = doc;
   const applied: { key: string; rev: number; value: OpsValue }[] = [];
   const notes: string[] = [];
+  for (const rule of reg.keys) {
+    if (rule.file !== file || !requiresMoneyApproval(rule)) continue;
+    const fallback = getPath(doc, rule.path);
+    const bounded = boundedMoney(rule, fallback);
+    if (bounded !== fallback) out = setPath(out, rule.path, bounded);
+  }
   for (const r of rows) {
     const sp = splitKey(r.key);
     if (!sp || sp.file !== file || !rowLive(r, nowMs)) continue;
     const rule = ruleFor(reg, r.key);
     if (!rule) { notes.push(`${r.key}: no longer registered — YAML default`); continue; }
-    const err = checkValue(rule, r.key, r.value, getPath(doc, sp.path));
+    const value = boundedMoney(rule, r.value) as OpsValue;
+    const err = checkValue(rule, r.key, value, getPath(doc, sp.path));
     if (err) { notes.push(`${err.replace(/ — refused$/, '')} — ledger rev ${r.rev} skipped, YAML default`); continue; }
-    out = setPath(out, sp.path, r.value);
-    applied.push({ key: r.key, rev: r.rev, value: r.value });
+    out = setPath(out, sp.path, value);
+    applied.push({ key: r.key, rev: r.rev, value });
   }
   return { doc: out, applied, notes };
 }

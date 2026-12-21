@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/GUARDIAN-SPOT-OSCILLATION": {
+      "expect": "green",
+      "reason": "Scheduled resubmissions prevent a premature fleet collapse and idle releases converge in bounded steps.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

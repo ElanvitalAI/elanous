@@ -23,7 +23,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       ['done-needs-artifact-push-ok', 'DONE-NEEDS-ARTIFACT', 'push-success', 'draft-pr', 'done', true, 'removed', false],
       ['done-needs-artifact-push-fail', 'DONE-NEEDS-ARTIFACT', 'failed-push-handoff', 'autopsy-worktree', 'blocked', false, 'kept', true],
       ['toolcap-push-ok', 'TOOLCAP', 'push-success', 'draft-pr-continue', 'budget', true, 'kept', false],
-      ['toolcap-push-fail', 'TOOLCAP', 'failed-push-handoff', 'autopsy-worktree', 'blocked', false, 'kept', true],
+      ['toolcap-push-fail', 'TOOLCAP', 'failed-push-handoff', 'autopsy-worktree', 'budget', false, 'kept', true],
     ] as const;
     const policy = loadWorkerFleetPolicy().drivers['child-harness']!;
     const salvage = loadSalvagePushPolicy(workerFleetPolicyPath());
@@ -44,11 +44,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       let drafts = 0;
       const driver = createChildHarnessFleetDriver({
         git(cwd, args) {
-          if (args.includes('push') && pushFails) throw new Error('Synthetic push rejected');
+          if (args.includes('push') && pushFails) throw new Error(seed.pushError);
           return git(cwd, [...args]);
         },
         start(_argv, cwd) {
-          const reply = seed.replies[turns++] ?? seed.replies.at(-1);
+          const reply = seed.replies[turns++];
           writeFileSync(join(cwd, 'work.txt'), 'synthetic work');
           const child = new EventEmitter() as EventEmitter & { stdout: EventEmitter; stderr: EventEmitter; kill: () => boolean };
           child.stdout = new EventEmitter();
@@ -59,11 +59,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         },
         rssBytes: () => null,
         prExists: () => false,
-        openDraftPr() { drafts++; return 'https://example.invalid/pull/71'; },
-      }, { continueSettings: { maxContinues: axis === 'TOOLCAP' ? 1 : 0, perTurnWallMs: 900_000 }, afterDone: null, rulesGatePolicy: null, shipToHqPolicy: null, salvagePushPolicy: salvage });
+        openDraftPr() { drafts++; return new URL('71', pack.draftBase).href; },
+      }, { afterDone: null, rulesGatePolicy: null, shipToHqPolicy: null, salvagePushPolicy: salvage });
       const runtime = Object.keys(policy.runtimes).find((key) => policy.runtimes[key]?.[1] === 'agent');
       ok(runtime);
-      const { ref } = await driver.spawn({ owner: 'sim', goal: id, params: { repo, runtime } }, policy, () => {});
+      const { ref } = await driver.spawn({ owner: 'sim', goal: id, budget: JSON.stringify({ turns: seed.replies.length }), params: { repo, runtime } }, policy, () => {});
       const cleaned = await driver.cleanup!(ref, policy);
       const end = driver.end(ref)!;
       const tip = git(remote, ['for-each-ref', '--format=%(objectname)', 'refs/heads/' + salvage.branchPrefix + ref]);
@@ -71,12 +71,14 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       equal(drafts, pushed ? 1 : 0, id);
       if (pushed) equal(git(remote, ['show', tip + ':work.txt']), 'synthetic work');
       else {
-        ok(end.reason.includes('salvage push failed: Synthetic push rejected'), end.reason);
+        ok(seed.pushError && end.reason.includes(`salvage push failed: ${seed.pushError}`), end.reason);
+        equal(git(join(repo, policy.workspaceDir!, ref), ['show', 'HEAD:work.txt']), 'synthetic work');
         ok(existsSync(join(repo, policy.salvageDir!, ref, 'autopsy.json')));
       }
+      equal(turns, seed.replies.length, id);
       equal(end.state, state, end.reason);
       equal(existsSync(join(repo, policy.workspaceDir!, ref)), worktree === 'kept');
-      ctx.recorder.event('salvage.seed-result', { id, turns, state: end.state, pushed, drafts, kept: cleaned.kept?.length ?? 0 });
+      ctx.recorder.event('salvage.seed-result', { id, turns, state: end.state, pushed: Boolean(tip), drafts, kept: cleaned.kept?.length ?? 0 });
     }
     return { ok: true };
   },

@@ -27,6 +27,7 @@ export interface NexusEvent {
     | 'tab.restart'
     | 'tab.halt'
     | 'config.changed'
+    | 'ops-value.changed'
     // Workflow approval lifecycle (BACKLOG #9 · HANDOFF §4.2 follow-up).
     // SSE subscribers can filter `?topics=workflow.` to receive both.
     // `workflow.approval.pending` fires when an approval node parks

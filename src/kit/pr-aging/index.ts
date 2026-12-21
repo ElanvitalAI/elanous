@@ -314,6 +314,7 @@ export function livePrTriagePolicy(path = prAgingPolicyPath()): PrTriagePolicy |
 
 /** One open PR as the triage reads it — every field from a structured source (snapshot · receipts · ledger · board). */
 export interface TriagePr {
+  readonly updatedAt?: string;
   readonly pr: number; readonly head: string; readonly base: string; readonly draft: boolean; readonly title: string;
   readonly labels: readonly string[]; readonly headAt: HeadAt | null;
   /** a land hold on file (eln land hold) */

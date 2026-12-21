@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/POOL-ASSIGN-PICKS-BUSY-HAND": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "POOL selects a live idle hand after a WIP refusal and leaves unavailable hands untouched."
+    }
+  }
+}

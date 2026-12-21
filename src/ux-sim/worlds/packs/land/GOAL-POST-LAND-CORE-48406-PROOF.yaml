@@ -3,3 +3,5 @@ world: land
 scenarios:
   - id: GOAL-POST-LAND-CORE-48406-PROOF
     module: src/ux-sim/sim-world/hands/GOAL-POST-LAND-CORE-48406-PROOF.ts
+  - id: GOAL-POST-LAND-CORE-48406-REALTIME-PROOF
+    module: src/ux-sim/sim-world/land/GOAL-POST-LAND-CORE-48406-PROOF.ts

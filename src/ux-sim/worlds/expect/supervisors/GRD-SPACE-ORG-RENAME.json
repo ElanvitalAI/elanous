@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GRD-SPACE-ORG-RENAME": {
+      "expect": "green",
+      "greenSince": "2026-12-22 GRD-SPACE-ORG-RENAME",
+      "cell": "GRD-SPACE-ORG-RENAME",
+      "reason": "The SUP space becomes the guardian space GRD (CEO 12-21): every GUARDIAN-group loop derives GRD from liaison-map up: GUARDIAN, nothing is left in SUP and the TC children stay in TC. After `els ws rename SUP GRD` one reconciler pass renames the five view tabs in place («⭐ GUARDIAN» · WATCH · DUTY · MEMORY · TRIGGER) and moves nothing; without the rename it closes them in SUP and opens them in GRD. WATCH/DUTY/MEMORY/TRIGGER/HEAL and the old ids resolve to one actor, mail to HEAL reaches the GUARDIAN, the TC space is unchanged and a GRD child declared in SUP is refused."
+    }
+  }
+}

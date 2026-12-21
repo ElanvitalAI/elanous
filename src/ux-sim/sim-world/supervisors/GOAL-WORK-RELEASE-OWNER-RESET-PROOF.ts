@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { parse } from 'yaml';
-import { loadHandReleasePolicy, releaseHand, type HandClaim, type HandReleaseDeps } from '../../../kit/hand-release/index.js';
+import { formatReleaseClaim, loadHandReleasePolicy, releaseHand, type HandClaim, type HandReleaseDeps } from '../../../kit/hand-release/index.js';
 import type { SimWorldScenario } from '../types.js';
 
 const id = 'GOAL-WORK-RELEASE-OWNER-RESET-PROOF';
@@ -21,11 +21,16 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         },
         coordinatorOf: () => f.coordinator, heldCells: () => [], seatDir: () => '', worktrees: () => [],
         archive: () => '', removeWorktree: () => {}, processesUnder: () => [], stop: () => true,
-        unreadMail: () => [], forwardMail: () => 0, runtimeOf: () => undefined, requestReset: () => true,
+        unreadMail: () => [{ id: 1, from: f.other, body: f.cell }], forwardMail: () => 2, runtimeOf: () => undefined, requestReset: () => true,
         listDir: () => [], record: () => {},
       };
       const report = releaseHand({ seat: f.seat, cell: f.cell, event: 'released' }, loadHandReleasePolicy(), deps);
-      return { row, report, pass: row.owner === (race ? f.other : null) && row.writer === null && report.claim?.owner === (race ? 'lost' : 'swapped') };
+      const line = formatReleaseClaim(report);
+      const pass = row.owner === (race ? f.other : null) && row.writer === null
+        && report.claim?.owner === (race ? 'lost' : 'swapped')
+        && line.includes(race ? 'owner=lost ·' : 'owner=cleared ·')
+        && !line.includes(f.coordinator) && report.mailForwarded?.[0]?.to === f.coordinator;
+      return { row, report, line, pass };
     });
     const pass = outcomes.every(x => x.pass);
     recorder.event('done-when', { cell: id, pass, outcomes });

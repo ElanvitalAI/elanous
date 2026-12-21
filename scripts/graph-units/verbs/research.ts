@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { recoverStuckVerbRuns } from '../../../src/graph-runner/verb-stuck-runs.js';
 import { invokeResearch } from '../../../src/research-bridge/invoke.js';
 import type { ExternalResearchResult } from '../../../src/research-bridge/types.js';
 
@@ -136,7 +137,7 @@ export async function researchUnitOutput(
   const complete = reason === 'grounded';
   const evidence: ResearchUnitEvidence = {
     source: response.skill,
-    method: 'independent omni-crawl search',
+    method: `independent ${response.skill} search`,
     query,
     observedAt: response.finishedAt,
     sources,
@@ -168,6 +169,14 @@ async function run(): Promise<void> {
   if (!contextPath) throw new Error('ELANOUS_GRAPH_CONTEXT is required');
   const context = JSON.parse(readFileSync(contextPath, 'utf8')) as GraphContext;
   if (context.graphId !== 'verb-research') throw new Error('invalid verb-research graph context');
+  // VERB-RESEARCH-STUCK-RUN: stop + resume earlier verb-research runs whose runner died, and record their final states.
+  // The sweep never blocks this run's own research: a failed sweep is reported on stderr and in its recovery record.
+  try {
+    const report = await recoverStuckVerbRuns({ repair: true });
+    if (report.found.length > 0 || report.failures.length > 0) console.error(`verb-research stuck-run recovery: ${JSON.stringify(report)}`);
+  } catch (error) {
+    console.error(`verb-research stuck-run recovery failed: ${error instanceof Error ? error.message : String(error)}`);
+  }
   process.stdout.write(`${JSON.stringify(await researchUnitOutput(typeof context.input?.ask === 'string' ? context.input.ask : ''))}\n`);
 }
 

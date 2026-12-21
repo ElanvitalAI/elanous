@@ -15,20 +15,57 @@ import { leaseSshArgs } from '../kit/win-ps/lease-ssh.js';
 import { winPolicy, type winStore } from './win-real-machine.js';
 import { runnerPolicy } from './win-receipt-runner.js';
 import { selfKillName } from '../kit/win-ps/installer-name.js';
+import { configuredGuardianVision, draftVisionPlan, type GuardianVision, type VisionPlan, type VisionSnapshot } from './win-scenario-vision-plan.js';
 export { selfKillName };
 
 type Install = { args: string[]; dir: string; exe: string; uninstall_display_re: string };
+export type WinArch = 'arm64' | 'x86_64';
+type InstallLedger = { measured_sec: number; x86_64: number; arm64: number };
 type Policy = { evidence_labels: string[]; installers: Record<string, string>; install: Record<string, Install>; skip_reasons: string[];
-  capture: { fps: number; stop_timeout_sec: number; mask_name_re: string }; cli: string; python: string; poll_ms: number; hash_prefix: number; timeout_sec: Record<string, number> };
+  capture: { fps: number; stop_timeout_sec: number; mask_name_re: string }; cli: string; python: string; poll_ms: number; hash_prefix: number; timeout_sec: Record<string, number>;
+  timeout_by_arch: { install: InstallLedger } };
+/** Ledger ceiling covers the measurement: strictly above the sample, at least 3/2 of it, never below the flat install budget. */
+export function installLedgerCovers(flat: number, led: InstallLedger | undefined): boolean {
+  if (!led || ![flat, led.measured_sec, led.x86_64, led.arm64].every(n => Number.isSafeInteger(n) && n > 0)) return false;
+  const expected = Math.max(flat, Math.ceil(led.measured_sec * 3 / 2));
+  return led.x86_64 === flat && led.arm64 === expected && led.arm64 > led.measured_sec;
+}
 function policy() {
   const { scenario: p } = winPolicy() as ReturnType<typeof winPolicy> & { scenario: Policy };
   const keys = Object.keys(p.installers ?? {});
   if (![p.capture.fps, p.capture.stop_timeout_sec, p.poll_ms, p.hash_prefix, ...Object.values(p.timeout_sec)].every(n => Number.isSafeInteger(n) && n > 0)
+    || !installLedgerCovers(p.timeout_sec.install, p.timeout_by_arch?.install)
     || !/^[A-Za-z]:(?:\/[\w-]+)+\.exe$/.test(p.python) || !keys.length
     || keys.sort().join() !== Object.keys(p.install ?? {}).sort().join()
     || !keys.every(k => p.installers[k].includes('{head}') && validInstall(p.install[k]) && !selfKillName(p.installers[k], p.install[k].exe)))
     throw Error('scenario policy'); // kit/win-ps/installer-name (WIN-INSTALLER-NAME-SELF-KILL)
   return p;
+}
+/** One arch tag raises the install ceiling. Empty or both tags stay on the flat ledger (no silent raise). */
+export function archFromTags(tags: readonly string[] | undefined): WinArch | undefined {
+  const hits = (tags ?? []).filter(t => t === 'arch:arm64' || t === 'arch:x86_64');
+  if (hits.length !== 1) return undefined;
+  return hits[0] === 'arch:arm64' ? 'arm64' : 'x86_64';
+}
+export function installCeilingSec(arch: WinArch | undefined): number {
+  const p = policy();
+  return arch ? p.timeout_by_arch.install[arch] : p.timeout_sec.install;
+}
+function applyInstallCeiling(steps: Step[], arch: WinArch | undefined): Step[] {
+  if (!arch) return steps;
+  const ceiling = installCeilingSec(arch);
+  return steps.map(s => s.timeout_key === 'install' ? { ...s, timeout_sec: ceiling } : s);
+}
+function scenarioArch(target: string | undefined, hosts: readonly Host[]): WinArch | undefined {
+  if (!target) return undefined;
+  if (target.startsWith('prl:')) {
+    const prefix = runnerPolicy().prl.vm_tag + ':';
+    const carriers = hosts.filter(h => h.tags?.some(t =>
+      t.startsWith(prefix) && target === 'prl:' + t.slice(prefix.length) + '@' + h.host));
+    if (carriers.length !== 1 || carriers[0].tags?.filter(t => t.startsWith(prefix)).length !== 1) return undefined;
+    return archFromTags(carriers[0].tags);
+  }
+  return archFromTags(hosts.find(h => h.host === target)?.tags);
 }
 
 // WIN-INSTALL-PROBE-WAIT: the launch step is judged by the waited installer rc ⊕ install folder ⊕ Uninstall entry
@@ -42,7 +79,7 @@ function validInstall(i: Install | undefined): boolean {
 
 type Step = {
   id: string; action: 'launch' | 'wait_window' | 'click' | 'invoke' | 'type' | 'expect' | 'run_cli';
-  timeout_sec: number; target: string | { title_re: string; control_type?: string; auto_id?: string; name?: string };
+  timeout_sec: number; timeout_key?: string; target: string | { title_re: string; control_type?: string; auto_id?: string; name?: string };
   new_only?: boolean; skip?: string;
   window?: { title_re: string };
   expect?: { exists?: boolean; value?: string; absent_re?: string; rc?: number };
@@ -85,7 +122,7 @@ export function validateScenario(doc: unknown): Step[] {
     if (s.expect?.absent_re) new RegExp(s.expect.absent_re);
     const check = s.action === 'wait_window' || s.action === 'expect';
     if (!check && s.new_only !== undefined) throw Error('scenario new_only');
-    return { ...s, ...(check ? { new_only: s.new_only ?? true } : {}), timeout_sec: p.timeout_sec[s.timeout_sec] };
+    return { ...s, ...(check ? { new_only: s.new_only ?? true } : {}), timeout_key: s.timeout_sec, timeout_sec: p.timeout_sec[s.timeout_sec] };
   });
 }
 
@@ -98,6 +135,7 @@ export interface ScenarioTransport {
 type Host = Pick<HostFact, 'host' | 'health' | 'tags' | 'roles' | 'hq' | 'paid' | 'paidApproved' | 'registryHealth'>;
 type Input = {
   root: string; store: ReturnType<typeof winStore>; pr: number; head: string; scenario: string; dryRun?: boolean;
+  guardianVision?: GuardianVision;
   installer?: string; skip?: string[]; capture?: boolean;
   hosts?: readonly Host[]; transport?: (host: string, dir: string) => ScenarioTransport;
   /** Explicit target outside the world ledger (Parallels VM). Needs `transport`; skips ledger host choice. */
@@ -109,7 +147,7 @@ type InstallReason = typeof INSTALL_REASONS[number];
 type InstallProbe = { rc: number | null; dir: boolean; key: boolean; fresh: boolean; busy: boolean; ms: number };
 type Evidence = { reason?: string; new_only?: false; id: string; result: 'skip' | 'pass' | 'fail' | 'timeout' | 'needs-human'; ms: number; sha256?: string; rc?: number; install?: InstallProbe };
 
-type Capture = Policy['capture'];
+type Capture = Policy['capture'] & { vision?: 'uia-v1' };
 /** What a transport deploys besides the steps: the chosen installer's staged path ⊕ its install probe ⊕ optional capture. */
 export type DeploySettings = { installer: string; install: Install; capture?: Capture };
 /** The deploy settings of one installer key (policy `installers` ⊕ `install` share their keys). */
@@ -185,7 +223,7 @@ type Clip = {
   frames: [number, number] | null; masks: { kind: string; rect: number[] }[];
 };
 
-async function collectTimeline(dir: string, transport: ScenarioTransport, rows: Evidence[], complete: boolean) {
+async function collectTimeline(dir: string, transport: ScenarioTransport, rows: Evidence[], complete: boolean, onSnapshot: (s: VisionSnapshot) => void) {
   const path = join(dir, 'timeline.json');
   const timeline: { complete: boolean; steps: Clip[]; reason?: string } = { complete: false, steps: [] };
   try {
@@ -233,9 +271,13 @@ async function collectTimeline(dir: string, transport: ScenarioTransport, rows: 
     }
     const lastReason = timeline.steps.at(-1)?.snapshot_reason;
     if (lastReason) return lastReason;
-    if (timeline.reason === 'recording-truncated') return timeline.reason;
+    if (complete && timeline.reason === 'recording-truncated') return timeline.reason;
     if (complete && raw.complete !== true) throw Error('incomplete timeline');
     timeline.complete = complete;
+    const last = timeline.steps.at(-1);
+    const vision = raw.steps.at(-1)?.vision;
+    if (last?.snapshot_source === 'window' && vision)
+      onSnapshot({ origin: vision.origin, tree: vision.tree, masks: last.masks });
     return timeline.reason;
   } finally {
     writeFileSync(path, JSON.stringify(timeline), { mode: 0o600 });
@@ -247,6 +289,7 @@ type ScenarioResult = {
   reason?: string; summary?: string[]; log?: string; lastFrame?: string; recording?: string;
   steps?: Step[]; installer?: string; capture?: Policy['capture'];
   skipped?: { id: string; reason: string }[];
+  plan?: VisionPlan;
   receipt?: ReturnType<Input['store']['write']>;
 };
 
@@ -254,10 +297,13 @@ export async function runScenario(o: Input): Promise<ScenarioResult> {
   if (!SHA40.test(o.head) || !Number.isSafeInteger(o.pr) || o.pr <= 0 || !/^[a-z][a-z0-9-]*$/.test(o.scenario))
     throw Error('scenario arguments');
   const cfg = policy();
-  const steps = validateScenario(parse(readFileSync(resolve(import.meta.dir, '../../graphs/policies/win-scenarios',
+  const loaded = validateScenario(parse(readFileSync(resolve(import.meta.dir, '../../graphs/policies/win-scenarios',
     o.scenario + '.yaml'), 'utf8')));
+  const hosts = o.hosts ?? (o.dryRun ? [] : resourceFacts({ fresh: true }).hosts);
+  const host = o.target ?? eligibleWinHosts(hosts)[0];
+  const steps = applyInstallCeiling(loaded, scenarioArch(host, hosts));
   const key = o.installer ?? 'atelier';
-  const capture = o.capture ? cfg.capture : undefined;
+  const capture: Capture | undefined = o.guardianVision || o.capture ? { ...cfg.capture, vision: 'uia-v1' } : undefined;
   const settings = deploySettings(o.head, key, capture);
   const installer = settings.installer;
   const skipped = (o.skip ?? []).map(value => {
@@ -269,7 +315,6 @@ export async function runScenario(o: Input): Promise<ScenarioResult> {
   });
   if (o.dryRun) return { result: 'dry-run', steps, installer, capture, skipped };
   if (o.target !== undefined && (!o.transport || !/^prl:[\w.@ {}-]+$/.test(o.target))) throw Error('scenario target');
-  const host = o.target ?? eligibleWinHosts(o.hosts ?? resourceFacts({ fresh: true }).hosts)[0];
   if (!host) throw Error('no eligible Windows test host');
   const relative = join(String(o.pr), o.head, randomUUID());
   const dir = join(o.root, winPolicy().receipt_dir, relative);
@@ -278,6 +323,8 @@ export async function runScenario(o: Input): Promise<ScenarioResult> {
   const rows: Evidence[] = [];
   let reason = 'deploy';
   let lastFrame: string | undefined;
+  let verified: Buffer | undefined;
+  let snapshot: VisionSnapshot | undefined;
   let complete = false;
   try {
     await transport.deploy(steps, settings);
@@ -306,8 +353,10 @@ export async function runScenario(o: Input): Promise<ScenarioResult> {
       await transport.fetch(files);
       for (const [i, file] of files.entries()) {
         const path = join(dir, file);
-        if (createHash('sha256').update(readFileSync(path)).digest('hex') !== frames[i].sha256) throw Error(reason);
+        const bytes = readFileSync(path);
+        if (createHash('sha256').update(bytes).digest('hex') !== frames[i].sha256) throw Error(reason);
         lastFrame = file;
+        if (capture && file === rows.at(-1)?.id + '.png') verified = bytes;
       }
       reason = complete ? 'pass' : original;
     }
@@ -317,7 +366,7 @@ export async function runScenario(o: Input): Promise<ScenarioResult> {
   let recording: string | undefined;
   if (capture) {
     let timelineFailed = false;
-    try { recording = await collectTimeline(dir, transport, rows, reason === 'pass'); }
+    try { recording = await collectTimeline(dir, transport, rows, reason === 'pass', value => { snapshot = value; }); }
     catch { timelineFailed = true; if (reason === 'pass') reason = 'timeline'; }
     // Never present an earlier successful step as the final snapshot when
     // the final step has no verified snapshot or the timeline could not be checked.
@@ -339,6 +388,12 @@ export async function runScenario(o: Input): Promise<ScenarioResult> {
   // winStore accepts counts only. Its logSha256 binds the full step summary to this receipt.
   const receipt = o.store.write({ pr: o.pr, head: o.head, host, result, log,
     summary: passed + ' pass · ' + (result === 'pass' ? 0 : 1) + ' fail' });
+  const failed = rows.at(-1);
+  if (failed && steps[rows.length - 1]?.action === 'expect' && (failed.result === 'fail' || failed.result === 'timeout')) {
+    const brain = o.guardianVision ?? (snapshot && await configuredGuardianVision());
+    const plan = await draftVisionPlan(brain, dir, failed.id, verified, snapshot, cfg.capture.stop_timeout_sec * 1000);
+    return { result, receipt, ...details, plan };
+  }
   return { result, receipt, ...details };
 }
 

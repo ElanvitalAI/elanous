@@ -14,9 +14,15 @@ const policy = parse(readFileSync(join(import.meta.dir, '../../../self-implement
 const timing = { readyIntervalSeconds: policy.ready_interval_seconds, pollIntervalSeconds: policy.poll_interval_seconds,
   termGraceSeconds: policy.term_grace_seconds, cleanupMarginSeconds: policy.cleanup_margin_seconds };
 
+// A pull worker exports its own gate-runs path to the entire pregate process.
+function remoteEnv(root: string) {
+  return { ...process.env, HOME: root, ELANOUS_GATE_RUNS_DIR: join(root, '.elanous/gate-runs') };
+}
+
 for (const mode of ['hangup', 'reboot', 'timeout', 'launch failure', 'launch-before-lease', 'unreachable-past-retention']) {
   test(`supervisors/PREGATE-DETACHED-REMOTE-RUN · ${mode}`, async () => {
-    const root = mkdtempSync(join(tmpdir(), 'detached-desk-'));
+    // The decoder only strips heartbeats scoped to a production remote scratch directory.
+    const root = mkdtempSync('/var/tmp/elanous-gate-remote-');
     try {
       const waitFor = async (path: string) => {
         const until = Date.now() + policy.watchdog_ms;
@@ -51,20 +57,24 @@ WORK
 sh -s <<'SUPERVISE'
 ${remoteSupervisorScript(mode === 'timeout' ? policy.timeout_seconds : policy.wall_limit_seconds, timing)}
 SUPERVISE
-if [ -f "$W/supervisor-timeout" ]; then echo __GATE_REMOTE_INFRA=run-timeout >&2; exit 97; fi`;
+supervisor_rc=$?
+if [ -f "$W/supervisor-timeout" ]; then echo __GATE_REMOTE_INFRA=run-timeout >&2; exit 97; fi
+# Force the final supervisor heartbeat to follow the worker's RC marker.
+printf '\\n__GATE_REMOTE_HEARTBEAT=%s\\n' "$W" >&2
+exit "$supervisor_rc"`;
             script = script.replace(/(<<'END_[a-f0-9]+' .+\n)[\s\S]*?(\nEND_[a-f0-9]+\n)/u, (_, before, after) => before + work + after);
             if (mode === 'launch-before-lease') {
               const paused = script.replace('mkdir -p', `touch "$HOME/paused"
 while [ -e "$HOME/paused" ] && [ ! -e "$HOME/go" ]; do sleep 0.02; done
 mkdir -p`);
-              spawn('sh', ['-c', paused], { env: { ...process.env, HOME: root }, stdio: 'ignore' });
+              spawn('sh', ['-c', paused], { env: remoteEnv(root), stdio: 'ignore' });
               return { rc: null, error: 'ETIMEDOUT', stdout: '', stderr: '' };
             }
             if (mode === 'unreachable-past-retention') writeFileSync(join(root, 'go'), '');
             if (mode === 'hangup') script += 'while [ ! -f "$HOME/ready" ]; do sleep 0.02; done\nkill -HUP 0\n';
           } else if ((mode === 'hangup' && ++polls <= 2) || (mode === 'unreachable-past-retention' && ++polls === 1)) return { rc: null, error: 'ETIMEDOUT', stdout: '', stderr: '' };
           const r = spawnSync('perl', ['-MPOSIX', '-e', 'POSIX::setsid() >= 0 or die; exec "sh", "-s"'], {
-            input: script, timeout, env: { ...process.env, HOME: root }, encoding: 'utf8',
+            input: script, timeout, env: remoteEnv(root), encoding: 'utf8',
           });
           if (r.signal === 'SIGHUP') hungUp = true;
           return { rc: r.status, stdout: r.stdout, stderr: r.stderr, ...(r.error ? { error: String(r.error) } : {}) };
@@ -134,7 +144,7 @@ mkdir -p`);
         for (const name of ['lease', 'receipt']) utimesSync(join(receipt, '..', name), aged, aged);
         const otherId = 'b'.repeat(32);
         const cleanup = spawnSync('sh', ['-s'], {
-          input: launchScript(otherId, 'exit 0', days), env: { ...process.env, HOME: root },
+          input: launchScript(otherId, 'exit 0', { keepDays: days, deadlineMs: Date.now() + policy.watchdog_ms }), env: remoteEnv(root),
         });
         expect(cleanup.status).toBe(0);
         const other = join(root, '.elanous/gate-runs', otherId);
@@ -160,3 +170,17 @@ mkdir -p`);
     } finally { rmSync(root, { recursive: true, force: true }); }
   }, policy.scene_watchdog_ms);
 }
+
+test('expired launch refuses to fork even before the first missing poll', () => {
+  const root = mkdtempSync(join(tmpdir(), 'expired-launch-'));
+  try {
+    const id = 'c'.repeat(32);
+    const result = spawnSync('sh', ['-s'], {
+      input: launchScript(id, 'touch "$HOME/started"', { keepDays: 2, deadlineMs: 1 }), env: remoteEnv(root),
+    });
+    expect(result.status).toBe(1);
+    expect(result.stdout.toString()).toBe('');
+    expect(existsSync(join(root, '.elanous/gate-runs', id, 'lease'))).toBe(true);
+    expect(existsSync(join(root, 'started'))).toBe(false);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-TSC-FIX-48961-PROOF": {
+      "expect": "green",
+      "reason": "The preview bundles without the optional native PTY.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

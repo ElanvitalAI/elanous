@@ -1,3 +1,4 @@
+import { organId } from '../../loop-agent/organ-id.js';
 // kit/pipeline live ports — PIPELINE-RNR-ONE-STREAM. The contract file · the board from the live files (op-phase ledger ⊕ the
 // guardian's stage-slots.json ⊕ the knob overlay) · the lint facts · the COS step (stage capacity → desired row · OP first-class card).
 // Fail-open everywhere a reader sits on a hot path (situation · COS tick): unreadable = null / no line · the lint is fail-closed.
@@ -114,6 +115,7 @@ export function pipelineLintFindings(map: import('../liaison/index.js').LiaisonM
   let stale: number | null = null;
   try { const v = (parse(readFileSync(join(repoRoot, 'graphs', 'policies', 'op-phase.yaml'), 'utf8')) as { observed?: { stale_after_min?: unknown } }).observed?.stale_after_min; stale = typeof v === 'number' ? v : null; } catch { stale = null; }
   return lintPipelineContract(contract, {
+    actorOf: organId,
     rnrA: d => { const dom = map.rnr.domains.get(d); return dom ? (dom.A.length === 1 ? dom.A[0]! : dom.A.join('·') || '') : null; },
     actor: a => { const x = map.actors.get(a); return x ? { slaMin: x.slaMin, up: x.up ?? null } : null; },
     kpiRow: st => { const r = map.kpiTree.stages.find(k => k.stage === st); return r ? { kpi: r.kpi, owner: r.owner, measure: r.measure } : undefined; },

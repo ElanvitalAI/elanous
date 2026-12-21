@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { cpSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { desktopMainExternal } from '../../../../apps/desktop/scripts/build-main.js';
+import { buildStudioMcpBundle, desktopMainExternal } from '../../../../apps/desktop/scripts/build-main.js';
 import { createDesignBoard } from '../../../design/design-model.js';
 import type { SimWorldScenario } from '../types.js';
 
@@ -28,6 +28,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         appOutDir, electronPlatformName: platform, arch,
         packager: { appInfo: { productFilename: 'Elanous' }, platformSpecificBuildOptions: { identity: 'sim' } },
       });
+      await buildStudioMcpBundle(join(appOutDir, resources, 'studio-mcp'));
       const installed = dirname(dirname(require.resolve('sharp/package.json')));
       for (const name of ['sharp', 'semver', 'detect-libc']) {
         cpSync(join(installed, name), join(modules, name), { recursive: true });

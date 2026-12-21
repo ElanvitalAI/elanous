@@ -13,8 +13,6 @@ export function planScheduledGraph(input: {
   const checked = scheduledGraphClock(input.schedule);
   if (!checked.ok) return { kind: 'red', version, reason: `live version has no run: ${checked.reason}` };
   if (!Number.isFinite(input.now.getTime())) return { kind: 'red', version, reason: 'invalid tick time' };
-  // A missing run is normal until the schedule's own rehearsal time; from then until the cut it is worth an alert.
-  if (input.now.getTime() < Date.parse(checked.clock.rehearsalAt)) return { kind: 'none' };
-  if (input.now.getTime() < Date.parse(checked.clock.cutAt)) return { kind: 'red', version, reason: 'live version has no run; cut time not yet reached' };
+  if (input.now.getTime() < Date.parse(checked.clock.cutAt)) return { kind: 'none' };
   return { kind: 'due', version, clock: checked.clock };
 }

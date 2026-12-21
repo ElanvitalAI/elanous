@@ -278,7 +278,9 @@ export interface LoopElsInput {
 }
 
 const readJson = (p: string): Record<string, unknown> | null => { try { const v = JSON.parse(readFileSync(p, 'utf8')) as unknown; return v && typeof v === 'object' ? v as Record<string, unknown> : null; } catch { return null; } };
-const isoOf = (v: unknown): string | null => (typeof v === 'string' && Number.isFinite(Date.parse(v)) ? v : null);
+// LOOP-VIEW-EPOCH-TICK (대표 12-21 «리드 내용 사라짐»): fleet-lead stamps `at` as epoch ms — read it, or the view says «틱 없음» on a live lead
+const isoOf = (v: unknown): string | null => (typeof v === 'string' && Number.isFinite(Date.parse(v)) ? v
+  : typeof v === 'number' && Number.isFinite(v) && v > 0 ? new Date(v).toISOString() : null);
 
 /** Every declared loop agent as a kind=loop row (sorted by space, then address). Cheap: YAML parse ⊕ three small JSON reads each. */
 export function loopElsRows(i: LoopElsInput): LoopElsRow[] {

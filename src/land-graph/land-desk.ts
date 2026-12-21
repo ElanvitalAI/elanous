@@ -15,6 +15,7 @@
 import { readFileSync } from 'node:fs';
 import { collect, launchKey, submit, TERMINAL, type DeskStore, type Job, type JobKinds } from '../kit/gate-desk/index.js';
 import type { LandDesk, LandDeskJob } from './land-graph.js';
+import type { RegateState } from '../kit/receipt-carry/index.js';
 import { REHOME_BY, REHOME_KIND, type ReceiptRehome, type RehomeJob, type Stranded } from './receipt-rehome.js';
 
 export const LAND_RUN_KIND = 'land-run';
@@ -86,6 +87,16 @@ const REHOME_NO_JOB_TOKEN = 'no-job';
 const REHOME_IDENTITY_KEEP = 2000; // not-policy: a memory bound (open PRs × heads) — the identity rule itself has no number
 /** LAND-RECEIPT-REHOME: the re-gate port over the same desk (kind pregate-light · by land-graph-rehome · launchKey pr ⊕ head — the
  *  judge butler's pregate-light for the same head is the same job). `stranded` is the caller's ledger read (land-graph-cli). */
+/** TRAIN-REGATE-SPENT-CARRY: read-only state of the one re-gate of (PR ⊕ head) for kit/receipt-carry carryAcrossMain — the
+ *  desk job's status, or `done` when only the identity mark outlived the gc'd job (its receipt, if GREEN, is the newest). */
+export function rehomeState(store: DeskStore, kinds: JobKinds, pr: number, head: string): RegateState {
+  const kind = kinds.kinds.get(REHOME_KIND);
+  if (!kind) return 'none';
+  const live = store.read(launchKey(kind, { pr: String(pr), head }));
+  if (live) return !TERMINAL.has(live.status) ? 'open' : live.status === 'done' ? 'done' : 'failed';
+  return store.collected(REHOME_IDENTITY_BY)[`${pr}:${head}`] !== undefined ? 'done' : 'none';
+}
+
 export function rehomeDesk(store: DeskStore, kinds: JobKinds, perTickMax: number, stranded: (pr: number, head: string) => Stranded, nowMs: () => number = Date.now): ReceiptRehome {
   const kind = kinds.kinds.get(REHOME_KIND);
   if (!kind) throw new Error(`job kind ${REHOME_KIND} is not declared in graphs/policies/job-kinds.yaml`);
@@ -123,6 +134,7 @@ export function rehomeDesk(store: DeskStore, kinds: JobKinds, perTickMax: number
       const noJob = o?.supply && (!live || live.params.regate === REHOME_NO_JOB_TOKEN);
       const regate = o?.security ? REHOME_SECURITY_TOKEN : noJob ? REHOME_NO_JOB_TOKEN : REHOME_HOSTGONE_TOKEN;
       const params: Record<string, string> = { pr: String(pr), head, why: why.slice(0, 400), regate };
+      if (o?.train) params.train = 'regate';
       const r = submit(store, kinds, { kind: REHOME_KIND, by: REHOME_BY, params }, nowMs(), cancelSkip);
       const lockedSkip = cancelSkip(r.job);
       if (lockedSkip) return { key: r.job.key, reused: true, terminal: true, status: r.job.status, skip: lockedSkip };

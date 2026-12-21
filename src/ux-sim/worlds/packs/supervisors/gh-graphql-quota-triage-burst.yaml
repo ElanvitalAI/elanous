@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-GH-GRAPHQL-QUOTA-TRIAGE-BURST-PROOF, module: src/ux-sim/sim-world/supervisors/gh-graphql-quota-triage-burst.ts }

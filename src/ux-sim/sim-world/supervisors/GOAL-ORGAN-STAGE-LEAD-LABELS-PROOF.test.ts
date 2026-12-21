@@ -15,7 +15,6 @@ const repo = resolve(import.meta.dir, '../../../..');
 const stages = [
   ['GATE-DESK', '게이트', 'GATE'],
   ['REVIEW-LOOP', '리뷰', 'REVIEW'],
-  ['JUDGE-BUTLER', '판정', 'JUDGE'],
   ['TRAIN-MANAGER', '착지', 'LAND'],
 ] as const;
 
@@ -36,9 +35,9 @@ test('C1/E1 · list, status, TUI and KPI reports show stage titles for live IDs'
     const list = agent(root, 'list');
     const owners = ownerLabels(readAgents(repo));
     const map = loadLiaisonMap()!;
-    for (const [address, ko, en] of stages) {
+    for (const [address, , en] of stages) {
       const id = address.toLowerCase();
-      const title = `${ko}장 (${en}-LEAD)`;
+      const title = en; // LEAD-NAMES-CANONICAL: English, no «-LEAD» (대표 12-21 08:3x)
       expect(list).toContain(`${id}\t${title}\t`);
       expect(owners(id)).toBe(title);
       expect(rnrCard(map, address)![0]).toContain(title);
@@ -49,7 +48,7 @@ test('C1/E1 · list, status, TUI and KPI reports show stage titles for live IDs'
     const event = { at: new Date().toISOString(), kind: 'probe', subject: 'stage-check', why: 'sim', decidedBy: 'JUDGE-BUTLER', supervisedBy: 'TC' };
     fileAgentMemory(root, id, 'TC').appendCase(event);
     const status = agent(root, id, 'status');
-    expect(status).toContain('판정장');
+    expect(status).toContain('REVIEW');
     expect(status).toContain(event.subject);
     expect(JSON.parse(agent(root, id, 'status', '--json'))).toMatchObject({ id, recent: [event] });
     expect(JSON.parse(readFileSync(join(root, 'loop-agents', id, 'cases.jsonl'), 'utf8'))).toEqual(event);
@@ -64,7 +63,7 @@ test('C2/E2 · mail, loop targets and policy owners retain their original identi
     const map = loadLiaisonMap()!;
     const owners = [...map.kpiTree.stages.map(s => s.owner), ...map.events.map(e => e.owner),
       ...[...map.rnr.domains.values()].flatMap(d => d.A)];
-    for (const [address, ko, en] of stages) {
+    for (const [address, , en] of stages) {
       const id = address.toLowerCase();
       const title = `${en}-LEAD`;
       expect(owners).toContain(address);
@@ -72,8 +71,8 @@ test('C2/E2 · mail, loop targets and policy owners retain their original identi
       expect(findAgent(agents, address)?.id).toBe(id);
       expect(findAgent(agents, title)).toBeUndefined();
       expect(canonicalMessageAddress(address)).toBe(address);
-      expect(canonicalMessageAddress(title)).toBe(title);
-      expect(() => canonicalMessageAddress('loop:' + title.toLowerCase())).toThrow();
+      expect(canonicalMessageAddress(title)).toBe(address); // #48597: a «…-LEAD» alias resolves to the main address
+      expect(canonicalMessageAddress('loop:' + title.toLowerCase())).toBe(address);
       const body = 'probe ' + id;
       const row = store.post({ from: 'TC', to: address, kind: 'question', body });
       expect(store.list(address)).toContainEqual(expect.objectContaining({ id: row.id, to: address, from: 'TC', body }));
@@ -81,7 +80,7 @@ test('C2/E2 · mail, loop targets and policy owners retain their original identi
         target: address, policy: loadLoopViewPolicy(), now: new Date(), mail: storeMailPort(store) });
       expect(snapshot.address).toBe(address);
       expect(snapshot.unread?.rows.some(m => m.id === row.id)).toBe(true);
-      expect(renderLoopAgentView(snapshot, 120, 24)[0]).toContain(`${ko}장 (${title})`);
+      expect(renderLoopAgentView(snapshot, 120, 24)[0]).toContain(`${en} LEAD · `); // 대표 12-21: the lead and its role stay visible
     }
   } finally { store.close(); rmSync(root, { recursive: true, force: true }); }
 }, 30000);

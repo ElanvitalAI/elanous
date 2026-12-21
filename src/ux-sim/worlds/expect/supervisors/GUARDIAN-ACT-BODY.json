@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GUARDIAN-ACT-BODY": {
+      "expect": "green",
+      "greenSince": "2026-12-21 GUARDIAN-ACT-BODY",
+      "cell": "GUARDIAN-ACT-BODY",
+      "reason": "One inbox pass executes a mapped guardian lever with a pre-action snapshot, act row and receipt. Unknown lever mail gets a no-door reply without voice or execution."
+    }
+  }
+}

@@ -1,0 +1,27 @@
+# CORE4-COUNCIL-WHOLE-BOARD (0.4.18 P0 · 대표 12-17 03:1x «COS·수호자 둘 다 굉장히 지능적이고 전체 판을 읽어야 · 읽는 수단도 줘야 ·
+# 외부 상황을 보고 1차원적 판단을 안 하게» · «OP·COS·수호자·TC 4개가 큰 역할 — 맥락도 가장 많은 정보를 받아야 하고 서브 조율자 문제를
+# 같이 풀어야»). The board@1 read (src/coordination/board.ts · `eln fed board`) is folded ONCE per tick and read by the four core organs.
+# S: 12-17 02:xx GATE-DESK asked +4 pregate · GUARDIAN's lease door refused «빈 후보 호스트 없음» (on-demand catalog only) while the spot
+#    graph launched on the same ask · stage-slots test cap was already 20 · the real bound was the per-host slot cap of the desk · the
+#    spot rows of host@1 and the world registry had split · each organ concluded from its own piece.
+# A: this file says only WHO reads WHICH share of the same board — no host, no number of the world. Shares are contradiction kinds
+#    (board.ts ContradictionKind) and sub-coordinators; a sub's block (refused twice · Rx overdue · owner without a body) rises to the
+#    core organ whose subs list holds it.
+schema: core4-council@1
+members:
+  # TC = 기술 파이프라인 (하위 조율자 다섯 · 단계 흐름 부족)
+  TC:       { share: tech-pipeline, subs: [TRAIN-MANAGER, REVIEW-LOOP, JUDGE-BUTLER, GATE-DESK, RUN-DOCTOR], kinds: [flow-short, sub-blocked] }
+  # 수호자 = 자원·호스트·스팟·보급 (임대 거절 · 기관 사이 이견 · 호스트별 슬롯 상한 · 원장 불일치)
+  GUARDIAN: { share: resources, subs: [], kinds: [refused-while-idle, organs-disagree, per-host-slot-cap, ledger-split] }
+  # COS = 우편·카드·처방 이행 추적 (기한 지난 처방 · 몸 없는 주인 → 대리)
+  COS:      { share: tracking, subs: [], kinds: [rx-overdue, rx-owner-no-body, source-unreadable] }
+  # OP = 조직·KPI·국면 (주인 몸 없음은 조직 결함 · KPI 나무 빨강)
+  OP:       { share: org, subs: [], kinds: [rx-owner-no-body, kpi-red] }
+# a sub-coordinator's requests refused this many times in the window = blocked → rises to its core organ
+escalate: { refusals_min: 2 }
+# the window the board reads decisions in (lease answers · spot decisions)
+window_min: 120
+# a loop body whose last tick is older than this has no living body (the Rx owner check)
+body_max_age_min: 30
+# a board card older than this is not a judgement input (the reader re-reads the board)
+card_max_age_min: 15

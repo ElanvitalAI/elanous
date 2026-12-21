@@ -39,7 +39,7 @@ export interface DrLadderPolicy {
   approval: Record<'A_MSB1' | 'B_CLOUD' | 'R_RETURN', { by: 'OP' | 'CROWN'; autoAfterMin: number | null }>;
   promotion: { dryRun: boolean; cloudTarget: string };
   telegram: { channel: string; testChannel: string; simMark: string; unsentMax: number };
-  paths: { stateDir: string; decisionsDir: string; hold: string; lease: string };
+  paths: { livenessLedger: string; stateDir: string; decisionsDir: string; hold: string; lease: string };
 }
 
 const num = (v: unknown, w: string): number => { if (typeof v !== 'number' || !Number.isFinite(v) || v < 0) throw new Error(`hq-dr-ladder: ${w} must be a non-negative number`); return v; };
@@ -68,7 +68,7 @@ export function loadDrLadderPolicy(path = DR_LADDER_POLICY): DrLadderPolicy {
     approval: { A_MSB1: rung('A_MSB1'), B_CLOUD: rung('B_CLOUD'), R_RETURN: rung('R_RETURN') },
     promotion: { dryRun: pr.dry_run !== false, cloudTarget: typeof pr.cloud_target === 'string' ? pr.cloud_target : 'hq-cloud' },
     telegram: { channel: str(tg.channel, 'telegram.channel'), testChannel: str(tg.test_channel, 'telegram.test_channel'), simMark: str(tg.sim_mark, 'telegram.sim_mark'), unsentMax: num(tg.unsent_max, 'telegram.unsent_max') },
-    paths: { stateDir: str(p.state_dir, 'paths.state_dir'), decisionsDir: str(p.decisions_dir, 'paths.decisions_dir'), hold: str(p.hold, 'paths.hold'), lease: str(p.lease, 'paths.lease') },
+    paths: { livenessLedger: str(p.liveness_ledger, 'paths.liveness_ledger'), stateDir: str(p.state_dir, 'paths.state_dir'), decisionsDir: str(p.decisions_dir, 'paths.decisions_dir'), hold: str(p.hold, 'paths.hold'), lease: str(p.lease, 'paths.lease') },
   };
   // 대표 «1시간 이내»: every automatic approval must land before the deadline, and the decision card before both.
   for (const k of ['A_MSB1', 'B_CLOUD'] as const) {

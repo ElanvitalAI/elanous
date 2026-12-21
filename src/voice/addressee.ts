@@ -35,7 +35,9 @@ export function createAddresseeGate(source: 'mic' | 'popup') {
     if (prefix && /^주변 대화 보여줘[.!?]*$/.test(body)) {
       return { kind: 'recall', text: [previous, latest].filter(Boolean).join(' · ') || '주변 대화 없음' };
     }
-    if (prefix && (koreanRequest.test(body) || englishRequest.test(body) || politeRequest.test(body))) {
+    // An app-qualified instruction keeps its target, but tests the task verb.
+    const request = body.replace(/^[^:]{1,60}:\s*/, '');
+    if (prefix && (koreanRequest.test(request) || englishRequest.test(request) || politeRequest.test(request))) {
       return { kind: 'command', text: body };
     }
     if (!prefix && source === 'popup' && popupOperation.test(text)) return { kind: 'command', text };

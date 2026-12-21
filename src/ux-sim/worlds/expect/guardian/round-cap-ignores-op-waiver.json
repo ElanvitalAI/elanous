@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/ROUND-CAP-IGNORES-OP-WAIVER": {
+      "expect": "green",
+      "greenSince": "2026-12-21 ROUND-CAP-IGNORES-OP-WAIVER",
+      "reason": "A PR over the review round cap that holds a valid OP core waiver on its exact head is queued and released as op-core-waiver; the same PR without a waiver stays capped and is skipped as review-fail because its saved failures still stand."
+    }
+  }
+}

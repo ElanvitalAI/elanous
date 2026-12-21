@@ -911,16 +911,16 @@ export type AdminRunner = (lines: string[]) => { approved: boolean; codes: numbe
 /** `--fix --yes`: user-level fix lines first (each once, through the platform shell), then every line that needs an administrator in
  *  ONE elevated run (ONBOARD-ELEVATE-ONCE) — without an admin runner (not Windows, or a remote session) those lines are reported, not
  *  run. Person-only rows are listed, never run. */
-/** One fix line's outcome. `error` = the line threw (its message) · `warning` = it finished but left something behind. */
+/** One fix line's outcome. `error` = a thrown message or a diagnostic supplied by the repair · `warning` = it finished but left something behind. */
 export type OnboardingFixRan = { id: string; line: string; code: number; admin?: boolean; error?: string; warning?: string };
 /** Runs one fix line. `warning` = a leftover that does not change `code` (a locked staging folder). */
 export type OnboardingFixRunner = (line: string, step?: { id: string; pwsh?: string; fallback?: string }) =>
-  { code: number; output: string; shellPath?: string; warning?: string };
+  { code: number; output: string; shellPath?: string; error?: string; warning?: string };
 
 /** WIN-DOCTOR-FIX-ROW-ISOLATION — one line's exception is that line's failure, never the whole run's (12-18 arm64 clean user: the
  *  Python line's staging EPERM stopped `--fix` before the pwsh-runtime line). No line depends on an earlier one succeeding — a
  *  non-zero line already let the next run, and the onboarding policy declares no ordering beyond «powershell-7 first». */
-function runFixLine(run: OnboardingFixRunner, line: string, step: { id: string; pwsh?: string; fallback?: string }) {
+function runFixLine(run: OnboardingFixRunner, line: string, step: { id: string; pwsh?: string; fallback?: string }): ReturnType<OnboardingFixRunner> {
   try { return run(line, step); }
   catch (e) {
     const err = e as NodeJS.ErrnoException;
@@ -944,7 +944,7 @@ export function applyOnboardingFixes(r: OnboardingReport, run: OnboardingFixRunn
     seen.add(row.fix);
     if (row.admin) { admin.push({ id: row.id, line: row.fix }); continue; }
     emit({ t: 'step', id: row.id, status: 'running', line: row.fix });
-    const res: ReturnType<OnboardingFixRunner> & { error?: string } = runFixLine(run, row.fix, { id: row.id, pwsh, fallback: row === first ? first.fallback : undefined });
+    const res = runFixLine(run, row.fix, { id: row.id, pwsh, fallback: row === first ? first.fallback : undefined });
     ran.push({ id: row.id, line: row.fix, code: res.code, ...(res.error && { error: res.error }), ...(res.warning && { warning: res.warning }) });
     emit({ t: 'step', id: row.id, status: res.code === 0 ? 'done' : 'failed', ...(res.shellPath && { shellPath: res.shellPath }),
       ...(res.error && { reason: res.error }), ...(res.warning && { warning: res.warning }) });
@@ -1051,7 +1051,7 @@ export function liveOnboardingFixRunner(platform: PlatformKey, parent = process.
     // Only repair Python here. Running the full doctor again would also apply unrelated fixes.
     if (platform === 'win32' && line === pythonFixLine) {
       const state = python().repair();
-      return { code: state.ok ? 0 : 1, output: state.value, ...(state.warning && { warning: state.warning }) };
+      return { code: state.ok ? 0 : 1, output: state.value, ...(!state.ok && { error: state.value }), ...(state.warning && { warning: state.warning }) };
     }
     const installing = windows && step?.id === 'powershell-7';
     const attempt = (command: string) => {

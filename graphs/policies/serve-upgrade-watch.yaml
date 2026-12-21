@@ -13,7 +13,8 @@ check_every_sec: 60
 # the new install must read the same for this long before the drain starts (an install mid-swap is not a target)
 settle_sec: 30
 # a drain still waiting after this many seconds writes one `upgrade-drain-slow` row (observation only — in-flight work is never cut)
-drain_warn_sec: 1800
+drain_warn_sec: 900
+receipt_rows: 20000
 # 75 = EX_TEMPFAIL: restarted by KeepAlive=true and by systemd Restart=on-failure alike
 exit_code: 75
 

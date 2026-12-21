@@ -88,6 +88,12 @@ export function selectLightCliRoute(args: readonly string[]): LightCliRoute | un
   if (!route) return undefined;
   if (route.argv0 && args[0] !== command[0]) return undefined;
   switch (route.id) {
+    case 'doctor': {
+      // Keep diagnostics and their pre-action hooks on the full registry.
+      const tail = args.slice(index + 1).filter(token => token !== '--json');
+      if (tail[0] !== 'remedy' && !(tail.length === 1 && ['--help', '-h', '--version', '-V'].includes(tail[0]!))) return undefined;
+      break;
+    }
     case 'q':
       if (!args.slice(index + 1).every(token => !token.startsWith('-') || ['--', '--raw', '-h', '--help'].includes(token))) return undefined;
       break;

@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"supervisors/GOAL-LAND-GATE-REQUIRE-CONTRACT-SCENE-PROOF":{"expect":"green","reason":"A live land tick lands only the head whose contract scene ran green; missing and unchecked scenes are refused contract-scene-absent as action-required mail and get a repair cell whose claim asks for the proof scene.","greenSince":"2026-12-21"}}}

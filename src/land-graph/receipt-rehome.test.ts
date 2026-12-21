@@ -59,6 +59,7 @@ kinds:
     retry_after_min: 60
     max_attempts: 2
 desk:
+  overrun_multiplier: 1
   lost_grace_min: 2
   keep_done_min: 1440
   submit_per_tick_max: 40

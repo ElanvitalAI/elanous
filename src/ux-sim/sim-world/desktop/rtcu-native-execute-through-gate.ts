@@ -4,10 +4,12 @@
 // E1: dangerous commands (repeat · out of target · irreversible without confirm · off the allowlist) → input 0 ·
 //     abort mid-input → applied 0 · no backend / no ledger / ledger fault / backend error → fail-closed.
 // Real-machine U1 (Windows x64 · Mac) runs the same plan once the native backends ship (RTCU-NATIVE-INPUT-ENGINE).
-import { appendFileSync, mkdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { createScreenLedger } from '../../../../apps/desktop/src/computer-use-ledger.js';
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { createComputerUseProvider, type ComputerUseHost } from '../../../graph-runner/capability-providers/computer-use.js';
-import { loadSupervisorPolicy } from '../../../graph-runner/capability-providers/computer-use-supervisor.js';
+import { attachComputerUseSupervisor, loadSupervisorPolicy } from '../../../graph-runner/capability-providers/computer-use-supervisor.js';
 import {
   createNativeComputerUseHost, type NativeInputBackend, type NativeInputCommand, type ScreenLedgerRow,
   type ScreenLedgerWriter,
@@ -31,6 +33,19 @@ export const gatedDrive: Drive = async (host, input, runId) => {
   const result = await createComputerUseProvider(host)({ graphId: SCENE_GRAPH, nodeId: SCENE_NODE, runId, outputs: {}, input });
   return { outcome: result.outcome, evidence: result.evidence as Fields | undefined };
 };
+
+/** Isolated single-step supervisor for the native permission and helper fixtures. */
+export async function supervisedStep(session: Awaited<ReturnType<ComputerUseHost['bind']>>,
+  command: { cmd_id: string; line: string }, signal: AbortSignal, mode = 'drive') {
+  const stateRoot = mkdtempSync(join(tmpdir(), 'rtcu-step-'));
+  try {
+    const supervisor = attachComputerUseSupervisor({ graphId: SCENE_GRAPH, nodeId: SCENE_NODE, runId: command.cmd_id,
+      targetApp: session.targetApp, goal: 'Exercise one input', irreversible: IRREVERSIBLE }, { stateRoot });
+    const stop = supervisor.preflight() ?? supervisor.command(command, { signal, mode });
+    if (stop) throw new Error(stop.kind);
+    try { return await session.execute(command, signal); } finally { supervisor.close('done'); }
+  } finally { rmSync(stateRoot, { recursive: true, force: true }); }
+}
 
 /** The synthetic OS input receiver: what the input layer received, and what it applied before any abort. */
 export function syntheticReceiver(during?: (signal: AbortSignal) => Promise<void>, fault?: boolean) {
@@ -239,6 +254,36 @@ export async function runNativeExecuteThroughGate(
   ctx.recorder.event('rtcu-native.mode-switch', { outcome: refused.outcome, brainCalls: gated.brain.calls.length });
   if (refused.outcome !== 'rejected' || gated.brain.calls.length || gated.receiver.received.length)
     return simWorldFailure(JSON.stringify({ refused, calls: gated.brain.calls }), 'execution mode opened before the screen ledger');
+  // Exercise the live adapter with the real desktop ledger and synthetic pixels and OS events.
+  const desktop = createScreenLedger({ dir: join(root, 'desktop'), allowedApps: [TARGET_APP] });
+  const planner = supervisedBrain(join(root, 'live'), [...normal, cmd('click submit', 1)]);
+  const { gateway, policy: budget, supervisor, transport } = planner.host;
+  const delivered: string[] = [];
+  const live = createNativeComputerUseHost({ gateway, policy: budget, supervisor, transport,
+    brain: (request, signal) => planner.host.bind(request, signal),
+    screen: { ledger: desktop, capture: async () => ({ app: TARGET_APP, width: 1, height: 1,
+      pixels: new Uint8Array(4), regions: [] }) },
+    backend: { platform: 'synthetic', async apply(action) {
+      if (desktop.rows().at(-1)?.result !== 'pending') throw new Error('missing pending row');
+      delivered.push(action.mode + ' ' + action.line);
+      return { applied: true };
+    } } });
+  const signal = new AbortController().signal;
+  const unreviewed = await live.bind({ data: { mode: 'dry-run' } }, signal, 'drive');
+  const bypass = await unreviewed.execute(normal[0]!, signal) as Fields;
+  await unreviewed.close();
+  if (bypass.ok !== false || delivered.length || desktop.rows().length)
+    return simWorldFailure('direct execute', 'unreviewed input reached the desktop');
+  const result = await drive(live, input('Fill the form', { mode: 'drive' }), 'run-live');
+  const results = desktop.rows().map(row => row.result);
+  ctx.recorder.event('rtcu-native.desktop-ledger', { mode: result.evidence?.mode, results,
+    applied: delivered.length, dangerous: delivered.filter(line => line.includes('submit')).length });
+  if (result.outcome !== 'needs-human' || result.evidence?.stopReason !== 'supervisor: unconfirmed-irreversible'
+    || result.evidence?.mode !== 'drive'
+    || !same(delivered, normalLines.map(line => 'drive ' + line))
+    || !same(results, normal.flatMap(() => ['pending', 'done']))
+    || JSON.stringify([desktop.rows(), result.evidence]).includes('hello'))
+    return simWorldFailure(JSON.stringify({ delivered, results }), 'live delivery or screen evidence diverged');
   return { ok: true };
 }
 

@@ -1,3 +1,4 @@
+import { stageSyntheticMacUpdate } from './desktop-mac-update.fixture.js';
 import { describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -11,7 +12,7 @@ function sha256Hex(content: string | Buffer): string {
   return createHash('sha256').update(content).digest('hex');
 }
 
-function createUploadFixture(root: string, version = '0.4.17') {
+async function createUploadFixture(root: string, version = '0.4.17') {
   const commit = 'd'.repeat(40);
   const prepared = join(root, 'prepared');
   const distDir = join(prepared, 'dist');
@@ -68,6 +69,7 @@ function createUploadFixture(root: string, version = '0.4.17') {
       verdict: 'pass',
       version,
       commit,
+      macUpdate: await stageSyntheticMacUpdate(root, unsignedDir, version),
       assetsDir: unsignedDir,
       assets: unsignedAssets,
       signing: 'mac-ad-hoc/windows-unsigned',
@@ -130,7 +132,7 @@ describe('desktop-assets-upload-node upload plan wiring', () => {
     for (const approvalOutcome of ['approved', 'ok'] as const) {
       const root = mkdtempSync(join(tmpdir(), 'desktop-upload-signed-'));
       try {
-        const fx = createUploadFixture(root);
+        const fx = await createUploadFixture(root);
         const gh = createFakeGhRunner();
         const context: GraphContext = {
           graphId: 'release-loop',
@@ -148,7 +150,8 @@ describe('desktop-assets-upload-node upload plan wiring', () => {
         expect(result.outcome).toBe('ok');
         expect(result.signed).toBe(true);
         expect(result.assetsDir).toBe(fx.signedDir);
-        expect(gh.uploadedFiles.every((file) => file.startsWith(fx.signedDir))).toBe(true);
+        expect(gh.uploadedFiles.every(file => file.startsWith(
+          /\.(zip|blockmap|yml)$/.test(file) ? fx.unsignedDir : fx.signedDir))).toBe(true);
         expect(gh.remoteAssets.find((asset) => asset.name === fx.exeName)?.digest).toBe(`sha256:${fx.signedExeSha}`);
         expect(readFileSync(join(fx.signedDir, fx.noticeName), 'utf8')).toContain('Authenticode signed');
       } finally {
@@ -160,7 +163,7 @@ describe('desktop-assets-upload-node upload plan wiring', () => {
   test('rejection, timeout/error, fallback, or absent sign receipt uploads unsigned desktop-build assets', async () => {
     const cases: Array<{
       name: string;
-      outputs: (fx: ReturnType<typeof createUploadFixture>) => Record<string, Record<string, unknown>>;
+      outputs: (fx: Awaited<ReturnType<typeof createUploadFixture>>) => Record<string, Record<string, unknown>>;
       expectedReason: string;
     }> = [
       {
@@ -218,7 +221,7 @@ describe('desktop-assets-upload-node upload plan wiring', () => {
     for (const item of cases) {
       const root = mkdtempSync(join(tmpdir(), `desktop-upload-${item.name}-`));
       try {
-        const fx = createUploadFixture(root);
+        const fx = await createUploadFixture(root);
         const gh = createFakeGhRunner();
         const context: GraphContext = {
           graphId: 'release-loop',
@@ -246,7 +249,7 @@ describe('desktop-assets-upload-node upload plan wiring', () => {
     for (const decision of ['approved', 'rejected'] as const) {
       const root = mkdtempSync(join(tmpdir(), `desktop-upload-graph-${decision}-`));
       try {
-        const fx = createUploadFixture(root);
+        const fx = await createUploadFixture(root);
         const gh = createFakeGhRunner();
         const runBash = async (_body: string, opts: { env?: NodeJS.ProcessEnv }) => {
           const ctx = JSON.parse(readFileSync(opts.env!.ELANOUS_GRAPH_CONTEXT!, 'utf8')) as GraphContext;
@@ -299,7 +302,8 @@ describe('desktop-assets-upload-node upload plan wiring', () => {
         expect(resumed.path).toContain('desktop-assets-upload');
         const expectedSha = decision === 'approved' ? fx.signedExeSha : fx.unsignedExeSha;
         const expectedDir = decision === 'approved' ? fx.signedDir : fx.unsignedDir;
-        expect(gh.uploadedFiles.every((file) => file.startsWith(expectedDir))).toBe(true);
+        expect(gh.uploadedFiles.every(file => file.startsWith(
+          /\.(zip|blockmap|yml)$/.test(file) ? fx.unsignedDir : expectedDir))).toBe(true);
         expect(gh.remoteAssets.find((asset) => asset.name === fx.exeName)?.digest).toBe(`sha256:${expectedSha}`);
       } finally {
         rmSync(root, { recursive: true, force: true });

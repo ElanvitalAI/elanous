@@ -131,6 +131,13 @@ function fixturePackRoot(): string {
 }
 
 describe('pack refs', () => {
+  test('a shared scene ID still requires a world', () => {
+    const packRoot = fixturePackRoot();
+    writeFileSync(join(packRoot, 'packs', 'beta', 'other.yaml'),
+      'schema: 1\nworld: beta\nscenarios:\n  - { id: A-ONE, module: src/ux-sim/sim-world/beta/other.ts }\n');
+    expect(() => resolveSimKitPackRef('A-ONE', { packRoot })).toThrow('ambiguous');
+  });
+
   test('world · world/shard · world/SCENE · shard file · ambiguity', () => {
     const packRoot = fixturePackRoot();
     expect(resolveSimKitPackRef('alpha', { packRoot })).toEqual({ ref: 'alpha', world: 'alpha', scenes: ['A-ONE', 'A-TWO'], kind: 'world' });

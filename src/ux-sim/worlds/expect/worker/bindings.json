@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "worker/WORKER-BINDINGS": {
+      "expect": "green",
+      "greenSince": "2026-12-01 WORKER-UNIFY-E2E-ONE-REGISTRY + ELS-AGENT-DIRECT-MESSAGE",
+      "reason": "Equal envelope semantics across msg-store · els-control · http bindings and identical worker state across REST /v1/workers, snapshot, SSE watch, and unified projection + ELS-AGENT-DIRECT-MESSAGE authenticated direct-message channel across els-control-door (real unix socket), msg-store, and acp with fail-closed refusals (5 seeds · legacy+graph)"
+    }
+  }
+}

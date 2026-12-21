@@ -8,6 +8,7 @@
 // sign-refused — the owner must produce a receipt, the butler cannot sign them). The lever re-requests that supply in one mail to the
 // supply member (DSP · the hands' assigner), oldest first. A queue with no evidence-lane cell = nothing to re-request (the jam is the
 // butler's own signing or a human judge) → the lever fails and the hook hands the row up with that reason.
+import { loopDirectoryId, organId } from '../../loop-agent/organ-id.js';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { BUTLER_SEAT } from '../../judge-butler/memory.js';
@@ -64,15 +65,15 @@ export function liveLevers(address: string, stateRoot: string, post?: (key: stri
   const b = require('./rx-levers-bodies.js') as typeof import('./rx-levers-bodies.js');
   const { readLoopAgentFacts } = require('../liaison/index.js') as typeof import('../liaison/index.js');
   const idOf = (a: string) => readLoopAgentFacts().find(x => x.address?.toUpperCase() === a.toUpperCase())?.id ?? null;
+  address = organId(address);
   const me = idOf(address);
   if (me === 'train-manager') return { 'land-repair-lane': b.landRepairLaneLever(b.liveLandRepairPorts(stateRoot)) };
-  if (me === 'review-loop') return { 'reviewer-swap': b.reviewerSwapLever(b.liveReviewSwapPorts(stateRoot)) };
   if (me === 'run-doctor') return { relaunch: b.relaunchLever(b.liveRelaunchPorts(stateRoot)), 'hand-tab-restart': b.handTabRestartLever({ graph: 'hand-tab-health', fire: b.liveRelaunchPorts(stateRoot).fire }) };
   // ORG-SUPPLY-UNDER-TC (지시 12-18): the supply organs' levers
   if (me === 'brd') return { 'brd-ready-refill': b.brdReadyRefillLever(b.liveBrdRefillPorts(stateRoot)) };
   if (me === 'dsp') return { 'dsp-reassign': b.dspReassignLever(b.liveDspReassignPorts(stateRoot)) };
   if (me === 'gate-desk') return { 'gate-room-request': b.gateRoomRequestLever(b.liveGateRoomPorts(stateRoot)) };
-  if (address.toUpperCase() !== BUTLER_SEAT) return {};
+  if (address !== organId(BUTLER_SEAT)) return {};
   const { butlerHome } = require('../../judge-butler/memory.js') as typeof import('../../judge-butler/memory.js');
   const send = post ?? ((key: string, to: string, body: string) => {
     const m = require('../../msg/msg-store.js') as typeof import('../../msg/msg-store.js');
@@ -81,7 +82,7 @@ export function liveLevers(address: string, stateRoot: string, post?: (key: stri
     const store = m.openMsgStore(defaultMsgStorePath(stateRoot)); // the store of THIS state root (a temp root never mails the live one)
     try { appendOnce(store, key, () => ({ from: BUTLER_SEAT, to, kind: 'request', intent: 'request', refs: [key], body })); } finally { store.close(); }
   });
-  return { 'judge-evidence-rerequest': judgeEvidenceRerequestLever(butlerHome(stateRoot), send) };
+  return { 'reviewer-swap': b.reviewerSwapLever(b.liveReviewSwapPorts(stateRoot)), 'judge-evidence-rerequest': judgeEvidenceRerequestLever(butlerHome(stateRoot), send) };
 }
 
 /** The shared tick door's call (fail-open): the hook for this sub's address · null = not a governed sub or the hook failed (why). */
@@ -90,7 +91,13 @@ export function liveSubRxTick(stateRoot: string, address: string | null | undefi
   try {
     const { subRxTick, loadRxLeverPolicy } = require('./rx-sub-hook.js') as typeof import('./rx-sub-hook.js');
     const policy = loadRxLeverPolicy();
-    const governed = !!policy.levers[address.trim().toUpperCase()];
+    // JUDGE-SELF-BREACH-ALIAS: a worker whose address #49137 aliased to a merged lead (PR-LEAD → RUN-DOCTOR · RAIL-CANARY →
+    // RELEASE-ROCKET · JUDGE-BUTLER → REVIEW-LOOP) does not tick the lead's TC rows from its own home — the lead's tick does.
+    // The alias resolves mail, not who acts. An address with its own row keeps it.
+    const raw = address.trim().toUpperCase();
+    if (!policy.levers[raw] && organId(raw) !== raw) return { result: null, why: null };
+    address = organId(address);
+    const governed = !!policy.levers[address];
     const result = subRxTick({ stateRoot, actor: address, now, policy,
       levers: governed ? liveLevers(address, stateRoot) : {},
       organIds: governed ? undefined : [policy.organ] });
@@ -102,6 +109,7 @@ export function liveSubRxTick(stateRoot: string, address: string | null | undefi
 /** The shared tick door's call by loop-agent id (the address comes from the loop-agent facts · liaison) · fail-open. */
 export function liveSubRxTickFor(stateRoot: string, agentId: string, now = new Date()): { result: SubRxResult | null; why: string | null } {
   try {
+    agentId = loopDirectoryId(agentId);
     const { readLoopAgentFacts } = require('../liaison/index.js') as typeof import('../liaison/index.js');
     const address = readLoopAgentFacts().find(a => a.id === agentId)?.address ?? null;
     return liveSubRxTick(stateRoot, address, now);

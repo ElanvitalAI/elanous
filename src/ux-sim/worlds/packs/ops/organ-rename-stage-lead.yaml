@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: ORGAN-RENAME-STAGE-LEAD
+    module: src/ux-sim/sim-world/ops/organ-rename-stage-lead.ts

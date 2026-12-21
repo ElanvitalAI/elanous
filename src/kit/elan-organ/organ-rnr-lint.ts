@@ -26,6 +26,9 @@ import { parseOrganSpec } from './spec.js';
 export const RNR_ORGANS: Readonly<Record<string, { readonly owner: string; readonly space?: string; readonly complete?: boolean }>> = {
   op: { owner: 'OP' },
   tc: { owner: 'TC', space: 'TC', complete: true },
+  // GRD-SPACE-ORG-RENAME (대표 12-21): the guardian space — every loop child of GUARDIAN (WATCH · DUTY · MEMORY · TRIGGER) sits in GRD ·
+  // no organ.yaml yet (members empty) and HEAL runs inside the guardian body (no agent.yaml) — so not `complete`.
+  grd: { owner: 'GUARDIAN', space: 'GRD' },
 };
 
 export interface OrganRnrInput {

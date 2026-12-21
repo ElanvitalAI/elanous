@@ -34,7 +34,7 @@ export async function reconcileStep(root: string, deps: ReconcileDeps): Promise<
   const inventory = await reconcileCloudInventory({ apply: true, ...deps, previous: readInventoryPrevious(root) });
   const rep: ReconcileReport = inventory.report;
   mkdirSync(dir(root), { recursive: true });
-  writeFileSync(join(dir(root), 'inventory.json'), `${JSON.stringify({ at: inventory.at, status: inventory.status, incidents: inventory.incidents,
+  writeFileSync(join(dir(root), 'inventory.json'), `${JSON.stringify({ at: inventory.at, status: inventory.status, excluded: inventory.excluded, incidents: inventory.incidents,
     deadlines: inventory.deadlines, costReport: inventory.costReport, costReportAt: inventory.costReportAt })}\n`);
   writeFileSync(join(dir(root), 'last.json'), `${JSON.stringify(rep)}\n`);
   appendFileSync(join(dir(root), 'reconcile.jsonl'), `${JSON.stringify({ at: rep.at, measured: rep.measured, drift: rep.drift.map(d => `${d.kind}:${d.host}`), applied: rep.applied, proposed: rep.proposed.length, escalations: rep.escalations.length,

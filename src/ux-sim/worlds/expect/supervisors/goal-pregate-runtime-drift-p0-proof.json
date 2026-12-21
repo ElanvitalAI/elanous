@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-PREGATE-RUNTIME-DRIFT-P0-PROOF": {
+      "expect": "green",
+      "reason": "Doctor reports stale, empty and missing runtime copies and refuses an unreadable origin.",
+      "greenSince": "SCENE-AUTHOR-AA76D7C05D14D1F89B26586D"
+    }
+  }
+}

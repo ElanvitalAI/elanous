@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LAND-TRAIN-BATCH-ZERO": {
+      "expect": "green",
+      "greenSince": "2026-12-21 LAND-TRAIN-BATCH-ZERO",
+      "reason": "The fed KPI reports intake, batch size and idle time, and accepts the sample only at three in-window takes."
+    }
+  }
+}

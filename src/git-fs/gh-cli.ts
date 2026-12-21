@@ -162,7 +162,7 @@ function shouldRetry(args: string[], attempt: number, run: RawGhRun & { refused?
 }
 
 /** Where one gh child runs: cwd / env (GH_REPO) / timeout / binary (the land graph's LAND_GRAPH_GH test shim). */
-export interface GhRunOptions { canary?: CanaryPublication; cwd?: string; env?: NodeJS.ProcessEnv; timeoutMs?: number; bin?: string }
+export interface GhRunOptions { singleAttemptActor?: string; caller?: string; canary?: CanaryPublication; cwd?: string; env?: NodeJS.ProcessEnv; timeoutMs?: number; bin?: string }
 
 /** The governor of this process (kit/gh-governor · graphs/policies/gh-governor.yaml) · null = policy unreadable → pass-through. */
 export function liveGhGovernor(): GovernorDeps | null {
@@ -208,7 +208,11 @@ export function ghDoorText(args: readonly string[], timeoutMs: number): string {
 }
 
 export function runGhCliWithResult(args: string[], opts: GhRunOptions = {}): GhCliResult {
-  const governor = liveGhGovernor();
+  const base = liveGhGovernor();
+  // One reserved read = one accounted attempt, even on transient transport errors.
+  if (opts.singleAttemptActor && !base) throw new Error('GitHub governor unavailable');
+  const live = opts.singleAttemptActor && base ? { ...base, actor: opts.singleAttemptActor, requireLedger: true } : base;
+  const governor = live && opts.caller ? { ...live, caller: opts.caller } : live;
   // GH-QUOTA-BURN-1204: a read git (or the shared open-PR snapshot) answers exactly never reaches GitHub (kit/gh-proxy/local-answer.ts).
   if (!opts.bin) {
     const local = localGhAnswer(args, opts.cwd ?? process.cwd(), governor
@@ -265,7 +269,7 @@ export function runGhCliWithResult(args: string[], opts: GhRunOptions = {}): GhC
         const result = spawnSync(opts.bin ?? 'gh', effectiveArgs, { maxBuffer: Infinity, ...(opts.cwd ? { cwd: opts.cwd } : {}), env: doorEnv(opts.env), ...(timeoutMs ? { timeout: timeoutMs } : {}) });
         return { stdout: asBuffer(result.stdout), stderr: Buffer.concat([asBuffer(result.stderr), result.error ? Buffer.from(String(result.error)) : Buffer.alloc(0)]), status: result.status };
       });
-      if (!shouldRetry(effectiveArgs, attempt, last)) break;
+      if (opts.singleAttemptActor || !shouldRetry(effectiveArgs, attempt, last)) break;
     }
   } finally {
     prSupersede.cleanup();
@@ -276,12 +280,12 @@ export function runGhCliWithResult(args: string[], opts: GhRunOptions = {}): GhC
   return ghResult(effectiveArgs, last.stdout, stampNote.length ? Buffer.concat([stampNote, last.stderr]) : last.stderr, last.status, last.refused);
 }
 
-function spawnGh(args: string[], cwd?: string): Promise<{ stdout: Buffer; stderr: Buffer; status: number | null }> {
+function spawnGh(args: string[], cwd?: string, timeout?: number): Promise<{ stdout: Buffer; stderr: Buffer; status: number | null }> {
   return new Promise((resolve) => {
     const out: Buffer[] = [];
     const err: Buffer[] = [];
     let child: ReturnType<typeof spawn>;
-    try { child = spawn('gh', args, { stdio: ['ignore', 'pipe', 'pipe'], env: doorEnv(undefined), ...(cwd ? { cwd } : {}) }); }
+    try { child = spawn('gh', args, { stdio: ['ignore', 'pipe', 'pipe'], env: doorEnv(undefined), ...(timeout ? { timeout, killSignal: 'SIGKILL' as const } : {}), ...(cwd ? { cwd } : {}) }); }
     catch (e) { resolve({ stdout: Buffer.alloc(0), stderr: Buffer.from(String(e)), status: null }); return; }
     child.stdout?.on('data', (chunk: Buffer) => out.push(chunk));
     child.stderr?.on('data', (chunk: Buffer) => err.push(chunk));
@@ -302,7 +306,7 @@ export function readIssueCommentRows(slug: string, pr: number, opts: GhRunOption
 
 /** Same gateway without blocking the event loop — for daemon request handlers. */
 /** `opts.cwd` = the repo gh resolves `{owner}/{repo}` in (TRAIN-SERVE-LOOP-STARVE: the serve reads LAND_TRAIN_REPO, not its own cwd). */
-export async function runGhCliWithResultAsync(args: string[], opts: Pick<GhRunOptions, 'cwd'> = {}): Promise<GhCliResult> {
+export async function runGhCliWithResultAsync(args: string[], opts: Pick<GhRunOptions, 'cwd' | 'timeoutMs'> & { singleAttempt?: boolean } = {}): Promise<GhCliResult> {
   const governor = liveGhGovernor();
   // MAIN-PROTECT-LAND-STAMP: the same decision as the blocking gateway (refuse a hand's stamp write · a train merge stamps first).
   const stamp = landTrainStampDecision(governor?.policy, governor ? governorWho(governor).actor : '', args);
@@ -315,8 +319,8 @@ export async function runGhCliWithResultAsync(args: string[], opts: Pick<GhRunOp
   }
   let last: RawGhRun & { refused?: 'cooldown' | 'budget' } = { stdout: Buffer.alloc(0), stderr: Buffer.alloc(0), status: null };
   for (let attempt = 1; attempt <= MAX_GH_RETRY_ATTEMPTS; attempt++) {
-    last = await governGhRunAsync(governor, args, () => spawnGh(args, opts.cwd));
-    if (!shouldRetry(args, attempt, last)) break;
+    last = await governGhRunAsync(governor, args, () => spawnGh(args, opts.cwd, opts.timeoutMs));
+    if (opts.singleAttempt || !shouldRetry(args, attempt, last)) break;
   }
   return ghResult(args, last.stdout, stampNote.length ? Buffer.concat([stampNote, last.stderr]) : last.stderr, last.status, last.refused);
 }

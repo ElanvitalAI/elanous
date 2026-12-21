@@ -22,7 +22,7 @@ describe('graphs/contracts/pipeline.yaml', () => {
   test('parses: four stages in order, one A each, landable clauses', () => {
     const c = contract();
     expect([...c.order]).toEqual(['pregate', 'review', 'land', 'judge']);
-    expect([...c.stages.values()].map(s => `${s.id}:${s.A}`)).toEqual(['pregate:GATE-DESK', 'review:REVIEW-LOOP', 'land:TRAIN-MANAGER', 'judge:JUDGE-BUTLER']);
+    expect([...c.stages.values()].map(s => `${s.id}:${s.A}`)).toEqual(['pregate:GATE-DESK', 'review:REVIEW-LOOP', 'land:TRAIN-MANAGER', 'judge:REVIEW-LOOP']);
     expect(c.capacityOwner.A).toBe('COS');
     expect(c.supplyOwner.A).toBe('GUARDIAN');
     expect(c.landable.map(l => l.id)).toContain('security4-reviewed');

@@ -23,7 +23,7 @@ function repo() {
     if (r.status !== 0) throw new Error(`git ${args.join(' ')}: ${r.stderr}`);
     return r.stdout.trim();
   };
-  const git = (args: readonly string[]) => { const r = spawnSync('git', [...args], { cwd: dir, encoding: 'utf8' }); return { status: r.status, stdout: r.stdout ?? '' }; };
+  const git = (args: readonly string[], opts?: { input: string }) => { const r = spawnSync('git', [...args], { cwd: dir, input: opts?.input, encoding: 'utf8' }); return { status: r.status, stdout: r.stdout ?? '' }; };
   const put = (files: Record<string, string>, msg: string) => {
     for (const [f, c] of Object.entries(files)) { mkdirSync(dirname(join(dir, f)), { recursive: true }); writeFileSync(join(dir, f), c); }
     run('add', '-A'); run('commit', '-q', '-m', msg); return run('rev-parse', 'HEAD');
@@ -111,7 +111,7 @@ describe('SMART-RECEIPT-GAPS-PREGATE — same bytes is no touch', () => {
     const s = stage('src/x/a.ts');
     try {
       s.run('checkout', '-q', 'main');
-      s.put({ 'src/x/a.test.ts': 'main test\n' }, 'main test');
+      s.put({ 'src/x/a.test.ts': 'main;test\n' }, 'main test');
       s.run('update-ref', 'refs/remotes/origin/main', 'main');
       // the new head was cut before this main commit: the test file main changed is not in the head → the land merges new bytes
       expect(pregateCarryTouched(s.git, { base: s.m0, focused: ['src/x/a.test.ts'], head: s.old }, s.newHead, 'origin/main', 6000, ON)).toMatch(/a\.test\.ts/u);

@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test';
+import { DESKTOP_BROWSER_TOOL_NAMES } from '../src/tool-runtime/desktop-browser-catalog.js';
 import { Command } from 'commander';
 
 import {
@@ -87,8 +88,9 @@ describe('🔌 Commander 등록 — 🩸 「만들었는데 안 닿는다」를 
     registerBrowserAnnotateCommand(program);
     return program.commands.find((c) => c.name() === 'browser')!;
   };
-  test('`browser` 아래 서브커맨드 셋이 «전부» 있다', () => {
-    expect(registered().commands.map((c) => c.name()).sort()).toEqual(['annotate', 'chart', 'clear']);
+  test('browser preserves annotation commands alongside all catalog verbs', () => {
+    const verbs = DESKTOP_BROWSER_TOOL_NAMES.map(name => name.replace(/^desktop_browser_/, ''));
+    expect(registered().commands.map(c => c.name()).sort()).toEqual(['annotate', 'chart', 'clear', ...verbs].sort());
   });
   test('셋 다 `--port` 를 갖는다 ⊕ annotate 는 --shapes · chart 는 --candles', () => {
     const byName = new Map(registered().commands.map((c) => [c.name(), c.options.map((o) => o.long)]));

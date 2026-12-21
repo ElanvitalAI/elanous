@@ -109,7 +109,8 @@ export async function routeElsHttp(core: ElsCore, hostName: string, method: stri
     return json(done.exitCode === 0 ? 200 : done.exitCode === 2 ? 400 : 409, done);
   }
   if (method === 'POST' && url.pathname === '/els/new' && info.policy) return routeNew(core, info);
-  if (method === 'POST' && url.pathname === '/els/close' && info.policy) return routeClose(core, hostName, info);
+  if (method === 'POST' && ['/els/close', '/els/close-idle-duplicate'].includes(url.pathname) && info.policy)
+    return routeClose(core, hostName, info, url.pathname !== '/els/close');
   if (method === 'POST' && url.pathname === '/els/resize' && info.policy) return routeResize(core, hostName, info);
   if (method !== 'GET') return json(405, { error: 'read-only: GET only' });
   if (url.pathname === '/els/ls') {
@@ -220,7 +221,7 @@ async function routeNew(core: ElsCore, info: ElsHttpRequestInfo): Promise<{ stat
 }
 
 /** POST /els/close — close one pane of this host: `address` = ws/tab/pane of this host, or a bare pane id. */
-async function routeClose(core: ElsCore, hostName: string, info: ElsHttpRequestInfo): Promise<{ status: number; body: string }> {
+async function routeClose(core: ElsCore, hostName: string, info: ElsHttpRequestInfo, duplicate: boolean): Promise<{ status: number; body: string }> {
   const policy = info.policy!;
   const source = info.source ?? '';
   if (!policy.allows(source)) {
@@ -239,7 +240,7 @@ async function routeClose(core: ElsCore, hostName: string, info: ElsHttpRequestI
     ? address.host === '' || address.host === hostName ? core.locate(address.ws, address.tab, address.pane) : undefined
     : core.paneExists(request.address);
   if (!paneId) { policy.audit({ source, op: 'close', from: request.from, address: request.address, result: 'unknown pane' }); return json(404, { error: 'unknown pane' }); }
-  const done = await core.close(paneId);
+  const done = duplicate ? core.closeDuplicate(paneId, request as Parameters<ElsCore['closeDuplicate']>[1]) : await core.close(paneId);
   policy.audit({ source, op: 'close', from: request.from, address: request.address, result: done.message });
   return done.exitCode === 0 ? json(200, { message: done.message }) : json(done.exitCode === 2 ? 400 : 409, { error: done.message });
 }
@@ -330,7 +331,8 @@ function serveHttpAttach(core: ElsCore, hostName: string, policy: ElsDoPolicy, r
     res.write(`${JSON.stringify(value)}\n`);
     return true;
   };
-  const stop = (): void => { closed = true; if (timer !== undefined) clearInterval(timer); };
+  const detach = core.trackView(paneId, res);
+  const stop = (): void => { detach(); closed = true; if (timer !== undefined) clearInterval(timer); };
   const tick = async (): Promise<void> => {
     if (busy || closed || res.destroyed) return;
     busy = true;

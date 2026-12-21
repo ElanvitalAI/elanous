@@ -1,13 +1,10 @@
-// Presentation only. The English titles may also name independent services.
-// Never pass a rendered title to a command, message store or policy lookup.
-const titles = new Map([
-  ['GATE-DESK', '게이트장 (GATE-LEAD)'],
-  ['REVIEW-LOOP', '리뷰장 (REVIEW-LEAD)'],
-  ['JUDGE-BUTLER', '판정장 (JUDGE-LEAD)'],
-  ['TRAIN-MANAGER', '착지장 (LAND-LEAD)'],
-]);
+import { leadName } from '../loop-agent/organ-id.js';
 
-/** Accept the address or the lowercase loop id at the point of rendering. */
+// Presentation only. LEAD-NAMES-CANONICAL (대표 12-21 08:3x «영문 이름만 · -LEAD 접미 없음»): the names come from
+// graphs/policies/liaison-map.yaml (one source) — e.g. TRAIN-MANAGER → LAND · GATE-DESK → GATE · PR-LEAD → PR.
+// Never pass a rendered title to a command, message store or policy lookup.
+
+/** Accept the address, a «…-LEAD» alias or the lowercase loop id at the point of rendering. */
 export function stageLabel(id: string, fallback = id): string {
-  return titles.get(id.toUpperCase()) ?? fallback;
+  try { return leadName(id) ?? fallback; } catch { return fallback; }
 }

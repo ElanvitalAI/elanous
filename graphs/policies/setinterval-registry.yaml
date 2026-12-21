@@ -3,6 +3,10 @@
 # New resident setInterval timers without a registry row fail pregate RED. Burn down via `bun run scripts/ratchets/setinterval-hidden-sched.ts --update`.
 version: 1
 entries:
+  - file: src/land-graph/train/main-refresh.ts
+    count: 2
+    status: registered
+    reason: MAIN-STATUS-PER-HEAD-STALE-2 — poll origin/main during train serve and abort superseded checks. Both use main-red.yaml poll_sec and stop on shutdown or check completion.
   - file: src/llm/brain-relay/serve.ts
     count: 1
     status: registered

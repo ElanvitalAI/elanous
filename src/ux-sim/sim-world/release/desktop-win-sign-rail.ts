@@ -1,3 +1,4 @@
+import { stageSyntheticMacUpdate } from '../../../../scripts/release-loop/desktop-mac-update.fixture.js';
 import { fakeScp } from '../../../../scripts/release-loop/desktop-win-sign-scp.fixture.js';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
@@ -59,7 +60,7 @@ function collectDiskText(root: string): string {
   return out.join('\n');
 }
 
-function setupCase(baseDir: string, caseName: string, version: string, graphName: string, signStep: string) {
+export function setupCase(baseDir: string, caseName: string, version: string, graphName: string, signStep: string) {
   const commit = 'c'.repeat(40);
   const caseDir = join(baseDir, caseName);
   const prepared = join(caseDir, 'prepared');
@@ -346,6 +347,7 @@ export const simWorldScenarios = [{
       assert.equal(res1.signed, true);
       assert.equal(case1StdinSeen, true, 'secrets must arrive over ssh stdin');
       assert.equal(case1Cleaned, true, 'remote temp dir must be cleaned');
+      case1.context.outputs['desktop-build']!.macUpdate = await stageSyntheticMacUpdate(case1.caseDir, case1.assetsDir, version);
       const approvedUploadCtx = uploadContext(case1.context, {
         [signStep]: res1 as unknown as Record<string, unknown>,
         [hitlStep]: { outcome: 'approved' },

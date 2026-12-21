@@ -123,6 +123,9 @@ test(scene + ' · M2 independent desk demand survives missing snapshot and ages 
     expect(w.fleet().workers.map(r => r.stage)).toEqual(Array(4).fill('pregate'));
     w.tick(w.deps().policy.demand.deskAskMaxAgeMin + w.deps().policy.fleet.idleMin);
     await w.walk('guardian-spot-workers');
+    // Fleet policy allows three routine idle retirements per guard pass.
+    expect(Object.keys(w.registry)).toHaveLength(1);
+    await w.walk('guardian-spot-workers');
     expect(Object.keys(w.registry)).toHaveLength(0);
   });
 });

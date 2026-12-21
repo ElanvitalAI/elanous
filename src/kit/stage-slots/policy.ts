@@ -1,4 +1,5 @@
-export const STAGES = ['review', 'land', 'release', 'impl', 'test', 'author'] as const;
+export const QUEUE_STAGES = ['judge', 'repair', 'cheap-check', 'cleanup', 'gate', 'rail'] as const;
+export const STAGES = ['review', 'land', 'release', 'impl', 'test', 'author', ...QUEUE_STAGES] as const;
 export type Stage = typeof STAGES[number];
 
 // ── policy ───────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -29,6 +30,7 @@ export interface RemoteLanePolicy {
   readonly incidentSeverity: string;
 }
 export interface StageCapPolicy {
+  readonly demand?: { queue: string; waitP50: string; jobKind: string; scalerOwner: string };
   /** ceiling Infinity = no fixed bound (the lane room and the GitHub budget bound it · LAND-SLOTS-NO-FIXED-BOUNDS). */
   readonly start: number; readonly floor: number; readonly ceiling: number;
   /** stepUp null = one jump to ⌈waiting ÷ wait_per_slot_up⌉ · stepDown null = cap × (1 − conflict rate) at once. */
@@ -78,11 +80,24 @@ export function parseStageSlotsPolicy(doc: unknown): StageSlotsPolicy {
   };
   const stages = {} as Record<Stage, StageCapPolicy | null>;
   for (const stage of STAGES) {
-    const s = stagesDoc[stage] as Record<string, unknown> | undefined;
-    if (stage === 'author' && s === undefined) { stages[stage] = null; continue; } // Older deployed policy.
+    let s = stagesDoc[stage] as Record<string, unknown> | undefined;
+    const queue = QUEUE_STAGES.some(key => key === stage);
+    if ((queue || stage === 'author') && s === undefined) { stages[stage] = null; continue; } // Older deployed policy.
     if (!s || typeof s !== 'object') throw new Error(`stage-slots policy: stages.${stage} missing (declare it, wired: false when not connected)`);
     if (s.wired !== true) { stages[stage] = null; continue; }
     const p = `stages.${stage}`;
+    let demand: StageCapPolicy['demand'];
+    if (queue) {
+      const defaults = v.queue_defaults as Record<string, unknown>;
+      const source = s.demand as Record<string, unknown>;
+      const scalerOwner = str(s, 'scaler_owner', p + '.scaler_owner');
+      demand = { scalerOwner, jobKind: str(s.fleet as Record<string, unknown>, 'job_kind', p + '.fleet.job_kind'),
+        queue: str(source, 'queue', p + '.demand.queue'), waitP50: str(source, 'wait_p50', p + '.demand.wait_p50') };
+      s = { ...defaults, ...s, silence: { ...defaults.silence as object, owner: scalerOwner } };
+      const ceiling = num(s, 'ceiling', p + '.ceiling', 1);
+      s.start = Math.min(ceiling, num(s, 'start', p + '.start', 1));
+      if (!(Number(s.wait_per_slot_up) > 0)) throw Error(`Invalid ${p}.wait_per_slot_up`);
+    }
     const lane = s.remote_lane as Record<string, unknown> | undefined;
     const sil = s.silence as Record<string, unknown> | undefined;
     const beh = s.behind_target as Record<string, unknown> | undefined;
@@ -102,9 +117,10 @@ export function parseStageSlotsPolicy(doc: unknown): StageSlotsPolicy {
       return period;
     };
     const cap: StageCapPolicy = {
+      ...(demand && { demand }),
       // not-policy: floor 1 when absent = «a queue always gets a slot» (0 would stop landing · not a tuning number).
       start: num(s, 'start', `${p}.start`, 0), floor: opt('floor', 0) ?? 1, ceiling: opt('ceiling', 1) ?? Infinity,
-      waitPerSlotUp: num(s, 'wait_per_slot_up', `${p}.wait_per_slot_up`, 0), sustainMin: Math.max(1, timed('sustain_min')), stepUp: opt('step_up', 1),
+      waitPerSlotUp: num(s, 'wait_per_slot_up', `${p}.wait_per_slot_up`, 0), sustainMin: Math.max(queue ? 0 : 1, timed('sustain_min')), stepUp: opt('step_up', 1),
       conflictRateDown: num(s, 'conflict_rate_down', `${p}.conflict_rate_down`, 0, 1), conflictWindowMin: num(s, 'conflict_window_min', `${p}.conflict_window_min`, 1),
       conflictMinAttempts: num(s, 'conflict_min_attempts', `${p}.conflict_min_attempts`, 1), stepDown: opt('step_down', 1),
       cooldownMin: timed('cooldown_min'), signalMaxAgeMin: num(s, 'signal_max_age_min', `${p}.signal_max_age_min`, 1),

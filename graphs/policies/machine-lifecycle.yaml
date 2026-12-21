@@ -1,0 +1,19 @@
+period_min: 5
+disk_percent: 95
+readiness_failures: 3
+# MACHINE-LIFECYCLE-DISK-DEGRADED-REPLACE (대표 12-21): free disk below disk_grow_free_gb (before the readiness floor 20 · AWS allows one
+# volume change per 6 h) → in parallel a bridge grow of disk_grow_step_gb (root stays ≤ disk_grow_max_gb) and a fresh golden VM;
+# the fresh VM takes the work when its readiness is GREEN, then the old one drains, retires and returns its tailnet name.
+disk_grow_step_gb: 100
+disk_grow_max_gb: 300
+disk_grow_free_gb: 35
+drain_seconds: 120
+poll_seconds: 5
+tailnet_secret: TAILSCALE_API_KEY
+fixed_reuse: true
+# Ledger-only bounds. Missing values hold paid expansion.
+max_fixed_gate: null
+max_fixed_test_shard: null
+cooldown_min: null
+demand_threshold: null
+recovery_min: 15

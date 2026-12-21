@@ -1,11 +1,6 @@
 {
   "schema": 1,
   "entries": {
-    "worker/CHILD-HARNESS-TOOLCAP-STILL-TURN1": {
-      "expect": "green",
-      "greenSince": "2026-12-07",
-      "reason": "A synthetic first-turn tool cap reaches evidence-backed completion in the same implementation session."
-    },
     "worker/WORKER-STALL": {
       "expect": "green",
       "greenSince": "2026-12-01 WORKER-UNIFY-E2E-ONE-REGISTRY",
@@ -21,11 +16,6 @@
       "greenSince": "2026-12-01 WORKER-UNIFY-E2E-ONE-REGISTRY",
       "reason": "Blocked approval frame transitions Nexus WorkerRegistryStore to needs-approval and projects [? needs-approval] hybrid seat badge (5 seeds · legacy+graph)"
     },
-    "worker/WORKER-CLI-APPROVAL": {
-      "expect": "green",
-      "reason": "Fake codex and claude sessions exercise approval, envelope delivery and shell-shaped completion without exposing credential values.",
-      "greenSince": "2026-12-04"
-    },
     "worker/WORKER-REORDER": {
       "expect": "green",
       "greenSince": "2026-12-01 WORKER-UNIFY-E2E-ONE-REGISTRY",
@@ -40,26 +30,6 @@
       "expect": "green",
       "greenSince": "2026-12-01 WORKER-UNIFY-E2E-ONE-REGISTRY",
       "reason": "All 4 worker kinds (shell · inline-agent · pane-agent · cli) register and emit watch events into one Nexus registry and UnifiedWorkerRegistry projection (5 seeds · legacy+graph)"
-    },
-    "worker/WORKER-BINDINGS": {
-      "expect": "green",
-      "greenSince": "2026-12-01 WORKER-UNIFY-E2E-ONE-REGISTRY + ELS-AGENT-DIRECT-MESSAGE",
-      "reason": "Equal envelope semantics across msg-store · els-control · http bindings and identical worker state across REST /v1/workers, snapshot, SSE watch, and unified projection + ELS-AGENT-DIRECT-MESSAGE authenticated direct-message channel across els-control-door (real unix socket), msg-store, and acp with fail-closed refusals (5 seeds · legacy+graph)"
-    },
-    "worker/WORKER-WIRE-ACCEPT": {
-      "expect": "green",
-      "reason": "S1 normal path: device frames survive one JSON line and the production v1 frame reader (parseEventFrame) accepts them in order",
-      "greenSince": "2026-11-20"
-    },
-    "worker/WORKER-WIRE-REJECT": {
-      "expect": "green",
-      "reason": "S1 refusal path: v2, contract-only event kind result, contract-only state needs-approval and seq 0 are refused with a stated reason (ignore vs reject)",
-      "greenSince": "2026-11-20"
-    },
-    "worker/WORKER-S5-MISSION-LIFECYCLE": {
-      "expect": "green",
-      "reason": "MISSION-NAME-ONE S5 (WORKER-UNIFY §6-6): scripted agent-mission PTY registers in WorkerRegistryStore (working->needs-approval->working->done, plus stalled->failed), mission-out stdout emits contract WorkerEvents, and eln mission status JSON carries literal workerState (seeds 1..5, --engine both)",
-      "greenSince": "2026-12-01"
     }
   }
 }

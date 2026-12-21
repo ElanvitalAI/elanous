@@ -85,6 +85,7 @@ test('livePorts routes a ledger refusal through adapt to the universe Rx ledger'
     stateRoot: root, seatState: root, repo: root, tools: root, ledgerFile: join(root, 'train.jsonl'),
     landLock: join(root, 'land.lk'), predictorFile: join(root, 'predictor.json'), knowhowFile: join(root, 'lessons.md'),
   });
+  ports.supervise!.act = undefined; // Exercise the legacy taxonomy lever adapter.
   ports.now = () => NOW.getTime();
   ports.supervise!.post = () => 'signal';
   expect(Object.keys(ports.supervise!.remedy!.levers).sort()).toEqual(['land-order-pin', 'land-repair-lane', 'land-stack-rebind']);
@@ -106,6 +107,7 @@ test('adapt recovers an interrupted claim on a still-open pattern in the same ho
     stateRoot: root, seatState: root, repo: root, tools: root, ledgerFile,
     landLock: join(root, 'land.lk'), predictorFile: join(root, 'predictor.json'), knowhowFile: join(root, 'lessons.md'),
   });
+  ports.supervise!.act = undefined; // Exercise the legacy taxonomy lever adapter.
   ports.now = () => NOW.getTime();
   const code = 'review-required';
   const dir = join(root, 'land-graph', 'taxonomy', '2026-12-19T06');

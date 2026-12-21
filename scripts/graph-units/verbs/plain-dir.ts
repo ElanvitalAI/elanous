@@ -250,7 +250,8 @@ export async function plainDraft(ctx: PlainContext, feature: string, deps: { bra
   const docs = [...new Set([...changedDocs(before, after), ...fromArtifacts.filter((f) => after.has(f)), ...priorDrafts(ctx).filter((f) => after.has(f))])].sort();
   const base = { workdir, 'document-drafts': docs, 'terminal-status': turn.ok ? 'done' : 'failed' };
   if (!turn.ok || docs.length === 0) {
-    return { outcome: 'failed', result: turn.reply || 'the maker wrote no document', evidence: { ...base, handoff: null } };
+    const reason = turn.ok ? 'the maker wrote no document' : `maker turn failed: ${turn.reply || 'no reply'}`;
+    return { outcome: 'failed', reason, result: turn.reply, evidence: { ...base, reason, handoff: null } };
   }
   const sourceDir = mkdtempSync(join(tmpdir(), 'plain-draft-'));
   try {
@@ -263,7 +264,7 @@ export async function plainDraft(ctx: PlainContext, feature: string, deps: { bra
     // Each invocation of the make-doc unit has a distinct run ID, including visits after rework.
     const invocation = createHash('sha256').update(ctx.runId).digest('hex');
     const h = writeHandoffManifest(c, { artifactsDir, node: `${ctx.nodeId}-${invocation}`, body: PLAIN_MAKER_BODY, sourceDir, files: [...docs, ...contractFiles] });
-    if (!h.ok) return { outcome: 'failed', result: h.refusals.join('; '), evidence: { ...base, envelopes, handoff: null } };
+    if (!h.ok) return { outcome: 'failed', reason: h.refusals.join('; '), result: h.refusals.join('; '), evidence: { ...base, envelopes, handoff: null } };
     writeDocEnvelopes({ ...provenance, workdir: sourceDir, artifactsDir });
     writeContractEnvelopes({ ...provenance, parts, workdir: sourceDir, artifactsDir });
     return { outcome: 'done', result: turn.reply, evidence: { ...base, envelopes, 'contract-envelopes': contractFiles, handoff: h.manifestPath,
@@ -364,8 +365,9 @@ export const nativeBrain: PlainBrain = (prompt, cwd) => new Promise((done) => {
   // the nest depth rides the child env: a body inside a body stops at the nest cap (the contract boundary — no self-call loop)
   const child = spawn(argv[0]!, argv.slice(1), { cwd, env: { ...process.env, ...childNestEnv() }, stdio: ['ignore', 'pipe', 'pipe'] });
   let out = '';
+  let err = '';
   child.stdout.on('data', (b: Buffer) => { out += b.toString(); });
-  child.stderr.on('data', () => { /* the reply is on stdout */ });
+  child.stderr.on('data', (b: Buffer) => { err += b.toString(); });
   child.on('error', (e) => done({ ok: false, reply: e.message }));
-  child.on('close', (code) => { const t = parseChildHarnessTurn(out, code); done({ ok: code === 0, reply: t.reply }); });
+  child.on('close', (code) => { const t = parseChildHarnessTurn(out, code); done({ ok: code === 0, reply: t.reply || err.trim() || `agent exited ${code}` }); });
 });

@@ -184,7 +184,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       const doctor = deviations.find(row => row.key === 'elans-down:RUN-DOCTOR');
       const judge = deviations.find(row => row.key === 'elans-down:JUDGE-BUTLER');
       const ok = doctor?.severity === 1 && doctor.owner === 'RUN-DOCTOR' && doctor.cause === 'tick timeout 600000ms SIGTERM'
-        && judge?.severity === 1 && judge.owner === 'JUDGE-BUTLER' && judge.cause === 'worker exited with code 1';
+        && judge?.severity === 1 && judge.owner === 'REVIEW-LOOP' && judge.cause === 'worker exited with code 1';
       return ok ? { ok } : { ok, reason: 'stale heartbeats produced no owned deviations with stop causes', diff: JSON.stringify(deviations) };
     },
   },

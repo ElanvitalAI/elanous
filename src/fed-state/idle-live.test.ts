@@ -43,3 +43,14 @@ test('missing observation is unmeasured; aliases are canonical; work availabilit
   const input: IdleLiveInput = { ...base(), panes: [{ seat: 'OLD', state: 'IDLE', sinceMs: 1 }, { seat: 'HAND-B', state: 'IDLE', sinceMs: 1 }], canon: s => s === 'OLD' ? 'HAND-A' : s, hasWork: s => s !== 'HAND-B' };
   expect(classifyIdleLive(input)?.idleWithWork.map(x => x.seat)).toEqual(['HAND-A']);
 });
+
+test('idle classification scans the lease history once across distinct cells', () => {
+  let scans = 0;
+  const rows = [lease('HAND-A', 'a'), lease('HAND-B', 'b')];
+  const iterate = rows[Symbol.iterator].bind(rows);
+  rows[Symbol.iterator] = () => { scans++; return iterate(); };
+  const result = classifyIdleLive({ ...base(), leases: rows,
+    panes: [{ seat: 'HAND-B', state: 'IDLE', sinceMs: 1 }] });
+  expect(result?.stalledHolders).toEqual([{ seat: 'HAND-B', sinceMs: 1 }]);
+  expect(scans).toBe(1);
+});

@@ -15,6 +15,7 @@ import { buildOverlapMap, loadOverlapPolicy, overlapPeersOf, type FeatureNode, t
 import { cachedMergeTreeConflicts, commitTimeMs, commitTimesBatch, fetchPrHead, hasCommit, localPrRefHead, localPrRefHeads, prHeadFiles, prHeadSymbols, spawnGit, worktreeDiff, type GitRunner, type HeadFilesCache } from './git.js';
 import { liveGhGovernorPolicy, type GhGovernorPolicy } from '../gh-governor/index.js';
 import { assessLocalGitLatest, type LocalGitFreshness, type LocalGitLatestState, type OpenPrRecord } from '../gh-governor/open-pr-snapshot.js';
+import { runningFleet } from './inventory.js';
 import { pregateLaneDir } from '../receipt/index.js';
 
 /* eslint-disable @typescript-eslint/no-require-imports */
@@ -153,24 +154,33 @@ export function prepareOverlapWalk(o: LiveOverlapOpts, remainingMs?: () => numbe
   }
 
   // PR nodes ─────────────────────────────────────────────────────────────────────────────────────────────────────────
+  let resolvedSlug: string | null | undefined = o.slug;
+  const getSlug = (): string | null => {
+    if (resolvedSlug !== undefined) return resolvedSlug;
+    try {
+      const url = req<typeof import('../../git-fs/origin-url.js')>('../../git-fs/origin-url.js').readRemoteUrl(repo);
+      const m = url ? /(?:github\.com[:/])([^/\s]+\/[^/\s]+?)(?:\.git)?\/?$/i.exec(url.trim()) : null;
+      resolvedSlug = m?.[1] ?? null;
+    } catch { resolvedSlug = null; }
+    return resolvedSlug;
+  };
   let prs: Array<OpenPrRecord> = [];
   if (o.openPrs) {
     prs = [...o.openPrs];
   } else {
-    try { prs = req<typeof import('../work-pull/open-pr-pages.js')>('../work-pull/open-pr-pages.js').readAllOpenPrs({ cwd: repo, args: [] }) as typeof prs; } catch (e) { miss('open-prs', e); }
+    try {
+      const slug = getSlug();
+      prs = req<typeof import('../work-pull/open-pr-pages.js')>('../work-pull/open-pr-pages.js').readAllOpenPrs({
+        caller: 'feature-overlap', cwd: repo, args: slug ? ['--repo', slug] : [],
+      }) as typeof prs;
+    } catch (e) { miss('open-prs', e); }
   }
   // LATEST-LOCAL-GIT-SOURCE: prefer synced local git refs (`refs/remotes/origin/pr/<N>` + `origin/main...pr/<N>`) when fresh.
   let localLatest: LocalGitFreshness | null = null;
   try {
     const govPolicy = o.governorPolicy !== undefined ? o.governorPolicy : liveGhGovernorPolicy();
     if (govPolicy && !o.gitFree && o.gitSnapshot === undefined) { // gitFree: no `git remote get-url` · the snapshot heads ⊕ files stand
-      const slug = o.slug !== undefined ? o.slug : (() => {
-        try {
-          const url = req<typeof import('../../git-fs/origin-url.js')>('../../git-fs/origin-url.js').readRemoteUrl(repo);
-          const m = url ? /(?:github\.com[:/])([^/\s]+\/[^/\s]+?)(?:\.git)?\/?$/i.exec(url.trim()) : null;
-          return m?.[1] ?? null;
-        } catch { return null; }
-      })();
+      const slug = getSlug();
       const primary = assessLocalGitLatest(stateRoot, { slug, cwd: repo }, govPolicy, nowMs);
       localLatest = !primary.ok && primary.status === 'absent' && slug !== null ? assessLocalGitLatest(stateRoot, { slug: null, cwd: repo }, govPolicy, nowMs) : primary;
       if (!localLatest.ok && localLatest.state !== null) unmeasured.push(`local-git-latest (${localLatest.reason})`);
@@ -247,7 +257,9 @@ export function prepareOverlapWalk(o: LiveOverlapOpts, remainingMs?: () => numbe
     return { p, head, syncedHead, stage, evidence, decision: dec?.action, receipt, cellFacts: c, present: present(head), measure };
   });
   function finish(measured: FeatureNode[]): LiveOverlap {
-    nodes.push(...measured);
+    // A green board cell or idle author does not close a PR. Keep even checkpointed heads visible.
+    nodes.push(...measured.map(n => ({ ...n, ended: null, evidence: [...n.evidence, { source: 'open-snapshot', atMs: nowMs }] })));
+    try { nodes.push(...runningFleet(stateRoot, nowMs)); } catch (e) { miss('fleet', e); }
     headFiles?.save(); headSyms?.save();
     const conflicts = (a: FeatureNode, b: FeatureNode): string[] | null => (a.head && b.head && present(a.head) && present(b.head) ? cachedMergeTreeConflicts(git, repo, a.head, b.head, t, pairTrees?.cache ?? null) : null);
     const map = buildOverlapMap(nodes, policy, liveness, nowMs, conflicts);

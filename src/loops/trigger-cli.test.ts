@@ -92,7 +92,7 @@ test('default package root ignores cwd and schedule-registry fallback checkout',
 });
 
 // LOOP-TABS-IN-SUP — `loop trigger tabs --dry-run` against an els that already has the one list tab in the declared space.
-describe('loop trigger tabs — the declared space (graphs/policies/loop-tabs.yaml · SUP)', () => {
+describe('loop trigger tabs — the declared space (graphs/policies/loop-tabs.yaml · GRD — GRD-SPACE-ORG-RENAME · was SUP)', () => {
   const decl = (graphId: string, owner: string): TriggerDecl => ({ graphId, file: `graphs/${graphId}.yaml`, owner, cron: '*/5 * * * *',
     goal: { kind: 'file-mtime', path: '/tmp/x' }, goalDeadlineMin: 10, maxAttempts: 1, backoffSec: [60], cutoverAfter: 1, staleAfterMin: 30 });
   const seed = (): void => { const db = openTriggerRegistry(dir); try { registerTrigger(db, decl('op-pulse', 'OP')); registerTrigger(db, decl('space-advisor-tc', 'TC')); } finally { db.close(); } };
@@ -115,24 +115,26 @@ describe('loop trigger tabs — the declared space (graphs/policies/loop-tabs.ya
 
   // «↻ loops (N)» counts the loop agents (graphs/loop-agents/*/agent.yaml) · «⏱ triggers (M)» the live triggers (CEO 12-01 split)
   const agentsN = (): number => { const d = resolve(import.meta.dir, '../../graphs/loop-agents'); return readdirSync(d).filter((one) => existsSync(join(d, one, 'agent.yaml'))).length; };
-  test('placed in SUP: --dry-run says open 0 · close 0 («loop tabs in sync») and calls only ls', async () => {
+  test('placed in GRD: --dry-run says open 0 · close 0 («loop tabs in sync») and calls only ls', async () => {
     seed();
-    const r = await run(lsOf([{ tab: 'a', title: `↻ loops (${agentsN()})`, workspace: 'SUP', address: 'els:wsup1/a/p1' }, { tab: 'b', title: '⏱ triggers (2)', workspace: 'SUP', address: 'els:wsup1/b/p2' }], [{ id: 'wop', name: 'OP' }, { id: 'wsup1', name: 'SUP' }]), ['--dry-run']);
+    // HEAL-LOOP-BODY: the auto_open HEAL view is already open in GRD in this world.
+    const heal = { tab: 'h', title: 'HEAL', workspace: 'GRD', address: 'els:wgrd1/h/p3', command: [process.execPath, resolve(import.meta.dir, '../../bin/elanous.mjs'), 'loop', 'view', 'heal'] };
+    const r = await run(lsOf([{ tab: 'a', title: `↻ loops (${agentsN()})`, workspace: 'GRD', address: 'els:wgrd1/a/p1' }, { tab: 'b', title: '⏱ triggers (2)', workspace: 'GRD', address: 'els:wgrd1/b/p2' }, heal], [{ id: 'wop', name: 'OP' }, { id: 'wgrd1', name: 'GRD' }]), ['--dry-run']);
     expect(logs).toEqual(['loop tabs in sync']);
     expect(r.calls).toEqual([['ls']]);
   });
 
-  test('a tab in a wrong space: one close · one open into SUP (dry run prints, writes nothing)', async () => {
+  test('a tab in a wrong space: one close · one open into GRD (dry run prints, writes nothing)', async () => {
     seed();
-    const r = await run(lsOf([{ tab: 'a', title: '↻ loops (2)', workspace: 'OP', address: 'els:wop/a/p1' }], [{ id: 'wop', name: 'OP' }, { id: 'wsup1', name: 'SUP' }]), ['--dry-run']);
-    expect(logs).toEqual([`open\tSUP\t↻ loops (${agentsN()})`, 'open\tSUP\t⏱ triggers (2)', 'close\ta\t↻ loops']);
+    const r = await run(lsOf([{ tab: 'a', title: '↻ loops (2)', workspace: 'OP', address: 'els:wop/a/p1' }], [{ id: 'wop', name: 'OP' }, { id: 'wgrd1', name: 'GRD' }]), ['--dry-run']);
+    expect(logs).toEqual([`open\tGRD\t↻ loops (${agentsN()})`, 'open\tGRD\t⏱ triggers (2)', 'close\ta\t↻ loops', 'open\tGRD\tHEAL (loop view heal)']);
     expect(r.calls).toEqual([['ls']]);
   });
 
   test('the declared space is missing from els: a named error and no close / open call', async () => {
     seed();
     const r = await run(lsOf([{ tab: 'a', title: '↻ loops (2)', workspace: 'OP', address: 'els:wop/a/p1' }], [{ id: 'wop', name: 'OP' }]), []);
-    expect(r.errors).toEqual(['loop trigger: loop-tabs policy space «SUP» is not an els space (graphs/policies/loop-tabs.yaml tabs.space) — no loop tab changed']);
+    expect(r.errors).toEqual(['loop trigger: loop-tabs policy space «GRD» is not an els space (graphs/policies/loop-tabs.yaml tabs.space) — no loop tab changed']);
     expect(r.calls).toEqual([['ls']]);
   });
 });

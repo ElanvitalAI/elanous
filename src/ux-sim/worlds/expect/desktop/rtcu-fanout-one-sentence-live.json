@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/RTCU-FANOUT-ONE-SENTENCE-LIVE": {
+      "expect": "green",
+      "greenSince": "2026-12-21 RTCU-FANOUT-ONE-SENTENCE-LIVE",
+      "reason": "CLI and HTTP transport produce one run-linked Windows/Mac card; a failed device preserves its healthy sibling."
+    }
+  }
+}

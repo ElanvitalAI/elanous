@@ -13,9 +13,11 @@ import { loadFleetConductorPolicy } from '../kit/fleet-conductor/graph-nodes.js'
 import { landingPolicy } from '../loops/rail-landing-policy.js';
 import { seatStateRoot } from '../seat/seat-identity.js';
 import { liveBatchHost, loadFleetBatchPolicy, runFleetBatch } from './fleet-batch.js';
+import { queueWork } from '../kit/compute-grant/spot-work.js';
+import { harvestGateway } from '../kit/fleet-conductor/spot-harvest.js';
 import { liveBatchRemote, type LiveBatchRemoteSeams } from './fleet-batch-remote.js';
 import { classifyCapsuleStage, type CapsuleCode } from './capsule-stage.js';
-import { bulkHeld, canaryLedger, queueCanary } from './fleet-canary-ledger.js';
+import { bulkHeld, canaryLedger, queueCanary, installingHosts, hostKey } from './fleet-canary-ledger.js';
 import { loadOpsRegistry } from '../kit/ops-values/reader.js';
 
 export type CanaryHost = { repo: string; seams?: LiveBatchRemoteSeams; gh?: (args: string[], publication?: CanaryPublication) => string };
@@ -122,22 +124,34 @@ test('probe', async () => expect(await Bun.file('${file}').text()).toBe('${suffi
       edges: [{ id: 'E1', case: 'A missing worker repository holds placement', expect: 'pinned', proof }],
       universe: [{ id: 'U1', universe: 'test', event: 'Inject a verified rail installation', proof }],
     });
-    const result = await runFleetBatch({ policy: batch, sleep: ports.sleep, host: local, hqHost: local.hostname, hqIdentity: 'hq', kind: 'child-harness',
-      remote, remoteRoom: { slots: { [host]: 1 }, skipped: [] }, fleet: { spawn: unavailable, collect: unavailable, stop: unavailable },
-      goals: [{ id: goal, pr, files: [file], indivisible: true, goal: `${template.task} Edit only ${file} to contain exactly "${suffix}" followed by a newline. Commit locally only. HQ owns ${branch}. Never push, open a PR or touch the board.\n\n${block}` }] });
-    const e = result.envelopes[0]!;
-    code = classifyCapsuleStage(e);
-    if (e.state === 'done') {
-      const receipt = /CAPSULE_SHIP (\S+) branch=([\w./-]+) head=([a-f0-9]+)(?: original=([a-f0-9]+))?\s*$/.exec(e.summary);
-      if (!receipt || receipt[1] !== goal || receipt[2]!.includes('..') || (pr && receipt[4] !== base)) throw Error('HQ ship failed');
-      const ref = ship.fetchRefPrefix + goal;
-      git(['fetch','--no-write-fetch-head',host + ':' + placement.remoteRepo.replace(/^~\//,''),'refs/heads/' + receipt[2] + ':' + ref]);
+    const task = { id: goal, pr, files: [file], indivisible: true, goal: `${template.task} Edit only ${file} to contain exactly "${suffix}" followed by a newline. Commit locally only. HQ owns ${branch}. Never push, open a PR or touch the board.\n\n${block}` };
+    const queued = !device && queueWork({ host, kind: 'rail-canary', repo, head: base, budget: batch.goalTimeoutMin * 60_000, steps: [task] });
+    let ref = ship.fetchRefPrefix + goal, expected = '';
+    if (queued) {
+      await queued.wait();
+      if (typeof harvestGateway(repo, queued.id, host, queued.port) !== 'string') throw Error('HQ ship failed');
+      ref = 'refs/spot/verified/' + queued.id;
+      code = classifyCapsuleStage({ state: 'done' });
+    } else {
+      const result = await runFleetBatch({ policy: batch, sleep: ports.sleep, host: local, hqHost: local.hostname, hqIdentity: 'hq', kind: 'child-harness',
+        remote, remoteRoom: { slots: { [host]: 1 }, skipped: [] }, fleet: { spawn: unavailable, collect: unavailable, stop: unavailable },
+        goals: [task] });
+      const e = result.envelopes[0]!;
+      code = classifyCapsuleStage(e);
+      if (e.state === 'done') {
+        const receipt = /CAPSULE_SHIP (\S+) branch=([\w./-]+) head=([a-f0-9]+)(?: original=([a-f0-9]+))?\s*$/.exec(e.summary);
+        if (!receipt || receipt[1] !== goal || receipt[2]!.includes('..') || (pr && receipt[4] !== base)) throw Error('HQ ship failed');
+        expected = receipt[3]!;
+        git(['fetch','--no-write-fetch-head',host + ':' + placement.remoteRepo.replace(/^~\//,''),'refs/heads/' + receipt[2] + ':' + ref]);
+      } else { detail = e.summary.slice(-300); return; }
+    }
+    {
       const head = git(['rev-parse',ref]), blob = git(['hash-object','--stdin'], suffix + '\n');
-      if (!/^(?:[a-f0-9]{12}|[a-f0-9]{40})$/.test(receipt[3]!) || !head.startsWith(receipt[3]!) || git(['rev-parse',head + ':' + file]) !== blob ||
+      if ((!queued && (!/^(?:[a-f0-9]{12}|[a-f0-9]{40})$/.test(expected) || !head.startsWith(expected))) || git(['rev-parse',head + ':' + file]) !== blob ||
           (!pr && git(['rev-parse',head + '^']) !== installSha) || git(['diff','--name-only',base,head]) !== file) throw Error('head-mismatch');
       if (pr && git(['ls-remote','--heads',ship.remote,'refs/heads/' + branch]).split('\t')[0] !== base) throw Error('head-moved');
       sha = publish(base, blob);
-    } else detail = e.summary.slice(-300);
+    }
   }
   try { await execute(); } catch (error) { detail = String(error); code = classifyCapsuleStage(detail); }
   finally {
@@ -146,6 +160,22 @@ test('probe', async () => expect(await Bun.file('${file}').text()).toBe('${suffi
   }
   if (code.stage === 'unclassified') code = classifyCapsuleStage('failed before receipt');
   return { kind: 'fleet-canary', installSha, host, spot, goal, ...code, sha, pr: pr || null, ms: Date.now() - start, detail };
+}
+
+// Preflight is evidence only. The graph still requires a verified result for this exact request.
+export async function probeAfterHQ(root: string, id: string, sha: string, ports: Ports = {}) {
+  const db = canaryLedger(root);
+  try {
+    if (!db.query('SELECT 1 FROM installing WHERE request=? AND installSha=?').get(id,sha)
+      || db.query('SELECT 1 FROM results WHERE installSha=?').get(sha)) return;
+    const facts = ports.facts ?? resourceFacts({ fresh: true }), p = policy(ports.canaryPolicy);
+    const busy = installingHosts(root);
+    const h = facts.hosts.find(h => h.source === 'ledger' && !h.hq && h.health === 'healthy' &&
+      !busy.has(hostKey(h.host)) && !newWorkHold(h.host, facts) && eligibility(h,'hand-placement').ok);
+    if (!h || !p.gates.includes(0)) return;
+    const row = await probe(sha,h.host,!!h.preemptible,p.goals[0]!,1,p.file,p.prefix,facts,ports);
+    db.query('INSERT OR REPLACE INTO probes VALUES (?,?)').run(id,JSON.stringify(row));
+  } finally { db.close(); }
 }
 
 export async function harvestCanary(root: string, id: string, ports: Ports = {}) {
@@ -165,14 +195,18 @@ export async function harvestCanary(root: string, id: string, ports: Ports = {})
         AND NOT EXISTS (SELECT 1 FROM results WHERE installSha=?)`).run(until,installSha,now,installSha).changes) {
       lease = until;
       const p = policy(ports.canaryPolicy), facts = ports.facts ?? resourceFacts({ fresh: true });
-      const candidates = facts.hosts.filter(h => h.source === 'ledger' && !h.hq && h.health === 'healthy' &&
+      const fenced = installingHosts(root);
+      const candidates = facts.hosts.filter(h => !fenced.has(hostKey(h.host)) && h.source === 'ledger' && !h.hq && h.health === 'healthy' &&
         !entry.failedHosts?.some(f => f.host === h.host) && !newWorkHold(h.host, facts) && eligibility(h,'hand-placement').ok);
       const distinct = [...new Map(candidates.map(h => [h.host.toLowerCase().split('.')[0], h])).values()];
       const hosts = distinct.sort((a,b) => Number(!!b.preemptible) - Number(!!a.preemptible) || a.priority - b.priority).slice(0,p.goals.length);
       // FLEET-CANARY-ONE-PROBE: enough hosts = every gating probe gets one (goals order) · observe probes run only on spare hosts.
-      const short = hosts.length < Math.max(...p.gates) + 1 || hosts.filter(h => h.preemptible).length < p.minSpot;
+      const early = db.query('SELECT row FROM probes WHERE request=?').get(id) as {row:string} | null;
+      const first = early && JSON.parse(early.row) as Awaited<ReturnType<typeof probe>>;
+      const useFirst = first && !entry.failedHosts?.some(f => f.host === first.host) && first.installSha === installSha && p.gates.length === 1 && p.gates[0] === 0;
+      const short = !useFirst && (hosts.length < Math.max(...p.gates) + 1 || hosts.filter(h => h.preemptible).length < p.minSpot);
       // Gating probes decide now · observe probes keep running and are recorded/reported when they finish (never awaited here).
-      const runs = short ? [] : hosts.reverse().map((h,i) => ({ i, run: probe(installSha,h.host,!!h.preemptible,p.goals[i]!,i+1,p.file,p.prefix,facts,ports) }));
+      const runs = useFirst ? [{ i: 0, run: Promise.resolve(first!) }] : short ? [] : hosts.reverse().map((h,i) => ({ i, run: probe(installSha,h.host,!!h.preemptible,p.goals[i]!,i+1,p.file,p.prefix,facts,ports) }));
       const observing = runs.filter(r => !p.gates.includes(r.i));
       // Observe rows land only after the gating rows (the harvest fence reads «any result» as terminal).
       const gate = new Promise<void>(resolve => { gated = resolve; });
@@ -181,15 +215,36 @@ export async function harvestCanary(root: string, id: string, ports: Ports = {})
           .then(([, ...obs]) => recordObserved(root, installSha, obs as Awaited<ReturnType<typeof probe>>[], p.gates.map(i => p.goals[i]!.kind + '-' + installSha.slice(0,12) + '-' + (i+1)), ports)).catch(() => {});
         ports.observed?.(done);
       }
+      const retry = async ({ i, run }: typeof runs[number]) => {
+        let row = await run;
+        if (row.reason === 'ok' || p.regressions.has(row.reason)) return row;
+        const { submitFailure } = await import('../kit/failure-inbox/index.js');
+        const report = (r: typeof row) => submitFailure(`Fleet canary ${installSha} ${r.stage}/${r.reason} on ${r.host}`,
+          { kind: 'host', ref: r.host, by: 'fleet-canary', evidence: r.goal }, root);
+        await report(row);
+        if (row.reason === 'harvest/receipt-unparsed') return row; // No evidence that publication is safe to repeat.
+        const busy = installingHosts(root);
+        const other = distinct.find(h => hostKey(h.host) !== hostKey(row.host) && !busy.has(hostKey(h.host)));
+        if (other) {
+          row = await probe(installSha,other.host,!!other.preemptible,p.goals[i]!,i+1,p.file,p.prefix,facts,ports);
+          if (row.reason !== 'ok' && !p.regressions.has(row.reason)) await report(row);
+        }
+        return row;
+      };
       const rows = short ? [{ kind: 'canary-short', installSha, ...classifyCapsuleStage('no eligible'), goal: 'canary-short', host: null, spot: false, sha: null, pr: null, ms: 0,
         detail: 'Eligible hosts: ' + hosts.map(h => h.host).join(', ') }] :
-        await Promise.all(runs.filter(r => p.gates.includes(r.i)).map(r => r.run));
+        await Promise.all(runs.filter(r => p.gates.includes(r.i)).map(retry));
       db.transaction(() => {
         // A reaped lease is terminal even if a detached worker returns late.
         if (db.query('SELECT 1 FROM results WHERE installSha=?').get(installSha)) return;
         // Fence a late worker if a retry has already taken over.
         if (!db.query('UPDATE installs SET started=1 WHERE installSha=? AND started=?').run(installSha,until).changes)
           throw Error('Canary harvest lease lost for ' + installSha);
+        // A verified regression arriving after an automatic timeout overrides only that automatic decision.
+        if (rows.some(r => p.regressions.has(r.reason))) {
+          const removed = db.query("DELETE FROM decisions WHERE installSha=? AND by='fleet-watch'").run(installSha);
+          if (removed.changes) db.query("UPDATE installs SET fact='fleet-bulk-hold' WHERE installSha=?").run(installSha);
+        }
         for (const row of rows) {
           db.query('INSERT INTO results VALUES (?, ?, ?)').run(installSha,row.goal,JSON.stringify(row));
           if (row.stage !== p.pass.stage || row.reason !== p.pass.reason || !row.sha || !row.pr)
@@ -234,6 +289,7 @@ export function applyCanaryFact(root: string, installSha: string, open: boolean,
     const verification = verifyCanary(root, installSha, ports);
     if (open && !verification.open)
       throw Error('Cannot open bulk placement without every gating probe');
+    open ||= verification.decided;
     const fact = open ? 'fleet-canary-open' : 'fleet-bulk-hold';
     if (!db.query('UPDATE installs SET fact=? WHERE installSha=?').run(fact,installSha).changes)
       throw Error('Unknown canary install');
@@ -271,7 +327,7 @@ async function recordObserved(root: string, installSha: string, obs: { goal: str
       // A harvest that lost its lease wrote no gating rows — its observations are dropped (a retry re-runs every probe).
       if (gating.some(goal => !db.query('SELECT 1 FROM results WHERE installSha=? AND goal=?').get(installSha, goal))) return;
       for (const row of obs) {
-        db.query('INSERT OR IGNORE INTO results VALUES (?, ?, ?)').run(installSha,row.goal,JSON.stringify(row));
+        db.query('INSERT OR IGNORE INTO results VALUES (?, ?, ?)').run(installSha,row.goal,JSON.stringify({ ...row, observed: true }));
         if (row.stage !== p.pass.stage || row.reason !== p.pass.reason || !row.sha || !row.pr)
           db.query('INSERT OR IGNORE INTO pending VALUES (?, ?, ?)').run(installSha,row.goal,JSON.stringify(row));
       }

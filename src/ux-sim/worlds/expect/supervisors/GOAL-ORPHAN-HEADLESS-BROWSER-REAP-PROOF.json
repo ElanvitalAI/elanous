@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-ORPHAN-HEADLESS-BROWSER-REAP-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-20 GOAL-ORPHAN-HEADLESS-BROWSER-REAP-PROOF",
+      "reason": "Guardian audits only a verified exit of the isolated orphan browser group."
+    }
+  }
+}

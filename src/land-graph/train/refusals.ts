@@ -62,7 +62,7 @@ export function parseRefusalTable(d: Record<string, unknown> | undefined | null)
   const multiHostCategory = typeof mh.category === 'string' ? mh.category : '';
   if (!categories[multiHostCategory]) throw new Error('train-situations: refusals.multi_host.category must name a category');
   return {
-    windowMin: n(d.window_min, 'window_min'), topN: n(d.top_n, 'top_n'), patternMinCount: n(d.pattern_min_count, 'pattern_min_count'),
+    windowMin: n(d.window_min, 'window_min'), topN: Math.max(1, Math.trunc(n(d.top_n, 'top_n'))), patternMinCount: n(d.pattern_min_count, 'pattern_min_count'),
     patternMinPrs: n(d.pattern_min_prs, 'pattern_min_prs'), clearedRatio: n(d.cleared_ratio, 'cleared_ratio'),
     escalateAfterMin: n(d.escalate_after_min, 'escalate_after_min'), noEffectAfter: n(d.no_effect_after, 'no_effect_after'),
     identityRepeatMax: n(d.identity_repeat_max, 'identity_repeat_max'),
@@ -81,7 +81,15 @@ export function codeOf(r: Row, t: RefusalTable): { code: string; host: string | 
   if (typeof r.action === 'string' && t.skipActions.includes(r.action)) return null;
   const cls = typeof r.cls === 'string' ? r.cls : '';
   if (ev === 'decision' && !cls) return null;
+  // A successful departure is throughput, not a refusal. Keep distinct departure causes separate.
+  if (ev === 'train.car-left' && (r.outcome === 'landed' || r.reason === 'landed')) return null;
+  if (ev === 'train.green-intake-skip' && r.why === 'landed') return null;
   let code = cls || ev;
+  if (ev === 'train.car-left') {
+    const reason = r.reason || r.outcome;
+    if (typeof reason === 'string' && reason) code = ev + ':' + reason;
+  }
+  if (ev === 'train.green-intake-skip' && typeof r.why === 'string' && r.why) code = r.why;
   const verdict = typeof r.verdict === 'string' ? r.verdict : '';
   if (!cls && verdict) { if (!t.verdicts.includes(verdict)) return null; code = `${ev}:${verdict}`; }
   let host: string | null = typeof r.host === 'string' && r.host ? r.host : null;
@@ -106,12 +114,25 @@ export interface Window { readonly total: number; readonly top: readonly CodeCou
 
 const atMs = (r: Row): number => (typeof r.at === 'string' ? Date.parse(r.at) : NaN);
 
+// The queue emits one intake-skip envelope per sweep, with the cause and PR on each omitted car.
+function* refusalRows(rows: readonly Row[]): Generator<Row> {
+  for (const row of rows) {
+    if (row.event !== 'train.intake-skip' || !Array.isArray(row.skipped)) {
+      yield row;
+      continue;
+    }
+    for (const car of row.skipped) {
+      if (typeof car?.pr === 'number') yield { at: row.at, event: row.event, pr: car.pr, cls: car.reason, why: car.why };
+    }
+  }
+}
+
 /** Rows in [fromMs, toMs) → code distribution (count ↓) ⊕ identity rework (same PR ⊕ head|patch-id ⊕ code beyond the max). */
 export function refusalWindow(rows: readonly Row[], fromMs: number, toMs: number, t: RefusalTable): Window {
   const by = new Map<string, { count: number; prs: Set<number>; hosts: Set<string>; sampleWhy: string | null }>();
   const ident = new Map<string, number>();
   let total = 0;
-  for (const r of rows) {
+  for (const r of refusalRows(rows)) {
     const ms = atMs(r);
     if (!Number.isFinite(ms) || ms < fromMs || ms >= toMs) continue;
     const c = codeOf(r, t);
@@ -142,7 +163,7 @@ export function refusalWindow(rows: readonly Row[], fromMs: number, toMs: number
 /** The supervision memory, read back from the run ledger (`train.supervise` lines) — no state file. */
 export interface OpenPattern { readonly code: string; readonly category: string; readonly since: number; readonly baseCount: number; readonly step: number; readonly act: string; readonly hosts: readonly string[] }
 export interface Memory {
-  /** LAND-REFUSAL-TOPN: every open pattern (one per code · up to top_patterns) in the order they opened · `open` = the first (compat) */
+  /** LAND-REFUSAL-TOPN: every open pattern (one per code) in the order they opened · `open` = the first (compat) */
   readonly opens: readonly OpenPattern[];
   readonly open: OpenPattern | null;
   readonly learned: Readonly<Record<string, string>>;
@@ -191,7 +212,7 @@ export interface SuperviseAct {
 }
 
 /** TM-LEVERS-FROM-REFUSAL-TAXONOMY: today's five bottlenecks, each a tracked refusal class, and the one TRAIN-MANAGER lever that moves it.
- *  A class with no row here is another owner's Rx (GATE-DESK · GUARDIAN · JUDGE-BUTLER · REVIEW-LOOP · TC) — never a silent miss.
+ *  A class with no row here is another owner's Rx (GATE-DESK · GUARDIAN · REVIEW-LOOP · TC) — never a silent miss.
  *    train gap              — a train left with no cars (train.check:red) → order the next eligible cars ahead of the hog
  *    lost bundle            — a bundle that never came back (train.conflict) → the repair lane re-wakes that head
  *    pregate resubmit orphan — the same head asked for a pregate again and nobody took it (no-receipt) → rebind the stalled stack
@@ -256,6 +277,8 @@ export function identifyRefusalNext(input: {
   return { owner: input.to, blocker, requiredChange, ...(lever ? { lever } : {}) };
 }
 export interface Supervision {
+  /** Current leaders, independent of signal-board thresholds and escalation timers. */
+  readonly remedies: readonly SuperviseAct[];
   readonly acts: readonly SuperviseAct[];
   /** hosts the reroute moved off placement this run (check.avoid_host) */
   readonly avoidHosts: readonly string[];
@@ -330,10 +353,9 @@ export function superviseRefusals(o: { rows: readonly Row[]; history: readonly R
   }
   // a code just halved is not reopened this run · an expired one may reopen at once (fresh supervision of a code that never moved)
   const openCodes = new Set([...stillOpen.map(x => x.code), ...acts.filter(a => a.act === 'cleared' && !a.reason.startsWith('expired')).map(a => a.code)]);
-  let slots = t.topPatterns - stillOpen.length;
-  for (const [rank, top] of now.top.slice(0, t.topPatterns).entries()) {
-    if (slots <= 0) break;
-    if (!isPattern(top) || openCodes.has(top.code)) continue;
+  // The slice limits new leaders. Older patterns outside it still need follow-up, but cannot displace today's top codes.
+  const remedies: SuperviseAct[] = [];
+  for (const [rank, top] of now.top.slice(0, Math.max(t.topN, t.topPatterns)).entries()) {
     let category = classify(top.code, t, learned) ?? 'unknown';
     // B4: the same host-category code on many hosts at once is the checker (e.g. 12-06 slot probe on every macOS host), not the hosts —
     // rerouting every host away would empty placement; the checker's owner fixes it
@@ -357,10 +379,12 @@ export function superviseRefusals(o: { rows: readonly Row[]; history: readonly R
       act, code: top.code, category: shown, to, step: 0, count: top.count, prs: top.prs, hosts: top.hosts,
       prIds, organ, reason, ...(top.sampleWhy ? { sampleWhy: top.sampleWhy } : {}), ...(cat?.r ? { categoryOwner: cat.r } : {}),
     });
-    acts.push({ act, code: top.code, category: shown, to, step: 0, count: top.count, prs: top.prs, hosts: top.hosts,
-      reason, prIds, organ, ...(next ? { next } : {}) });
+    const candidate: SuperviseAct = { act, code: top.code, category: shown, to, step: 0, count: top.count, prs: top.prs, hosts: top.hosts,
+      reason, prIds, organ, ...(next ? { next } : {}) };
+    if (rank < t.topN) remedies.push(candidate);
+    if (rank >= t.topPatterns || !isPattern(top) || openCodes.has(top.code)) continue;
+    acts.push(candidate);
     if (act === 'reroute') avoidHosts.push(...top.hosts);
-    slots--;
   }
   // effect check of the knob situations: the same situation adjusted ≥ no_effect_after times in the window while its signal did not drop
   const dropped: string[] = [];
@@ -382,7 +406,7 @@ export function superviseRefusals(o: { rows: readonly Row[]; history: readonly R
   }
   const prevTop = prev.top[0];
   const cleared1h = !isPattern(prevTop) || countOf(prevTop.code) <= prevTop.count * t.clearedRatio ? 1 : 0;
-  return { acts, avoidHosts, droppedSituations: dropped, now,
+  return { acts, remedies, avoidHosts, droppedSituations: dropped, now,
     kpi: { land_refusal_top1_cleared_1h: cleared1h, land_regate_same_identity: now.identityRepeats, land_ready_but_zero_ticks: readyButZeroRuns(o.history) } };
 }
 
@@ -422,27 +446,11 @@ export function applyTaxonomyRemedies(acts: readonly SuperviseAct[], ports: Taxo
   const path = rxPath(ports.stateRoot, 'organ', { organ: 'tc' }, policy);
   const dir = join(ports.stateRoot, 'land-graph', 'taxonomy', hourKey);
   const claimFor = (code: string) => join(dir, createHash('sha256').update(code).digest('hex'));
-  // A crash after train.supervise leaves an open pattern, so the next tick has no new act.
-  const pending = new Map<string, SuperviseAct>();
-  for (const r of ports.history ?? []) {
-    if (typeof r.code !== 'string' || typeof r.at !== 'string' || !r.at.startsWith(hourKey)) continue;
-    if (r.event === 'train.taxonomy' && (r.pulled || r.rx)) pending.delete(r.code);
-    if (r.event !== 'train.supervise') continue;
-    if (r.act === 'cleared') pending.delete(r.code);
-    if (r.act === 'repair' || r.act === 'reroute' || r.act === 'hitl') {
-      const claim = claimFor(r.code);
-      if (existsSync(claim) && typeof r.category === 'string' && typeof r.count === 'number' && typeof r.prs === 'number'
-        && typeof r.reason === 'string' && (typeof r.to === 'string' || r.to === null)) {
-        pending.set(r.code, { act: r.act, code: r.code, category: r.category, count: r.count, prs: r.prs, reason: r.reason,
-          to: r.to, step: typeof r.step === 'number' ? r.step : 0, hosts: strs(r.hosts),
-          prIds: Array.isArray(r.prIds) ? r.prIds.filter((n): n is number => typeof n === 'number') : [] });
-      }
-    }
-  }
-  for (const act of acts) pending.delete(act.code);
-  for (const act of [...acts, ...pending.values()]) {
+  // Each tick rebuilds candidates from current evidence. An interrupted claim can retry
+  // while its cause is still a leader, without reviving a stale PR list or owner.
+  for (const act of acts) {
     if (act.act !== 'repair' && act.act !== 'reroute' && act.act !== 'hitl') continue;
-    if (!(act.count >= 1)) continue; // below the pattern bar (or a cleared echo) is not a bottleneck
+    if (!(act.count >= 1)) continue; // no current evidence
     const id = `tm:taxonomy:${act.code}@${hourKey}`;
     const claim = claimFor(act.code);
     // The kernel releases the claim on exit. Only a completed effect leaves a durable skip marker.

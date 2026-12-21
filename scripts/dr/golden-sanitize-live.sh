@@ -32,6 +32,11 @@ if [ -d $GH ]; then
   for c in ${GOLDEN_CODEX_HOMES:-.codex}; do mkdir -p $GH/$c && chmod 700 $GH/$c && chown $guid:$ggid $GH/$c; done
   [ "$(readlink $GH/.elanous)" = "$ST" ] && [ -z "$(ls -A $GH/$ST)" ] && echo "LAYOUT ok ~/.elanous -> $ST (empty)" || { echo "SECRET-LEFT layout failed"; exit 5; }
 fi
+# Rebuild only the managed checkout and scanned tools after old source and seat state are gone.
+if [ -n "${GOLDEN_WORKER_SETUP:-}" ]; then
+  sudo -u "$GU" -H env GOLDEN_BUILDER=1 bash -s < "$GOLDEN_WORKER_SETUP" || { echo "BUILD-FAIL worker setup"; exit 3; }
+  rm -f "$GOLDEN_WORKER_SETUP"
+fi
 rmx /var/lib/tailscale/tailscaled.state /var/lib/tailscale/files /tmp/src.tar.zst /tmp/repo.bundle /tmp/g-*.log
 find /tmp /var/tmp -mindepth 1 -maxdepth 1 -mmin +0 ! -name 'systemd-*' -exec rm -rf {} + 2>/dev/null
 rm -f /etc/ssh/ssh_host_*; : > /etc/machine-id; journalctl --rotate >/dev/null 2>&1; journalctl --vacuum-time=1s >/dev/null 2>&1

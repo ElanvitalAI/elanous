@@ -1,0 +1,4 @@
+# Exact accessible names after whitespace and punctuation normalization.
+username: [username, user name, user id, login id, email, e mail, email address, 아이디, 이메일, 사용자 이름]
+current-password: [password, current password, old password, 비밀번호, 현재 비밀번호]
+new-password: [new password, confirm password, confirm new password, repeat password, 새 비밀번호, 비밀번호 확인]

@@ -1,0 +1,6 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-ELN-OP-TUI-RESTART-NEW-BUILD-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-ELN-OP-TUI-RESTART-NEW-BUILD-PROOF.ts
+seed: 1

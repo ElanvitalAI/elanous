@@ -16,7 +16,10 @@ import { isTrafficLaunch, seatOfTree, trafficTick, TRAFFIC_SEATS } from './traff
 
 export type AuthorCell = Pick<ChecklistItem, 'id' | 'title' | 'owner' | 'status' | 'evidence'> & { version: string };
 export type AuthorQueueRow = Pick<QueueItem, 'seat' | 'status'> & Partial<Pick<QueueItem, 'input' | 'kind'>>;
+/** One spot-supply result: a cell the seat is short of, typed so the author intake reads a proposal and not a log line. */
+export type CellProposal = { kind: 'cell-proposal'; seat: OrchestratorSeat; cellId: string; version: string; title: string };
 export type AuthorDepthResult = {
+  proposals: CellProposal[];
   seats: Array<{ seat: OrchestratorSeat; cap: number | null; running: number | null; queued: number | null;
     target: number | null; short: number | null; wouldAuthor: Array<{ cellId: string; version: string; title: string }> }>;
   unreadable: Array<{ source: string; reason: string }>;
@@ -86,7 +89,8 @@ export function authorDepth({ seats, caps, running, queued, cells, overlaps, now
     chosen.add(cell.id);
     row.wouldAuthor.push({ cellId: cell.id, version: cell.version, title: cell.title });
   }
-  return { seats: rows, unreadable: errors };
+  const proposals = rows.flatMap(row => row.wouldAuthor.map((cell): CellProposal => ({ kind: 'cell-proposal', seat: row.seat, ...cell })));
+  return { proposals, seats: rows, unreadable: errors };
 }
 
 export interface CollectAuthorDepthDeps {
@@ -168,16 +172,17 @@ export function collectAuthorDepth(deps: CollectAuthorDepthDeps = {}): AuthorDep
   for (const row of result.seats) log('loop.orchestrator', 'would-author', {
     seat: row.seat, target: row.target, have: row.queued, short: row.short, cells: row.wouldAuthor,
   });
+  for (const proposal of result.proposals) log('loop.orchestrator', 'cell-proposal', { ...proposal });
   const ledger = deps.ledger ?? new AuthorLedger(deps.root === undefined ? {} : { path: join(deps.root, 'orchestrator', 'author-ledger.sqlite') });
   const receiptCounts = { held: 0, queuedForAuthor: 0 };
   let receiptFailures = 0;
-  for (const row of result.seats) for (const candidate of row.wouldAuthor) {
+  for (const candidate of result.proposals) {
     const cell = cells?.find(item => item.id === candidate.cellId && item.version === candidate.version);
     try {
       if (!cell) throw new Error('selected cell unavailable');
       const text = cell.evidence ?? '';
       const check = checkAuthorInput({ title: cell.title, text, cellId: cell.id, version: cell.version });
-      const receipt = ledger.request({ seat: row.seat, cellId: cell.id, version: cell.version, title: cell.title,
+      const receipt = ledger.request({ seat: candidate.seat, cellId: cell.id, version: cell.version, title: cell.title,
         text, check: { verdict: check.verdict, signals: check.signals, ratio: check.implementationRatio } });
       if (receipt.status === 'held') receiptCounts.held++;
       if (receipt.status === 'queued-for-author') receiptCounts.queuedForAuthor++;

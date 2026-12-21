@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/VERB-EXECUTE-PRE-EFFECT-BARRIER-FU": {
+      "expect": "green",
+      "greenSince": "2026-12-21 VERB-EXECUTE-PRE-EFFECT-BARRIER-FU",
+      "reason": "A rewind cannot discard an interrupted trigger revival before inspection."
+    }
+  }
+}

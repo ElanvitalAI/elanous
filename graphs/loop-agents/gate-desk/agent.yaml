@@ -1,7 +1,7 @@
 # 게이트 접수처 (gate-desk) — LOOP-AGENT v4 (LOOP-AGENT-V4-FANOUT 2b · 내부 문서 `GATE-INTAKE` §6 · 대표 12-01 20:0x «인프라를
 # 늘렸다 줄였다 하는 객체 · 수호자와 소통»). A PLUGIN: this file ⊕ the shared node kind `gate-desk.scale` (src/loop-agent/v3/kind-runners.ts
-# → kit/gate-desk capacity.ts planScale) — no agent-specific TS supervisor. v4 = the main tick stays alive: it only computes demand and
-# writes scale request rows ({stateRoot}/gate-desk/capacity.jsonl); the dispatch of jobs is the 2a trigger graph (graphs/triggers/
+# → kit/gate-desk capacity.ts planScale) — no agent-specific TS supervisor. v4 = the main tick stays alive: it computes demand and
+# writes scale request rows ({stateRoot}/gate-desk/capacity.jsonl); queued pregates also wake the dispatcher shared with (graphs/triggers/
 # gate-desk.yaml · detached runners), and the guardian pulse answers the requests (signed resource plan ⊕ res-budget.yaml ⊕ leases).
 # The hysteresis numbers live in graphs/policies/job-kinds.yaml `capacity:` (one place · the guardian reads the same block).
 # Schema: src/loop-agent/v3/agent-yaml.ts · lint: eln loop agent lint gate-desk · tick: eln loop agent gate-desk tick
@@ -10,7 +10,7 @@ authority: supervisor
 manifest:
   name: gate-desk
   version: 1.0.0
-  description: "게이트 접수처(수호자 산하) — kind 별 의뢰 줄의 수요 → 수호자에 증설·축소 요청(원장 행) · 히스테리시스 · 메인 틱은 요청 행만"
+  description: "게이트 접수처(수호자 산하) — kind 별 의뢰 줄의 수요 → 수호자에 증설·축소 요청(원장 행) · 히스테리시스 · pregate 대기 시 디스패치"
   requires:
     executor: loop-agent@3.2
     kits: [kpi]
@@ -37,7 +37,7 @@ policies:
   pending_requests_max: 2      # KPI: requests the guardian has not answered yet (each expires by itself after request_ttl_min)
   # PIPELINE-RNR-ONE-STREAM: pregate stage A (was GUARDIAN) — ready PRs without a same-head receipt (the throughput verdict's awaitingPregate)
   pregate_waiting_max: 3
-  tick_budget_sec: 30          # v4: the main tick ends inside this (it reads files and appends rows — no run, no lease, no wait)
+  tick_budget_sec: 30          # v4: the main tick ends inside this (detached runners, no lease or job wait)
   # RES-PLANNER plans this knob per phase and GUARDIAN signs it — the guardian never grants more leased slots than the newest SIGNED
   # plan's value for the phase in force (no signed plan = no lease · room only)
   scale_slots_max: 8

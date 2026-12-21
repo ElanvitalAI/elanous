@@ -1,0 +1,8 @@
+# Stripped from the simulation process before any pack starts.
+# A trailing underscore covers a namespace. All other entries match exactly.
+strip:
+  - LAND_TRAIN_
+  - LAND_BATCH_RECEIPT
+  - ELANOUS_LAND_TRAIN_POLICY
+  - ELANOUS_LAND_TRAIN_SITUATIONS
+  - ELANOUS_PREGATE_GREEN_DIR

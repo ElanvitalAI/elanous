@@ -1,0 +1,7 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-HETERO-M4-STAGE-P50-TABLE-PROOF
+    module: src/ux-sim/sim-world/supervisors/stage-table.ts
+  - id: GOAL-STAGE-SLOTS-PHASE2-STAGES-PROOF
+    module: src/ux-sim/sim-world/supervisors/stage-phase2.ts

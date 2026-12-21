@@ -949,3 +949,28 @@ test('short virtual frames and saved PTY frames keep their existing rendering', 
   await settle();
   expect(await core.frame(shell, 3)).toEqual({ exitCode: 0, message: 'first\ncheck\nreview\ndone' });
 });
+
+test('LEAD-DISPLAY-NAME: renaming a one-pane tab renames its pane title too · label = title', () => {
+  const t = ordered();
+  const listed = () => JSON.parse(t.core.list().message) as { tabs: { id: string; label: string }[]; panes: { pane: string; tab: string; title: string }[] };
+  const row = listed().panes.find((p) => p.pane === t.b)!;
+  expect(t.core.rename({ kind: 'tab', id: row.tab, name: 'LAND' }).exitCode).toBe(0);
+  const after = listed();
+  expect(after.tabs.find((x) => x.id === row.tab)!.label).toBe('LAND');
+  expect(after.panes.find((p) => p.pane === t.b)!.title).toBe('LAND');
+  expect(after.panes.find((p) => p.pane === t.a)!.title).not.toBe('LAND');
+});
+
+test('seat parking sees every attached view until the last detach', async () => {
+  const { core } = owner();
+  core.start();
+  const pane = paneOf(core.newPane({ ws: 'SUP', cwd: '/work', command: ['sh'] }));
+  const attached = async () => JSON.parse((await core.status(pane)).message).attached;
+  const first = core.trackView(pane, {}), second = core.trackView(pane, {});
+  expect(await attached()).toBe(true);
+  first();
+  first();
+  expect(await attached()).toBe(true);
+  second();
+  expect(await attached()).toBe(false);
+});

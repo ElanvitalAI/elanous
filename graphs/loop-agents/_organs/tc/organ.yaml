@@ -2,10 +2,7 @@
 # 17:0x «TC = CTO · 수호자급 결정권 · 연방 항상성»). No shadow mode — live from the first tick.
 # TC decides · delegates · orders threads; execution stays with the helpers it convenes (existing Elans first — Occam):
 #   DSP (assignment · idle hands) · REVIEW-LOOP (review convergence) · GATE-DESK (gate capacity order) · TRAIN-MANAGER (landing) ·
-#   RUN-DOCTOR (stalled members) · JUDGE-BUTLER (green signing · OP 12-09 20:5x) · a Decompose task Elan (big goals → pieces through the elan-captain decomposer).
-#   BRD (board supply) ⊕ the stage gauge BOTTLENECK-DOCTOR (the TC's eyes — senses only, never prescribes) join under ORG-SUPPLY-UNDER-TC
-#   (지시 12-18) · RNR-LEDGER-SYNC-TC-SPACE (대표 12-19 07:5x): every liaison-map actor whose up is TC is a member here and sits in the TC
-#   els space — src/kit/elan-organ/organ-rnr-lint.ts refuses a drift (OP organ carrying a TC child · a TC child declared elsewhere).
+#   BRD (board supply) · RUN-DOCTOR (recovery) · REVIEW-LOOP also signs judge decisions. TC owns stage-meter diagnosis.
 # Body = the shared node kind elan-organ.observe (src/kit/elan-organ/coordinator-observe.ts — no per-agent TS): seat-cells:TC → one
 # organ tick → the front red (the cell waiting longest) → one prescription row (owner · door · due · verify) for the supply member.
 # Resources (hosts · brains · spot) are the guardian's doors only — TC writes a prescription row, never acts on them.
@@ -27,12 +24,10 @@ members_from:
   slots:
     supply: { agent: dsp, label: DSP, duty: "배정 · 노는 손 — 처방의 문(eln work next --seat TC) 주인" }
     board: { agent: brd, label: BRD, duty: "판 공급 · ready 큐 · 다음 판 당겨오기 (ORG-SUPPLY-UNDER-TC 12-18)" }
-    review: { agent: review-loop, duty: "리뷰 수렴 · 리뷰어 교체" }
+    review: { agent: review-loop, duty: "Review and judge signing" }
     gate: { agent: gate-desk, duty: "게이트 줄 용량·순서" }
     landing: { agent: train-manager, duty: "착지 열차 · 착지 수리 인계" }
-    judge: { agent: judge-butler, duty: "판정 집사 · 초록 서명(greens_per_hour) — TC 파이프라인의 마지막 관문" }
-    doctor: { agent: run-doctor, duty: "멈춘 멤버 거두기" }
-    gauge: { agent: bottleneck-doctor, label: Doctor, duty: "단계 계기판(감지만) — 착지/h · 초록/h · 단계 대기 · 가장 앞 빨강을 매 틱 기록 · 처방·사다리는 TC 처방 사다리가 유일 주인" }
+    doctor: { agent: run-doctor, duty: "Stuck hands, PR triage, repair lane and failure inbox" }
 form:
   source: seat-cells:TC  # src/kit/elan-organ/sources.ts — yellow cells owned by TC on every board not yet cut
   units_at_least: $policies.form_min
@@ -64,7 +59,7 @@ supervisor:
     authority: [repair]
 signals:
   topics: [tc.front-red, tc.prescription.open, tc.prescription.verified, tc.prescription.failed]
-  subscribers: [convener, supply, board, review, gate, landing, judge, doctor, gauge]
+  subscribers: [convener, supply, board, review, gate, landing, doctor]
 contract:
   kpis:
     - { name: seat_cells_waiting, at_most: $policies.seat_cells_waiting_max }

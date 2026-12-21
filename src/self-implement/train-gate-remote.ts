@@ -1,5 +1,5 @@
 /** LAND-QUEUE-P3 — the merge train's integration gate (changed-file tsc · changed tests · PWA reach/build) for ONE
- *  integration commit, run only on the gate host (msb1) through the GATE-REMOTE path (`runOnRemote`).
+ *  integration commit, run only on a placed full-gate host through the GATE-REMOTE path (`runOnRemote`).
  *  Unlike `dispatchHeavyCheck` it never falls back to a local run: a busy host or an infra failure is «unmeasured».
  *  The only local commands are git (cat-file · rev-parse · push · diff). */
 import { debug } from '../debug/log.js';
@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { SPAWN_SYNC_MAX_BUFFER } from '../util/spawn-sync-output.js';
 import { saveGateReceipt, type GateReceipt } from './gate-receipt-registry.js';
 import {
-  gateRemoteHostCap, realGateRemoteRunner, resolveGateRemoteSettings, runOnRemote,
+  placementRemoteHosts, gateRemoteHostCap, realGateRemoteRunner, resolveGateRemoteSettings, runOnRemote,
   type GateRemoteRunner, type GateRemoteSettings, type RemoteRunOutcome,
 } from './gate-remote.js';
 
@@ -104,16 +104,14 @@ function defaultObserve(entry: TrainGateObservation): void {
   store.insertBatch([{ rec: { ts: new Date().toISOString(), category: 'merge-queue', event: 'train-gate', data: entry }, surface: 'merge-queue' }]);
 }
 
-/** The integration gate runs only on the gate host (LAND-QUEUE-P3 · review must-fix): another configured host is «unmeasured». */
-export const TRAIN_GATE_HOST = 'msb1';
-
 export async function runTrainGateOnHost(input: TrainGateInput, runner: GateRemoteRunner = realGateRemoteRunner, deps: TrainGateDeps = {}): Promise<TrainGateResult> {
   const settings = input.settings ?? await loadSettings();
   const receiptPath = sharedGateReceiptPath(input.repo, runner);
   // Each remote full gate writes into a fresh scratch registry; returned rows merge into the local shared registry.
   // No existing registry contents are needed for receipt registration.
   const payloadFiles = receiptPath ? [{ env: 'ELANOUS_GATE_RECEIPT_REGISTRY_PATH', content: '{}' }] : undefined;
-  const host = settings.host;
+  const hosts = settings.candidates?.() ?? placementRemoteHosts('full-gate', 'train-gate');
+  const host = settings.host ?? hosts[0] ?? '';
   const hostCap = gateRemoteHostCap(settings, host);
   let scenarioTests: string[] = [];
   if (input.scenario !== undefined || input.scenarioFile !== undefined) {
@@ -138,8 +136,8 @@ export async function runTrainGateOnHost(input: TrainGateInput, runner: GateRemo
       return { outcome: 'unmeasured', host, reason };
     }
   }
-  if (host !== TRAIN_GATE_HOST) {
-    const entry: TrainGateObservation = { host, commit: input.commit, baseSha: input.baseSha, outcome: 'unmeasured', reason: `host-not-gate-host (${host} ≠ ${TRAIN_GATE_HOST})`, changedFiles: input.changedFiles.length };
+  if (!hosts.includes(host)) {
+    const entry: TrainGateObservation = { host, commit: input.commit, baseSha: input.baseSha, outcome: 'unmeasured', reason: `host-not-gate-host (${host})`, changedFiles: input.changedFiles.length };
     debug.log('merge-queue', 'train-gate', entry);
     try { (deps.observe ?? defaultObserve)(entry); } catch { /* observation only */ }
     return { outcome: 'unmeasured', host, reason: entry.reason };
@@ -191,7 +189,7 @@ export type TrainGate = (commitSha: string, prNumbers: readonly number[]) => Pro
 
 export function trainGateOnHost(opts: { repo: string; baseSha: string; settings?: GateRemoteSettings; scenario?: unknown; scenarioFile?: string }, runner: GateRemoteRunner = realGateRemoteRunner, deps: TrainGateDeps = {}): TrainGate {
   const unmeasured = (commitSha: string, reason: string): 'unmeasured' => {
-    const entry: TrainGateObservation = { host: opts.settings?.host ?? TRAIN_GATE_HOST, commit: commitSha, baseSha: opts.baseSha, outcome: 'unmeasured', reason, changedFiles: 0 };
+    const entry: TrainGateObservation = { host: opts.settings?.host ?? '', commit: commitSha, baseSha: opts.baseSha, outcome: 'unmeasured', reason, changedFiles: 0 };
     debug.log('merge-queue', 'train-gate', entry);
     try { (deps.observe ?? defaultObserve)(entry); } catch { /* observation only */ }
     return 'unmeasured';

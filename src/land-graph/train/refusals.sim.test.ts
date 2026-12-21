@@ -32,6 +32,17 @@ const sup = (land: Row[], history: Row[], nowMs: number, extra: Partial<Paramete
 /** what the adapt node writes back for each act (the memory of the next run) */
 const asLedger = (acts: ReturnType<typeof sup>['acts'], nowMs: number): Row[] => acts.map(a => ({ at: new Date(nowMs).toISOString(), event: 'train.supervise', ...a }));
 
+test('escalating an open signal keeps the hourly remedy with the category owner and current PRs', () => {
+  const past = rows(24, T0 - MIN, 1, 3, { event: 'refused', cls: 'no-receipt' });
+  const history = asLedger(sup(past, [], T0).acts, T0);
+  const now = T0 + T.escalateAfterMin * MIN;
+  const current = rows(24, now - MIN, 1, 1, { event: 'refused', cls: 'no-receipt', pr: 49126 });
+  const result = sup(current, history, now);
+  expect(result.acts.map(a => [a.act, a.to])).toEqual([['hitl', 'COS']]);
+  expect(result.remedies.map(a => [a.code, a.to, a.prIds])).toEqual([['no-receipt', 'GATE-DESK', [49126]]]);
+  expect(sup([], history, now).remedies).toEqual([]);
+});
+
 describe('codes — structured fields only', () => {
   test('cls · event · event:verdict · host token', () => {
     expect(codeOf({ event: 'decision', action: 'wait', cls: 'review-required' }, T)).toEqual({ code: 'review-required', host: null });
@@ -121,7 +132,7 @@ describe('S6 — inside the v2 graph: the adapt node supervises (brain learns an
   test('landing refusal table gaps: stale head · decide budget · wrong owner · unknown code reach their repair owners', async () => {
     const cases = [
       { cls: 'stale-head', category: 'receipt', owner: 'GATE-DESK' },
-      { cls: 'decide-budget', category: 'judge', owner: 'JUDGE-BUTLER' },
+      { cls: 'decide-budget', category: 'judge', owner: 'REVIEW-LOOP' },
       { cls: 'owner-misassigned', category: 'land', owner: 'TRAIN-MANAGER' },
     ];
     for (const { cls, category, owner } of cases) {
@@ -292,11 +303,11 @@ describe('LAND-REFUSAL-TOPN — the top 3 patterns each go to their own R · tsc
 
 describe('LANDING-REFUSAL-TABLE-GAPS — the four empty rows get a prescription with the right owner', () => {
   const flood = (shape: Row) => rows(30, T0 - 60 * MIN, 60, 5, shape);
-  test('stale-head → GATE-DESK · decide-budget → JUDGE-BUTLER · owner-misassigned → TRAIN-MANAGER', () => {
+  test('stale-head → GATE-DESK · decide-budget → REVIEW-LOOP · owner-misassigned → TRAIN-MANAGER', () => {
     expect(sup(flood({ event: 'decision', action: 'wait', cls: 'stale-head' }), [], T0).acts.map(a => [a.to, a.category, a.code]))
       .toEqual([['GATE-DESK', 'receipt', 'stale-head']]);
     expect(sup(flood({ event: 'decision', action: 'wait', cls: 'decide-budget' }), [], T0).acts.map(a => [a.to, a.category]))
-      .toEqual([['JUDGE-BUTLER', 'judge']]);
+      .toEqual([['REVIEW-LOOP', 'judge']]);
     expect(sup(flood({ event: 'decision', action: 'wait', cls: 'owner-misassigned' }), [], T0).acts.map(a => [a.to, a.category, a.organ]))
       .toEqual([['TRAIN-MANAGER', 'land', 'land-repair']]);
   });

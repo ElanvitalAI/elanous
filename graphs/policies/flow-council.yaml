@@ -1,0 +1,13 @@
+participants: [SUPPLY, DISPATCH, FLEET, GATE, REVIEW, LAND, RECOVERY]
+owners: { land-order: LAND, serialize-hotfile: LAND, split-agree: TC, pre-rebase: RECOVERY, assign-hold: DISPATCH, latch-reset: LAND }
+top: 5
+core_weight: 2
+window_min: 120
+dirty: 2
+hot: 3
+min_runs: 5
+success_pct: 30
+misses: 2
+map_ms: 45000
+lever_check_min: 20
+idle_paid_min: 45

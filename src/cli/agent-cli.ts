@@ -10,6 +10,7 @@ import { suggestProjectForFolder } from '../project/project-store.js';
 import { NoLlmProviderAvailableError, noProviderAvailableMessage } from '../llm.js';
 import { resolveSessionId, getActiveSessionId, setActiveSessionId, loadSession, listSessions } from '../session/index.js';
 import { decideSessionStart, observeSessionStart, splitResumeArgument } from '../session/session-start.js';
+import { browserGroup } from '../mcp/browser-group.js';
 import { getHarnessSpace } from '../harness/harness-space.js';
 import { encodeDetachedProgressFrame } from '../harness/dispatch-detached.js';
 import type { FeedbackEnvelope } from '../feedback/envelope.js';
@@ -992,6 +993,17 @@ export function buildCliAgentTools(
   }
   if (harnessPlan) {
     specs.push(buildPlanTool(), buildMarkStepDoneTool());
+    const { name, description, inputSchema: parameters } = browserGroup;
+    specs.push({ name, description, parameters });
+    dispatchByName.set(name, async args => {
+      const { handleMcpRequest } = await import('../mcp/server.js');
+      const reply = await handleMcpRequest({
+        jsonrpc: '2.0', id: harnessPlan.sessionId, method: 'tools/call', params: { name, arguments: args },
+      });
+      if (reply.error) return { ok: false, error: reply.error.message };
+      const result = reply.result as { structuredContent?: unknown; content?: { type: string }[] };
+      return result.content?.some(block => block.type === 'image') ? result : result.structuredContent;
+    });
     const planCtx = {
       cwd: process.cwd(),
       signal: new AbortController().signal,

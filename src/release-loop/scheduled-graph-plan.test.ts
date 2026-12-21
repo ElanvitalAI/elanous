@@ -7,7 +7,7 @@ test('only the configured live version without a run and a complete due schedule
   expect(planScheduledGraph(base).kind).toBe('due');
   expect(planScheduledGraph({ ...base, mode: 'shadow' }).kind).toBe('none');
   expect(planScheduledGraph({ ...base, hasRun: true }).kind).toBe('none');
-  expect(planScheduledGraph({ ...base, now: new Date('2026-11-27T08:59Z') }).kind).toBe('red');
+  expect(planScheduledGraph({ ...base, now: new Date('2026-11-27T08:59Z') }).kind).toBe('none');
   expect(planScheduledGraph({ ...base, schedule: null }).kind).toBe('red');
   expect(planScheduledGraph({ ...base, schedule: { ...schedule, version: '0.3.39' } }).kind).toBe('red');
 });
@@ -17,9 +17,9 @@ test('missing and invalid required times cannot be inferred', () => {
     expect(result).toEqual({ kind: 'red', version: schedule.version, reason: `live version has no run: ${field} is missing or invalid` });
   }
 });
-test('no-run before the cut alerts only from the scheduled rehearsal time', () => {
+test('no-run stays quiet before and throughout rehearsal', () => {
   expect(planScheduledGraph({ ...base, now: new Date('2026-11-26T09:00Z') })).toEqual({ kind: 'none' });
   expect(planScheduledGraph({ ...base, now: new Date('2026-11-27T07:59Z') })).toEqual({ kind: 'none' });
-  expect(planScheduledGraph({ ...base, now: new Date('2026-11-27T08:00Z') })).toEqual({ kind: 'red', version: schedule.version, reason: 'live version has no run; cut time not yet reached' });
-  expect(planScheduledGraph({ ...base, now: new Date('2026-11-27T08:59Z') }).kind).toBe('red');
+  expect(planScheduledGraph({ ...base, now: new Date('2026-11-27T08:00Z') })).toEqual({ kind: 'none' });
+  expect(planScheduledGraph({ ...base, now: new Date('2026-11-27T08:59Z') }).kind).toBe('none');
 });

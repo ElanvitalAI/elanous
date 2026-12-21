@@ -101,6 +101,9 @@ export interface ApprovalRequest { readonly mailId: number; readonly seat: strin
 
 /** Everything known about one hand pane (live: kit/hand-stall/live · sim: fixtures). */
 export interface HandView {
+  readonly claims?: readonly { cell: string; priority: string }[];
+  readonly platform?: string;
+  readonly frozen?: boolean; readonly progress?: number; readonly heartbeat?: number; readonly local?: boolean;
   readonly duplicateTabs?: number;
   readonly seat: string;
   readonly address: string;

@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/YELLOW-WITH-MERGED-PR-TRIAGE": { "expect": "green", "reason": "Merged-PR cells refused only for the landed-head review (#47784, #47956) are judge-now/awaiting-judge; hand-answerable refusals stay evidence and the pre-fix reading stays RED.", "greenSince": "YELLOW-WITH-MERGED-PR-TRIAGE" }
+  }
+}

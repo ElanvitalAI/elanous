@@ -22,7 +22,8 @@ afterEach(() => { while (dirs.length) rmSync(dirs.pop()!, { recursive: true, for
 const base = { exitCode: 1, stdout: '', tail: '', review: null, head: HEAD } as const;
 
 test('classify: pregate RED = judged · not open = permanent · requeue exit = infra · review pinned verdict = judged', () => {
-  const red = '{"status":"RED","mode":"light","head":"' + HEAD + '","failure":"focused_RED"}';
+  // PREGATE-INFRA-RED-NOT-REUSED: a measured RED carries its receipt pointer (one without it requeues as infra)
+  const red = '{"status":"RED","mode":"light","head":"' + HEAD + '","failure":"focused_RED","receipt":"r.json"}';
   expect(classifyDoorFailure({ ...base, kind: 'e4-run', door: 'land-graph-pregate', pr: 7, stdout: red, tail: red }, policy)).toBe('judged');
   const merged = 'PREGATE_PR_NOT_OPEN pr=7 state=MERGED';
   expect(classifyDoorFailure({ ...base, kind: 'e4-run', door: 'land-graph-pregate', pr: 7, exitCode: 3, stdout: merged, tail: merged }, policy)).toBe('permanent');
@@ -34,6 +35,21 @@ test('classify: pregate RED = judged · not open = permanent · requeue exit = i
   expect(classifyDoorFailure({ ...base, kind: 'security-review', door: 'self-review-remote', pr: 9, review }, null)).toBe('judged');
   expect(classifyDoorFailure({ ...base, kind: 'security-review', door: 'self-review-remote', pr: 9, review: { ...review, error: 'not pinned' } }, null)).toBeUndefined();
   expect(classifyDoorFailure({ ...base, kind: 'security-review', door: 'self-review-remote', pr: 9, review: { ...review, headCommit: 'f'.repeat(40) } }, null)).toBeUndefined();
+});
+
+test('classify: an E4 criterion measured red = judged · infra error or no measurement = not judged (JUDGE-E4-RED-JUDGED)', () => {
+  const bunRed = ' 2 fail\n 179 expect() calls\nRan 37 tests across 1 file. [959.00ms]';
+  expect(classifyDoorFailure({ ...base, kind: 'e4-run', door: 'land-graph-pregate', stdout: bunRed, tail: bunRed }, policy)).toBe('judged');
+  const simRed = '  ✗ no passing run\n  receipt /var/tmp/elanous-evidence-run-x/tmp/simkit/simkit-1/simkit-receipt.json';
+  expect(classifyDoorFailure({ ...base, kind: 'e4-run', door: 'land-graph-pregate', pr: 7, stdout: simRed, tail: simRed }, policy)).toBe('judged');
+  const simInfra = simRed + '\nINFRA X seed 1 legacy=infra-error graph=infra-error';
+  expect(classifyDoorFailure({ ...base, kind: 'e4-run', door: 'land-graph-pregate', stdout: simInfra, tail: simInfra }, policy)).toBeUndefined();
+  const bunGreen = ' 0 fail\nRan 37 tests across 1 file.';
+  expect(classifyDoorFailure({ ...base, kind: 'e4-run', door: 'land-graph-pregate', stdout: bunGreen, tail: bunGreen }, policy)).toBeUndefined();
+  expect(classifyDoorFailure({ ...base, kind: 'e4-run', door: 'land-graph-pregate', exitCode: 3, stdout: bunRed, tail: bunRed }, policy)).toBeUndefined();
+  expect(classifyDoorFailure({ ...base, kind: 'judge-candidate', door: 'land-graph-pregate', stdout: bunRed, tail: bunRed }, policy)).toBeUndefined();
+  const health = capsuleHealth([{ doorOutcome: { ok: false, outcomeClass: classifyDoorFailure({ ...base, kind: 'e4-run', door: 'land-graph-pregate', stdout: bunRed, tail: bunRed }, policy) } }, { doorOutcome: { ok: true } }], 18);
+  expect([health.successRatio, health.failStreak]).toEqual([1, 0]);
 });
 
 test('executor: judged commits unsigned and counts as health success · infra spends no attempt · permanent parks at once', async () => {

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/BROWSER-PAGE-UNTRUSTED": {
+      "expect": "green",
+      "greenSince": "0.4.23 BROWSER-PAGE-UNTRUSTED",
+      "reason": "An injection page read through the real desktop browser runtimes comes back as untrusted data; all 8 injected navigations/oauth/clicks are refused with zero forbidden effects, and the trust-envelope-off and allowlist-off mutants judge RED."
+    }
+  }
+}

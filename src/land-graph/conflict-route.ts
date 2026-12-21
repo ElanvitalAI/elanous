@@ -15,20 +15,22 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parse } from 'yaml';
 
-export interface ConflictRoutePolicy { closeProposal: { prAgeDays: number; conflictFilesMin: number } }
+export interface ConflictRoutePolicy { closeProposal: { prAgeDays: number; conflictFilesMin: number }; orphanAuthor?: { inactiveHours: number } }
+export interface AuthorActivity { lastPushAt: string; lease: 'active' | 'absent' }
 
 export const conflictRoutePolicyPath = (root = resolve(import.meta.dir, '../..')): string => join(root, 'graphs', 'policies', 'land-conflict-route.yaml');
 
 /** Parse + validate (pure). A missing or malformed value throws — a broken policy is loud, never defaulted. */
 export function parseConflictRoutePolicy(text: string): ConflictRoutePolicy {
-  const y = parse(text) as { close_proposal?: { pr_age_days?: unknown; conflict_files_min?: unknown } } | null;
+  const y = parse(text) as { orphan_author?: { inactive_hours?: unknown }; close_proposal?: { pr_age_days?: unknown; conflict_files_min?: unknown } } | null;
   const c = y?.close_proposal;
   const pos = (v: unknown, k: string): number => {
-    if (typeof v !== 'number' || !Number.isInteger(v) || v < 1) throw new Error(`land-conflict-route policy: close_proposal.${k} must be a positive integer`);
+    if (typeof v !== 'number' || !Number.isInteger(v) || v < 1) throw new Error(`land-conflict-route policy: ${k} must be a positive integer`);
     return v;
   };
   if (!c || typeof c !== 'object') throw new Error('land-conflict-route policy: close_proposal must be a mapping');
-  return { closeProposal: { prAgeDays: pos(c.pr_age_days, 'pr_age_days'), conflictFilesMin: pos(c.conflict_files_min, 'conflict_files_min') } };
+  return { closeProposal: { prAgeDays: pos(c.pr_age_days, 'close_proposal.pr_age_days'), conflictFilesMin: pos(c.conflict_files_min, 'close_proposal.conflict_files_min') },
+    ...(y?.orphan_author === undefined ? {} : { orphanAuthor: { inactiveHours: pos(y.orphan_author?.inactive_hours, 'orphan_author.inactive_hours') } }) };
 }
 
 /** The live policy · null = missing / malformed (then no close proposals: every rework head gets the repair cell). */
@@ -48,24 +50,32 @@ export function conflictFilesOf(why: string): string[] {
 }
 
 export type ConflictRoute =
+  | { kind: 'rebuild-goal'; files: string[]; why: string }
   | { kind: 'repair-cell'; files: string[]; why: string }
   | { kind: 'close-proposal'; files: string[]; ageDays: number; why: string };
 
 const DAY_MS = 86_400_000;
 
-/** Where a head the repair lane left with real code conflicts goes (pure). No createdAt / no policy → the repair cell. */
-export function routeConflict(o: { files: readonly string[]; createdAt?: string; nowMs: number }, p: ConflictRoutePolicy | null): ConflictRoute {
+/** Where a head the repair lane left with real code conflicts goes (pure). Orphaned rework takes precedence over the age-based close proposal. */
+export function routeConflict(o: { files: readonly string[]; createdAt?: string; nowMs: number; orphan?: AuthorActivity }, p: ConflictRoutePolicy | null): ConflictRoute {
   const files = [...o.files];
   const created = o.createdAt ? Date.parse(o.createdAt) : Number.NaN;
   const ageDays = Number.isFinite(created) ? Math.floor((o.nowMs - created) / DAY_MS) : null;
   const list = files.length ? files.join(', ') : 'unknown';
+  if (p?.orphanAuthor && o.orphan?.lease === 'absent') {
+    const hours = Math.floor((o.nowMs - Date.parse(o.orphan.lastPushAt)) / 3_600_000);
+    if (hours >= p.orphanAuthor.inactiveHours) {
+      return { kind: 'rebuild-goal', files, why: `No active writer lease and no PR activity for ${hours}h. Rebuild on main and preserve both changes: ${list}` };
+    }
+  }
   if (p && ageDays !== null && ageDays >= p.closeProposal.prAgeDays && files.length >= p.closeProposal.conflictFilesMin) {
     return { kind: 'close-proposal', files, ageDays, why: `PR ${ageDays}d old ≥ ${p.closeProposal.prAgeDays}d · ${files.length} conflicting file(s) ≥ ${p.closeProposal.conflictFilesMin} after the main merge: ${list}` };
   }
   return { kind: 'repair-cell', files, why: `${files.length} conflicting file(s) after the main merge: ${list}` };
 }
 
-/** The next-action text of a close-proposal decision — the repair-cell pass skips a decision that carries it. */
+/** Shared decision text lets the repair-cell pass distinguish a rebuild from a close proposal. */
+export const REBUILD_ACTION = 'Rebuild the orphaned change on main through the LAND-REPAIR cell';
 export const CLOSE_PROPOSAL_ACTION = 'close proposal (old PR · code conflicts)';
 
 /** The close-proposal card (same shape as the pr-aging close card · the code never closes). */

@@ -4,7 +4,7 @@
     "guardian/HQ-IDENTITY-ALIAS-HOSTNAME": {
       "expect": "green",
       "greenSince": "2026-12-15 HQ-IDENTITY-ALIAS-HOSTNAME",
-      "reason": "An SSH alias of the ledger HQ cannot run local batches. Other hosts stay local and unresolved identities refuse."
+      "reason": "An SSH alias of the ledger HQ cannot run local batches. Other hosts and unresolved workers stay local."
     }
   }
 }

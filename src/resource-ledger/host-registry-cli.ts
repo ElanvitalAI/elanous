@@ -40,29 +40,64 @@ function report(plan: HostWritePlan, json?: boolean): void {
 export function registerHostSubcommands(world: Command): void {
   const host = world.command('host').description('Host / cloud VM registry (GUARDIAN-owned · tags from graphs/policies/host-registry.yaml) — add · ls · tag · set · retire · rm · restore · reconcile');
 
+  host.command('parity').description('Compare fresh spot and fixed VM capabilities by placement action')
+    .option('--json').action(async (o: { json?: boolean }) => {
+      const { resourceFacts } = await import('../kit/resource-facts/facts.js');
+      const { capabilityView } = await import('../kit/host-readiness/capability.js');
+      const now = Date.now();
+      const rows = resourceFacts({ fresh: true }).hosts.flatMap(f => {
+        const { tier, parity } = capabilityView(f, now);
+        return tier === 'local' || f.hq ? [] : parity.map(row => ({ host: f.host, tier, ...row }));
+      }).sort((a, b) => a.action.localeCompare(b.action) || a.tier.localeCompare(b.tier));
+      if (o.json) console.log(JSON.stringify(rows));
+      else for (const r of rows) console.log([r.action, r.bundle, r.tier, r.host,
+        r.ready ? 'ready' : 'missing ' + r.missing.map(ids => ids.join('+')).join(' or ') + ' · ' + r.ownerCell].join(' '));
+    });
+
+  host.command('sanity').description('Compare host ledgers and guardian observations')
+    .option('--json').option('--apply', 'Apply safe repairs and record incidents and prescriptions')
+    .action(async o => {
+      const { sanityTick } = await import('../guardian/host-sanity.js');
+      const report = await sanityTick({ apply: !!o.apply });
+      if (o.json) console.log(JSON.stringify(report));
+      else { console.table(report.findings); for (const line of [...report.unknown, ...report.errors]) console.error(line); }
+      if (report.errors.length) process.exitCode = 1;
+    });
+
   host.command('ls').description('Hosts with effective tags · state · health (default: active · ready hosts the selector picks)')
     .option('--tag <selector>', 'tag selector: space = AND · | = OR · state:/health: terms override the active·ready default')
     .option('--all', 'every row (active ⊕ retired ⊕ removed), no selector default').option('--json')
-    .action(async (o: { tag?: string; all?: boolean; json?: boolean }) => {
+    .option('--capability <id>', 'Require a fresh passing capability').option('--bundle <id>', 'Require a complete capability bundle')
+    .action(async (o: { tag?: string; all?: boolean; json?: boolean; capability?: string; bundle?: string }) => {
+      const { capabilityView, describeCapabilities } = await import('../kit/host-readiness/capability.js');
       const rf = await import('../kit/resource-facts/index.js');
-      const f = rf.resourceFacts();
+      const f = rf.resourceFacts({ fresh: true });
       const rows = [...f.hosts, ...(f.retiredHosts ?? [])];
-      const picked = o.all ? rows : rf.selectFrom(rows.map(h => ({ ...h, tags: h.tags ?? [], state: h.state ?? 'active', registryHealth: h.registryHealth ?? 'ready' })), o.tag ?? '', rf.tryHostTagSchema());
+      const selected = o.all ? rows : rf.selectFrom(rows.map(h => ({ ...h, tags: h.tags ?? [], state: h.state ?? 'active', registryHealth: h.registryHealth ?? 'ready' })), o.tag ?? '', rf.tryHostTagSchema());
+      const now = Date.now();
+      const picked = selected.map(h => ({ ...h, ...capabilityView(h, now) }))
+        .filter(h => (!o.capability || h.capabilities.includes(o.capability)) && (!o.bundle || h.bundles.includes(o.bundle)));
       if (o.json) { console.log(JSON.stringify(picked)); return; }
       if (!picked.length) { console.log(`no host matches ${o.tag ?? '(active · ready)'}`); return; }
-      for (const h of picked) console.log(`${h.host.padEnd(26)} ${(h.state ?? 'active').padEnd(8)} ${(h.registryHealth ?? '-').padEnd(11)} ${(h.tags ?? []).join(' ')}`);
+      for (const h of picked) console.log(`${h.host.padEnd(26)} ${(h.state ?? 'active').padEnd(8)} ${(h.registryHealth ?? '-').padEnd(11)} ${(h.tags ?? []).join(' ')} · ${describeCapabilities(h)}`);
     });
 
   host.command('show <host>').description('One registry row ⊕ its audit lines').option('--json')
     .action(async (name: string, o: { json?: boolean }) => {
       const r = await import('./resource-ledger.js'); const w = await import('./world-registry.js'); const hr = await import('./host-registry.js');
-      const events = r.readResourceLedger(); const v = w.foldWorld(events, new Date());
+      const events = r.readResourceLedger(process.env.RESOURCE_FACTS_LEDGER?.trim() || r.resourceLedgerPath()); const v = w.foldWorld(events, new Date());
       const row = hr.hostRowOf(v.actors, name);
       if (!row) { console.error(`world host show: ${name} is not in the registry`); process.exitCode = 1; return; }
+      const { capabilityView, describeCapabilities } = await import('../kit/host-readiness/capability.js');
+      const { resourceFacts } = await import('../kit/resource-facts/index.js');
+      const facts = resourceFacts({ fresh: true });
+      const fact = [...facts.hosts, ...(facts.retiredHosts ?? [])].find(h => h.host === name);
+      const view = capabilityView(fact ?? { roles: [], tags: row.tags, paid: row.kind === 'vm' });
       const audit = [...w.eventsFor(events, `host:${name}`), ...w.eventsFor(events, `vm:${name}`)].filter(e => e.event === 'world-actor').slice(-20);
       const props = hr.hostProposals(events, name).slice(0, 10);
-      if (o.json) { console.log(JSON.stringify({ row, audit, proposals: props })); return; }
+      if (o.json) { console.log(JSON.stringify({ row: { ...row, ...view }, audit, proposals: props })); return; }
       console.log(`${row.host} · ${row.kind} · state ${row.state} · health ${row.health ?? '-'} · tags ${row.tags.join(' ') || '-'}`);
+      console.log(describeCapabilities(view));
       const cap = (row.guardian.capacity ?? {}) as Record<string, unknown>;
       if (Object.keys(cap).length) console.log(`  capacity ${Object.entries(cap).map(([k, v]) => `${k}=${String(v)}`).join(' ')}`);
       for (const e of audit) if (e.event === 'world-actor') console.log(`  ${e.at} ${e.by} ${String(e.actor.meta?.registryOp ?? '-')} — ${String(e.actor.meta?.registryReason ?? e.actor.purpose ?? '')}`.slice(0, 220));

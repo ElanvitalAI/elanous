@@ -98,7 +98,18 @@ export function planCompaction(lines: readonly (string | Buffer)[], cutMs: numbe
       } else {
         const touched = [...e.appeared, ...e.gone, ...Object.keys(e.beats)];
         for (const id of touched) lastTouch.set(id, Math.max(time, lastTouch.get(id) ?? 0));
-        moved[i] = !touched.length && old(event, time);
+        // Presence deltas are ordered. Beats only advance on successful sweeps for
+        // already declared actors. Retain the first row that supplied each folded
+        // maximum, even if a later timestamp string represents the same instant.
+        moved[i] = !e.appeared.length && !e.gone.length && old(event, time);
+        for (const [id, beat] of Object.entries(e.beats)) {
+          // A recent touch also prevents premature retirement on the next pass.
+          if (!old('world-actor', time)) keepLatest('touch:' + id, i, time);
+          if (!e.ok || world.m.get(id)?.heartbeatAt !== beat) continue;
+          const key = 'beat:' + id;
+          const measured = Date.parse(beat);
+          if (measured > (latest.get(key)?.time ?? -Infinity)) latest.set(key, { index: i, time: measured });
+        }
         latest.set('sweep:' + e.scope, { index: i, time });
         if (e.ok) latest.set('ok:' + e.scope, { index: i, time });
       }

@@ -4,13 +4,14 @@ import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { debug } from '../../../debug/log.js';
+import { loadCapacityPolicy } from '../../../kit/resource-facts/capacity.js';
 import { resourceFacts } from '../../../kit/resource-facts/index.js';
 import { recordWorldEvents } from '../../../resource-ledger/resource-ledger.js';
 import { loadRunLedger } from '../../../self-implement/run-ledger.js';
 import { batchRemoteRoom, liveBatchRemote } from '../../../worker/fleet-batch-remote.js';
 import { acceptBatchDispatch, withRemoteBatchRunRecord } from '../../../worker/fleet-batch-run-record.js';
 import { goalIds, loadFleetBatchPolicy, runFleetBatch, type BatchFleet, type BatchGoal, type RunFleetBatchInput } from '../../../worker/fleet-batch.js';
-import { batchCensus, fleetIdentity, unknownHq } from '../../../worker/fleet-hq.js';
+import { batchCensus, fleetIdentity } from '../../../worker/fleet-hq.js';
 import type { SimWorldScenario } from '../types.js';
 
 /** The `NAME=value` words the HQ script puts before `eln fleet batch` (the script travels as `bash -lc '<script>'`). */
@@ -57,7 +58,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     writeFileSync(starts, '');
     recordWorldEvents([
       ['hand-east', 'hand', 8, 4, 32],
-      ['hand-hot', 'hand', 12, 10, 32],
+      ['hand-hot', 'hand', 12, 12, 32],
       ['hand-low-ram', 'hand', 8, 0, 4],
       ['gate-idle', 'gate', 12, 0, 32],
     ].map(([host, role, ncpu, load1, memAvailGb]) => ({
@@ -127,7 +128,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     ctx.recorder.event('fleet.placement.wait', { summary });
     if (waiting.plan.placement.mode !== 'local' || !summary.includes('waiting for room: coordinator has 0 CPU slots')
       || !summary.includes('hand-east: quarantined (scene maintenance)')
-      || !summary.includes('hand-hot: load per core at or above 0.8')
+      || !summary.includes(`hand-hot: load per core at or above ${loadCapacityPolicy().maxLoadPerCpu}`)
       || !summary.includes('hand-low-ram: no RAM slots') || readFileSync(starts, 'utf8') !== startsText) {
       return { ok: false, reason: 'E1/U1: quarantine, high load and low RAM must leave a wait reason and no remote placement', diff: JSON.stringify(waiting) };
     }
@@ -136,9 +137,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
 }, {
   // FLEET-BATCH-REMOTE-PLACEMENT r2 — #46644 refused a batch HQ had already verified and dispatched («HQ identity unknown» on
   // the worker). HQ (production SSH adapter · only the ssh binary is a stand-in) carries its run id and an attempt id; the
-  // worker runs local under that run id. A worker that is the HQ, or a dispatch without a run id, keeps the refuse rule.
+  // worker runs local under that run id. HQ stays protected even with a dispatch signal.
   id: 'FLEET-BATCH-DISPATCHED-WORKER-LOCAL',
-  title: 'A worker HQ dispatched runs local under the HQ run id; no run id or a worker that is the HQ keeps the refuse rule',
+  title: 'A worker HQ dispatched runs local under the HQ run id; ordinary workers run locally and HQ stays protected',
   async run(ctx) {
     const ledgerDir = join(ctx.universeRoot, `fleet-batch-dispatched-s${ctx.seed}`);
     mkdirSync(ledgerDir, { recursive: true });
@@ -181,11 +182,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const a = await hq(unverified, runA).run('worker-a', { id: 'alpha', goal: 'Build alpha' });
       const attemptA = lines.find((l) => l.event === 'dispatch-attempt' && l.runId === runA);
       const rowA = (loadRunLedger(runA, ledgerDir) ?? []).find((row) => row.event === 'dispatched-batch-run');
-      // (b) no signal · identity unknown → refused (an operator-run batch on the worker).
+      // (b) no signal · identity unknown → local (an operator-run batch on the worker).
       const b = JSON.parse(await worker(unverified)({}, { id: 'beta', goal: 'Build beta' })) as { envelopes: { state: string; summary: string }[] };
       // (c) signal ⊕ run id · worker identity hq → the signal is ignored · the HQ rule places on the census host.
       const c = await hq(sameMachine, runC).run('worker-a', { id: 'gamma', goal: 'Build gamma' });
-      // (d) signal without a run id · identity unknown → refused.
+      // (d) signal without a run id · identity unknown → local.
       const d = await hq(unverified).run('worker-a', { id: 'delta', goal: 'Build delta' });
       const decisions = lines.filter((l) => l.event === 'dispatch-signal').map((l) => [l.decision, l.runId, l.hqIdentity]);
       const observed = {
@@ -195,8 +196,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       };
       ctx.recorder.event('fleet.dispatched-worker', observed);
       const expected = {
-        a: ['done', 'Completed at worker'], b: ['refused', unknownHq], c: ['placed', 'worker-a is the HQ host — placed on worker-b (census idle 2 · working 0)'],
-        d: ['refused', unknownHq], spawned: ['worker-a: Build alpha'],
+        a: ['done', 'Completed at worker'], b: ['done', 'Completed at worker'], c: ['placed', 'worker-a is the HQ host — placed on worker-b (census idle 2 · working 0)'],
+        d: ['done', 'Completed at worker'], spawned: ['worker-a: Build alpha', 'worker-a: Build beta', 'worker-a: Build delta'],
         decisions: [['honored', runA, 'unknown'], ['absent', null, 'unknown'], ['ignored-hq', runC, 'hq'], ['ignored-no-run', null, 'unknown']],
         rowsA: [['dispatched-batch-run', runA, 'worker-a'], ['remote-batch-run', runA, 'worker-a']],
         rowsC: [['remote-batch-run', runC, 'worker-a']],

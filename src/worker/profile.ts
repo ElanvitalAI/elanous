@@ -34,7 +34,7 @@ export interface WorkerProfilePolicy {
   readonly brains: readonly BrainRule[];
   readonly unknownBrain: { readonly billing: WorkerBilling; readonly pacedBy: WorkerPacing };
   readonly heartbeatStaleMin: number;
-  /** profile.assignable — which idle workers the ONE idle count holds (hands · ACP harness children). */
+  /** profile.assignable — which idle workers the ONE idle count holds. */
   readonly assignable: readonly AssignableRule[];
 }
 
@@ -285,14 +285,14 @@ const HANDS_ONLY: readonly AssignableRule[] = [{ body: 'hand', familyPrefix: nul
 
 /**
  * THE idle predicate (census KPI line · its byBody/byBrain/byHost tables · the assignment order · DSP idle_hands_with_ready_cells
- * · GUARDIAN ready-per-idle): idle, no cell, not stalled, in a body profile.assignable names (a hand · a harness child on an
- * ACP brain). Every count of «idle» goes through here — never a second `state === 'idle'` test.
+ * · GUARDIAN ready-per-idle): idle, no cell, not stalled, in a body profile.assignable names.
+ * Every count of «idle» goes through here — never a second `state === 'idle'` test.
  */
 export function isIdleWorker(p: WorkerProfile, policy: Pick<WorkerProfilePolicy, 'assignable'> | null): boolean {
   if (p.state !== 'idle' || p.cell !== null || p.stalled) return false;
   return isAssignableBody(p, policy);
 }
-/** A worker in a body profile.assignable names (a hand · a harness child on an ACP brain) — whatever its state. The set the
+/** A worker in a body profile.assignable names — whatever its state. The set the
  *  «일하는 손 비율» KPI counts over (census workingHandsKpi). */
 export function isAssignableBody(p: WorkerProfile, policy: Pick<WorkerProfilePolicy, 'assignable'> | null): boolean {
   return (policy?.assignable ?? HANDS_ONLY).some((r) => r.body === p.body

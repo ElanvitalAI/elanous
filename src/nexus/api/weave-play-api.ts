@@ -11,7 +11,7 @@ import { dirname, join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { debug } from '../../debug/log.js';
 import { pinActiveGraph } from '../../graph-v2/author/apply-history.js';
-import { runEdgeScenarios } from '../../graph-v2/play/edges.js';
+import { readEdgeFailure, runEdgeScenarios } from '../../graph-v2/play/edges.js';
 import { playWeave, readPlay } from '../../graph-v2/play/play.js';
 import { loadWeavePlayPolicy, type WeavePlayPolicy } from '../../graph-v2/play/policy.js';
 import { parseScreenRecordings, type ScreenRecording } from '../../graph-v2/play/screen-recording.js';
@@ -80,7 +80,7 @@ export function weavePlayGraphId(yaml: string): string | null {
 
 function refusalStatus(error: string): number {
   if (/^(play-not-found|not-found)/.test(error)) return 404;
-  if (/^play-failed/.test(error)) return 500;
+  if (/^(play-failed|play-threw)/.test(error)) return 500;
   return 400;
 }
 
@@ -161,6 +161,8 @@ export async function handleWeavePlay(method: string, pathname: string, req: Req
   if (past) {
     if (method !== 'GET') return jsonResponse({ ok: false, error: 'method-not-allowed' }, 405);
     const result = readPlay(root, past[2]!);
+    const failure = result ? undefined : readEdgeFailure(root, past[2]!);
+    if (failure && failure.graphId === past[1]) return jsonResponse({ ok: false, error: failure.error, ...(failure.lines ? { lines: failure.lines } : {}) } satisfies PlayResponse, refusalStatus(failure.error));
     if (!result || result.graphId !== past[1]) return jsonResponse({ ok: false, error: `play-not-found: ${past[2]}` } satisfies PlayResponse, 404);
     return jsonResponse({ ok: true, play: result } satisfies PlayResponse);
   }

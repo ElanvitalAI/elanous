@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-HOST-READINESS-GATE-PROOF": {
+      "expect": "green",
+      "reason": "The guardian must remeasure a repaired checkout before admitting a spot to pregate or shards.",
+      "greenSince": "2026-12-21 HOST-READINESS-GATE"
+    }
+  }
+}

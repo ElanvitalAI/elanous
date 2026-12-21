@@ -16,7 +16,7 @@ export function tickLoadPolicy(read = () => readFileSync(join(import.meta.dir, '
   const windowSec = bounded('idle_window_sec', 60, 86400);
   const max = bounded('max_children', 1, 64);
   // All graphs in a share point to the same reservation counter in tickRoom.
-  const stages = new Map<string, { name: string; max: number }>();
+  const stages = new Map<string, { name: string; max: number; dedicated?: boolean }>();
   const council = { graphs: new Set<string>(), missed: 2, cardTo: '' };
   const shares = raw.stage_shares;
   if (shares && typeof shares === 'object' && !Array.isArray(shares)) {
@@ -34,14 +34,16 @@ export function tickLoadPolicy(read = () => readFileSync(join(import.meta.dir, '
       // Single flight per graph. Invalid shares fall back to ordinary admission. CAPACITY-OPS-VALUES r3: an explicit 0 (YAML or a
       // ledger row) is a real cap — the share is kept and admits no child (it never widens the share to ordinary admission).
       const explicit = spec?.max_children === 0;   // a negative or non-number stays invalid (no share)
-      const limit = bounded('max_children', 0, Math.min(max, graphs.size), spec);
+      const limit = bounded('max_children', 0, spec.dedicated === true ? graphs.size : Math.min(max, graphs.size), spec);
       if (!limit && (!explicit || name === 'council')) continue; // a zero council slot = ordinary admission · monitoring stays (COUNCIL-RESERVED-SLOT)
       if (!graphs.size) continue;
-      const share = { name, max: limit };
+      const share = { name, max: limit, ...(spec.dedicated === true ? { dedicated: true } : {}) };
       for (const id of graphs) stages.set(id, share);
     }
   }
-  return { max, ceiling: bounded('max_children_ceiling', max, 64), stages, council, cpu: bounded('idle_cpu_percent', 1, 100),
+  const saturation = typeof raw.saturation_card_to === 'string' && raw.saturation_card_to.trim()
+    ? { cardTo: raw.saturation_card_to.trim(), windowMin: bounded('saturation_window_min', 1, 1440) } : undefined;
+  return { max, saturation, ceiling: bounded('max_children_ceiling', max, 64), stages, council, cpu: bounded('idle_cpu_percent', 1, 100),
     windowSec, sampleSec: bounded('sample_sec', 5, windowSec / 2) };
 }
 

@@ -81,6 +81,7 @@ policies:
   # Source: 12-06 HQ load 120 → ~1.3 s per git call → the uncapped pass ran past the 30-min sub-thread cap (5 kills / 2 h).
   # A carried fact never signs alone — the sign step re-reads fresh.
   collect_budget_sec: 120
+  pr_meta_parallel: 2  # parallel GraphQL batches within the PR metadata quota
   # past this nothing is read: a never-read PR waits a tick (read first next pass) — the pass always ends (Terra #43107 must-fix)
   collect_hard_budget_sec: 600
   collect_carry_max_min: 180
@@ -96,7 +97,7 @@ policies:
   tick_sign_min_sec: 600
   tick_finish_reserve_sec: 15   # heartbeat and atomic report write
   tick_other_reserve_sec: 45    # HOLD and hand maintenance after signing
-  tick_prelude_budget_sec: 60   # receipt linking and repair discovery before signing
+  tick_prelude_budget_sec: 5    # bound receipt discovery within classify so signing still gets a turn
   tick_report_reserve_sec: 60   # queue bookkeeping after the sign pass
   tick_wake_reserve_sec: 15     # judge wake delivery even when case logging consumes its slice
   tick_inbox_budget_sec: 180    # urgent and regular inbox work combined

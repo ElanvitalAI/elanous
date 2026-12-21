@@ -56,6 +56,7 @@ export function withRemoteBatchRunRecord(remote: BatchRemoteDispatch, opts: Flee
   };
   return {
     harvestAtHq: remote.harvestAtHq,
+    shipsSpot: remote.shipsSpot,
     leaseMs: remote.leaseMs,
     ready: (host, signal) => remote.ready(host, signal),
     async run(host, goal, signal, renewClaim) {
@@ -76,7 +77,7 @@ export function withRemoteBatchRunRecord(remote: BatchRemoteDispatch, opts: Flee
 // its own and the HQ alias identity («HQ identity unknown»), even a batch HQ already verified and dispatched here. HQ now
 // carries its batch run id and an attempt id with the dispatch signal: the worker runs that batch here and leaves one
 // dispatched-batch-run row under HQ's run id (the pair of HQ's remote-batch-run row). A worker that is itself the HQ, or a
-// signal without a run id, keeps the refuse rule. Every decision — honored or ignored — is one debug line.
+// signal without a run id, uses ordinary placement. Every decision — honored or ignored — is one debug line.
 export const batchDispatchEnv = {
   dispatched: 'ELANOUS_FLEET_BATCH_DISPATCHED',
   run: 'ELANOUS_FLEET_BATCH_DISPATCH_RUN',

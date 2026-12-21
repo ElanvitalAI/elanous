@@ -23,7 +23,7 @@ gate:
   require_row: { relay: true, permanent: false, registry_health: [onboarding] }
 
 sweep:
-  # Suppress repeated recovery work during flaps. The periodic sweep still checks every worker.
+  # Suppress repeated recovery work during flaps unless the reaper holds the host. The periodic sweep still checks every worker.
   recovery_debounce_s: 120
   # 몇 대를 한 번에 재나 · ssh 한 번의 시계
   concurrency: 8
@@ -44,6 +44,17 @@ checks:
   # SPOT-IMAGE-NODE-PTY-MISSING (12-19): some spot images lacked node-pty AND bufferutil (websocket ← telegram · bun build resolves it)
   # → release-build-gate RED on the host. Each module is loaded on its own so the row names the missing one (native=fail:<names>).
   node_modules: { required: true, native: [node-pty, bufferutil] }
-  disk: { required: true, min_free_gb: 20 }
+  disk:
+    required: true
+    mission_scratch_stale_hours: 6
+    mission_scratch_max_mib: 1024
+    min_free_gb: 20
+    # Probe on the worker. A directory left behind by an unmounted volume is not a data disk.
+    data_mount: /data
+    pregate_work_root: auto
+    pregate_stale_hours: 6
   memory: { required: true, min_total_gb: 8 }
   clock: { required: true, max_skew_s: 120 }
+  # RESOURCE-READINESS-CONTRACT gate_runtime (12-21 pregate auto 가 공식 guard 없는 호스트를 골라 OFFICIAL_GUARD_MISSING RED) —
+  # RES pregate(seat-state/RES/tools/pregate.py runtime binding)가 실행하는 파일들(HOME 기준). base 판정이 아니다 — pregate lane 이 요구한다.
+  gate_runtime: { required: false, files: [.bun/bin/bun, elanous-hq/seat-state/OP/tools/hq-find-guard/bin/bun, elanous-hq/seat-state/K-EAST/tools/heavy-slot.py] }

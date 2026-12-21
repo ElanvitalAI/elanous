@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CHILD-HARNESS-SALVAGE-PUSH-1-PROOF": {
+      "expect": "green",
+      "reason": "The existing pack defines and exercises push success and failed-push handoff across both exit axes.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

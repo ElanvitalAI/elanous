@@ -76,7 +76,7 @@ export async function runRepairRailReplay(universe: string, seed: number) {
       const ignored = await pullRailForLanding(pr, { ...receipt, body: '' }, repo, { emit });
       const wrongBase = await pullRailForLanding(pr, { ...receipt, baseRefName: 'other' }, repo, { emit });
       const landing = seed % 2 === 0 ? { ...receipt, title: 'RLA-GATE-REPAIR replay repair', body: '' } : receipt;
-      const requested = await pullRailForLanding(pr, landing, repo, { emit });
+      const requested = await pullRailForLanding(pr, { ...landing, labels: [{ name: 'CEO-urgent' }] }, repo, { emit });
       const dispatched: string[] = [];
       for (const graphId of matching) {
         await tickTriggers(db, {

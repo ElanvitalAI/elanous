@@ -161,7 +161,7 @@ function failWave(w: UpdateWave, p: UpdateAllGraphPorts, reason: string): StepRe
 function senderOf(w: UpdateWave): () => string | null { return () => w.sender; }
 
 function engineDeps(w: UpdateWave, p: UpdateAllGraphPorts): UpdateAllDeps {
-  return p.deps(senderOf(w), { approved: p.input.approved === true, expectedDesired: p.input.expectedDesired ?? undefined,
+  return p.deps(senderOf(w), { approved: p.input.approved === true, expectedDesired: p.input.expectedDesired ?? (w.backgroundId ? w.desired ?? undefined : undefined),
     onInstall: status => { w.install = status; } });
 }
 
@@ -171,7 +171,9 @@ export async function runUpdateAllStep(step: UpdateAllStep, p: UpdateAllGraphPor
   const prior = p.wave.read();
   if (step === 'actor') {
     if (heldByOther(prior, p.runId, p.now(), WAVE_LOCK_STALE_MS)) return { outcome: 'busy', detail: `wave held by run ${prior!.lock!.runId}` };
-    if (launch === 'tick') {
+    const queued = launch === 'tick' && p.wave.pending?.();
+    if (queued && p.hold?.()) return { outcome: 'idle', detail: 'Tab moves on hold' };
+    if (!queued && launch === 'tick') {
       if (!prior || prior.phase !== 'waiting') return { outcome: 'idle', detail: prior ? `wave ${prior.phase}` : 'no wave' };
       if (prior.ticks >= WAVE_MAX_TICKS || p.now().getTime() - Date.parse(prior.startedAt) > WAVE_MAX_AGE_MS) {
         prior.lock = { runId: p.runId, at: p.now().toISOString() };
@@ -182,9 +184,15 @@ export async function runUpdateAllStep(step: UpdateAllStep, p: UpdateAllGraphPor
       }
     }
     // A CLI launch continues a waiting wave (the carried seats are not asked twice); anything else starts a new wave.
-    const w: UpdateWave = prior && prior.phase === 'waiting' && (launch === 'tick' || !p.input.expectedDesired
+    const w: UpdateWave = (!queued || prior?.desired === queued.target) && prior && prior.phase === 'waiting' && (launch === 'tick' || !p.input.expectedDesired
       || prior.desired?.toLowerCase() === p.input.expectedDesired.toLowerCase()) ? prior : newWave(p.now(), launch);
     w.launch = launch;
+    if (queued) {
+      w.backgroundId = queued.id;
+      w.sender = w.actor = queued.sender;
+      w.desired = queued.target;
+      w.launch = 'cli'; // Apply the same standing approval check as the foreground door.
+    }
     const actor = p.input.actor ? { actor: p.input.actor, basis: p.input.actorBasis ?? 'caller' }
       : launch === 'tick' && w.actor ? { actor: w.actor, basis: 'wave' } : p.liveActor();
     if (launch === 'cli') w.sender = p.input.sender ?? null;
@@ -206,7 +214,11 @@ export async function runUpdateAllStep(step: UpdateAllStep, p: UpdateAllGraphPor
   const w = prior;
   if (step === 'install') {
     if (w.launch === 'tick' || !isOpFaceSeat(w.sender)) return { outcome: 'ok', detail: w.launch === 'tick' ? 'tick: install done by the launch' : 'not OP: install verified by its owner' };
-    try { await engineDeps(w, p).prepare?.(); }
+    try {
+      const deps = engineDeps(w, p);
+      if (w.backgroundId && deps.target().desired !== w.desired) return failWave(w, p, 'approved-desired-changed');
+      await deps.prepare?.();
+    }
     catch (error) { return failWave(w, p, error instanceof Error ? error.message : String(error)); }
     p.wave.write(touch(w, p));
     return { outcome: 'ok', detail: w.install ?? 'installed' };
@@ -216,6 +228,7 @@ export async function runUpdateAllStep(step: UpdateAllStep, p: UpdateAllGraphPor
     const sender = w.sender;
     if (!isOpFaceSeat(sender) && sender !== 'RES-INFRA') return failWave(w, p, 'operator-seat-required');
     const { desired, installed } = deps.target();
+    if (w.backgroundId && desired !== w.desired) return failWave(w, p, 'approved-desired-changed');
     if (p.input.expectedDesired && w.launch === 'cli' && desired?.toLowerCase() !== p.input.expectedDesired.toLowerCase()) return failWave(w, p, 'approved-desired-changed');
     if (!desired || !installed || !SHA.test(desired) || !SHA.test(installed) || desired.toLowerCase() !== installed.toLowerCase())
       return failWave(w, p, 'desired-build-not-installed');
@@ -334,7 +347,7 @@ export async function runUpdateAllStep(step: UpdateAllStep, p: UpdateAllGraphPor
     const result = await updateAllElsTabs({
       ...deps, retiredSeats: p.retiredSeats ?? deps.retiredSeats, prepare: undefined, expectedDesired: w.desired ?? undefined,
       remoteRows: { rows: remote.flatMap(h => h.rows), ...(remote.every(h => h.requested !== undefined) ? { requested: remote.reduce((n, h) => n + h.requested!, 0) } : {}) },
-      carried: w.waits,
+      carried: w.waits, deferBusy: !!w.backgroundId,
       onWaits: waits => { w.waits = waits; if (Object.keys(waits).length) w.phase = 'waiting'; p.wave.write(touch(w, p)); },
       timeoutMs: p.sliceMs ?? MIGRATE_SLICE_MS,
       carryDeferredOp: true,
@@ -440,7 +453,7 @@ function report(w: UpdateWave, p: UpdateAllGraphPorts): StepResult {
   // RAIL-UPDATE-RC-SEMANTICS + RAIL-UPDATE-RC-NON-ELN: carried turn-boundary waits and all-skipped waves (non-eln / exited /
   // loop-view) stay rc 0, while empty zero-tab hosts (no rows and no carried waits) fail closed with reason='no-tabs' / rc 1.
   const allSkipped = w.rows.length > 0 && w.rows.every(row => row.result === 'skipped' || row.result === 'skipped-unreachable');
-  const progressed = w.rows.some(row => row.result === 'updated') || waiting > 0 || allSkipped;
+  const progressed = w.rows.some(row => row.result === 'updated' || row.cause === 'turn-boundary-deferred') || waiting > 0 || allSkipped;
   if (!w.reason && !w.rows.length && !waiting && w.desired) w.reason = 'no-tabs';
   // A returned pane failure is a migration failure even in a minority. Transport placeholders still use partialHostsVerdict.
   const migrationFailed = w.rows.some(r => r.result === 'failed' && r.seat && !r.tab.endsWith(':*')
@@ -500,6 +513,7 @@ function report(w: UpdateWave, p: UpdateAllGraphPorts): StepResult {
   w.lock = null;
   w.updatedAt = now.toISOString();
   p.wave.write(w);
+  if (w.backgroundId) p.wave.acknowledge?.(w.backgroundId);
   return { outcome: failed ? 'fail' : w.phase === 'waiting' ? 'waiting' : 'ok', detail: railDetail };
 }
 

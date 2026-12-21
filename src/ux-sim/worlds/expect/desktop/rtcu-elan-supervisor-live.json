@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/RTCU-ELAN-SUPERVISOR-LIVE": {
+      "expect": "green",
+      "greenSince": "2026-12-21 RTCU-ELAN-SUPERVISOR-LIVE",
+      "reason": "Live drive through the native provider: normal run has zero interventions, repeated clicks stop once, lost scope and disallowed apps latch the desktop stop before input. Capture failure applies nothing."
+    }
+  }
+}

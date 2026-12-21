@@ -1,0 +1,5 @@
+schema: 1
+world: guardian
+scenarios:
+  - id: PREGATE-HOLD-IGNORES-OP-WAIVER
+    module: src/ux-sim/sim-world/guardian/pregate-hold-ignores-op-waiver.ts

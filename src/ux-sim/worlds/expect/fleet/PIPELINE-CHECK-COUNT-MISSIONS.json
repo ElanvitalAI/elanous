@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/PIPELINE-CHECK-COUNT-MISSIONS": {
+      "expect": "green",
+      "greenSince": "2026-12-12",
+      "reason": "The pipeline check includes distinct placed relay and native missions while retaining the capsule-only result."
+    }
+  }
+}

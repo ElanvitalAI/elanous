@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SCENE-WIN-ONBOARD-NATIVE-WSL-MAIN-RED-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-20 SCENE-WIN-ONBOARD-NATIVE-WSL-MAIN-RED",
+      "reason": "The original native-first Windows onboarding scene, including no-ask, completes."
+    }
+  }
+}

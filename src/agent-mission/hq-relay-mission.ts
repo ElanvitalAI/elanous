@@ -209,6 +209,7 @@ export function relayFailoverOrder(relay: { order: readonly string[]; backends: 
 }
 
 export async function prepareHqRelayMission(record: MissionOutRecord, deps: {
+  localBranch?: (branch: string) => void;
   relay?: RelayClientDeps;
   env?: MissionEnv;
   slotsDir?: string;
@@ -336,6 +337,7 @@ export async function prepareHqRelayMission(record: MissionOutRecord, deps: {
         const shipped = shipLocal({ id: record.missionId, goalId: record.missionId, goal: record.prompt, baseSha, policy: shipPolicy,
           end: { state: 'done', turns, sessionId: null, reply: answer, reason: '' }, git });
         if (!shipped.branch || !shipped.head) throw new Error(`HQ relay mission: ${shipped.line}`);
+        if (deps.localBranch) { deps.localBranch(shipped.branch); reason = 'local-branch'; return; }
         // RELAY-SHIP-STAGE-FAIL (12-21 02:xx: 5 missions «shipment-worker-failed»): HQ fetched the branch from the placement's
         // ~/fleet-repo while the mission's checkout is a worktree of another clone — the shipment names the repo the branch is in.
         const repo = git(['rev-parse', '--path-format=absolute', '--git-common-dir']);

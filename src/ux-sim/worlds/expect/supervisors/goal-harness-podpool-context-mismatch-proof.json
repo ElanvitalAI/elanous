@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-HARNESS-PODPOOL-CONTEXT-MISMATCH-PROOF": {
+      "expect": "green",
+      "reason": "An empty pool-msb1 is measurable from the launcher even when SSH lacks its context.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FLEET-BATCH-HQ-IDENTITY-REFUSE-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Seven goals launch locally on unidentified workers. OS and tailnet matches protect HQ even when SSH resolution fails."
+    }
+  }
+}

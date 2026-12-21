@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/SPOT-READINESS-SWEEP-STARVED": {
+      "expect": "green",
+      "reason": "The reflex sweep misses a new spot. Onboarding measures it immediately and pregate rejects a broken native module.",
+      "greenSince": "2026-12-20 PR #48615"
+    }
+  }
+}

@@ -12,15 +12,9 @@ loop:
   root: 수호자
   managed_by: trigger-registry
   description: >-
-    Daily 05:10 KST (after the 04:40 full backup, before the 06:00 release): scripts/dr/hq-golden-bake.sh --apply --boot-test
-    (DR-GOLDEN-DAILY-IMAGE-ONLY 12-19: image ⊕ boot-test canary promotion only · the warm refresh waits for DR-WARM-DISK-REFRESH).
-    A builder VM boots from the newest image of the HQ golden family, installs the rail-installed eln sha from the HQ repo
-    (git bundle + checkout · no git credential on the builder), sanitizes (SECRET-LEFT none or no image), stops, and is imaged
-    as elanous-hq-golden-YYYYMMDD-HHMM. The builder and the boot-test VM are deleted on every exit path. Retention keeps
-    graphs/policies/guardian-daily-golden.yaml golden_keep_last_n and never deletes an image a disk was made from. One row per
-    run in the golden ledger. The image becomes ACTIVE only after the boot-test VM passes. The warm standby VM is not
-    touched here (no --refresh-warm until DR-WARM-DISK-REFRESH). A failed run fails the trigger (owner card) — yesterday's
-    image and warm VM stay.
+    Daily 05:10 KST (after the 04:40 full backup, before the 06:00 release): scripts/dr/hq-golden-bake.sh --apply --boot-test --refresh-warm.
+    Promote only after the boot canary passes. Stage a separate disk and require tailnet join, host preparation
+    and a successful startup decision pull before replacing the stopped standby disk. Report failures to the owner.
   owner: GUARDIAN
   trigger:
     cron: '10 5 * * *'
@@ -34,7 +28,7 @@ loop:
 entry_node: bake
 terminal_nodes: [done, failed]
 nodes:
-  - { node_id: bake, kind: agent, recipe: 'cmd:hq-golden-bake-image', max_visits: 1 }
+  - { node_id: bake, kind: agent, recipe: 'cmd:hq-golden-bake', max_visits: 1 }
   - { node_id: done, kind: gate, max_visits: 1 }
   - { node_id: failed, kind: gate, max_visits: 1 }
 edges:

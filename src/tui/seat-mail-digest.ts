@@ -1,3 +1,4 @@
+import { organLabel } from '../loop-agent/organ-id.js';
 /**
  * SEAT-MAIL-COALESCE-NOTICE — seat mail reaches a turn as ONE digest, and info mail opens no turn of its own.
  *
@@ -59,12 +60,12 @@ export function isInfoSeatMail(message: SeatMailDigestInput): boolean {
 
 /** One digest line: `#id · from · kind · first 120 body chars` (whitespace folded to single spaces). */
 export function seatMailDigestLine(message: SeatMailDigestInput, maxBody: number = SEAT_MAIL_DIGEST_BODY_CHARS): string {
-  return digestLine({ id: message.id, from: message.sender, field: kindField(message), body: message.body }, maxBody);
+  return digestLine({ id: message.id, from: organLabel(message.sender), field: kindField(message), body: message.body }, maxBody);
 }
 
 /** The digest line's head before the body (`#id · from · kind · `) — NOTICE-FOLD-1LINE finds the body by its length. */
 export function seatMailDigestPrefix(message: SeatMailDigestInput): string {
-  return digestLinePrefix({ id: message.id, from: message.sender, field: kindField(message) });
+  return digestLinePrefix({ id: message.id, from: organLabel(message.sender), field: kindField(message) });
 }
 
 const kindField = (message: SeatMailDigestInput): string =>
@@ -107,7 +108,7 @@ function digestLines(mail: readonly SeatMailBundleNotice[]): string[] {
       const parts = (typeof at === 'number' ? member.digest!.slice(0, at) : '').split(' · ');
       return `#${member.msgId} ${parts.length >= 3 && parts[2] ? parts[2] : '-'}`;
     });
-    lines.push(`- ${sender} ×${group.length} · ${ids.join(' · ')}`);
+    lines.push(`- ${organLabel(sender!)} ×${group.length} · ${ids.join(' · ')}`);
   }
   return lines;
 }

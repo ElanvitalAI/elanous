@@ -4,6 +4,7 @@
 import { readFileSync } from 'node:fs';
 // Policy = graphs/policies/land-train.yaml · graph = graphs/land/train.yaml.
 import { parseStaleEvictPolicy, type StaleEvictPolicy } from './stale-evict.js';
+import { clampOpsNumber } from '../../kit/ops-values/reader.js';
 import { parse } from 'yaml';
 import { planTrain, type TrainCandidate } from '../../self-implement/merge-train.js';
 
@@ -41,6 +42,8 @@ export interface LandDecidePolicy {
 }
 
 export interface LandTrainPolicy {
+  individual?: { stallMs: number; recoveryMs: number; trainOnly: RegExp };
+  destructiveMigration?: RegExp;
   freshness: FreshnessPolicy;
   /** TRAIN-BATCH-COMPOSE (12-08 18:55 실측: 12h compose 137 중 1칸 96 · 70%): `minCars` = when at least `minCarsBacklog` free cars wait,
    *  a train takes up to this many cars even past Π p < targetGreen (prefix isolation lands the longest GREEN prefix of a red train) ·
@@ -103,7 +106,7 @@ const regex = (v: unknown, at: string): RegExp => {
   try { return new RegExp(v); } catch { throw new Error(`land-train policy: ${at} is not a valid regular expression`); }
 };
 
-export interface FreshnessFacts { base: string; behind: number; ageH: number; conflict: boolean; /** STALE-KEEPER: main commits base..main touching the car's own files · absent = unmeasured */ touched?: number }
+export interface FreshnessFacts { overlap?: string; base: string; behind: number; ageH: number; conflict: boolean; /** STALE-KEEPER: main commits base..main touching the car's own files · absent = unmeasured */ touched?: number }
 export type FreshnessReason = 'behind' | 'age' | 'conflict' | 'pretsc-red';
 export interface StaleDivert { pr: number; head: string; departedAt?: number; behind: number; ageH: number; touched?: number; why: FreshnessReason; detail: string }
 
@@ -208,6 +211,12 @@ export function parseLandTrainPolicy(source: string): LandTrainPolicy {
     Math.min(max, Math.max(min, need(value, 'freshness.' + key, -Infinity)));
   const maxBehind = Math.floor(bounded(f.max_behind, 'max_behind'));
   const p: LandTrainPolicy = {
+    ...(d.individual && { individual: {
+      stallMs: clampOpsNumber('land-train.yaml#individual.stall_min', d.individual.stall_min) * 60_000,
+      recoveryMs: clampOpsNumber('land-train.yaml#individual.recovery_min', d.individual.recovery_min) * 60_000,
+      trainOnly: regexCi(d.individual.train_only, 'individual.train_only'),
+    } }),
+    ...(d.land?.destructive_migration === undefined ? {} : { destructiveMigration: regexCi(d.land.destructive_migration, 'land.destructive_migration') }),
     freshness: {
       maxBehind,
       maxBaseAgeH: bounded(f.max_base_age_h, 'max_base_age_h'),
@@ -290,6 +299,7 @@ export type TrainBoardingEnvelope = { readonly fingerprint: string } & (
 );
 
 export interface Car {
+  repo?: string;
   leverage?: { score: number; reasons: string[]; p0: boolean };
   pr: number;
   head: string;
@@ -365,7 +375,7 @@ export function composeTrain(queue: readonly Car[], policy: LandTrainPolicy): { 
   };
   const ownFilesOf = new Map<number, string[]>();
   for (const c of queue) if (c.files) ownFilesOf.set(c.pr, c.files);
-  const candidates: TrainCandidate[] = queue.map((c) => { const f = ownFiles(c); return f ? { number: c.pr, head: c.head, files: f } : { number: c.pr, head: c.head, filesUnmeasured: true }; });
+  const candidates: TrainCandidate[] = queue.map((c) => { const f = ownFiles(c); return f ? { number: c.pr, head: c.head, repo: c.repo, files: f } : { number: c.pr, head: c.head, filesUnmeasured: true }; });
   // planTrain only separates overlaps here (no size cap: a class-deferred car must not take a seat); the class cap and the adaptive
   // size below decide how many ride.
   const planned = planTrain(candidates, { maxBatch: Math.max(1, candidates.length) });

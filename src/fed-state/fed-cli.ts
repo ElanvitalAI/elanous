@@ -1,12 +1,15 @@
+import { readJudgeStage, judgeStageLine } from '../kit/judge-queue/stage-owner.js';
 // `eln fed record|kpi|show|backfill` — the one CLI over the fed-state ledger.
+import { readMainLandings } from './main-landings.js';
+import { effectiveInstanceRoot } from '../instance/resolve.js';
 import { harvestKpiLine } from './harvest-kpi.js';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { type Fact, isFactType, readFacts, recordFact } from './ledger.js';
-import { countIdleHands, landedLastHour, LAND_SOURCE, readKpiHandTable, type KpiHand } from '../fed-observe/kpi-definitions.js';
-import { aggregateLandAttribution, formatLandContributions } from '../kit/land-attribution/index.js';
-import { fedKpi, formatFedKpi, readGitLandFacts, withSimulationKpi, showFed, type FedKpi } from './kpi.js';
+import { countIdleHands, readKpiHandTable, type KpiHand } from '../fed-observe/kpi-definitions.js';
+import { aggregateLandAttribution, buildAttributedLandFact, formatLandContributions } from '../kit/land-attribution/index.js';
+import { fedKpi, formatFedKpi, parseWindow, computeHandsPerLand, withSimulationKpi, showFed, type FedKpi } from './kpi.js';
 
 export function runFedRecordCli(type: string, opts: { seat?: string; cell?: string; state?: string; from?: string; to?: string; kind?: string; ref?: string; workReady?: boolean; at?: string; source?: string }): number {
   if (!isFactType(type)) { console.error(`fed record: unknown type ${type}`); return 2; }
@@ -52,9 +55,17 @@ export async function runFedKpiCli(opts: { window?: string; json?: boolean; adva
     k = fedKpi({ window, now, gitLands: false });
   }
   k = withSimulationKpi(k);
-  const landed = landedLastHour(now);
-  const landFacts = readGitLandFacts(new Date(k.windowStart), new Date(k.windowEnd));
-  if (landFacts !== null) k.landedByAuthor = aggregateLandAttribution(landFacts);
+  const start = new Date(now.getTime() - parseWindow(window)), end = now;
+  const reading = readMainLandings(effectiveInstanceRoot(), start, end);
+  const landed = reading?.landed ?? null;
+  const landedByLane = reading?.landedByLane ?? null;
+  const landedPerHour = landed === null ? null : Math.round(landed / k.hours * 10) / 10;
+  const landedSource = `git first-parent ${k.hours * 60}m`;
+  if (reading) {
+    k.handsPerLand = computeHandsPerLand(k.handRaises, reading.landed);
+    k.landedByAuthor = aggregateLandAttribution(reading.commits.map(({ ts, title, body, pr }) =>
+      buildAttributedLandFact({ ts, subject: title, commitBody: body, pr, source: 'git:main' }) as Fact));
+  }
   else delete k.landedByAuthor;
   const contributionTable = k.landedByAuthor ? formatLandContributions(k.landedByAuthor) : 'Landing contributions: Unmeasured';
   const { observeIdleKpi } = await import('./idle-kpi-live.js');
@@ -78,14 +89,17 @@ export async function runFedKpiCli(opts: { window?: string; json?: boolean; adva
   } catch { /* no saved snapshot */ }
   const seats = counts.idleWithWork;
   const idleLine = seats ? `idle-with-work hands: ${seats.length}${seats.length ? ` (${seats.join(',')})` : ''}` : 'idle-with-work hands: UNMEASURED (unknown)';
-  const landedLine = `landed/h: ${landed ?? 'unknown'} (source: ${LAND_SOURCE})`;
+  const landedLine = `landed/h: ${landedPerHour ?? 'unknown'} (source: ${landedSource})` +
+    (landedByLane ? ' · ' + Object.entries(landedByLane).map(([lane, n]) => lane + ' ' + n).join(' · ') : '');
   const noPaneLine = `no-pane hands: ${idleFields.noPaneHands ?? 'unknown'} (RUN-DOCTOR)`;
   const stalledLine = idle ? `stalled holders: ${idle.stalledHolders.length}${idle.stalledHolders.length ? ` (${idle.stalledHolders.map(h => h.seat).join(',')})` : ''}` : 'stalled holders: UNMEASURED';
   // TRAIN-BUNDLE-FIRST (대표 12-07 11:0x): cars per landing train ⊕ one-car share of the land train run ledger (green checks · window).
   const bundle = trainBundleLine(now, k.hours);
   const { savedSupplyWatermark } = await import('../kit/supply-watermark/kpi.js');
-  const { effectiveInstanceRoot } = await import('../instance/resolve.js');
   const supplyWatermark = savedSupplyWatermark(effectiveInstanceRoot());
+  // SUPPLY-KPI-PICKABLE-PER-IDLE: BRD's control KPI from the saved situation (one writer · kit/liaison live) — never recomputed here
+  const { savedSupplyPickable } = await import('../kit/supply-pickable/saved.js');
+  const supplyPickable = savedSupplyPickable();
   const { readTriggerHealthKpi, formatTriggerHealthKpi } = await import('../ops/overview-owner.js');
   const triggerHealth = readTriggerHealthKpi(effectiveInstanceRoot(), now);
   // PR-INVENTORY-KPI: the «PR 재고» stage (A = TC) as the situation reads it (pr-triage.json inventory · wants from the KPI tree)
@@ -101,10 +115,21 @@ export async function runFedKpiCli(opts: { window?: string; json?: boolean; adva
       return { measures, line: inv.prInventoryLine(measures, wants) };
     } catch { return { measures: null, line: 'PR 재고 (PR-LEAD): UNMEASURED' }; }
   })();
+  const judgeStage = readJudgeStage(join(effectiveInstanceRoot(), 'loop-agents/judge-butler'), now.getTime());
   const pipeline = (await import('../kit/stage-capacity/live.js')).pipelineBoard(effectiveInstanceRoot(), now.getTime());
+  const stageSlots = (() => {
+    try {
+      const { stageSlotRows } = require('../cli/stage-slots-cli.js') as typeof import('../cli/stage-slots-cli.js');
+      return stageSlotRows({ stateRoot: effectiveInstanceRoot(), window: `${Math.ceil(parseWindow(window) / 60_000)}m` }, now.getTime())
+        .rows.map(([stage, depth, wait, change]) => ({ stage, queue: depth === '-' ? null : Number(depth),
+          waitP50Min: wait === '-' ? null : Number(wait), change }));
+    } catch { return null; }
+  })();
   const board = pipeline ? [`Pipeline ${pipeline.at} | queue running room | wait p50/p90 min | per hour/target | owner door`,
     ...pipeline.stages.map(s => `${s.id} ${s.red === null ? '?' : s.red ? 'RED' : 'OK'} | ${s.queue ?? '?'} ${s.running ?? '?'} ${s.room ?? '?'} | ${s.waitP50Min ?? '?'}/${s.waitP90Min ?? '?'} | ${s.throughputPerHour ?? '?'}/${s.targetPerHour} | ${s.owner} ${s.lever}`)] : ['Pipeline UNMEASURED'];
-  console.log(opts.json ? JSON.stringify({ ...k, pipeline, landed, landedPerHour: landed, landedSource: LAND_SOURCE, ...idleFields, closedWithoutOp, supplyWatermark, triggerHealth, prInventory: prInv.measures, ...(bundle ? { landTrain: bundle.kpi, upgradeGap: bundle.upgradeGap ?? null } : { upgradeGap: null }), mode: opts.advanced ? 'advanced' : 'light', ...(note ? { note } : {}) }) : [...top, ...board, formatFedKpi(k).replace(/^idle-with-work hands: .*$/m, idleLine).replace(/^landed\/h: .*$/m, landedLine), contributionTable, noPaneLine, stalledLine, harvestKpiLine(effectiveInstanceRoot(), now.getTime(), k.hours), supplyWatermark, formatTriggerHealthKpi(triggerHealth), prInv.line, ...(bundle ? [bundle.line] : []), bundle?.upgradeGapLine ?? 'upgrade gap: UNMEASURED', ...(note ? [note] : [])].join('\n'));
+  if (stageSlots) board.push('Stage slots | queue | wait p50 min | latest change',
+    ...stageSlots.map(s => `${s.stage} | ${s.queue ?? '-'} | ${s.waitP50Min ?? '-'} | ${s.change}`));
+  console.log(opts.json ? JSON.stringify({ ...k, pipeline, stageSlots, judgeStage, landed, landedPerHour, landedSource, landedByLane, ...idleFields, closedWithoutOp, supplyWatermark, supplyPickable: supplyPickable.line, pickablePerIdle: supplyPickable.value, triggerHealth, prInventory: prInv.measures, ...(bundle ? { landTrain: bundle.kpi, upgradeGap: bundle.upgradeGap ?? null } : { upgradeGap: null }), mode: opts.advanced ? 'advanced' : 'light', ...(note ? { note } : {}) }) : [...top, ...board, judgeStageLine(judgeStage), formatFedKpi(k).replace(/^idle-with-work hands: .*$/m, idleLine).replace(/^landed\/h: .*$/m, landedLine), contributionTable, noPaneLine, stalledLine, harvestKpiLine(effectiveInstanceRoot(), now.getTime(), k.hours), supplyWatermark, supplyPickable.line, formatTriggerHealthKpi(triggerHealth), prInv.line, ...(bundle ? [bundle.line] : []), bundle?.upgradeGapLine ?? 'upgrade gap: UNMEASURED', ...(note ? [note] : [])].join('\n'));
 
   return 0;
 }

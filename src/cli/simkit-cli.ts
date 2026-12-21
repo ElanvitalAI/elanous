@@ -87,6 +87,21 @@ export async function runSimKitCli(ref: string | undefined, opts: SimKitRunCliOp
 }
 
 export function registerSimKitCommands(sim: Command): void {
+  sim.command('browser-run <scene>')
+    .description('Replay a recorded browser run offline against its original or revised recipe')
+    .option('--recipe <file>', 'candidate recipe JSON')
+    .action(async (scene: string, opts: { recipe?: string }) => {
+      try {
+        const { replayBrowserScene } = await import('../ux-sim/simkit/browser-run.js');
+        const { readFileSync } = await import('node:fs');
+        const result = await replayBrowserScene(scene, opts.recipe ? readFileSync(opts.recipe, 'utf8') : undefined);
+        console.log(JSON.stringify(result));
+        if (!result.ok) process.exitCode = 1;
+      } catch {
+        console.error('Cannot read browser scene or recipe. Check the input files.');
+        process.exitCode = 2;
+      }
+    });
   sim.command('fixture-from-clone <source>')
     .description('Make a network-zero SimKit site from a local webclone mirror or project capture image')
     .requiredOption('--out <dir>', 'new fixture directory')

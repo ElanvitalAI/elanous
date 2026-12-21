@@ -395,7 +395,7 @@ cleanup() {
     cp "$PACK_SAVED" "$PACK_JSON" 2>/dev/null || true
     rm -f "$PACKED_REVISION" 2>/dev/null || true
   fi
-  if [ "$VERSION_DIR_CREATED" = 1 ] && [ "$VERSION_ACTIVATED" = 0 ] && [ -n "${VERSION_DIR:-}" ]; then
+  if [ "$VERSION_DIR_CREATED" = 1 ] && [ "$VERSION_ACTIVATED" = 0 ] && [ -n "${VERSION_DIR:-}" ] && [ "$(readlink "$PREFIX/current" || true)" != "versions/$VERSION_NAME" ]; then
     rm -rf "$VERSION_DIR" 2>/dev/null || true
   fi
   [ -z "${STAGE_DIR:-}" ] || rm -rf "$STAGE_DIR" 2>/dev/null || true
@@ -823,8 +823,6 @@ if [ ! -f "$VERSION_DIR/node_modules/elanous/package.json" ] || [ ! -f "$VERSION
   echo "⛔ incomplete install in $VERSION_DIR (package or bin/elanous.mjs missing) — current was not changed" >&2
   exit 1
 fi
-ln -sfn "versions/$VERSION_NAME" "$PREFIX/current"
-VERSION_ACTIVATED=1
 mkdir -p "$PREFIX/bin"
 # 절대 bun 경로를 설치 때 박고 엔트리는 current 를 거친다 — cron/systemd 의 짧은 PATH 와 판 전환 모두 지원.
 WRAPPER="$PREFIX/bin/.elanous-$$"
@@ -853,7 +851,7 @@ if { [ -n "$ELN_ON_PATH" ] && [ "$ELN_ON_PATH" != "$ELN" ]; } ||
   echo "⚠ eln: $(t 'already used by another program, so it was not created — run elanous instead.' '이미 다른 프로그램이 eln 을 써서 만들지 않았습니다 — elanous 로 실행하세요.')"
   ELN_AVAILABLE=0
 else
-  cp "$PREFIX/bin/elanous" "$ELN"
+  cp "$PREFIX/bin/elanous" "$ELN.$$" && mv -f "$ELN.$$" "$ELN"
   ELN_AVAILABLE=1
 fi
 # els = `elanous side …` 바로가기. eln 과 같은 방식: 다른 프로그램이 els 를 쓰면 만들지 않는다.
@@ -864,8 +862,9 @@ if { [ -n "$ELS_ON_PATH" ] && [ "$ELS_ON_PATH" != "$ELS" ]; } ||
      { [ -L "$ELS" ] || [ ! -f "$ELS" ] || [ "$(sed -n '2p' "$ELS")" != '# elanous-wrapper' ]; }; }; then
   echo "⚠ els: $(t 'already used by another program, so it was not created — run elanous side instead.' '이미 다른 프로그램이 els 를 써서 만들지 않았습니다 — elanous side 로 실행하세요.')"
 else
-  printf '#!/bin/sh\n# elanous-wrapper\nexec "$(dirname "$0")/elanous" side "$@"\n' > "$ELS"
-  chmod +x "$ELS"
+  printf '#!/bin/sh\n# elanous-wrapper\nexec "$(dirname "$0")/elanous" side "$@"\n' > "$ELS.$$"
+  chmod +x "$ELS.$$"
+  mv -f "$ELS.$$" "$ELS"
 fi
 # 대화형 셸은 bun 도 같은 bin 에서 찾는다(래퍼 자체는 이 링크나 PATH 에 의존하지 않는다).
 case "$BUN_EXEC" in
@@ -873,7 +872,7 @@ case "$BUN_EXEC" in
   *) ln -sfn "$BUN_EXEC" "$PREFIX/bin/bun" ;;
 esac
 
-INSTALLED_PACKAGE="$PREFIX/current/node_modules/elanous/package.json"
+INSTALLED_PACKAGE="$VERSION_DIR/node_modules/elanous/package.json"
 VERSION="$(bun -e 'const p=JSON.parse(await Bun.file(process.argv.at(-1)).text()); process.stdout.write(p.version)' "$INSTALLED_PACKAGE")"
 [ -n "$VERSION" ] || { echo "⛔ package version missing: $INSTALLED_PACKAGE" >&2; exit 1; }
 INSTALLED_AT="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
@@ -886,9 +885,19 @@ bun -e '
   const builtAt = Number.isSafeInteger(packed.builtAt) && packed.builtAt > 0 && (!checkoutCommit || checkoutCommit === packed.commit) ? packed.builtAt : undefined;
   console.log(JSON.stringify({version,versionDir,source,installedAt,channel,builtAt,...(commit ? {commit} : {})}));
 ' "$VERSION" "versions/$VERSION_NAME" "$METADATA_SOURCE" "$INSTALLED_AT" "${METADATA_COMMIT:-}" "$INSTALL_CHANNEL" \
-  "$PREFIX/current/node_modules/elanous/src/version/packed-revision.json" > "$PREFIX/install.json"
+  "$VERSION_DIR/node_modules/elanous/src/version/packed-revision.json" > "$PREFIX/.install-$$.json"
 # 판 폴더에도 같은 것을 둔다 — `elanous --version` 은 «자기 판»의 것을 읽는다(롤백한 판이 마지막 설치의 커밋을 말하지 않게).
-cp "$PREFIX/install.json" "$VERSION_DIR/install.json"
+cp "$PREFIX/.install-$$.json" "$VERSION_DIR/install.json"
+# Publish one complete dependency tree and identity. Pinned graph jobs keep their old realpath.
+bun -e '
+  const fs = require("node:fs");
+  const [prefix, target] = process.argv.slice(-2);
+  const next = prefix + "/.current-" + process.pid;
+  fs.symlinkSync(target, next);
+  try { fs.renameSync(next, prefix + "/current"); } finally { fs.rmSync(next, { force: true }); }
+' "$PREFIX" "versions/$VERSION_NAME"
+VERSION_ACTIVATED=1
+mv -f "$PREFIX/.install-$$.json" "$PREFIX/install.json"
 
 # Darwin only: bun blocks dependency lifecycle scripts in the install prefix,
 # so the repo postinstall chmod never reaches this copy of spawn-helper.

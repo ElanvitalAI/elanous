@@ -17,7 +17,7 @@ from unittest.mock import MagicMock, patch
 
 class Window:
     def __init__(self, handle, name, children=(), pid=7):
-        self.handle, self.pid, self.children = handle, pid, children
+        self.handle, self.pid, self._children = handle, pid, children
         self.element_info = SimpleNamespace(name=name, control_type="Window",
                                             element=SimpleNamespace(CurrentIsPassword=False))
 
@@ -25,7 +25,10 @@ class Window:
         return self.pid
 
     def descendants(self):
-        return self.children
+        return self._children
+
+    def children(self):
+        return self._children
 
     def is_visible(self):
         return True
@@ -138,7 +141,7 @@ class RunnerTest(unittest.TestCase):
                     target={"title_re": "^Atelier"}, expect=expect or {"exists": True}, **options)
         config = dict(steps=[step], evidence_labels=[], poll_ms=500)
         if capture:
-            config["capture"] = dict(fps=2, stop_timeout_sec=3, mask_name_re="Secret")
+            config["capture"] = dict(fps=2, stop_timeout_sec=3, mask_name_re="Secret", vision="uia-v1")
         if launch:
             config["installer"] = "installer.exe"
             config["install"] = INSTALL
@@ -382,6 +385,16 @@ class RunnerTest(unittest.TestCase):
     def test_unreadable_creation_time(self):
         row = self.replay([], [Window(2, "Atelier", pid=10)])
         self.assertEqual((row["result"], row["reason"]), ("fail", "stale-window"))
+
+    def test_failed_expect_exports_structure_without_password_values(self):
+        field = Window(2, "private")
+        field.element_info.element.CurrentIsPassword = True
+        win = Window(1, "Atelier", [field, Window(3, "Install WSL")], pid=9)
+        row = self.replay([], [win], capture=True, expect={"absent_re": "install WSL"})
+        self.assertEqual(row["result"], "fail")
+        self.assertEqual(self.timeline["steps"][0]["vision"], {
+            "origin": [10, 20], "tree": {"role": "Window", "children": [
+                {"role": "Edit", "children": []}, {"role": "Window", "children": []}]}})
 
     def test_capture(self):
         field = Window(2, "private")

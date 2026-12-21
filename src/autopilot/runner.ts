@@ -96,10 +96,11 @@ export function prRebuildSay(
   const added = files.filter(f => !present.has(f)).slice(0, Math.max(0, cap - existing.length));
   if (!existing.length) throw new Error(`PR #${pr.number}: none of its ${files.length} files exists on ${policy.base} — rebuild say would name 0 target paths`);
   const named = existing.length + added.length;
+  const findings = [...new Set(pr.mustFix?.filter(f => f.trim()))];
   return [
     `대상 경로: ${existing.join(' · ')}`,
     ...(added.length ? [`신설: ${added.join(' · ')}`] : []),
-    ...((pr.mustFix ?? []).some(f => f.trim()) ? [`Original head open core must-fix findings (address each):\n${pr.mustFix!.filter(f => f.trim()).map(f => `- ${f}`).join('\n')}`] : []),
+    ...(findings.length ? [`Original head open core must-fix findings (address each):\n${findings.map(f => `- ${f}`).join('\n')}`] : []),
     ...(named < files.length ? [`(PR-own files ${named} of ${files.length} named · the rest are in the PR diff)`] : []),
     [
       `Rebuild the intent of PR #${pr.number} at head ${pr.head} on a new branch from ${policy.base}.`,

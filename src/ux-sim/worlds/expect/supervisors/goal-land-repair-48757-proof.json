@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-48757-PROOF": {
+      "expect": "green",
+      "reason": "After OP waiver checks, only a green receipt for the repaired head permits landing.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

@@ -1,0 +1,34 @@
+graph_id: hand-reap
+version: 1
+entry_node: detect
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: detect, kind: agent, recipe: 'handler:detect', max_visits: 1 }
+  - node_id: decide
+    kind: decision
+    recipe: none
+    max_visits: 1
+    decision:
+      mode: rule
+      choices: [probe, reap, wait]
+      rules:
+        - { when: 'outcome == probe', choice: probe, rationale: First observation }
+        - { when: 'outcome == reap', choice: reap, rationale: Recovery expired }
+      default_choice: wait
+  - { node_id: recover, kind: agent, recipe: 'handler:nudge', max_visits: 1 }
+  - { node_id: harvest, kind: subgraph, call: hand-harvest@1, input: { ask: "$input.seat", context: "$input", prior: "$input" }, recipe: none, max_visits: 1, budget: { inner_steps: 3 }, contract: { inputs: [ask, context, prior], tools: none, outputs: [result, evidence] } }
+  - { node_id: verify, kind: gate, recipe: 'handler:verify', max_visits: 1 }
+  - { node_id: release, kind: agent, recipe: 'handler:release', max_visits: 1 }
+  - { node_id: close, kind: agent, recipe: 'handler:close', max_visits: 1 }
+  - { node_id: autopsy, kind: agent, recipe: 'handler:autopsy', max_visits: 1 }
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+edges:
+  - { from: detect, on: outcome, map: { probe: decide, reap: decide, wait: decide, resume: close } }
+  - { from: decide, on: outcome, map: { probe: recover, reap: harvest, wait: done } }
+  - { from: recover, on: outcome, map: { ok: done, fail: autopsy } }
+  - { from: harvest, on: outcome, map: { saved: verify, refused: autopsy } }
+  - { from: verify, on: outcome, map: { ok: release, fail: autopsy } }
+  - { from: release, on: outcome, map: { ok: close, fail: autopsy } }
+  - { from: close, on: outcome, map: { ok: done, fail: autopsy } }
+  - { from: autopsy, on: outcome, map: { ok: failed } }

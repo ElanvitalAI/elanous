@@ -137,12 +137,13 @@ async function prCardSettlement(card: TaskCard, reads: TasksCliDeps['cardSettlem
   const { contractReviewEvidence } = await import('../kit/requirement-judge/contract-review.js');
   const { gitSceneSourceAt, readSimSummaries, simSummariesInText } = await import('../kit/requirement-judge/sim-evidence.js');
   const { HQ_REPO_DIR } = await import('../release-loop/green-triage.js');
+  const repo = reads?.repo ?? HQ_REPO_DIR;
   const heads = prs.map(n => ({ pr: n, head: statuses.get(n)!.head }));
   let reviewCoreClear = true, securityClear = true;
   const paths: string[] = [], focusedTests: string[] = [];
   for (const { pr: n, head } of heads) {
     const receipt = land.receipt(n, head);
-    const review = contractReviewEvidence(land.stateRoot, n, head, receipt, HQ_REPO_DIR);
+    const review = contractReviewEvidence(land.stateRoot, n, head, receipt, repo);
     if (review.error) throw new Error(review.error);
     reviewCoreClear &&= !!review.reviewCoreClear;
     securityClear &&= !!review.securityClear && !land.security(n, head).length;
@@ -152,7 +153,7 @@ async function prCardSettlement(card: TaskCard, reads: TasksCliDeps['cardSettlem
   const sim = assessContractScenes(contract.value, { cellId: card.checklistId ?? card.id, criterion: '', e4Line: null, prs: heads },
     { summaries: [...readSimSummaries(), ...heads.flatMap(({ pr: n }) => simSummariesInText(statuses.get(n)!.body))],
       // JUDGE-RULE-NO-INJECTED-RESULT: the scene source at each PR head (the HQ repo blob · the judge reads the same)
-      sourceAt: gitSceneSourceAt(HQ_REPO_DIR) });
+      sourceAt: gitSceneSourceAt(repo) });
   const { simEvidenceLine } = await import('../judge-butler/done-when.js');
   const eventReceipts = (board?.evidence && board ? board.evidence.split(/\r?\n/).flatMap(evidence => simEvidenceLine({ id: board.id, status: board.status, evidence }) ?? []) : []);
   return settledFromContract(contract.value, contractEvidence(contract.value, {

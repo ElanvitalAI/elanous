@@ -3,13 +3,26 @@
 max_children: 6
 max_children_ceiling: 24
 # Independent stage owners keep think timeouts and downstream gates.
+saturation_window_min: 15
+saturation_card_to: GUARDIAN
 stage_shares:
+  # Dedicated runners. Neither a long lease nor emergency work can occupy the facts runner.
+  survival: { graphs: [guardian-vm-lease, guardian-survival], max_children: 2, dedicated: true }
+  facts: { graphs: [guardian], max_children: 1, dedicated: true }
+  registry: { graphs: [host-registry-reconcile], max_children: 1, dedicated: true }
+  readiness: { graphs: [host-readiness], max_children: 1, dedicated: true }
+  # 12-21 12:1x KST: the desk's scale tick (LLM 0 · ~3 s) ran once per 10–20 min — its 2-min windows «cap-deferred» behind
+  # run_concurrency.tick_spawn 12/12 — so its cap-bound demand row aged out of the test-stage signal window and pregate sat at room 0.
+  desk: { graphs: [gate-desk-agent], max_children: 1, dedicated: true }
+  # Keep the council measurement running when ordinary HQ launch slots are full.
+  meter: { graphs: [stage-meter], max_children: 1, dedicated: true }
   # Capacity-critical ticks share reserved spawn capacity, independent of ordinary thinking ticks.
   capacity_critical: { graphs: [guardian-spot-workers], max_children: 1 }
   council: { graphs: [capacity-council, pipeline-council], max_children: 1, missed_windows: 2, card_to: OP }
   judge: { graphs: [judge-butler], max_children: 1 }
   review: { graphs: [review-loop-agent], max_children: 1 }
   dsp: { graphs: [dsp-agent], max_children: 1 }
+  fleet: { graphs: [fleet-conductor], max_children: 1 }   # 12-21 함대 지휘자가 retry-wait 로 굶음(트리거 82 대기) — 함대 웨이브 생명선
 idle_cpu_percent: 15
 idle_window_sec: 300
 sample_sec: 30

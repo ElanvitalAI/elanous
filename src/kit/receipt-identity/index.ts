@@ -304,6 +304,13 @@ export function droppedOwnHunks(
         if (!overlaps(hunk.before, edit.before)) continue;
         for (const line of edit.lines) localMain.set(line, (localMain.get(line) ?? 0) + 1);
       }
+      // Both sides replaced the same base line. Keeping main verbatim turns the PR's
+      // replacement into an adjacent insertion. Credit only exact added lines there.
+      if (!insertion && localMain.size) for (const edit of resultFile.hunks) {
+        const { start, end } = edit.before;
+        if (start !== end || (start !== location.start && start !== location.end)) continue;
+        for (const line of edit.lines) if (line.startsWith('+')) localMain.set(line, (localMain.get(line) ?? 0) + 1);
+      }
       for (const line of hunk.lines) {
         const absorbed = localMain.get(line) ?? 0;
         if (absorbed) localMain.set(line, absorbed - 1);
@@ -625,6 +632,12 @@ export function createReceiptIdentity(o: {
       try { policy = o.policy(); } catch (e) { return { same: false, unmeasured: true, reason: `policy unreadable: ${String(e).slice(0, 120)}` }; }
       if (!policy.carry[kind]) return { same: false, unmeasured: false, reason: `identity.carry.${kind} off` };
       const m = same(oldHead, newHead);
+      if (kind === 'review-clear' && m.same) {
+        const { mainOverlap } = require('../land-overlap/index.js') as typeof import('../land-overlap/index.js');
+        const previous = of(oldHead);
+        const impact = previous.ok && mainOverlap(o.git, newHead, policy.mainRef, previous.mergeBase);
+        if (!impact || impact.verdict !== 'disjoint') return { same: false, unmeasured: !impact, reason: 'Main impact requires review' };
+      }
       // The old head cannot be measured here, but the receipt recorded its PR-own patch-id when it was written: judge on that.
       const rec = recorded?.patchId.toLowerCase();
       if (m.same || !m.unmeasured || !rec || !SHA40.test(rec) || !m.reason.startsWith('old: ')) return m;

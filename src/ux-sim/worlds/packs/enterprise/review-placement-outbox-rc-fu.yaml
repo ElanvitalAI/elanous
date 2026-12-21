@@ -1,0 +1,5 @@
+schema: 1
+world: enterprise
+scenarios:
+  - id: REVIEW-PLACEMENT-OUTBOX-RC-FU
+    module: src/ux-sim/sim-world/enterprise/review-placement-outbox-rc-fu.ts

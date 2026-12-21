@@ -8,7 +8,7 @@ import { loadFleetBatchPolicy, runFleetBatch } from '../../../worker/fleet-batch
 import type { SimWorldScenario } from '../types.js';
 
 function fakeWorker(root: string, env: NodeJS.ProcessEnv) {
-  return spawn(process.execPath, ['-e', `let s = ''; process.stdin.on('data', c => { s += c; if (!s.includes('\\n')) return; const [g] = JSON.parse(s.split('\\n')[0]); console.log(JSON.stringify({envelopes:[{id:g.id,goal:g.goal,lane:'remote',workerId:'spot-b',state:'done',summary:'CLI completed',left:[]}]})); process.exit(0); });`], { cwd: root, env });
+  return spawn(process.execPath, ['-e', `let s = ''; process.stdin.on('data', c => { s += c; if (!s.includes('\\n')) return; const [g] = JSON.parse(s.split('\\n')[0]); console.log(JSON.stringify({envelopes:[{id:g.id,goal:g.goal,lane:'remote',workerId:'child-1',state:'done',summary:'CLI completed',left:[]}]})); process.exit(0); });`], { cwd: root, env });
 }
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
@@ -54,9 +54,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       remote,
     });
     const [receipt] = result.envelopes;
-    ctx.recorder.event('batch.checkout', { receipt, probes });
+    ctx.recorder.event('batch.checkout', { receipt, probes, dispatches });
     const checkout = join(root, 'spot-b', 'fleet-repo');
-    if (receipt?.workerId !== 'spot-b' || receipt.state !== 'done' || !/spot-a .*fleet checkout: clone .*failed/.test(receipt.summary)
+    if (receipt?.workerId !== 'child-1' || receipt.state !== 'done' || !/spot-a .*fleet checkout: clone .*failed/.test(receipt.summary)
       || !receipt.summary.includes('spot-b: CLI completed') || dispatches.join() !== 'spot-b'
       || probes.join() !== 'spot-a,spot-b,spot-b' || !readFileSync(join(checkout, '.git'), 'utf8').includes('repo.git/worktrees/')
       || git('-C', checkout, 'rev-parse', 'HEAD') !== git('-C', origin, 'rev-parse', 'main')) {

@@ -40,6 +40,71 @@ INTEG=$(git rev-parse HEAD)
 bun install --frozen-lockfile >"$TMP/install.log" 2>&1 || { tail -5 "$TMP/install.log" | sed 's/^/TSC_INSTALL /'; unm root-install-failed; }
 if [ -f apps/pwa/package.json ]; then (cd apps/pwa && bun install --frozen-lockfile) >>"$TMP/install.log" 2>&1 || unm pwa-install-failed; fi
 test -f node_modules/typescript/package.json || unm typescript-missing
+node -e 'require("node-pty").spawn("/bin/sh",["-c","exit 0"]).onExit(e=>process.exit(e.signal ? 1 : e.exitCode))' || unm node-pty-spawn
+# Fast train checks share this exact merged worktree and the placement door's slot.
+if [ "${5:-}" = fast ]; then
+  # A package the lockfile pins that this host's fresh install left out = host defect, not the PR (12-21: TMPDIR on another
+  # filesystem made bun silently drop the optional native node-pty → build-smoke «Could not resolve» RED on two hosts only,
+  # GREEN elsewhere). Say unmeasured so the land tries the next host instead of judging the PR red.
+  host_missing(){
+    local raw pkg
+    raw=$(grep -oE "(Could not resolve: \"|Cannot find (module|package) ')[^./\"'][^\"']*" "$TMP/fast.log" | sed -E "s/^(Could not resolve: \"|Cannot find (module|package) ')//" | sort -u)
+    for pkg in $raw; do
+      pkg=$(printf '%s' "$pkg" | sed -E 's#^((@[^/]+/)?[^/]+).*#\1#')
+      grep -qF "\"$pkg\": [\"$pkg@" bun.lock 2>/dev/null && [ ! -e "node_modules/$pkg/package.json" ] && { echo "$pkg"; return 0; }
+    done
+    return 1
+  }
+  fail_fast(){
+    if missing=$(host_missing); then tail -5 "$TMP/fast.log" | sed 's/^/TSC_HOSTENV /'; unm "host-install-incomplete:$missing"; fi
+    echo "TSC_ERR fast check failed: $1"
+    tail -20 "$TMP/fast.log"  | sed 's/^/TSC_ERR /'
+    echo "TSC_PREFLIGHT result=failed reason=$1 src=$SRC main=$MAIN head=$HEAD"; exit 1
+  }
+  # TSC-FOCUSED-MAIN-BASELINE (MAIN-RED-NO-STALL · 대표 12-21 «판정 = main 대비 새 실패만»): a focused failure main already has is not this
+  # PR's. 12-21 11:00Z #49168·#49250 parked «Infrastructure retry exhausted» on the RED main's own ci-isolation test. The same test files
+  # run on bare $MAIN (the merged tree's node_modules linked · same bun.lock only); only names main does not share fail. An unreadable or
+  # incomplete main run keeps the failure (never a guessed pass).
+  focused_vs_main(){
+    local base="$BT-focused" n
+    grep -Eq '^ *[0-9]+ errors?$' "$TMP/fast.log" && return 1
+    grep '^(fail) ' "$TMP/fast.log" | sed -E 's/ \[[0-9.]+ ?m?s\]$//' | LC_ALL=C sort -u >"$TMP/focused.mine"
+    [ -s "$TMP/focused.mine" ] && [ -s "$TMP/focused.list" ] || return 1
+    git -C "$SRC" worktree add -q --detach "$base" "$MAIN" >/dev/null 2>&1 || return 1
+    local tests=()
+    while IFS= read -r t || [ -n "$t" ]; do [ -n "$t" ] && [ -f "$base/$t" ] && tests+=("$t"); done <"$TMP/focused.list"
+    if [ "${#tests[@]}" -gt 0 ] && cmp -s bun.lock "$base/bun.lock"; then
+      ln -s "$WT/node_modules" "$base/node_modules"
+      (cd "$base" && bun test "${tests[@]}") >"$TMP/focused.base.log" 2>&1
+    fi
+    git -C "$SRC" worktree remove --force "$base" >/dev/null 2>&1
+    grep -Eq '^Ran [0-9]+ tests? across' "$TMP/focused.base.log" 2>/dev/null || return 1
+    grep -Eq '^ *[0-9]+ errors?$' "$TMP/focused.base.log" && return 1
+    grep '^(fail) ' "$TMP/focused.base.log" | sed -E 's/ \[[0-9.]+ ?m?s\]$//' | LC_ALL=C sort -u >"$TMP/focused.base"
+    n=$(LC_ALL=C comm -23 "$TMP/focused.mine" "$TMP/focused.base" | wc -l | tr -d ' ')
+    [ "$n" = 0 ] || { LC_ALL=C comm -23 "$TMP/focused.mine" "$TMP/focused.base" | sed 's/^/TSC_ERR FOCUSED_NEW /'; return 1; }
+    echo "TSC_NOTE focused preexisting-only: $(wc -l <"$TMP/focused.mine" | tr -d ' ') failure(s) also on main ${MAIN:0:12}"
+  }
+  git diff --name-only -z --no-renames "$MAIN" "$INTEG" >"$TMP/files" || unm diff
+  FOCUSED_LIST="$TMP/focused.list" bun -e '
+    import { focusedTests } from "./src/kit/smart-merge/repair-lane.ts";
+    const files = (await Bun.stdin.text()).split("\0").filter(Boolean);
+    const tests = focusedTests(process.cwd(), files).map(t => "./" + t);
+    await Bun.write(process.env.FOCUSED_LIST, tests.map(t => t.slice(2)).join("\n"));
+    if (tests.length) process.exit(Bun.spawnSync(["bun","test",...tests], {stdout:"inherit",stderr:"inherit"}).exitCode);
+  ' <"$TMP/files" >"$TMP/fast.log" 2>&1 || focused_vs_main || fail_fast focused
+  bun build src/index.ts --target=bun --external ffmpeg-static --outdir "$TMP/smoke" >"$TMP/fast.log" 2>&1 || fail_fast build-smoke
+  bun scripts/land/tsc-radius.ts check --main "$MAIN" --head "$HEAD" --src "$SRC" >"$TMP/radius.log" 2>&1 ||
+    { rc=$?; cat "$TMP/radius.log"; exit "$rc"; }
+  grep -q '^TSC_PREFLIGHT result=passed ' "$TMP/radius.log" || unm missing-radius
+  # Compare only named ratchet failures after the other three checks passed.
+  if ! bun test scripts/ratchets/always-ratchets.test.ts test/rules-contract.test.ts >"$TMP/fast.log" 2>&1; then
+    grep '^(fail) ' "$TMP/fast.log" | sed 's/^/TSC_ERR RATCHET_TEST /'
+    grep -Eq '^ [1-9][0-9]* error' "$TMP/fast.log" && echo 'TSC_ERR RATCHET_INCOMPLETE'
+    fail_fast fast-ratchets
+  fi
+  echo "TSC_PREFLIGHT result=passed fast=complete src=$SRC main=$MAIN head=$HEAD"; exit 0
+fi
 # TSC-RADIUS (대표 12-04 01:34): the merged tree carries the radius check — affected roots (or skip / whole program), head first, base
 # result per (main · program) cached once per host, every tsc under this host's slot ledger (graphs/policies/tsc-radius.yaml).
 # A main without it (older trees) falls through to the whole-program path below.

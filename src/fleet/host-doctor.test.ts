@@ -14,6 +14,7 @@ import {
   parseWslKeepaliveObservation,
   formatHostDoctorLines,
   runHostDoctor,
+  ledgerLanAddress,
   checkHostMembership,
   type HostDoctorExpected,
   type HostDoctorReport,
@@ -524,6 +525,11 @@ test('tailnet timeout uses the registered LAN address and stays unmeasured witho
     expect(calls[0]).toBe('host-a');
     expect(calls.slice(1).every((host) => host === '192.168.7.12')).toBe(true);
     calls.length = 0;
+    // Retirement leaves the previous LAN address in the folded actor metadata.
+    recordWorldEvents([{ event: 'world-actor', at: new Date().toISOString(), by: 'GUARDIAN', actor: {
+      id: 'host:host-a', host: 'host-a', kind: 'host', mode: 'owner', declaredState: 'off', meta: { registryState: 'retired' },
+    } }], ledgerPath);
+    expect(ledgerLanAddress('host-a', ledgerPath, new Date())).toBeUndefined();
     const noLan = await runHostDoctor({ host: 'host-b', remote, ledgerPath });
     expect(noLan.checks.find(({ id }) => id === 'tailnet.route')).toMatchObject({ status: 'unmeasured' });
     expect(calls).toEqual(['host-b']);

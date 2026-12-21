@@ -123,5 +123,5 @@ export function winStore(root: string, patch: (head: string) => string | null, p
       return decision.verdict === 'carry' ? result(row) : 'missing';
     } catch { return 'missing'; }
   }
-  return { decide, show: (pr: number) => read(pr), write };
+  return { applies, decide, show: (pr: number) => read(pr), write };
 }

@@ -19,6 +19,9 @@ export interface Observation {
   readonly kpiBreach?: string;
   readonly subjects: readonly Subject[];
   readonly facts: readonly string[];
+  /** SUPPLY-KPI-PICKABLE-PER-IDLE: what the KPI value is made of (numerator · denominator · an UNMEASURED reason) — it rides the
+   *  breach row and the L0 card next to the KPI line · absent = the KPI line alone */
+  readonly kpiDetail?: string;
   /** One observation line appended to the tick KPI summary. */
   readonly summary?: string;
   /** Outcome patterns seen this tick (e.g. `tsc-timeout@msb1`) — 3× in a week → candidate lesson. */

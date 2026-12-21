@@ -7,7 +7,8 @@
 // 세 얼굴:
 // - 관측: 호스트 선택(role 태그)·preflight(dpapi)·windows.installer.verified·마스크된 요약·fallback 사유 원장.
 // - 판단 근거: desktop-release-assets.yaml windows_sign 정책(클램프) ⊕ 세계 원장 active/ready 호스트 ⊕ 서명 검증 영수 ⊕ 대표 승인 결과.
-// - 수복과 인계: 호스트 없음·비밀 실패·서명/검증 실패 시 unverified 산출물 삭제 + 원격 정리 + unsigned_fallback(발행 비차단) · 공개 업로드는 approve-win-signed-upload 승인 뒤만.
+// - 수복과 인계: 호스트 없음 → Windows VM 임대·회수. 임대·비밀 실패·서명/검증 실패 시 unverified 산출물 삭제 + 원격 정리 + unsigned_fallback(발행 비차단) · 공개 업로드는 approve-win-signed-upload 승인 뒤만.
+import { leasePolicy, withSigningLease } from './desktop-sign-lease.js';
 import { randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -506,6 +507,8 @@ export function buildRemoteSignCommand(opts: {
     '      if ($proof.event -eq "windows.installer.verified") {',
     '        $proof.PSObject.Properties.Remove("publisherCn")',
     '        $line = $proof | ConvertTo-Json -Compress',
+    // The Electron hook reports a basename. SSH and the logon child have different working directories.
+    `        $proof.installer = Join-Path (Join-Path $app ${psSingleQuote(desktopReleasePolicy().builder_output)}) ([IO.Path]::GetFileName($proof.installer))`,
     '        $sig = Get-AuthenticodeSignature -LiteralPath $proof.installer',
     '        if ($sig.Status -eq "Valid" -and $sig.TimeStamperCertificate -and (Get-FileHash -LiteralPath $proof.installer -Algorithm SHA256).Hash -eq $proof.sha256) {',
     '          $cn = $sig.SignerCertificate.GetNameInfo([System.Security.Cryptography.X509Certificates.X509NameType]::SimpleName, $false)',
@@ -692,33 +695,51 @@ function scpArgs(connectTimeoutSec: number, src: string, dst: string): string[] 
   return ['-o', 'BatchMode=yes', '-o', `ConnectTimeout=${connectTimeoutSec}`, src, dst];
 }
 
-export async function runDesktopWinSign(
-  context: GraphContext,
-  deps: DesktopWinSignDeps = {},
-): Promise<DesktopWinSignResult> {
+function signingInput(context: GraphContext, deps: DesktopWinSignDeps) {
   if (context.nodeId !== 'desktop-win-sign') throw new Error('Wrong desktop-win-sign graph visit');
   const releasePolicy = desktopReleasePolicy();
   const wsPolicy = deps.policy ? clampWindowsSignPolicy(deps.policy) : windowsSignPolicy();
   const manifest = desktopReleaseManifest(context, releasePolicy);
-  const build = context.outputs['desktop-build'];
-  if (build?.outcome !== 'ok' || build.version !== manifest.version || build.commit !== manifest.sourceCommit) {
-    throw new Error('Desktop build receipt is missing or belongs to another cut');
-  }
-  const buildAssetsDir = nodeOutput(context, 'desktop-build', 'assetsDir');
-  if (!isAbsolute(buildAssetsDir) || !Array.isArray(build.assets)) {
+  const prior = context.outputs['desktop-build'];
+  const build = prior?.outcome === 'ok' ? prior : undefined;
+  if (build && (build.version !== manifest.version || build.commit !== manifest.sourceCommit ||
+      typeof build.assetsDir !== 'string' || !isAbsolute(build.assetsDir) || !Array.isArray(build.assets))) {
     throw new Error('Invalid desktop-build receipt for desktop-win-sign');
   }
-  const unsignedAssets = build.assets as DesktopAssetDigest[];
-  const exeAsset = unsignedAssets.find((a) => a.name.endsWith('.exe'));
-  const dmgAsset = unsignedAssets.find((a) => a.name.endsWith('.dmg'));
-  if (!exeAsset || !dmgAsset || !SAFE_ASSET_RE.test(exeAsset.name) || !SAFE_ASSET_RE.test(dmgAsset.name)) {
-    throw new Error('Desktop build must provide safe .exe and .dmg artifacts');
+  const unsignedAssets = (build?.assets ?? []) as DesktopAssetDigest[];
+  const exeAsset = unsignedAssets.find(a => a.name.endsWith('.exe')) ??
+    { name: leasePolicy.installer.replace('{version}', manifest.version) };
+  const dmgAsset = unsignedAssets.find(a => a.name.endsWith('.dmg'));
+  if (!SAFE_ASSET_RE.test(exeAsset.name) || (dmgAsset && !SAFE_ASSET_RE.test(dmgAsset.name))) {
+    throw new Error('Unsafe desktop artifact name');
   }
+  const buildAssetsDir = build ? String(build.assetsDir) :
+    join(mkdtempSync(join(dirname(manifest.distDir), leasePolicy.work_prefix)), releasePolicy.assets_dir);
   // WIN-INSTALLER-NAME-SELF-KILL: an installer named like the product exe kills itself (NSIS taskkill /IM) — refuse before signing.
   const nameRefusal = installerNameRefusal(exeAsset.name);
   if (nameRefusal) throw new Error(`Desktop build installer name: ${nameRefusal}`);
 
+  return { context, deps, releasePolicy, wsPolicy, manifest, build, unsignedAssets, exeAsset, dmgAsset, buildAssetsDir };
+}
+
+export async function runDesktopWinSign(context: GraphContext, deps: DesktopWinSignDeps = {}): Promise<DesktopWinSignResult> {
+  const input = signingInput(context, deps);
   const run = deps.run ?? runWinSignCommand;
+  const selected = selectWindowsSigningHost(input.wsPolicy.host_role, deps.facts);
+  if (selected) return signOnHost(input, run, selected, false);
+  const scratch = mkdtempSync(join(dirname(input.buildAssetsDir), leasePolicy.work_prefix));
+  try {
+    return await withSigningLease(run, deps.elnBin ?? 'eln', scratch,
+      (host, transport) => signOnHost(input, transport, host, true),
+      (reason, detail) => signOnHost(input, run, null, false, { reason, detail }));
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
+async function signOnHost(input: ReturnType<typeof signingInput>, run: WinSignCommandRunner,
+  host: string | null, leased: boolean, refusal?: { reason: string; detail: string }): Promise<DesktopWinSignResult> {
+  const { context, deps, releasePolicy, wsPolicy, manifest, build, unsignedAssets, exeAsset, dmgAsset, buildAssetsDir } = input;
   const elnBin = deps.elnBin ?? 'eln';
   let secrets: Record<string, string> = {};
   let remoteCleaned = false;
@@ -799,13 +820,8 @@ export async function runDesktopWinSign(
     };
   };
 
-  // (a) Select active & healthy Windows signing host from world ledger
-  const host = selectWindowsSigningHost(wsPolicy.host_role, deps.facts);
-  if (!host) {
-    return fallback(null, 'no-healthy-signing-host', `no active ready host matched ${wsPolicy.host_role}`);
-  }
+  if (!host) return fallback(null, refusal!.reason, refusal!.detail);
 
-  // (c) Fetch secrets via `eln secret env --names <policy list>` (piped stdout only)
   const secretRes = run(elnBin, ['secret', 'env', '--names', wsPolicy.secret_names.join(',')], undefined, wsPolicy.command_timeout_ms, undefined, wsPolicy.child_max_output_bytes);
   if (secretRes.status !== 0) {
     return fallback(host, 'secret-fetch-failed', `eln secret env exited ${secretRes.status}`);
@@ -877,7 +893,7 @@ export async function runDesktopWinSign(
     }
     const dpapiAvailable = preflightReport?.dpapi === true;
     dpapiMode = dpapiAvailable ? 'direct' : 'logon-child';
-    const hostIsDisposable = isDisposableSigningHost(host, deps.facts, wsPolicy.disposable_host_tag);
+    const hostIsDisposable = leased || isDisposableSigningHost(host, deps.facts, wsPolicy.disposable_host_tag);
     if (!dpapiAvailable && wsPolicy.logon_child_requires_disposable && !hostIsDisposable) {
       return fallback(
         host,
@@ -918,8 +934,9 @@ export async function runDesktopWinSign(
     }
     logonChildCleanup = parseLogonChildCleanup(maskedBuildOut, maskedBuildErr);
     logonChildOrphanSweep = parseLogonChildOrphanSweep(maskedBuildOut);
+    const buildTail = (maskedBuildErr.trim() || maskedBuildOut.trim()).slice(-400);
     if (isTimeoutCommandResult(buildRes)) {
-      return fallback(host, 'build-timeout', `dist:win:signed timed out after ${wsPolicy.build_timeout_ms}ms`, dpapiMode, preflightReport);
+      return fallback(host, 'build-timeout', `dist:win:signed timed out after ${wsPolicy.build_timeout_ms}ms: ${buildTail}`, dpapiMode, preflightReport);
     }
     if (buildRes.status === LOGON_CHILD_NOT_ALLOWED_EXIT_CODE || (buildRes.status !== 0 && LOGON_CHILD_NOT_ALLOWED_RE.test(maskedBuildErr))) {
       return fallback(
@@ -931,7 +948,7 @@ export async function runDesktopWinSign(
       );
     }
     if (buildRes.status !== 0) {
-      return fallback(host, 'remote-build-failed', `dist:win:signed exited ${buildRes.status}: ${maskedBuildErr.slice(-400)}`, dpapiMode, preflightReport);
+      return fallback(host, 'remote-build-failed', `dist:win:signed exited ${buildRes.status}: ${buildTail}`, dpapiMode, preflightReport);
     }
 
     // Keep credentials masked, except for the exact public certificate name in the verified event.
@@ -956,16 +973,16 @@ export async function runDesktopWinSign(
 
     rmSync(stagedSignedDir, { recursive: true, force: true });
     mkdirSync(stagedSignedDir, { recursive: true });
-    copyFileSync(join(buildAssetsDir, dmgAsset.name), join(stagedSignedDir, dmgAsset.name));
+    if (dmgAsset) copyFileSync(join(buildAssetsDir, dmgAsset.name), join(stagedSignedDir, dmgAsset.name));
     copyFileSync(downloadedExe, join(stagedSignedDir, exeAsset.name));
     // MAC-SIGN-NOTARIZE-DESKTOP — desktop-build only succeeds Developer ID notarized: the signed notice carries that macOS line.
     // RTCU-NATIVE-MAC-HELPER-SIGN — the app/helper DR re-approval line from desktop-build survives the signed notice rewrite.
-    const helperLine = (build.macHelper as { noticeLine?: string | null } | undefined)?.noticeLine ?? null;
-    writeFileSync(join(stagedSignedDir, releasePolicy.notice_file),
+    const helperLine = (build?.macHelper as { noticeLine?: string | null } | undefined)?.noticeLine ?? null;
+    if (dmgAsset) writeFileSync(join(stagedSignedDir, releasePolicy.notice_file),
       withMacHelperNoticeLine(withMacNoticeLine(wsPolicy.notice_signed, releasePolicy.mac_sign.notice_line), helperLine));
 
     const signedAssets: DesktopAssetDigest[] = await Promise.all(
-      [dmgAsset.name, exeAsset.name, releasePolicy.notice_file].map(async (name) => ({
+      (dmgAsset ? [dmgAsset.name, exeAsset.name, releasePolicy.notice_file] : [exeAsset.name]).map(async (name) => ({
         name,
         sha256: (await desktopDigest(join(stagedSignedDir, name), 'sha256', 'hex')).toLowerCase(),
       })),

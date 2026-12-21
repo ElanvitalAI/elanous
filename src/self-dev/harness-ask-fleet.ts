@@ -1,5 +1,5 @@
 import { batchSlots, liveBatchHost, loadFleetBatchPolicy, placeRemoteBatch, type BatchHost, type FleetBatchPolicy } from '../worker/fleet-batch.js';
-import { liveFleetIdentity, unknownHq, type FleetHqIdentity } from '../worker/fleet-hq.js';
+import { liveFleetIdentity, sameFleetHost, type FleetHqIdentity } from '../worker/fleet-hq.js';
 import { liveWorkerCensus } from '../worker/census.js';
 import type { WorkerFleet } from '../worker/fleet.js';
 import type { RunLedgerEntry } from '../self-implement/run-ledger.js';
@@ -48,7 +48,7 @@ export async function liveAskFleetPlan(requested: 'local' | 'pod' | 'fleet'): Pr
   const identity = liveFleetIdentity(host.hostname);
   const common = { requested, host, hqHost: identity.hqHost, hqIdentity: identity.hqIdentity, policy: loadFleetBatchPolicy() };
   const initial = planAskFleet({ ...common, byHost: {} });
-  if (initial.substrate !== 'fleet' || (requested === 'local' && identity.hqIdentity === 'unknown')) return initial;
+  if (initial.substrate !== 'fleet') return initial;
   const census = await liveWorkerCensus();
   const byHost = requested === 'fleet' ? census.kpi.byHost : Object.fromEntries(Object.entries(census.kpi.byHost).filter(([name]) => identity.remote(name)));
   return planAskFleet({ ...common, byHost, routable: liveConductorRoutableHosts() });
@@ -73,9 +73,9 @@ const shortName = (host: string): string => host.trim().toLowerCase().split('.')
 export function planAskFleet(input: AskFleetPlanInput): AskFleetPlan {
   if (input.requested === 'pod') return { substrate: 'pod' };
   const short = (host: string) => host.trim().toLowerCase().split('.')[0];
-  if (input.requested === 'local' && input.policy.refuseLocalOnHq && (input.hqIdentity ?? 'unknown') === 'unknown') return { substrate: 'fleet', host: null, why: unknownHq };
+  const onHq = input.hqIdentity === 'hq' || (!!input.hqHost && sameFleetHost(input.host.hostname, input.hqHost));
   const slots = batchSlots(input.host, input.policy);
-  const overflow = input.requested === 'local' && input.policy.refuseLocalOnHq && input.hqIdentity === 'hq' && slots.slots === 0;
+  const overflow = input.requested === 'local' && input.policy.refuseLocalOnHq && onHq && slots.slots === 0;
   if (input.requested === 'local' && !overflow) return { substrate: 'local' };
   const remoteHosts = Object.fromEntries(Object.entries(input.byHost).filter(([name]) => (!input.hqHost || short(name) !== short(input.hqHost))
     && (!input.routable || input.routable.has(short(name)))));

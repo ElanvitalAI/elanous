@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MISSION-HARVEST-DONE-MISCLASSIFIED-AUTH-FU-PROOF": {
+      "expect": "green",
+      "reason": "Completed missions cannot hold a provider or relaunch; failed zero-item tries do both.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

@@ -40,5 +40,6 @@ golden_image:
     - git
     - curl
     - openssh-client
+    - gh
   rebuild_node_pty: true
   enable_els_systemd: true

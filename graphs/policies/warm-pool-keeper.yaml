@@ -1,0 +1,47 @@
+# HEAL executes GUARDIAN reservations. Enable after SPOT-FIRST and capability evidence are available.
+enabled: false
+interval_min: 5
+idle_share: 0.20
+bundles:
+  B-PREGATE:
+    role: gate
+    checks: [base, gate_runtime, gate_mirror, pty_spawn, data_disk, build_smoke]
+    normal: 1
+    peak: 3
+    max: 6
+    lead_min: 60
+    tail_min: 60
+    idle_min: 30
+  B-FLEET:
+    role: hand
+    checks: [base, repo_fresh, work_tree, git_identity, data_disk, worker_identity, relay_status]
+    normal: 0
+    peak: 2
+    max: 8
+    lead_min: 20
+    tail_min: 0
+    idle_min: 30
+  B-SHARD:
+    role: test
+    checks: [base, pty_spawn, data_disk, userns]
+    normal: 0
+    peak: 1
+    max: 4
+    idle_min: 30
+  B-REVIEW:
+    role: review
+    checks: [relay_status]
+    normal: 0
+    peak: 1
+    max: 3
+    wait_min: 10
+    idle_min: 20
+  B-RELEASE:
+    role: gate
+    checks: [base, work_tree, git_identity, build_smoke, eln_version]
+    normal: 0
+    peak: 1
+    max: 2
+    lead_min: 60
+    tail_min: 30
+    idle_min: 0

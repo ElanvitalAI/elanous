@@ -1,3 +1,4 @@
+import { admittedWorkers } from '../fleet/admitted-workers.js';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { hostBatchCapacity, loadFleetConductorPolicy, nodePlace, readLedger, type ConductorDeps, type GoalRow } from '../../../kit/fleet-conductor/graph-nodes.js';
@@ -22,8 +23,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       goals[id] = { id, title: id, version: 'sim', kind: 'implement', world: 'ops', priority: 'P0', route: 'goal',
         done: '', why: '', status: 'verified', attempts: 0, at: now.toISOString(), triedHosts: [], goal: 'Make it real. Commit; push; gh pr create --draft.' };
     }
-    // 25.6 / 32 is exactly the overload boundary and still leaves measured CPU slots.
-    for (const [load1, expected, waiting] of [[4, 5, 2], [25.6, 0, 7]] as const) {
+    // 28 / 32 exceeds the shared capacity limit and still leaves measured CPU slots.
+    for (const [load1, expected, waiting] of [[4, 5, 2], [28, 0, 7]] as const) {
       const dir = mkdtempSync(join(ctx.universeRoot, 'msb1-'));
       const runId = 'tick';
       writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ goals, batches: {}, pregates: {} }));
@@ -33,7 +34,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const d: ConductorDeps = { now, dir, runId, policy, ports: {
         boards: unexpected, throughput: unexpected, boardList: unexpected, boardSet: unexpected, brain: unexpected,
         pregateStart: unexpected, pregatePoll: unexpected, prReady: unexpected, mail: unexpected, prView: () => null,
-        hosts: () => [host], preemptible: () => false, loadPerCpu: () => load1 / 32,
+        hosts: admittedWorkers([host], { [host]: load1 / 32 }), preemptible: () => false,
         batchHost: () => ({ hostname: host, cpus: 32, load1, totalRamMb: 131072, freeRamMb: 120000 }),
         accountPin: () => ({ account: null, why: 'sim' }), readBatch: unexpected, launch: unexpected,
         missionAvailable: () => ({ door: 'native', why: 'sim' }),

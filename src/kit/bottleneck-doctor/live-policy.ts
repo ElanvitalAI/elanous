@@ -1,4 +1,5 @@
 // Policy loading and validation for the live doctor.
+import { organId } from '../../loop-agent/organ-id.js';
 import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parse } from 'yaml';
@@ -58,7 +59,7 @@ export function loadDoctor(root = resolve(import.meta.dir, '../../..')) {
     if (receiver.stalled_after_min === undefined) continue;
     const { stalled_after_min: bound, stage, liaison } = receiver;
     if (!Number.isFinite(bound) || bound <= receiver.fresh_min || !stage || !policy.order.includes(stage) ||
-      !liaison || owners[liaison] !== organ || !policy.organ_stall_action) {
+      !liaison || owners[liaison] !== organId(organ) || !policy.organ_stall_action) {
       throw new Error(`Invalid bottleneck doctor stall policy for ${organ}`);
     }
     policy.checks[organStallMetric(organ)] = { stage, max: bound, liaison,

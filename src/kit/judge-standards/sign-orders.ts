@@ -1,4 +1,6 @@
 import type { JudgeStandardsPolicy } from './index.js';
+import { canonicalMessageAddress } from '../../msg/msg-address.js';
+import { judgeOrderCell } from '../../msg/msg-validation.js';
 import type { MsgStore } from '../../msg/msg-store.js';
 import { addItem, listChecklist } from '../../release-loop/checklist.js';
 
@@ -72,7 +74,8 @@ function addUpstream(version: string, code: string, sample: string): string {
 export const signOrderSql = `m.kind = 'request' AND json_valid(m.refs_json) AND EXISTS (
   SELECT 1 FROM json_each(m.refs_json) WHERE value = 'act:judge-sign')`;
 
-export function signOrders(store: MsgStore, recipient: string) {
+export function signOrders(store: MsgStore, seat: string) {
+  const recipient = canonicalMessageAddress(seat);
   return {
     addUpstream,
     pending() {
@@ -84,8 +87,7 @@ export function signOrders(store: MsgStore, recipient: string) {
         ORDER BY m.id`).all(recipient) as Array<{ id: number; refs_json: string; body: string }>;
       return rows.map(({ id, refs_json, body }) => {
         const refs: string[] = JSON.parse(refs_json);
-        const cell = refs.find(ref => ref.startsWith('cell:'))?.slice('cell:'.length)
-          || /\bcell:([\w.-]+)/iu.exec(body)?.[1] || /\b[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+\b/u.exec(body)?.[0];
+        const cell = judgeOrderCell(refs, body);
         return { id, cell: cell ?? 'unknown' };
       });
     },

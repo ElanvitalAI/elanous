@@ -1,14 +1,12 @@
 import { expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { classifyCapsuleStage } from '../../../worker/capsule-stage.js';
 import { simWorldScenarios } from '../supervisors/GOAL-SPOT-DIRECT-BATCH-NO-HARVEST-PROOF.js';
 import type { SimWorldScenarioContext } from '../types.js';
 import { canaryScene } from './fleet-canary-after-rail.js';
 
 for (const mode of ['spot','open','fault','short','race','foreign','wrong','drift','retry','one'] as const) test('rail canary ' + mode, async () => {
-  const root = mkdtempSync(join(tmpdir(),'canary-'));
+  const root = mkdtempSync('/tmp/canary-');
   try { await canaryScene(root,mode); }
   finally { rmSync(root,{ recursive: true, force: true }); }
 }, 90000);

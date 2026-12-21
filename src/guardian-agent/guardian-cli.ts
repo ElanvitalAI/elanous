@@ -6,7 +6,7 @@ import { guardianMemory, guardianOwnInbox, voiceOnce } from '../cli/guardian-cli
 export { cards } from '../cli/guardian-cli-voice.js';
 export { registerReapCommands } from '../cli/guardian-cli-reap.js';
 import { butlerHome } from '../judge-butler/memory.js';
-import { GUARDIAN_ID, runGuardian } from './body.js';
+import { GUARDIAN_ID, planGuardian, runGuardian } from './body.js';
 
 const stateRoot = () => (require('../instance/resolve.js') as typeof import('../instance/resolve.js')).effectiveInstanceRoot();
 async function writeGuardianTick(root: string, at: string, report: object): Promise<void> {
@@ -47,11 +47,18 @@ export function registerGuardianCommands(loop: Command): void {
         if (result.outcome !== 'registered') process.exitCode = 1;
       } catch (error) { console.error(`guardian onboard-simulate: ${error instanceof Error ? error.message : String(error)}`); process.exitCode = 1; }
     });
-  g.command('tick').description('One wake: sanitize → route → hand-scale proposals → report, then voice turns for waiting mail').option('--json').action(async (o: { json?: boolean }) => {
+  g.command('tick').description('One wake: sanitize → route → hand-scale proposals → report, then voice turns for waiting mail')
+    .option('--dry-run', 'List orphan browser candidates without running the tick').option('--json').action(async (o: { json?: boolean; dryRun?: boolean }) => {
     try {
       const { guardianLive } = await import('./live.js');
       const live = guardianLive();
       try {
+        if (o.dryRun) {
+          const browsers = [...planGuardian(live.view).reap].flatMap(([host, rows]) =>
+            rows.filter(c => c.userDataDir).map(({ pid, pgid, ageMs, cpu, userDataDir }) => ({ host, pid, pgid, ageMs, cpu, userDataDir })));
+          console.log(JSON.stringify({ browsers, unreadable: [...live.view.procs].filter(([, rows]) => !rows).map(([h]) => h) }));
+          return;
+        }
         const report = runGuardian(live.view, live.ports);
         const inbox = await guardianOwnInbox(live);
         const voice = inbox ? inbox.answered : 0;
@@ -78,7 +85,18 @@ export function registerGuardianCommands(loop: Command): void {
         // OP-PHASE-LEDGER: after the pulse, one observed ⊕ capacity row and the signature of any pending resource plan (kit/op-phase)
         const phase = (await import('../kit/op-phase/live.js')).phaseTickBegin('GUARDIAN', (await import('./def.js')).guardianDef().policies);
         try {
+          // Read once before the synchronous body. No registry verdict or slow sub-agent gates reclaim detection.
+          let spotReclaim: unknown;
+          if (d.probes().some(p => !p.reachable)) {
+            try {
+              const spot = await import('../res-graphs/spot-workers.js');
+              const deps = spot.liveDeps({ input: { vars: { stateRoot: d.stateRoot } } });
+              deps.now = d.now;
+              spotReclaim = await spot.nodeWatch(deps, 'lease');
+            } catch (e) { spotReclaim = { error: String(e) }; }
+          }
           const r = runResidentPulse(d);
+          if (spotReclaim) Object.assign(r, { spotReclaim });
           phase.finish();
           try {
             const { relayCapacityTick } = await import('../llm/brain-relay/capacity.js');
@@ -149,26 +167,30 @@ export function registerGuardianCommands(loop: Command): void {
     .action(async (action: string, o: { vars: string; json?: boolean }) => {
       const wl = await import('../kit/res-organs/world-rows-live.js');
       const root = stateRoot();
-      // SPOT-ONBOARD-ONE-DEFINITION: the door process fills {onboard_check} from onboard.done itself (every caller · one definition)
       const od = await import('../kit/onboard-done/index.js');
-      const raw = JSON.parse(o.vars) as Record<string, string>;
-      const filled = od.withOnboardCheck(action, raw, (() => { try { return od.loadOnboardDone(); } catch { return null; } })());
-      if (!filled) { console.log(o.json ? JSON.stringify({ action, ok: false, line: 'onboard.done unreadable', failed: [action] }) : `${action} fail — onboard.done 정의를 못 읽음 (guardian-spot-workers.yaml)`); process.exitCode = 1; return; }
-      const vars = filled;
+      const vars = JSON.parse(o.vars) as Record<string, string>;
       const policy = wl.loadWorldRowsPolicy();
       const door = policy.doors[action];
       const wr = await import('../kit/res-organs/world-rows.js');
       // PIPELINE-OUTPUT-DROP-ESCALATION: a suspicion runs its hypotheses (verify → act on the confirmed · none = the owner gets it)
       const sus = action === 'suspect' ? wr.hypothesesFor(policy, vars.target ?? '') : null;
-      const r = action === 'host-revive'
+      const r = action === 'spot-onboard'
+        ? (() => {
+          const why = od.spotOnboardBlock((require('../kit/resource-facts/facts.js') as typeof import('../kit/resource-facts/facts.js'))
+            .resourceFacts().hosts.find(f => f.host === vars.target));
+          return { ok: !why, line: why ?? 'ready', failed: why ? [why] : [] };
+        })()
+        : action === 'host-revive'
         ? await (await import('../kit/res-organs/host-revive.js')).reviveHost(vars.target ?? '', { probe: (await import('./hosts.js')).probeHost })
         : action === 'suspect'
         ? (sus ? ((x) => ({ ok: x.confirmed.length > 0, line: x.line, failed: x.confirmed.length ? [] : ['unconfirmed'] }))(wr.runSuspect(sus.hypotheses, { ...vars, owner: sus.owner, graph: (vars.target ?? '').replace(/^tick:/u, ''), measure: (vars.target ?? '').replace(/^pipeline:/u, '') }, policy.forbidArgv, wl.liveDoorExec, policy.pipeline.verifyTimeoutSec, policy.pipeline.unconfirmed))
           : { ok: false, line: `가설 없음 ${vars.target}`, failed: [action] })
         : door ? wl.runDoor(door, vars, policy.forbidArgv, wl.liveDoorExec) : { ok: false, line: `문 없음 ${action}`, failed: [action] };
       const at = new Date().toISOString();
-      if (action === 'spot-onboard' && vars.target) wl.recordOnboard(root, vars.target, at, r.ok, r.failed);
-      wl.appendAct(root, { at, action, target: vars.target ?? '', ok: r.ok, line: `[door] ${r.line}`.slice(0, 300), via: 'auto' });
+
+      wl.appendAct(root, action === 'account-lease' && vars.detectedAt
+        ? (await import('../kit/immune/account-patrol.js')).accountReceipt(vars.target ?? '', vars.detectedAt, at, r.ok)
+        : { at, action, target: vars.target ?? '', ok: r.ok, line: `[door] ${r.line}`.slice(0, 300), via: 'auto' });
       console.log(o.json ? JSON.stringify({ action, ...r }) : `${action} ${vars.target ?? ''} ${r.ok ? 'ok' : 'fail'} — ${r.line}`);
       if (!r.ok) process.exitCode = 1;
     });

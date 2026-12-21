@@ -1,0 +1,43 @@
+# Provider-owned recipes. Unknown pages and additional authentication belong to the person.
+daily_attempt_cap: 3
+timeout_ms: 180000
+poll_ms: 500
+output_limit: 32768
+local_hosts: [local]
+ssh_args: [-tt, -o, BatchMode=yes, -o, ConnectTimeout=10]
+remote_path: /opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin
+challenge: 'passkey|security key|two.factor|2FA|captcha|verify your identity'
+providers:
+  grok:
+    command: [grok, login, --device-code]
+    status: [grok, models]
+    signed_in: 'Available models'
+    unset: [XAI_API_KEY]
+    allowed_origins: ['https://auth.x.ai', 'https://accounts.x.ai']
+    code_pattern: '\b([A-Z0-9]{4}-[A-Z0-9]{4})\b'
+    code_selector: 'input[name="user_code"], input[name="code"], [data-testid="user-code"]'
+    continue_buttons: [Continue]
+    buttons: [Continue, Authorize, Approve]
+  gh:
+    command: [gh, auth, login, --web, --hostname, github.com, --git-protocol, https, --skip-ssh-key]
+    status: [gh, auth, status, --hostname, github.com]
+    signed_in: 'Logged in to github.com'
+    unset: [GH_TOKEN, GITHUB_TOKEN]
+    allowed_origins: ['https://github.com']
+    code_pattern: '\b([A-Z0-9]{4}-[A-Z0-9]{4})\b'
+    code_selector: 'input[name="user_code"], #user-code, [data-testid="user-code"]'
+    continue_buttons: [Continue]
+    buttons: [Continue, Authorize GitHub CLI]
+  codex:
+    command: [codex, login, --device-auth]
+    status: [codex, login, status]
+    signed_in: 'Logged in using ChatGPT'
+    unset: [OPENAI_API_KEY]
+    allowed_origins: ['https://auth.openai.com']
+    code_pattern: '\b([A-Z0-9]{4}-[A-Z0-9]{5}|[A-Z0-9]{4}-[A-Z0-9]{4})\b'
+    code_selector: 'input[name="user_code"], input[name="code"], [data-testid="user-code"]'
+    continue_buttons: [Continue]
+    buttons: [Continue, Authorize, Approve]
+  claude:
+    # No documented CLI device-code door; never substitute a different authentication flow.
+    allowed_origins: ['https://claude.ai', 'https://claude.com']

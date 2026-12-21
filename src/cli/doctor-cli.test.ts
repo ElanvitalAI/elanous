@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import { Command } from 'commander';
 import { parse as parseYaml } from 'yaml';
+import { repairPolicy } from '../../apps/desktop/src/doctor-remedy.js';
 import { defaultProbeHostEnvironment, defaultReadInstallPrefix, formatDoctorReport as renderDoctorReport, humanBreaks, parseReviewBriefLogData, registerDoctorCommand, runBootstrap, runDoctor, setFetchHealthSpawnForTest, summarizeDoctorCapabilities } from './doctor-cli.js';
 import { windows } from '../ux-sim/sim-world/desktop/win-doctor-rust.js';
 import { checkReadiness } from './doctor-readiness.js';
@@ -3364,4 +3365,29 @@ test('doctor displays the Git Bash recovery message when an install cannot start
     spawn: () => { throw new Error('unexpected install'); },
   });
   expect(nodeInstallResultLine(command, result)).toBe('needs-sh: Git Bash from Git for Windows is required.');
+});
+
+test('doctor remedy catalog uses the injected mirror transport', async () => {
+  const policy = {
+    ...repairPolicy(),
+    mirrors: [{ id: 'primary', base: 'https://primary.invalid/' }, { id: 'backup', base: 'https://backup.invalid/' }],
+    manifestName: 'catalog.json',
+  };
+  const calls: string[] = [];
+  const globalFetch = spyOn(globalThis, 'fetch').mockRejectedValue(new Error('unexpected network'));
+  try {
+    const program = new Command();
+    let output = '';
+    registerDoctorCommand(program, {
+      remedyDeps: { policy, fetchImpl: async url => { calls.push(String(url)); return new Response(null, { status: 503 }); } },
+      out: { log: value => { output = value; } }, setExitCode: () => {},
+    });
+    await program.parseAsync(['doctor', 'remedy', '--json'], { from: 'user' });
+    expect(calls).toEqual(['https://primary.invalid/catalog.json', 'https://backup.invalid/catalog.json']);
+    expect(JSON.parse(output).mirrors).toEqual([
+      { id: 'primary', status: 'http-503' },
+      { id: 'backup', status: 'http-503' },
+    ]);
+    expect(globalFetch).not.toHaveBeenCalled();
+  } finally { globalFetch.mockRestore(); }
 });

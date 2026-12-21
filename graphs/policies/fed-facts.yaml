@@ -1,0 +1,3 @@
+version: 1
+# Keep one day of pre-window hand state in the KPI read. Older hands use the sidecar.
+carry_hours: 24

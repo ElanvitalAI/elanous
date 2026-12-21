@@ -701,7 +701,7 @@ test('simulation kernel strips inherited train paths before starting a pack', as
   writeFileSync(queue, 'marker');
   writeFileSync(runner, `import { writeFileSync } from 'node:fs';
 if (process.env.LAND_TRAIN_QUEUE === ${JSON.stringify(queue)}) writeFileSync(process.env.LAND_TRAIN_QUEUE, 'overwritten');
-const keys = Object.keys(process.env).filter(key => key.startsWith('LAND_TRAIN_'));
+const keys = Object.keys(process.env).filter(key => key.startsWith('LAND_TRAIN_') || key === 'LAND_BATCH_RECEIPT' || key === 'ELANOUS_PREGATE_GREEN_DIR');
 console.log(JSON.stringify({ rows: [], events: [{ kind: 'probe', detail: JSON.stringify(keys) }] }));`);
   const old = process.env.LAND_TRAIN_QUEUE;
   try {
@@ -709,6 +709,7 @@ console.log(JSON.stringify({ rows: [], events: [{ kind: 'probe', detail: JSON.st
     for (const value of [undefined, queue, '', 'x'.repeat(8192)]) {
       const env: Record<string, string> = value === undefined ? {} : {
         LAND_TRAIN_QUEUE: value, LAND_TRAIN_QUEUE_LOCK: value, LAND_TRAIN_FUTURE_PATH: value,
+        LAND_BATCH_RECEIPT: value, ELANOUS_PREGATE_GREEN_DIR: value,
       };
       const result = await runPackInSandbox({
         world: 'graph', seed: 1, engine: 'graph', only: null, runDir: root, packRoot: SIM_WORLD_PACK_ROOT,

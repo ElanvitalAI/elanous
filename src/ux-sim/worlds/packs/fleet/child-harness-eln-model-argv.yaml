@@ -5,6 +5,18 @@ seeds: [1, 2, 3, 4, 5]
 scenarios:
   - id: CHILD-HARNESS-ELN-MODEL-ARGV
     module: src/ux-sim/sim-world/fleet/child-harness-eln-model-argv.ts
+  - id: CHILD-HARNESS-ELN-MODEL-ARGV-PACK
+    module: src/ux-sim/sim-world/fleet/child-harness-eln-model-argv-pack.ts
+# Each batch starts with a competing runtime model to expose dropped receipts.
+batchLaunches:
+  - route: unnamed
+    expected: model-env-alpha
+  - route: named
+    brain: model-env-beta
+    expected: model-env-beta
+  - route: relay
+    backend: model-env-beta
+    expected: hq:model-env-beta
 # The scenario reads and executes these cases on every numeric seed.
 modelArgvCases:
   - id: model-env-alpha

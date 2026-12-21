@@ -1,3 +1,4 @@
+import { organId, organLabel } from '../loop-agent/organ-id.js';
 // `eln org` — show / move / set-role / add-space / remove-space over the declarative org map (src/org/org-map.ts).
 import type { Command } from 'commander';
 import { join } from 'node:path';
@@ -70,7 +71,7 @@ export function registerOrgCommands(program: Command, deps: OrgCliDeps = {}): vo
         out('');
         out('loop agents (els space ← agent.yaml space: · else the L0 seat\'s space)');
         for (const space of [...new Set(members.map(m => m.space))].sort())
-          out(`${space.padEnd(8)} ${members.filter(m => m.space === space).map(m => `${m.address}${m.address !== m.id.toUpperCase() ? `(${m.id})` : ''}${m.declared ? '' : ` ←L0 ${m.l0}`}`).join(' · ')}`);
+          out(`${space.padEnd(8)} ${members.filter(m => m.space === space).map(m => `${organLabel(m.address)}${m.address !== m.id.toUpperCase() ? `(${m.id})` : ''}${m.declared ? '' : ` ←L0 ${m.l0}`}`).join(' · ')}`);
       }
       out('');
       out('duty                     seat   ' );
@@ -110,7 +111,7 @@ export function registerOrgCommands(program: Command, deps: OrgCliDeps = {}): vo
       if (loaded.errors.length) { err(`org: declaration invalid — ${loaded.errors.join('; ')}`); exit(1); return; }
       const { next, errors, from } = applyOrgChange(loaded.org, change);
       if (errors.length) { for (const e of errors) err(`refused: ${e}`); exit(1); return; }
-      const summary = change.op === 'move' ? `${change.duty}: ${from} → ${change.to.toUpperCase()}` : JSON.stringify(change);
+      const summary = change.op === 'move' ? `${change.duty}: ${organLabel(from ?? '?')} → ${organLabel(change.to)}` : JSON.stringify(change);
       if (dryRun) { out(`dry-run OK · ${summary}`); return; }
       const undo = inverse(loaded.org, change, from);
       writeOrgChange(path, change, next);
@@ -143,12 +144,12 @@ export function registerOrgCommands(program: Command, deps: OrgCliDeps = {}): vo
     });
 
   org.command('move <duty>').description('Move a duty to another seat').requiredOption('--to <seat>').option('--dry-run')
-    .action((duty: string, o: { to: string; dryRun?: boolean }) => run({ op: 'move', duty, to: o.to }, o.dryRun));
+    .action((duty: string, o: { to: string; dryRun?: boolean }) => run({ op: 'move', duty, to: organId(o.to) }, o.dryRun));
   org.command('set-role <seat> <role>').description('Set a seat role').option('--dry-run')
-    .action((seat: string, role: string, o: { dryRun?: boolean }) => run({ op: 'set-role', seat, role }, o.dryRun));
+    .action((seat: string, role: string, o: { dryRun?: boolean }) => run({ op: 'set-role', seat: organId(seat), role }, o.dryRun));
   org.command('add-space <space>').description('Add a space').requiredOption('--leader <seat>').option('--advisor <seat>').option('--steward <seat>').option('--workspace <space>', 'the els space its members live in when the leader tab sits elsewhere').option('--dry-run')
     .action((space: string, o: { leader: string; advisor?: string; steward?: string; workspace?: string; dryRun?: boolean }) =>
-      run({ op: 'add-space', space, leader: o.leader, ...(o.advisor ? { advisor: o.advisor } : {}), ...(o.steward ? { steward: o.steward } : {}), ...(o.workspace ? { workspace: o.workspace } : {}) }, o.dryRun));
+      run({ op: 'add-space', space, leader: organId(o.leader), ...(o.advisor ? { advisor: organId(o.advisor) } : {}), ...(o.steward ? { steward: organId(o.steward) } : {}), ...(o.workspace ? { workspace: o.workspace } : {}) }, o.dryRun));
   org.command('remove-space <space>').description('Remove a space (refused if it orphans a duty)').option('--dry-run')
     .action((space: string, o: { dryRun?: boolean }) => run({ op: 'remove-space', space }, o.dryRun));
 }

@@ -1,0 +1,6 @@
+period_min: 10
+peer_min: 15
+backoff_min: 15
+stuck_hands_open_max: 0
+stuck_hand_reap_minutes: 20
+heal_success_ratio_min: 0.9

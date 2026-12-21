@@ -30,6 +30,7 @@ const countKeys = ['before', 'after', 'seatMailBefore', 'seatMailAfter', 'droppe
 
 export function parseHqMailRest(args: Record<string, unknown>): HqMailRestRequest {
   switch (args.op) {
+    case 'park-check': return { op: args.op };
     case 'queue':
       if (listOf(args.ids, isId)) return { op: args.op, ids: args.ids };
       break;
@@ -86,6 +87,7 @@ export function createHqMailRest(paths: {
 }): HqMailRestPort {
   return (seat, req) => {
     switch (req.op) {
+      case 'park-check': return (require('../../tui/hand-idle.js') as typeof import('../../tui/hand-idle.js')).leaseQuiet(seat, paths.instanceRoot());
       case 'queue': return {
         ackedIds: [...readAckedSeatMailIds(seat, req.ids, { msgPath: paths.msgPath() })],
         reset: readQueueResetSignal(paths.instanceRoot(), seat),

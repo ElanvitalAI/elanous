@@ -18,7 +18,8 @@ export type GateRemoteTool = 'self-gate' | 'ci-typecheck-changed' | 'public-expo
 
 export interface GateRemoteSettings {
   enabled: boolean;
-  host: string;
+  host?: string;
+  candidates?: () => string[];
   loadThreshold: number;
   hostCap: number;
   hostCaps?: Record<string, number>;
@@ -29,7 +30,7 @@ export interface GateRemoteSettings {
 export const MAX_HOST_CAP = 8;
 
 export const GATE_REMOTE_DEFAULTS: GateRemoteSettings = {
-  enabled: true, host: 'msb1', loadThreshold: 20, hostCap: 2, hostCaps: {}, mirror: '~/mirror/elanous-agent.git', slotWaitSeconds: 600,
+  enabled: true, loadThreshold: 20, hostCap: 2, hostCaps: {}, mirror: '~/mirror/elanous-agent.git', slotWaitSeconds: 600,
 };
 
 const hostPattern = /^(?:[\w.-]+@)?[\w.-]+$/;
@@ -54,11 +55,11 @@ export function resolveGateRemoteSettings(config: GateRemoteConfig | undefined, 
     : env.ELANOUS_GATE_REMOTE === 'on' || env.ELANOUS_GATE_REMOTE === '1' ? true : undefined;
   const envLoadRaw = env.ELANOUS_GATE_REMOTE_LOAD && /^\d+(?:\.\d+)?$/.test(env.ELANOUS_GATE_REMOTE_LOAD) ? Number(env.ELANOUS_GATE_REMOTE_LOAD) : undefined;
   const envLoad = envLoadRaw !== undefined && Number.isFinite(envLoadRaw) ? envLoadRaw : undefined;
-  const host = config?.host ?? env.ELANOUS_GATE_REMOTE_HOST?.trim() ?? GATE_REMOTE_DEFAULTS.host;
+  const host = config?.host ?? env.ELANOUS_GATE_REMOTE_HOST?.trim();
   const mirror = config?.mirror ?? GATE_REMOTE_DEFAULTS.mirror;
   return {
     enabled: config?.enabled ?? envEnabled ?? GATE_REMOTE_DEFAULTS.enabled,
-    host: isValidGateHost(host) ? host : GATE_REMOTE_DEFAULTS.host,
+    ...(host && isValidGateHost(host) ? { host } : {}),
     loadThreshold: config?.loadThreshold ?? envLoad ?? guardianLoadThreshold(ncpu),
     hostCap: Math.min(GATE_REMOTE_DEFAULTS.hostCap, Math.max(1, Math.floor(config?.hostCap ?? GATE_REMOTE_DEFAULTS.hostCap))),
     hostCaps: Object.fromEntries(Object.entries(config?.hostCaps ?? {}).filter(([key, value]) =>
@@ -158,18 +159,27 @@ export function resolveGatePrBase(pr: string, repo: string, deps: {
   return localFiles.length === prFiles.length && localFiles.every((file, index) => file === prFiles[index]) ? row.baseRefOid : null;
 }
 
-export interface GateDispatchDecision { mode: 'local' | 'remote'; host?: string; reason: string; load1: number }
+export interface GateDispatchDecision { mode: 'local' | 'remote' | 'unmeasured'; host?: string; reason: string; load1: number }
 
-export function decideGateDispatch(input: { flags: Pick<GateRemoteFlags, 'remote' | 'local'>; settings: GateRemoteSettings; load1: number; env?: NodeJS.ProcessEnv }): GateDispatchDecision {
+export function decideGateDispatch(input: { flags: Pick<GateRemoteFlags, 'remote' | 'local'>; settings: GateRemoteSettings; load1: number; env?: NodeJS.ProcessEnv; candidates?: () => string[] }): GateDispatchDecision {
   const { flags, settings, load1 } = input;
   const env = input.env ?? process.env;
   if (flags.local) return { mode: 'local', reason: 'flag-local', load1 };
   if (env.ELANOUS_GATE_REMOTE_CHILD === '1') return { mode: 'local', reason: 'remote-child', load1 };
-  if (flags.remote !== undefined) return { mode: 'remote', host: flags.remote === true ? settings.host : flags.remote, reason: 'flag-remote', load1 };
+  const remote = (reason: string): GateDispatchDecision => {
+    if (typeof flags.remote === 'string') return { mode: 'remote', host: flags.remote, reason, load1 };
+    try {
+      const hosts = (input.candidates?.() ?? settings.candidates?.() ?? placementRemoteHosts('pregate', 'gate-dispatch')).filter(isValidGateHost);
+      const host = settings.host && hosts.includes(settings.host) ? settings.host : hosts[0];
+      if (host) return { mode: 'remote', host, reason, load1 };
+    } catch (error) { debug.log('gate.remote', 'placement-error', { error: String(error) }); }
+    return { mode: 'unmeasured', reason: 'no routable remote host in the placement door', load1 };
+  };
+  if (flags.remote !== undefined) return remote('flag-remote');
   if (!settings.enabled) return { mode: 'local', reason: 'config-off', load1 };
   // Tests never reach a real host on their own (an explicit --remote with an injected runner still can).
   if (env.NODE_ENV === 'test') return { mode: 'local', reason: 'test-env', load1 };
-  if (load1 > settings.loadThreshold) return { mode: 'remote', host: settings.host, reason: `load ${load1.toFixed(1)} > ${settings.loadThreshold}`, load1 };
+  if (load1 > settings.loadThreshold) return remote(`load ${load1.toFixed(1)} > ${settings.loadThreshold}`);
   return { mode: 'local', reason: `load ${load1.toFixed(1)} <= ${settings.loadThreshold}`, load1 };
 }
 
@@ -202,7 +212,7 @@ function hostSlotScriptWithSlot(cap: number, dir: string, tools: readonly SlotLo
     `GS=${quote(dir)}; mkdir -p "$GS" || infra slots`,
     `${pick}else infra lock-tool; fi`,
     'load1() { if [ -r /proc/loadavg ]; then awk \'NR==1 {print $1}\' /proc/loadavg; elif command -v sysctl >/dev/null 2>&1; then sysctl -n vm.loadavg 2>/dev/null | awk \'{gsub(/[{}]/, ""); print $1}\'; else echo unknown; fi; }',
-    `n=1; while [ $n -le ${n} ]; do $GL "$GS/slot$n" ${passSlot ? 'env GATE_REMOTE_SLOT="$n" ' : ''}sh "$W/${supervised ? 'supervise.sh' : 'run.sh'}"; s=$?; ${supervised ? '[ -f "$W/supervisor-timeout" ] && infra run-timeout; [ -f "$W/supervisor-infra" ] && infra supervisor-lost; ' : ''}[ -f "$W/started" ] && exit $s; n=$((n+1)); done`,
+    `n=1; while [ $n -le ${n} ]; do $GL "$GS/slot$n" ${passSlot ? 'env GATE_REMOTE_SLOT="$n" ' : ''}sh "$W/${supervised ? 'supervise.sh' : 'run.sh'}"; s=$?; ${supervised ? '[ -f "$W/supervisor-timeout" ] && infra run-timeout; [ -f "$W/infra_interrupted" ] && infra infra_interrupted; [ -f "$W/supervisor-infra" ] && infra supervisor-lost; ' : ''}[ -f "$W/started" ] && exit $s; n=$((n+1)); done`,
     `echo "${BUSY}=$((n-1));load1=$(load1)" >&2; exit 98`,
   ];
 }
@@ -279,6 +289,7 @@ export function remoteSupervisorScript(
     'if [ -f "$W/worker-rc" ]; then finish_worker; fi',
     'if [ "$ready" -eq 0 ] && kill -0 "$child" 2>/dev/null; then : > "$W/supervisor-infra"; stop_child; exit 125; fi',
     'while kill -0 "$child" 2>/dev/null; do',
+    '  if [ -s "$HOME/.elanous/spot/notice.json" ]; then : > "$W/infra_interrupted"; stop_child; exit 125; fi',
     '  if [ -f "$W/worker-rc" ]; then finish_worker; fi',
     '  if ! has_time "$(remaining_time)"; then : > "$W/supervisor-timeout"; stop_child; exit 124; fi',
     '  if ! kill -0 "$GATE_REMOTE_SSH_SHELL" 2>/dev/null; then : > "$W/supervisor-infra"; stop_child; exit 125; fi',
@@ -381,6 +392,8 @@ export interface RemoteRunOptions {
   slotDir?: string;
   /** Extra local refs whose commits must exist remotely (e.g. a --base ref). Resolved to shas. */
   refs?: string[];
+  /** Pin the comparison commit recorded by a queued job. */
+  mainCommit?: string;
   installPwa?: boolean;
   /** E4-SCENE-DESKTOP-DEPS: repo-relative packages a scene declares on its pack row (`packages:`) — installed after the root
    *  deps, scripts off · a failure is the INFRA stage bun-install-scene-package. Absent / empty = nothing extra. */
@@ -434,6 +447,10 @@ export function remoteScript(input: { mirror: string; commit: string; fetchShas:
     // Shared clones can retain refs to objects pruned from their alternate mirror. Remove only
     // missing-object refs, in one transaction, while the slot lock excludes other gate runs.
     ...(input.stableCheckout ? [
+      // CHECK-REMOTE-HOST-VIA-PLACEMENT ④ (12-21 msb1 «remote-fetch»): a worktree someone added off this slot checkout and then
+      // deleted leaves .git/worktrees/<name>/HEAD at an object the mirror pruned — every fetch then dies «bad object worktrees/…/HEAD».
+      // Prune stale worktree entries first (only entries whose directory is gone · never a live one).
+      'git worktree prune >>"$W/setup.log" 2>&1 || infra slot-worktree-prune',
       'git for-each-ref --format="%(objectname) %(refname)" > "$W/slot-refs" || infra slot-refs',
       'cut -d " " -f 1 "$W/slot-refs" > "$W/slot-oids" || infra slot-refs',
       'git cat-file --batch-check="%(objectname) %(objecttype)" < "$W/slot-oids" > "$W/slot-objects" || infra slot-objects',
@@ -576,7 +593,8 @@ export function prepareRemoteRun(opts: RemoteRunOptions, runner: GateRemoteRunne
   }
   // Every check measures against merge-base(origin/main); without the local one the host would fall back to its mirror's
   // (possibly stale) branch — not the same measurement.
-  const mainSha = revParse(runner, opts.repo, 'origin/main');
+  if (opts.mainCommit !== undefined && !shaPattern.test(opts.mainCommit)) return { kind: 'infra', reason: 'invalid-main' };
+  const mainSha = revParse(runner, opts.repo, opts.mainCommit ?? 'origin/main');
   if (!mainSha) return { kind: 'infra', reason: 'origin-main-unresolved' };
   const resolved = new Map<string, string>();
   for (const ref of opts.refs ?? []) {
@@ -720,14 +738,17 @@ export interface DispatchOptions {
   localOnlyReason?: string;
   /** Explicit or caller-required remote measurement must never become a local fallback. */
   explicitRemoteOnly?: boolean;
+  /** CHECK-REMOTE-HOST-VIA-PLACEMENT: ordered remote candidates from the placement door — a failed attempt moves to the next one. */
+  candidates?: () => string[];
+  /** CHECK-REMOTE-HOST-VIA-PLACEMENT: after every candidate failed, end unmeasured (rc 1) — never run locally (HQ shells). */
+  noLocalFallback?: boolean;
   /** Keep the remote checkout and TypeScript cache per host slot across repeated checks. */
   stableCheckout?: boolean;
   /** Self gate CLI only: name the host for both automatic and explicit remote execution. */
   reportRemoteHost?: boolean;
   /** Release gate host reservations shared by every heavy remote check. */
   reservationRoot?: string;
-  /** Self gate only: hosts to try when the first host holds a release reservation (default: `elanainuc-wsl` for
-   *  `msb1`, the same alternative the unmeasured hint names — a reservation is never a local fallback). */
+  /** Explicit reservation alternatives override placement. */
   reservationAltHosts?: string[];
   /** Self gate only: bounded wait for the reservation release, in seconds (default: `settings.slotWaitSeconds`). */
   reservationWaitSeconds?: number;
@@ -749,17 +770,15 @@ export interface DispatchDeps {
   log?: (event: string, data: Record<string, unknown>) => void;
   /** Read-only host-resource probe; production reads Pod pool ledgers, tests inject the same measured snapshot. */
   readHostResources?: (host: string) => GateHostResourceReading;
-  /** PREGATE-HOST-BALANCE seam — the guardian's routed host (null = keep gateRemote.host). */
+  /** PREGATE-HOST-BALANCE seam — injected route (null = unmeasured). */
   routeHost?: () => string | null;
   /** ALLOCATION-BUDGET seam — meter the placement (who · purpose · host · duration) on the lease ledger; null = off. */
   allocMeter?: GateAllocMeter | null;
   write?: { out: (data: string | Uint8Array) => void; err: (data: string | Uint8Array) => void };
 }
 
-/** Hosts a reserved self gate may fall back to: an explicit list wins, otherwise `msb1` (the only host the old
- *  unmeasured hint named an alternative for) falls back to `elanainuc-wsl`. Invalid or duplicate entries are dropped. */
 export function gateReservationAlternateHosts(reservedHost: string, explicit?: string[]): string[] {
-  const candidates = explicit ?? (reservedHost === 'msb1' ? ['elanainuc-wsl'] : []);
+  const candidates = explicit ?? placementRemoteHosts('pregate', 'reservation');
   const seen = new Set<string>([reservedHost]);
   const hosts: string[] = [];
   for (const candidate of candidates) {
@@ -786,14 +805,25 @@ function defaultAllocMeter(): GateAllocMeter {
   };
 }
 
-/** The guardian's fresh route, else the first pregate host the resource facts route (role gate · available · never the HQ ·
- *  CLOUD-HQ-FORMAL) — so an unnamed --remote never falls through to the configured default host while it is dark. */
-function defaultRouteHost(): string | null {
-  const { readRoute } = require('../guardian-agent/live.js') as typeof import('../guardian-agent/live.js');
-  const fresh = readRoute();
-  if (fresh) return fresh;
+type RemotePurpose = 'tsc' | 'pregate' | 'full-gate' | 'test-run';
+
+/** Policy and built-in rows can supplement a ledger host, never create a remote target. */
+export function ledgerRemoteHosts(purpose: RemotePurpose): string[] {
+  const { resourceFacts } = require('../kit/resource-facts/facts.js') as typeof import('../kit/resource-facts/facts.js');
   const { hostsFor } = require('../kit/resource-facts/route.js') as typeof import('../kit/resource-facts/route.js');
-  return hostsFor('pregate')[0] ?? null;
+  const facts = resourceFacts({ fresh: true });
+  const hosts = facts.hosts.filter(h => h.source === 'ledger' && !h.hq && isValidGateHost(h.host));
+  return hostsFor(purpose, { facts: { ...facts, hosts } });
+}
+
+export function placementRemoteHosts(purpose: RemotePurpose, key: string): string[] {
+  const hosts = ledgerRemoteHosts(purpose);
+  if (!hosts.length) return [];
+  try {
+    const { gatePlacement } = require('../kit/gate-desk/placement.js') as typeof import('../kit/gate-desk/placement.js');
+    const order = gatePlacement()({ kind: purpose, key, purpose, candidates: hosts.map(host => ({ host })) });
+    return order.length ? [...order, ...hosts.filter(h => !order.includes(h))] : hosts;
+  } catch { return hosts; }
 }
 
 async function loadSettings(): Promise<GateRemoteSettings> {
@@ -808,18 +838,19 @@ export async function dispatchHeavyCheck(opts: DispatchOptions, deps: DispatchDe
   const settings = deps.settings ?? await loadSettings();
   const env = deps.env ?? process.env;
   const write = deps.write ?? { out: (d: string | Uint8Array) => process.stdout.write(d), err: (d: string | Uint8Array) => process.stderr.write(d) };
-  let flags = opts.tool === 'self-gate' && !opts.flags.local ? { ...opts.flags, remote: opts.flags.remote ?? true } : opts.flags;
-  // PREGATE-HOST-BALANCE (수호자 · 11-27 07:3x msb1 135/32 while minim5/minih/mbp idled): an unnamed --remote goes to the
-  // guardian's least-loaded local host (<state>/res/route.json, ≤ 15 min old) instead of always gateRemote.host. Fail-open.
-  if (flags.remote === true) {
-    const routed = (() => { try { return (deps.routeHost ?? (deps.runner ? () => null : defaultRouteHost))(); } catch { return null; } })();
-    if (routed && isValidGateHost(routed)) flags = { ...flags, remote: routed };
+  const flags = opts.tool === 'self-gate' && !opts.flags.local ? { ...opts.flags, remote: opts.flags.remote ?? true } : opts.flags;
+  const candidates = opts.candidates ?? settings.candidates ?? (() => deps.routeHost ? [deps.routeHost() ?? '']
+    : placementRemoteHosts(opts.tool === 'ci-typecheck-changed' ? 'tsc' : 'pregate', opts.tool));
+  const decision = decideGateDispatch({ flags, settings, candidates, load1: deps.load1 ?? loadavg()[0]!, env });
+  if (decision.mode === 'unmeasured') {
+    debug.log('gate.remote', 'remote-unmeasured', { tool: opts.tool, reason: decision.reason, stage: 'placement', rc: null });
+    write.err(`[gate.remote] remote unmeasured (stage=placement) — ${decision.reason}\n`);
+    return 1;
   }
-  const decision = decideGateDispatch({ flags, settings, load1: deps.load1 ?? loadavg()[0]!, env });
   debug.log('gate.remote', 'decision', { tool: opts.tool, mode: decision.mode, host: decision.host, reason: decision.reason, load1: decision.load1 });
   if (decision.mode === 'local') {
     if (opts.tool === 'self-gate' && !opts.flags.local) {
-      const host = typeof flags.remote === 'string' ? flags.remote : settings.host;
+      const host = typeof flags.remote === 'string' ? flags.remote : '<unplaced>';
       debug.log('gate.remote', 'remote-unmeasured', { tool: opts.tool, host, reason: decision.reason, stage: 'placement', rc: null });
       write.err(`[gate.remote] remote unmeasured on ${host} (stage=placement, rc=unknown) — ${decision.reason}\n`);
       return 1;
@@ -880,7 +911,7 @@ export async function dispatchHeavyCheck(opts: DispatchOptions, deps: DispatchDe
         ? `reserved-at=${formatReservationStamp(first.reservedAt)}`
         : `observed-at=${observedAt}`;
       const alternates = opts.tool === 'self-gate'
-        ? gateReservationAlternateHosts(reservationHost, opts.reservationAltHosts) : [];
+        ? gateReservationAlternateHosts(reservationHost, opts.reservationAltHosts ?? settings.candidates?.()) : [];
       const alternate = alternates.find((candidate) => {
         const observation = inspect(candidate);
         if (observation.status !== 'free') return false;
@@ -924,14 +955,10 @@ export async function dispatchHeavyCheck(opts: DispatchOptions, deps: DispatchDe
           const latestPodPoolReason = latest.podReservations === undefined
             ? undefined : `Pod resource pool occupied (${latest.podReservations} reservations) on ${reservationHost}`;
           const reason = latestPodPoolReason ?? `host-reserved: ${host} (${latest.reason})`;
-          const manualAlternative = reservationHost === 'aws1'
-            ? '; try --remote aws2 or --remote minim5 after checking availability'
-            : reservationHost === 'msb1'
-              ? '; if available, non-PWA checks may explicitly select --remote elanainuc-wsl' : '';
           debug.log('gate.remote', 'host-reserved-unmeasured', { host, reason, ...(latestPodPoolReason ? { podReservations: latest.podReservations } : { owner }), reservedAt: latest.reservedAt ?? first.reservedAt, observedAt, waitedMs, alternates: alternates.length });
           write.err(opts.tool === 'self-gate'
-            ? `[gate.remote] remote unmeasured on ${host} (stage=host-reserved, rc=unknown) — ${reason}${latestPodPoolReason ? '' : `; owner=${owner} ${stamp}`} waited=${Math.floor(waitedMs / 1000)}s${manualAlternative}\n`
-            : `[gate.remote] remote unmeasured — ${reason}${manualAlternative}\n`);
+            ? `[gate.remote] remote unmeasured on ${host} (stage=host-reserved, rc=unknown) — ${reason}${latestPodPoolReason ? '' : `; owner=${owner} ${stamp}`} waited=${Math.floor(waitedMs / 1000)}s\n`
+            : `[gate.remote] remote unmeasured — ${reason}\n`);
           return 1;
         }
       }
@@ -939,7 +966,9 @@ export async function dispatchHeavyCheck(opts: DispatchOptions, deps: DispatchDe
   }
   const fallback = (reason: string, failure?: { stage?: string; rc?: number | null; stderr?: string }) => {
     const selfGateInfrastructureFailure = opts.tool === 'self-gate' && failure?.stage !== 'reproducibility';
-    if (selfGateInfrastructureFailure || (opts.explicitRemoteOnly && opts.flags.remote !== undefined)) {
+    const { resourceFacts } = require('../kit/resource-facts/facts.js') as typeof import('../kit/resource-facts/facts.js');
+    const { hqLocalHostName } = require('../hq/hq.js') as typeof import('../hq/hq.js');
+    if (opts.noLocalFallback || resourceFacts().hosts.some(h => h.hq && h.host === hqLocalHostName()) || selfGateInfrastructureFailure || (opts.explicitRemoteOnly && opts.flags.remote !== undefined)) {
       debug.log('gate.remote', 'remote-unmeasured', { tool: opts.tool, host, reason, ...(opts.tool === 'self-gate' ? { stage: failure?.stage, rc: failure?.rc, stderr: failure?.stderr } : {}) });
       write.err(`[gate.remote] remote unmeasured on ${host}${opts.tool === 'self-gate' && failure?.stage ? ` (stage=${failure.stage}, rc=${failure.rc ?? 'unknown'})` : ''} — ${reason.replace(/\s+/g, ' ').trim()}\n`);
       if (opts.tool === 'self-gate' && failure?.stderr) write.err(failure.stderr.endsWith('\n') ? failure.stderr : `${failure.stderr}\n`);
@@ -950,51 +979,83 @@ export async function dispatchHeavyCheck(opts: DispatchOptions, deps: DispatchDe
     return opts.runLocal();
   };
   if (opts.localOnlyReason) return fallback(opts.localOnlyReason, { stage: 'reproducibility', rc: null });
-  const hostCap = gateRemoteHostCap(settings, host);
-  const deadline = now() + settings.slotWaitSeconds * 1000;
-  let waitStartedAt: number | undefined;
-  const logWait = deps.log ?? ((event: string, data: Record<string, unknown>) => debug.log('gate.remote', event, data));
-  let waitedForSlot = false;
-  debug.log('gate.remote', 'dispatch', { tool: opts.tool, host, reason: decision.reason });
-  const allocMeter = deps.allocMeter !== undefined ? deps.allocMeter : deps.runner ? null : (() => { try { return defaultAllocMeter(); } catch { return null; } })();
-  const allocId = (() => { try { return allocMeter?.start(host, opts.tool) ?? null; } catch { return null; } })();
+  // CHECK-REMOTE-HOST-VIA-PLACEMENT (대표 12-21 «왜 msb1 만 쓰나 · 폴백은 다른 원격으로 · 돌리기 전에 부하 확인»): a caller that passes
+  // `candidates` (the placement door's order — load · memory · slots · readiness lane · never the HQ) moves to the next candidate when a
+  // remote attempt fails (fetch · ssh · busy past the slot wait); `noLocalFallback` ends unmeasured after the last one — never a local run.
+  const tried: string[] = [];
+  const short = (h: string) => h.split('@').at(-1)!;
+  const nextHosts = (() => {
+    if (!opts.candidates) return [] as string[];
+    try { return opts.candidates().filter(h => isValidGateHost(h)); }
+    catch (error) { debug.log('gate.remote', 'candidates-unavailable', { tool: opts.tool, error: String(error) }); return [] as string[]; }
+  })();
+  const attempt = async (): Promise<RemoteRunOutcome> => {
+    const hostCap = gateRemoteHostCap(settings, host);
+    const deadline = now() + settings.slotWaitSeconds * 1000;
+    let waitStartedAt: number | undefined;
+    const logWait = deps.log ?? ((event: string, data: Record<string, unknown>) => debug.log('gate.remote', event, data));
+    let waitedForSlot = false;
+    debug.log('gate.remote', 'dispatch', { tool: opts.tool, host, reason: decision.reason });
+    const allocMeter = deps.allocMeter !== undefined ? deps.allocMeter : deps.runner ? null : (() => { try { return defaultAllocMeter(); } catch { return null; } })();
+    const allocId = (() => { try { return allocMeter?.start(host, opts.tool) ?? null; } catch { return null; } })();
+    let outcome: RemoteRunOutcome;
+    for (;;) {
+      try {
+        outcome = runOnRemote({ repo: opts.repo, host, mirror: settings.mirror, argv: opts.remoteArgv, refs: opts.refs, ...(opts.commit !== undefined ? { commit: opts.commit } : {}), installPwa: opts.installPwa, payloadFiles: opts.payloadFiles, stableCheckout: opts.stableCheckout, hostCap }, deps.runner);
+      } catch (error) {
+        outcome = { kind: 'infra', reason: `exception: ${error instanceof Error ? error.message : String(error)}` };
+      }
+      if (outcome.kind !== 'busy') break;
+      waitedForSlot = true;
+      waitStartedAt ??= now();
+      const waitData = {
+        tool: opts.tool, host, reason: 'host-busy', load1: outcome.load1 ?? null, loadThreshold: settings.loadThreshold,
+        occupied: outcome.occupied ?? null, cap: hostCap, elapsedMs: Math.max(0, now() - waitStartedAt),
+      };
+      logWait('wait-reason', waitData);
+      write.err(`[gate.remote] waiting on ${host} — reason=host-busy load=${outcome.load1 ?? 'unknown'}/${settings.loadThreshold} slots=${outcome.occupied ?? 'unknown'}/${hostCap} elapsed=${Math.floor(waitData.elapsedMs / 1000)}s\n`);
+      debug.log('gate.remote', 'host-busy', { tool: opts.tool, host, cap: hostCap, occupied: outcome.occupied ?? null });
+      // Never start an attempt past the deadline: an expired self gate wait remains unmeasured.
+      const left = deadline - now();
+      if (left <= 0) break;
+      await sleep(Math.min(15_000, left));
+      if (now() >= deadline) break;
+    }
+    if (allocId) { try { allocMeter!.end(allocId, outcome.kind === 'ran' ? outcome.ms : null); } catch { /* metering never fails the check */ } }
+    if (waitedForSlot) {
+      const resolution = outcome.kind === 'ran' ? 'slot-open' : outcome.kind === 'busy' ? 'deadline-slot-still-busy'
+        : `remote-infra: ${outcome.reason}`;
+      const waitData = { tool: opts.tool, host, reason: resolution, elapsedMs: Math.max(0, now() - waitStartedAt!),
+        ...(outcome.kind === 'busy' ? { occupied: outcome.occupied ?? null, cap: hostCap } : {}) };
+      logWait('wait-ended', waitData);
+      write.err(`[gate.remote] wait ended on ${host} — reason=${resolution} elapsed=${Math.floor(waitData.elapsedMs / 1000)}s${outcome.kind === 'busy' ? ` slots=${outcome.occupied ?? 'unknown'}/${hostCap}` : ''}\n`);
+    }
+    return outcome;
+  };
   let outcome: RemoteRunOutcome;
   for (;;) {
-    try {
-      outcome = runOnRemote({ repo: opts.repo, host, mirror: settings.mirror, argv: opts.remoteArgv, refs: opts.refs, ...(opts.commit !== undefined ? { commit: opts.commit } : {}), installPwa: opts.installPwa, payloadFiles: opts.payloadFiles, stableCheckout: opts.stableCheckout, hostCap }, deps.runner);
-    } catch (error) {
-      outcome = { kind: 'infra', reason: `exception: ${error instanceof Error ? error.message : String(error)}` };
-    }
-    if (outcome.kind !== 'busy') break;
-    waitedForSlot = true;
-    waitStartedAt ??= now();
-    const waitData = {
-      tool: opts.tool, host, reason: 'host-busy', load1: outcome.load1 ?? null, loadThreshold: settings.loadThreshold,
-      occupied: outcome.occupied ?? null, cap: hostCap, elapsedMs: Math.max(0, now() - waitStartedAt),
-    };
-    logWait('wait-reason', waitData);
-    write.err(`[gate.remote] waiting on ${host} — reason=host-busy load=${outcome.load1 ?? 'unknown'}/${settings.loadThreshold} slots=${outcome.occupied ?? 'unknown'}/${hostCap} elapsed=${Math.floor(waitData.elapsedMs / 1000)}s\n`);
-    debug.log('gate.remote', 'host-busy', { tool: opts.tool, host, cap: hostCap, occupied: outcome.occupied ?? null });
-    // Never start an attempt past the deadline: an expired self gate wait remains unmeasured.
-    const left = deadline - now();
-    if (left <= 0) break;
-    await sleep(Math.min(15_000, left));
-    if (now() >= deadline) break;
-  }
-  if (allocId) { try { allocMeter!.end(allocId, outcome.kind === 'ran' ? outcome.ms : null); } catch { /* metering never fails the check */ } }
-  if (waitedForSlot) {
-    const resolution = outcome.kind === 'ran' ? 'slot-open' : outcome.kind === 'busy' ? 'deadline-slot-still-busy'
-      : `remote-infra: ${outcome.reason}`;
-    const waitData = { tool: opts.tool, host, reason: resolution, elapsedMs: Math.max(0, now() - waitStartedAt!),
-      ...(outcome.kind === 'busy' ? { occupied: outcome.occupied ?? null, cap: hostCap } : {}) };
-    logWait('wait-ended', waitData);
-    write.err(`[gate.remote] wait ended on ${host} — reason=${resolution} elapsed=${Math.floor(waitData.elapsedMs / 1000)}s${outcome.kind === 'busy' ? ` slots=${outcome.occupied ?? 'unknown'}/${hostCap}` : ''}\n`);
+    tried.push(short(host));
+    outcome = await attempt();
+    if (outcome.kind === 'ran') break;
+    const next = nextHosts.find(h => !tried.includes(short(h))
+      && (!reservationRoot || inspectReleaseGateHost(reservationRoot, short(h)).status === 'free'));
+    if (!next) break;
+    const why = outcome.kind === 'busy' ? `host-busy (occupied ${outcome.occupied ?? 'unknown'})` : outcome.reason;
+    debug.log('gate.remote', 'remote-next-candidate', { tool: opts.tool, from: host, to: next, kind: outcome.kind, reason: why.slice(0, 300) });
+    write.err(`[gate.remote] remote ${outcome.kind} on ${host} — ${why.replace(/\s+/g, ' ').slice(0, 160)} · next candidate ${next}\n`);
+    host = next;
   }
   if (opts.onRemoteOutcome) {
     try { opts.onRemoteOutcome(outcome, host, deps.runner ?? realGateRemoteRunner); }
     catch (error) { debug.log('gate.remote', 'outcome-hook-failed', { tool: opts.tool, host, error: error instanceof Error ? error.message : String(error) }); }
   }
-  if (outcome.kind === 'busy') return fallback(`host-busy (occupied ${outcome.occupied ?? 'unknown'}/${hostCap}, held for ${settings.slotWaitSeconds}s)`, { stage: 'host-busy', rc: outcome.rc });
+  if (outcome.kind !== 'ran' && opts.noLocalFallback && !(opts.tool === 'self-gate' && tried.length === 1)) {
+    const reason = outcome.kind === 'busy' ? 'host-busy' : outcome.reason;
+    debug.log('gate.remote', 'remote-unmeasured', { tool: opts.tool, hosts: tried, reason: reason.slice(0, 300), stage: 'all-candidates' });
+    write.err(`[gate.remote] remote unmeasured — every placement candidate failed (${tried.join(' · ')}) · last: ${reason.replace(/\s+/g, ' ').slice(0, 160)} · no local fallback\n`);
+    return 1;
+  }
+  if (outcome.kind === 'busy') return fallback(`host-busy (occupied ${outcome.occupied ?? 'unknown'}/${gateRemoteHostCap(settings, host)}, held for ${settings.slotWaitSeconds}s)`, { stage: 'host-busy', rc: outcome.rc });
   if (outcome.kind === 'infra') return fallback(outcome.reason, { ...outcome, stage: outcome.stage ?? 'preflight', rc: outcome.rc ?? null });
   // Parity: the tool's own stdout/stderr/rc pass through unchanged; JSON gains host · remote:true,
   // and the self gate CLI appends a host diagnostic to human-readable stderr.

@@ -10,8 +10,15 @@ import { classify as classifyDoors, deriveFlags, type TriageRow as DoorRow } fro
 import type { standingJobs } from '../pr-triage/node.js';
 import { fleetProtections, fleetTriageRows, type FleetFacts, type FleetPr, type FleetTriagePolicy } from './fleet-triage.js';
 
-type Bucket = 'merge-regate' | 'repair' | 'queue' | 'pregate' | 'hand-back' | 'dup-close' | 'absorbed-close' | 'stale-close' | 'keep';
+import { recard, type Assignment } from './lead-fleet.js';
+import type { CellBoard } from '../../ux-sim/elan-sim/sweep/findings.js';
+
+type Bucket = 'recovery' | 're-implement' | 'merge-regate' | 'repair' | 'queue' | 'pregate' | 'hand-back' | 'dup-close' | 'absorbed-close' | 'stale-close' | 'keep';
 export async function runTriageShards(o: {
+  cleanup?: ReadonlyMap<number, import('./cleanup.js').Cleanup>;
+  recover?: (row: TriageRow) => Promise<{ fresh: boolean }>;
+  lead?: Map<number, Assignment>;
+  board?: CellBoard | (() => CellBoard);
   doors?: ReturnType<typeof standingJobs>;
   inputs: readonly TriagePr[]; fleet: readonly FleetPr[]; facts: ReadonlyMap<number, FleetFacts>;
   policy: PrTriagePolicy; fleetPolicy: FleetTriagePolicy; now: Date; home: string;
@@ -26,6 +33,7 @@ export async function runTriageShards(o: {
   const evidence = new Map(facts.map(f => [f.pr, f]));
   const width = Math.min(20, Math.floor(o.fleetPolicy.judge.batchSize)); // contract: at most 20 PRs per shard
   const pending = new Map<number, DoorRow>();
+  let board: CellBoard | undefined;
   async function classify(row: TriageRow, shard: number) {
     const p = byPr.get(row.pr)!;
     const f = fleet.get(row.pr)!;
@@ -34,6 +42,50 @@ export async function runTriageShards(o: {
       ({ bucket, shard, row: { pr: p.pr, head: p.head, cls, why, ...extra } });
     const keep = (why: string) => result('keep', 'keep', why);
     const back = (why: string, incident: string) => result('hand-back', 'incident', why, { incident });
+    const plan = o.cleanup?.get(p.pr);
+    if (plan?.action === 'close') return result('dup-close', 'close', plan.why);
+    if (plan?.action === 'recover') return result('recovery', 'wait', plan.why);
+    if (plan?.action === 'rebase') {
+      if (!o.doors || (o.doors.repairs[p.pr] ?? 0) >= o.doors.policy.repairFailMax)
+        return keep('Repair unavailable or limit reached');
+      pending.set(p.pr, { pr: p.pr, head: p.head, branch: f.headRef, title: p.title, owner: f.author,
+        cell: p.cell?.id ?? null, cls: 'C', why: plan.why, rule: 'fallback' });
+      return result('repair', 'wait', plan.why);
+    }
+    const assignment = o.lead?.get(p.pr);
+    if (assignment && (!assignment.wait || f.queued)) {
+      const v = assignment.verdict;
+      if (!v) return keep(assignment.wait ?? 'Awaiting fleet triage');
+      const signals = o.doors?.policy.signals;
+      if (!o.doors || p.reviewFail !== false || p.landRefusals.some(c => c === 'review-required' ||
+          signals?.ownerRefusals.includes(c))) return keep('Owner review required');
+      if (v.action === 'close') {
+        if (git.protectedBy.length || p.cell === undefined || f.crossRepo || f.landRepairOpen ||
+            !p.headAt || now.getTime() - p.headAt.at < o.doors.policy.protectRecentMin * 60_000)
+          return keep('Protected close');
+        if (git.cls === 'in-main') return result('absorbed-close', 'close', git.why);
+        if (git.cls === 'dup-patch' && (fileOverlap(p.files, byPr.get(git.dupOf!)?.files) ?? 0) > 0)
+          return result('dup-close', 'close', git.why, { dupOf: git.dupOf });
+        return keep('Awaiting same-head absorption or duplicate evidence');
+      }
+      if (p.held || f.crossRepo || f.leasedBy || f.stackParent || f.ridingTrain || f.landRepairOpen ||
+          p.cell === undefined || p.base !== policy.readyBase || !f.headRef || readyHoldOf(p, policy) ||
+          p.labels.some(l => policy.keepLabels.includes(l) || /security|sec-?4/i.test(l)) ||
+          policy.keepTitleMarkers.some(m => p.title.toLowerCase().includes(m)) ||
+          p.landRefusals.includes('security-finding') || security4Hits(p.files ?? []).length ||
+          p.redSteps.some(s => /security/i.test(s)) || o.expired()) return keep('Protected or budget exhausted');
+      const protectedBy = fleetProtections({ ...f, queued: false, triageCls: 'wait' }, o.fleetPolicy, policy.closeCellStatuses).hard;
+      if (protectedBy.length) return keep(protectedBy.join(', '));
+      if (v.action === 're-implement') {
+        board ??= typeof o.board === 'function' ? o.board() : o.board;
+        return board ? result('re-implement', 'wait', recard(board, v)) : keep('Board unavailable');
+      }
+      const merge = v.action === 'rebase-merge';
+      if (!merge && (o.doors.repairs[p.pr] ?? 0) >= o.doors.policy.repairFailMax) return keep('Repair limit reached');
+      pending.set(p.pr, { pr: p.pr, head: p.head, branch: f.headRef, title: p.title, owner: f.author,
+        cell: p.cell?.id ?? null, cls: merge ? 'B' : 'C', why: v.reason, rule: 'fallback' });
+      return result(merge ? 'merge-regate' : 'repair', 'wait', v.reason);
+    }
     if (f.queued || f.ridingTrain) return keep('Already queued or landing');
     if (row.cls === 'keep') return keep(row.why);
     const hold = readyHoldOf(p, policy);
@@ -105,6 +157,13 @@ export async function runTriageShards(o: {
   const dispatched: TriageAct[] = [];
   let budget = policy.perRun.pregate;
   for (const row of rows) {
+    if (o.cleanup?.get(row.pr)?.action === 'recover' && o.recover) {
+      try {
+        const state = o.expired() ? 'deferred' : (await o.recover(row)).fresh ? 'launched' : 'launched-before';
+        dispatched.push({ ...row, state });
+      } catch (err) { dispatched.push({ ...row, state: 'failed', why: String(err) }); }
+      continue;
+    }
     const door = pending.get(row.pr);
     if (!door || !o.doors) continue;
     const action = o.expired() || budget <= 0
@@ -118,8 +177,9 @@ export async function runTriageShards(o: {
   const actions = new Map(applied.acts.map(a => [a.pr, a]));
   const ledger = plans.map(({ bucket, shard, row }) => {
     const action = actions.get(row.pr);
-    return { at: now.toISOString(), shard, pr: row.pr, head: row.head, cls: bucket,
-      state: action?.state === 'readied' ? 'queued' : action?.state ?? 'kept', why: action?.why ?? row.why };
+    const lead = o.lead?.get(row.pr);
+    return { ...(lead ? { owner: 'PR-LEAD', lead } : {}), at: now.toISOString(), shard, pr: row.pr, head: row.head, cls: bucket,
+      state: bucket === 're-implement' ? 'recarded' : action?.state === 'readied' ? 'queued' : action?.state ?? 'kept', why: action?.why ?? row.why };
   });
   mkdirSync(o.home, { recursive: true });
   if (ledger.length) appendFileSync(join(o.home, 'pr-triage.jsonl'), ledger.map(x => JSON.stringify(x)).join('\n') + '\n');

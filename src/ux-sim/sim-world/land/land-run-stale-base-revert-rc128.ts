@@ -3,12 +3,9 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { parse } from 'yaml';
 import { appendLedger, classifyLandExit, readLedger } from '../../../land-graph/land-graph.js';
-import type { SimWorldScenario } from '../types.js';
+import type { SimWorldScenario, SimWorldScenarioContext } from '../types.js';
 
-export const simWorldScenarios: readonly SimWorldScenario[] = [{
-  id: 'LAND-RUN-STALE-BASE-REVERT-RC128',
-  title: 'Addition-only PRs pass after main removes src/git-smart',
-  async run(ctx) {
+export function guardFixture(ctx: SimWorldScenarioContext) {
     const root = resolve(import.meta.dir, '../../../..');
     const run = mkdtempSync(join(ctx.universeRoot, 'land-'));
     const repo = join(run, 'repo');
@@ -37,6 +34,14 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     write('owned.txt', 'base\none\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten\n');
     commit('main owns ten lines (#9001)');
 
+    return { root, run, repo, git, write, commit };
+}
+
+export const simWorldScenarios: readonly SimWorldScenario[] = [{
+  id: 'LAND-RUN-STALE-BASE-REVERT-RC128',
+  title: 'Addition-only PRs pass after main removes src/git-smart',
+  async run(ctx) {
+    const { root, run, repo, git, write, commit } = guardFixture(ctx);
     // Run the archive too. Calling detectStaleBaseRevert alone misses a bad archive pathspec.
     const graph = parse(readFileSync(join(root, 'graphs/ops/direct-land.yaml'), 'utf8')) as {
       nodes: Array<{ node_id: string; input?: { run: string } }>;

@@ -93,8 +93,8 @@ function landsOf(stdout: string): { lands: unknown; unmeasured: string[] } {
   return { lands: body.verdict?.measured?.lands, unmeasured: body.verdict?.unmeasured ?? [] };
 }
 
-describe('THROUGHPUT-GIT-CWD-E4: 저장소 밖 CLI가 병합 2건을 측정하고 저장소 미발견을 미측정으로 표시한다', () => {
-  test('저장소 밖 cwd 실프로세스가 착지 2를 읽고, 후보가 없으면 0이 아닌 미측정이다', async () => {
+describe('THROUGHPUT-GIT-CWD-E4: first-parent throughput outside the checkout', () => {
+  test('counts the initial commit and two merges, excluding both side commits, and reports missing history', async () => {
     mkdirSync(repo, { recursive: true });
     mkdirSync(outside, { recursive: true });
     mkdirSync(home, { recursive: true });
@@ -135,8 +135,8 @@ describe('THROUGHPUT-GIT-CWD-E4: 저장소 밖 CLI가 병합 2건을 측정하�
 
     const found = await runThroughput(childEnv(repo));
     if (found.status !== 0) throw new Error(`found exit ${found.status}\n${found.stdout.slice(-1200)}\n${found.stderr.slice(-1200)}`);
-    expect(found.stdout).toContain('"lands":2');
-    expect(landsOf(found.stdout).lands).toBe(2);
+    expect(found.stdout).toContain('"lands":3');
+    expect(landsOf(found.stdout).lands).toBe(3);
     expect(readFileSync(ghLog, 'utf8')).toContain('pr list');
 
     rmSync(ghLog, { force: true });

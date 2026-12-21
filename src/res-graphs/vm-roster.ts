@@ -64,6 +64,7 @@ export function parseVmRosterPolicy(raw: string): VmRosterPolicy {
 export function loadVmRosterPolicy(path = vmRosterPolicyPath()): VmRosterPolicy { return parseVmRosterPolicy(readFileSync(path, 'utf8')); }
 
 export interface VmRow {
+  guardianHost?: string;
   host: string; provider: string; name: string; status: string; type: string;
   inMap: boolean; protect: boolean; hourlyUsd: number; busy?: boolean | null; signal?: string;
   /** work by job processes or cpu only (resident daemons such as an els holder are not work) — VM-MANUAL-START-LEASED */
@@ -198,16 +199,24 @@ export function rosterCollect(d: RosterDeps): Out {
   }
   const r = d.actuate('roster', '-', 'vm-roster');
   const failed = new Set<string>();
+  // The fleet persists the same launch quote as cloud-meter. AWS Name is a tag,
+  // not the instance identity. GCP uses the resource name as its instance ID.
+  type Worker = Pick<import('./spot-workers').SpotWorker, 'host' | 'provider' | 'instanceId' | 'hourlyUsd' | 'endedAt'>;
+  const fleet = rj<{ workers?: Worker[] }>(join(d.root, 'spot-workers', 'fleet.json'), {});
+  const quotes = new Map((fleet.workers ?? []).filter(w => w.instanceId && !w.endedAt &&
+    Number.isFinite(w.hourlyUsd) && w.hourlyUsd > 0).map(w => [w.provider + '/' + w.instanceId, w]));
   const vms: VmRow[] = [];
   for (const l of r.stdout.split('\n')) {
     if (!l.trim()) continue;
     const f = l.split('\t');
     if (f[0] === '#probe-failed') { failed.add(f[1] || '?'); continue; }
-    const [provider, name, status, type, keepOffTag] = f;
+    const [provider, name, status, type, keepOffTag, instanceId] = f;
+    const worker = quotes.get(provider + '/' + (provider === 'gcp' ? name : instanceId));
     const t = table.get(`${provider}\t${name}`);
     const keepOff = keepOffTag && keepOffTag !== 'None' ? keepOffTag : null;
     vms.push({ host: t?.host ?? name, provider, name, status, type, inMap: Boolean(t), protect: Boolean(t?.protect),
-      hourlyUsd: rateOf(d.seatState, type, t?.os ?? (provider === 'azure' ? 'windows' : 'linux')), ...(keepOff ? { keepOff } : {}) });
+      ...(worker ? { guardianHost: worker.host } : {}),
+      hourlyUsd: worker?.hourlyUsd ?? rateOf(d.seatState, type, t?.os ?? (provider === 'azure' ? 'windows' : 'linux')), ...(keepOff ? { keepOff } : {}) });
   }
   const probeFailed = [...failed];
   const mapped = [...table.values()];
@@ -247,7 +256,7 @@ export function rosterCollect(d: RosterDeps): Out {
       const p = s.status === 0 ? parseWorkSignal(s.stdout, d.policy) : null;
       v.busy = p?.busy ?? null; v.jobBusy = p?.jobBusy ?? null; v.signal = p?.signal ?? `ssh-unreachable(exit ${s.status})`;
     }
-    if ((isLive(v.status) || v.status === 'stopped(billing)') && !prot) line(join(dir(d), 'samples.jsonl'), JSON.stringify({ ts: d.now.toISOString(), host: v.host, type: v.type, hourlyUsd: v.hourlyUsd }));
+    if ((isLive(v.status) || v.status === 'stopped(billing)') && !prot) line(join(dir(d), 'samples.jsonl'), JSON.stringify({ ts: d.now.toISOString(), host: v.host, type: v.type, guardianHost: v.guardianHost, hourlyUsd: v.hourlyUsd }));
   }
   wj(join(dir(d), 'snapshot.json'), { ts: d.now.toISOString(), vms: confirmed, probeFailed, probeIncidents });
   return { outcome: 'ok', running: confirmed.filter(v => isLive(v.status)).length, probeFailed, probeIncidents };

@@ -23,6 +23,17 @@ export function x64Sensitive(pr: Pick<PrInfo, 'files' | 'labels' | 'title' | 'bo
     x.markers.some(m => (pr.title + '\n' + (pr.body ?? '')).includes(m));
 }
 
+/** WIN-RECEIPT-RECORD-ARCH: recording guard for `eln land win-receipt record`. An arm64 receipt is never
+ *  x64 proof, so an x64-sensitive PR (policy prl.x64_sensitive) must refuse one at record time. */
+export function guardReceiptArch(arch: string | undefined, pr: Pick<PrInfo, 'number' | 'files' | 'labels' | 'title' | 'body'>, p = runnerPolicy()): string | undefined {
+  if (arch === undefined) return undefined;
+  if (arch !== 'arm64' && arch !== 'x86_64') return `--arch must be arm64 or x86_64, got ${JSON.stringify(arch)}`;
+  if (arch === 'arm64' && x64Sensitive(pr, p)) {
+    return `refusing to record an arm64 receipt for x64-sensitive PR #${pr.number} (policy prl.x64_sensitive) — an arm64 receipt is not x64 proof`;
+  }
+  return undefined;
+}
+
 /** Parallels is the default Windows machine (대표 12-18 · Azure cost) — an x64-sensitive PR never goes to an arm64 VM and waits for
  *  an x64 host instead. Host facts only: tags carry the VM name, base snapshot name and arch · no host literal in code. */
 export function pickTarget(hosts: readonly Host[], p: ReturnType<typeof runnerPolicy>, x64: boolean): WinTarget | { reason: 'no-host' | 'x64-wait' } {
@@ -42,4 +53,9 @@ export function pickTarget(hosts: readonly Host[], p: ReturnType<typeof runnerPo
   // An x64 row needs a host CONFIRMED x86_64 (arch tag) — unknown arch is not x64 proof, and a VM never is (Apple silicon).
   // None = wait (not a failed attempt): the row stays held for the x64 path.
   return plain.find(t => t.arch === 'x86_64') ?? { reason: 'x64-wait' };
+}
+
+/** Classify the PR and select its host against the same policy snapshot. */
+export function pickPrTarget(hosts: readonly Host[], p: ReturnType<typeof runnerPolicy>, pr: Parameters<typeof x64Sensitive>[0]) {
+  return pickTarget(hosts, p, x64Sensitive(pr, p));
 }

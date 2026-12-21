@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/GATE-REMOTE-DEFAULTS-LITERAL": {
+      "expect": "green",
+      "greenSince": "2026-12-21 GATE-REMOTE-DEFAULTS-LITERAL",
+      "reason": "Ledger-only gate and capacity selection, release tag reservation and unreadable ledger refusal."
+    }
+  }
+}

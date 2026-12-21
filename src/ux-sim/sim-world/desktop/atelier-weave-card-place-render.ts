@@ -42,7 +42,7 @@ export async function runPlacementScene(ctx: SimWorldScenarioContext, target: 'a
     const home = join(dir, 'home');
     const userData = join(dir, 'userdata');
     const downloads = join(dir, 'downloads');
-    const saveDir = join(downloads, atelierProduct.saveFolder());
+    const saveDir = join(downloads, atelierProduct.saveFolder('ko'));
     const seats = deviceSeatsFile(home);
     const executable = join(dir, 'launcher');
     const appPath = join(import.meta.dir, '../../../../apps/desktop');

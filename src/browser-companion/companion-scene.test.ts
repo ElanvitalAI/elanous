@@ -89,7 +89,8 @@ describe('scene: hub ⇄ extension ⇄ tools', () => {
     expect(listed.unsharedTabs).toBe(2);
 
     const snap = await call('companion_browser_snapshot');
-    expect(snap.output).toBe('heading "Pull requests"\n(page · tab 7 https://github.com/pulls «Pull requests»)');
+    expect(JSON.parse(String(snap.output))).toMatchObject({ trust: 'untrusted', data: { snapshot: 'heading "Pull requests"', tabId: 7 } });
+    expect((await call('companion_browser_navigate', { url: 'https://outside.invalid/' })).code).toBe('refused');
     const clicked = await call('companion_browser_click', { selector: '#merge' });
     expect(clicked).toMatchObject({ ok: true, cursor: 'cursor_shown' });
     expect(f.cdpSent).toContain('7 Input.dispatchMouseEvent');
@@ -194,7 +195,7 @@ describe('scene: «sign in here» from the vault (ELANOUS-BROWSER-EXT-ACCOUNT)',
     const changed = await call({ tabId: 7 });
     onVaultHas = () => {};
     tabs[0]!.url = signInUrl;
-    expect(changed.code).toBe('consent-denied');
+    expect(changed.code).toBe('refused'); // The first URL-bound CDP call now stops before consent.
     expect(questions).toEqual([]);
     expect(reads).toEqual([]);
     expect(forms[7]!.password).toBe('');
@@ -262,7 +263,7 @@ describe('scene: «sign in here» from the vault (ELANOUS-BROWSER-EXT-ACCOUNT)',
 
     // 6. The values are nowhere the agent or a log can reach: tool results, hub log lines, a snapshot, any file under home.
     const snap = await COMPANION_BROWSER_RUNTIMES.find((r) => r.id === 'companion_browser_snapshot')!.run({ tabId: 7 }, { surface: 'mcp' }) as Record<string, unknown>;
-    expect(snap.output).toBe('textbox "Username"\ntextbox "Password"\n(page · tab 7 https://github.com/login «Sign in to GitHub»)');
+    expect(JSON.parse(String(snap.output)).data.snapshot).toBe('textbox "Username"\ntextbox "Password"');
     const files: string[] = [];
     const walk = (dir: string) => { for (const e of readdirSync(dir, { withFileTypes: true })) { const p = join(dir, e.name); if (e.isDirectory()) walk(p); else files.push(readFileSync(p, 'latin1')); } };
     walk(home);

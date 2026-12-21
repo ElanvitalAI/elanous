@@ -11,6 +11,7 @@
 //
 // 세 얼굴: 관측 = `eln rnr show [영역|자리]` · `eln federation lint` 의 rnr-* 줄 / 판단 근거 = liaison-map.yaml rnr ⊕ org(federation.yaml ⊕
 //          org-map 기본값) ⊕ graphs/loop-agents kpis / 수복과 인계 = lint 빨강 → 그 YAML 한 줄을 고친다 · 비가역 결정은 decisionRoute 의 자리로.
+import { resolveOrganAlias } from '../../loop-agent/organ-id.js';
 import { stageLabel } from '../../org/stage-label.js';
 import type { Actor, LiaisonMap } from './index.js';
 
@@ -172,7 +173,14 @@ export function lintRnr(i: RnrLintInput): RnrFinding[] {
   const out: RnrFinding[] = [];
   const err = (code: string, message: string) => out.push({ level: 'error', code, message });
   const warn = (code: string, message: string) => out.push({ level: 'warning', code, message });
-  const { map } = i; const rnr = map.rnr;
+  const { map } = i;
+  // Keep role lookups and subsequent ownership checks on the same actor IDs.
+  const domains = new Map([...map.rnr.domains].map(([id, d]) => [id, {
+    ...d, A: d.A.map(resolveOrganAlias), R: d.R.map(resolveOrganAlias),
+    C: d.C.map(resolveOrganAlias), I: d.I.map(resolveOrganAlias),
+    D: d.D.map(r => ({ ...r, by: r.by.map(resolveOrganAlias) })),
+  }] as const));
+  const rnr = { ...map.rnr, domains };
   const isParty = (p: string) => map.actors.has(p) || rnr.groups.has(p);
   const kpisOf = (addr: string): string[] => uniq([...Object.keys(map.actors.get(addr)?.kpis ?? {}), ...(i.loopKpis.get(addr) ?? [])]);
   if (!rnr.domains.size) { err('rnr-empty', 'liaison-map.yaml has no rnr.domains — the R&R map is the root of KPI · liaison · org'); return out; }

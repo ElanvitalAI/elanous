@@ -6,9 +6,13 @@ import type { GoalRow, Ledger } from './graph-nodes.js';
 export interface SpotProofRequest { host: string; launchedAt: string; at: string; expires: string }
 export const proofRequestPath = (dir: string) => join(dir, 'spot-hand-request.json');
 
-export function repairKey(g: GoalRow, policy: FleetConductorPolicy): string | null {
+export function repairKey(g: Pick<GoalRow, 'id' | 'kind'>, policy: FleetConductorPolicy): string | null {
   const pr = repairPrOf(g.id, policy) ?? /^ELAN-.*-PR-(\d+)-/.exec(g.id)?.[1];
   return pr ? String(pr) : isRepairKind(g.kind, policy) ? g.id : null;
+}
+
+export function waitingCells(l: Ledger, policy: FleetConductorPolicy): number {
+  return Object.values(l.goals).filter(g => g.status === 'verified' && !g.askRunId && !repairKey(g, policy)).length;
 }
 
 export function repairDepth(l: Ledger, policy: FleetConductorPolicy): number {

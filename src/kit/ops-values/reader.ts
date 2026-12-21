@@ -7,7 +7,7 @@ import { dirname, join, resolve } from 'node:path';
 import { parse, stringify } from 'yaml';
 import { elanousStateRoot } from '../../autopilot/state-paths.js';
 import { logDiagnostic } from '../../mss/logging/diagnostic-sink.js';
-import { applyOverlay, cacheChecksum, parseOpsRegistry, rowLive, type OpsCache, type OpsRegistry, type OpsValueRow } from './index.js';
+import { requiresMoneyApproval, getPath, applyOverlay, cacheChecksum, parseOpsRegistry, rowLive, type OpsCache, type OpsRegistry, type OpsValueRow } from './index.js';
 import { opsLedgerPath, OpsValueStore } from './store.js';
 
 export const repoRoot = (): string => resolve(import.meta.dir, '../../..');
@@ -111,7 +111,7 @@ function recordReader(stateRoot: string, file: string, rev: number, applied: num
  * THE reader hook: the parsed YAML document of `file` (path under graphs/policies, e.g. `burst-actuators.yaml` · `llm/hands.yaml`)
  * with every live ledger value of that file on top. No registry / no ledger = `doc` unchanged (the YAML default). Never throws.
  */
-export function withOpsValues(file: string, doc: unknown, opts: { stateRoot?: string; registryPath?: string; now?: Date; requiredKey?: string } = {}): unknown {
+export function withOpsValues(file: string, doc: unknown, opts: { stateRoot?: string; registryPath?: string; now?: Date; requiredKey?: string; readonly?: boolean } = {}): unknown {
   const { reg } = loadOpsRegistry(opts.registryPath);
   // Strict readers must distinguish a missing overlay from an explicit YAML default.
   if (opts.requiredKey && !reg?.keys.some(k => k.pattern === opts.requiredKey)) return undefined;
@@ -119,10 +119,10 @@ export function withOpsValues(file: string, doc: unknown, opts: { stateRoot?: st
   const stateRoot = opts.stateRoot ?? elanousStateRoot();
   const r = resolveOpsValues(stateRoot);
   if (opts.requiredKey && r.unreadable) return undefined;
-  if (!r.rows.length) return doc;
+  if (!r.rows.length && !reg.keys.some(k => k.file === file && requiresMoneyApproval(k))) return doc;
   const out = applyOverlay(reg, file, doc, r.rows, (opts.now ?? new Date()).getTime());
   if (out.notes.length) { try { logDiagnostic('ops-values', 'overlay-skipped', { file, notes: out.notes.slice(0, 5) }, { level: 'warn' }); } catch { /* */ } }
-  recordReader(stateRoot, file, r.rev, out.applied.length);
+  if (r.rows.length && !opts.readonly) recordReader(stateRoot, file, r.rev, out.applied.length);
   if (opts.requiredKey && out.notes.some(note => note.startsWith(opts.requiredKey!))) return undefined;
   return out.doc;
 }
@@ -137,4 +137,37 @@ export function withOpsValuesText(file: string, text: string, opts: { stateRoot?
   try { doc = parse(text); } catch { return text; }
   const out = withOpsValues(file, doc, opts);
   return out === doc ? text : stringify(out);
+}
+
+/** Resolve a finite numeric registry reference, including the range on shipped defaults. */
+export function opsNumber(key: string, stateRoot?: string): number {
+  const rule = loadOpsRegistry().reg?.keys.find(r => r.pattern === key);
+  if (!rule || !['int', 'number', 'money'].includes(rule.type)) throw Error(`Unknown numeric ops key: ${key}`);
+  const doc = parse(readFileSync(join(policiesDir(), rule.file), 'utf8'));
+  const value = getPath(withOpsValues(rule.file, doc, { stateRoot }), rule.path);
+  if (typeof value !== 'number' || !Number.isFinite(value)) throw Error(`Invalid ops value: ${key}`);
+  return clampOpsNumber(key, value);
+}
+
+/** Apply registry bounds to a numeric value already read from an overlaid policy. */
+export function clampOpsNumber(key: string, value: number): number {
+  const rule = loadOpsRegistry().reg?.keys.find(r => r.pattern === key);
+  if (!rule || !['int', 'number', 'money'].includes(rule.type) || !Number.isFinite(value)) throw Error(`Invalid numeric ops key or value: ${key}`);
+  return Math.min(rule.max ?? Infinity, Math.max(rule.min ?? -Infinity, rule.type === 'int' ? Math.trunc(value) : value));
+}
+
+// Preserve strict numeric fixtures and reject unknown references in the calling policy parser.
+export function resolveVmCap(value: unknown, stateRoot?: string): unknown {
+  return value === 'vm-budget.yaml#monthly_cap_krw' ? opsNumber(value, stateRoot) : value;
+}
+
+/** Resolve once on the controller. Remote gate workers receive no ledger credentials. */
+export function pregateScratchPolicy(stateRoot?: string, readonly = false): { root: string; mount: string; hours: number } {
+  const file = 'host-readiness.yaml';
+  const doc = withOpsValues(file, parse(readFileSync(join(policiesDir(), file), 'utf8')), { stateRoot, readonly });
+  const disk = getPath(doc, ['checks', 'disk']) as Record<string, unknown>;
+  const { pregate_work_root: root, data_mount: mount, pregate_stale_hours: hours } = disk;
+  if (typeof root !== 'string' || (root !== 'auto' && (!root.startsWith('/') || root.split('/').includes('..')))
+      || typeof mount !== 'string' || !mount.startsWith('/') || typeof hours !== 'number') throw Error('Invalid pregate scratch policy');
+  return { root, mount, hours: clampOpsNumber(file + '#checks.disk.pregate_stale_hours', hours) };
 }

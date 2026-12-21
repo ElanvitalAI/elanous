@@ -43,6 +43,7 @@ export interface HandStallLive {
 
 /** A hand the run doctor reads: a census hand with a live pane ⊕ that pane's row from the listing (status · activity facts). */
 export interface HandStallCandidate {
+  readonly heartbeat?: number;
   readonly duplicateTabs: number;
   readonly seat: string;
   readonly address: string;
@@ -77,7 +78,7 @@ export function handStallCandidates(
     const row = owners.length === 1 ? owners[0] : (p.address && byAddress.get(p.address)) || tabs[0];
     if (!row) continue; // not in this listing — no facts to classify from (the next tick reads it)
     const host = typeof row.host === 'string' && row.host ? row.host : p.host;
-    candidates.push({ seat: up(p.id), duplicateTabs: Math.max(0, tabs.length - 1), address: String(row.address), ...(host ? { host } : {}),
+    candidates.push({ seat: up(p.id), ...(p.heartbeatAt != null ? { heartbeat: p.heartbeatAt } : {}), duplicateTabs: Math.max(0, tabs.length - 1), address: String(row.address), ...(host ? { host } : {}),
       row });
   }
   return { candidates: candidates.sort((a, b) => a.seat.localeCompare(b.seat)), unobserved: census.unobserved.filter(u => !conflicts.has(up(u.seat))).map(u => ({ seat: up(u.seat), host: u.host })) };
@@ -189,6 +190,7 @@ export async function liveHandStall(input: { conflicts?: Map<string, readonly st
   const zombie = (() => { try { return zombieObservations(now, zombiePolicy.unackedMin); } catch { return null; } })();
   const cellIndex = new Map<string, { cell: string; version: string; status: string; owner: string | null; writer: string | null }>();
   const heldBySeat = new Map<string, string[]>();
+  const claims = new Map<string, { cell: string; priority: string }[]>();
   const claimedBySeat = new Set<string>();
   const p0 = new Set<string>();
   let boardKnown = false;
@@ -200,7 +202,13 @@ export async function liveHandStall(input: { conflicts?: Map<string, readonly st
         const idUp = item.id.toUpperCase();
         if (!cellIndex.has(idUp)) cellIndex.set(idUp, { cell: item.id, version, status: item.status, owner: item.owner ?? null, writer: item.writer?.seat ?? null });
         if (item.status === 'yellow') {
-          if (item.writer?.seat) claimedBySeat.add(up(item.writer.seat));
+          if (item.writer?.seat) {
+            const writer = up(item.writer.seat);
+            claimedBySeat.add(writer);
+            const list = claims.get(writer) ?? [];
+            if (!list.some(c => c.cell === item.id)) list.push({ cell: item.id, priority: item.priority ?? '' });
+            claims.set(writer, list);
+          }
           if (item.priority === 'P0') p0.add(item.id);
           const holder = up(item.writer?.seat ?? item.owner);
           if (holder) {
@@ -227,7 +235,7 @@ export async function liveHandStall(input: { conflicts?: Map<string, readonly st
   try {
     const concurrency = input.readConcurrency ?? 4;
     const screens = await input.readScreens?.(candidates.map(c => c.address), concurrency);
-    await mapLimit(candidates, concurrency, async ({ row, seat, address, host, duplicateTabs }) => {
+    await mapLimit(candidates, concurrency, async ({ row, seat, address, host, duplicateTabs, heartbeat }) => {
       const status = row.status && typeof row.status === 'object' ? row.status as { state?: unknown; reason?: unknown; detail?: unknown; since?: unknown } : undefined;
       const screen = screens ? screens.get(address) ?? null : await els.federationReadScreen(address).catch(() => null);
       const hand = hands.get(seat); const block = blocks.get(seat); const approval = approvals.get(seat);
@@ -276,7 +284,10 @@ export async function liveHandStall(input: { conflicts?: Map<string, readonly st
           withoutCellMin: zombie.policy.workingWithoutCellMin, unackedMin: zombiePolicy.unackedMin, claimed: claimedBySeat.has(seat) })
         : undefined;
       const reported = zombie?.pool.get(seat);
-      views.push({ duplicateTabs,
+      views.push({ duplicateTabs, claims: boardKnown ? claims.get(seat) : undefined,
+        platform: row.reach === 'local' ? process.platform : String(row.platform ?? row.os ?? ''),
+        local: row.reach === 'local', frozen: row.stalled === true || up(status?.state) === 'FROZEN',
+        progress: zombie?.progress.get(seat), heartbeat,
         seat, address, ...(host ? { host } : {}),
         ...(onset === undefined ? {} : { zombieSince: onset }),
         ...(zombie?.quarantined.has(seat) ? { quarantined: true } : {}),

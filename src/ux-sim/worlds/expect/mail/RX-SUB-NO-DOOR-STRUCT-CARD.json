@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "mail/RX-SUB-NO-DOOR-STRUCT-CARD": {
+      "expect": "green",
+      "greenSince": "2026-12-21 JUDGE-UP-SCENE-RED-0-4-21",
+      "reason": "Doorless TC rows leave the sweep with one structural alert per family and cause."
+    }
+  }
+}

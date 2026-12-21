@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"ops/READINESS-SOURCES-UNIFY":{"expect":"green","greenSince":"2026-12-21","reason":"The owner measurement wins across duplicate actors and legacy reports. Onboarding checks assigned lanes."}}}

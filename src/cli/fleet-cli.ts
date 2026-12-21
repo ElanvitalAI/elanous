@@ -137,10 +137,11 @@ export function registerFleetCommands(program: Command, batchHost?: import('../w
     .option('--repo <abs>', 'Repo the capsules branch from (absolute · default: current directory)')
     .option('--llm-slots <n>', 'LLM calls that may run at once (default: not limiting)')
     .option('--brain <id>', 'Preferred brain for every capsule (an LLM catalog route name, or an ACP model ref «agy:<model>» / «claude:<model>») — a goal\'s own «brain» wins · the launch needs a brain receipt (seed ⊕ one-tool ping) or it is refused')
+    .option('--local-only', 'Refuse placement outside this host')
     .option('--no-decompose', 'Launch every goal as one capsule — skip goal-decompose (a goal\'s own «indivisible: true» skips it for that goal)')
     .option('--dry-run', 'Print the plan (slots · lanes · placement) without spawning')
     .option('--json', 'Print the plan and the envelopes as JSON')
-    .action(async (opts: { goalsFile: string; kind: string; graph?: string; handBackend?: string; repo?: string; llmSlots?: string; brain?: string; decompose?: boolean; dryRun?: boolean; json?: boolean }) => {
+    .action(async (opts: { goalsFile: string; localOnly?: boolean; kind: string; graph?: string; handBackend?: string; repo?: string; llmSlots?: string; brain?: string; decompose?: boolean; dryRun?: boolean; json?: boolean }) => {
       const batchStartedAtMs = Date.now();
       const { readFileSync } = await import('node:fs');
       const { join, resolve } = await import('node:path');
@@ -273,7 +274,13 @@ export function registerFleetCommands(program: Command, batchHost?: import('../w
       const { isShipMode, loadShipToHqPolicy } = await import('../worker/capsule-ship-to-hq.js');
       const conductorBatch = process.env.FLEET_BATCH_WORK && opts.goalsFile === resolve(process.env.FLEET_BATCH_WORK, 'goals.json');
       const dispatchedForHarvest = opts.kind === 'child-harness' && !!(receipt || conductorBatch) && isShipMode(loadShipToHqPolicy(workerFleetPolicyPath()), process.env);
-      const common = { dispatchedForHarvest, remoteRoom, eligibleRemoteHosts, startVersionRoot, goals, kind: opts.kind, host, policy, llmSlots, hqHost, hqIdentity, byHost, accountGate,
+      const { batchFileDoor } = await import('../worker/fleet-file-lanes.js');
+      const { snapshotOpenPrSource } = await import('../kit/work-pull/open-pr-pages.js');
+      const { effectiveInstanceRoot } = await import('../instance/resolve.js');
+      // HQ already checked the governed snapshot for dispatched workers (spot hosts have no GitHub access).
+      const fileDoor = goals.some(g => g.files?.length) ? batchFileDoor(join(effectiveInstanceRoot(), 'fleet-file-lanes'),
+        () => conductorBatch || dispatchedForHarvest || suppliedByHq ? [] : snapshotOpenPrSource(repo)) : undefined;
+      const common = { overlapRoot: effectiveInstanceRoot(), fileDoor, dispatchedForHarvest, remoteRoom, eligibleRemoteHosts, startVersionRoot, goals, kind: opts.kind, host, policy, llmSlots, hqHost, hqIdentity, byHost, accountGate,
         ...(opts.kind === 'child-harness' ? { wallclockDeadlineAtMs: batchStartedAtMs + policy.goalTimeoutMin * 60_000 } : {}),
         params: { repo, ...(opts.graph ? { graph: resolve(opts.graph) } : {}) }, bodyKinds,
         ...(opts.kind === 'child-harness' ? { workdir: { contract, policy: wpolicy } } : {}) };
@@ -324,6 +331,7 @@ export function registerFleetCommands(program: Command, batchHost?: import('../w
           const toWalk = goals.filter((g) => !asOne.includes(g));
           const planBeforeSplit = batch.planFleetBatch(common);
           const { placement } = planBeforeSplit;
+          if (opts.localOnly && placement.mode !== 'local') throw new Error('Local batch placement unavailable');
           const split = toWalk.length > 0
             ? await batch.decomposeIfReady(planBeforeSplit, async () => {
               const { decomposeBatchGoals } = await import('../worker/fleet-decompose-batch.js');
@@ -343,7 +351,7 @@ export function registerFleetCommands(program: Command, batchHost?: import('../w
             try {
               const origin = execFileSync('git', ['config', '--get', 'remote.origin.url'], { cwd: repo, encoding: 'utf8' }).trim();
               remote = (await import('../worker/fleet-batch-run-record.js')).withRemoteBatchRunRecord(
-                (await import('../worker/fleet-batch-remote.js')).liveBatchRemote(origin, policy.goalTimeoutMin * 60_000, {}, { runId: contract.run, repo, facts }),
+                (await import('../worker/fleet-batch-remote.js')).liveBatchRemote(origin, policy.goalTimeoutMin * 60_000, {}, { runId: contract.run, repo, facts, shipSpots: onHq, bodyKinds }),
                 { runId: contract.run, originHost: hostname().split('.')[0]!, onRecord: (r) => { remoteRuns.push(r); } });
             } catch { /* no verifiable repository or transport policy */ }
           }

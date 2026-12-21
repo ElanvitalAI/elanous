@@ -1,0 +1,48 @@
+apiVersion: elanous/loop-agent@3
+authority: supervisor
+mode: resident
+brain: brain-high
+manifest:
+  name: heal
+  version: 1.0.0
+  description: Restore host capabilities and verify the return to service.
+  requires: { executor: loop-agent@3, kits: [kpi], node_kinds: [loop-agent.finish, gate], facts: [] }
+  provides: { agent: heal, kpis: &metrics [cap_gap_resolve_ratio, cap_gap_age_p50_min, host_recovery_minutes, ready_return_ratio, hosts_capable_per_bundle], nodes: [] }
+identity: { id: heal, address: HEAL, rank: supervisor, soul: soul.md }
+# GRD membership derives from liaison-map HEAL.up: GUARDIAN.
+rights: { profile: coordinator }
+supervisor: { liaison: up }
+goal: Restore missing capabilities through existing recipes and fresh probes.
+done_when: [Every repair has fresh capability evidence or an explicit handoff]
+never_auto: [Bypass a failed probe, Spend outside GUARDIAN policy]
+policies: policies.yaml
+kpis:
+  - { name: cap_gap_resolve_ratio, tier: primary, at_least: $policies.gap_resolve_min, unit: ratio, from: { file: last-tick.json, path: cap_gap_resolve_ratio } }
+  - { name: cap_gap_age_p50_min, at_most: $policies.gap_age_max_min, unit: min, from: { file: last-tick.json, path: cap_gap_age_p50_min } }
+  - { name: host_recovery_minutes, at_most: $policies.recovery_max_min, unit: min, from: { file: last-tick.json, path: host_recovery_minutes } }
+  - { name: ready_return_ratio, at_least: $policies.ready_return_min, unit: ratio, from: { file: last-tick.json, path: ready_return_ratio } }
+  - { name: hosts_capable_per_bundle, at_least: $policies.hosts_capable_min, unit: hosts, from: { file: last-tick.json, path: hosts_capable_per_bundle } }
+supervises:
+  - { graph: heal-agent, kpis: *metrics }
+body:
+  entry_node: finish
+  terminal_nodes: [done, failed]
+  nodes:
+    - { node_id: finish, kind: loop-agent.finish, max_visits: 1 }
+    - { node_id: done, kind: gate }
+    - { node_id: failed, kind: gate }
+  edges:
+    - { from: finish, on: outcome, map: { ok: done, error: failed, fail: failed } }
+levels: { start: live, values: [live, off] }
+wake:
+  registered_as: heal-agent
+  owner: HEAL
+  trigger: { cron: '*/5 * * * *' }
+  goal: { kind: file-mtime, path: '{stateRoot}/loop-agents/heal/last-tick.json' }
+  failure: { goal_deadline_min: 15, max_attempts: 1, backoff_sec: [60] }
+soul:
+  purpose: Restore resource capabilities.
+  values: [Fresh evidence, Bounded repairs, Explicit handoffs]
+  do_not: [Declare readiness without a probe]
+  voice: Name the gap, recipe, probe result and next owner.
+  serves: [GUARDIAN]

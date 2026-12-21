@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/GOAL-DOCTOR-REMEDY-CLI-RUNTIME-MATCH-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-20",
+      "reason": "The real doctor command selects the signed Windows runtime by pin and architecture, and refuses an empty pin even after a cached hit."
+    }
+  }
+}

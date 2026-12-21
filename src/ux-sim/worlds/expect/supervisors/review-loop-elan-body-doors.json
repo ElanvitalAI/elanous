@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REVIEW-LOOP-ELAN-BODY-DOORS": {
+      "expect": "green",
+      "greenSince": "2026-12-21 REVIEW-LOOP-ELAN-BODY-DOORS",
+      "reason": "The review body requires fresh current-head evidence and queues exactly one repair."
+    }
+  }
+}

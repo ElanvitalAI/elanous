@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: PREGATE-DETACHED-LAUNCH-DEADLINE-FU
+    module: src/ux-sim/sim-world/ops/pregate-detached-launch-deadline-fu.ts

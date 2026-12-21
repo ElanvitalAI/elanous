@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/COEVO-DEMO-REHEARSAL-CHAIN": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "One dry-run card links replay, Play, a shot list and three feedback rows. Azure recording requires separate evidence."
+    }
+  }
+}

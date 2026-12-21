@@ -38,6 +38,8 @@ classes:
 # ELAN-REPAIR-GOAL-CONTRACT-MISSING: a class whose done is not «merged main and no longer refused» names its own core claim ⊕ done-when
 # (`{pr}` · `{cls}` are filled). Absent = the merge claim (repair-cell.ts repairCellContract).
 contract_claims:
+  # LAND-GATE-REQUIRE-CONTRACT-SCENE: a missing scene is not a merge problem — the cell asks for the scene, not «merges origin/main».
+  contract-scene-absent: "a new head of #{pr} carries its cell contract's proof scene green in pregate and is no longer refused for {cls}"
   review-must-fix: "a new head of #{pr} clears the blocking review: its review passes, or each out-of-scope must-fix finding has a [review-over-strict] reason posted after the review"
 # Classes whose cell body carries the must-fix findings of the latest review of the refused head (the review ledger).
 review_classes: [review-must-fix]

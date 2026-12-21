@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/PREGATE-DETACHED-LAUNCH-DEADLINE-FU": {
+      "expect": "green",
+      "reason": "Only the retry starts after the original launch misses its lease deadline.",
+      "greenSince": "2026-12-20"
+    }
+  }
+}

@@ -1,0 +1,8 @@
+# CHILD-HARNESS-BG-SUBAGENT-WAIT (fleet 12-04: ~10 capsules ended «병렬로 진행 중» with background subagents alive → push 0).
+# In a capsule child, turn end = work end: the `eln agent --json` process waits for its live background subagents and runs
+# one more same-session turn with their results (src/worker/capsule-background-wait.ts) — at most max_rounds times.
+background_wait:
+  poll_ms: 2000
+  max_wait_min: 30
+  max_rounds: 3
+  result_chars: 1500

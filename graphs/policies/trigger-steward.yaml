@@ -69,7 +69,7 @@ reassign:
   - { from: OP, to: DSP, domain: 배정, ids: [dsp-agent, idle-with-work-wake] }   # 2
   - { from: OP, to: TRAIN-MANAGER, domain: 착지, ids: [cond-land-slot-pressure, pipeline-check] }   # 2
   - { from: OP, to: REVIEW-LOOP, domain: 리뷰, ids: [dev-review-post-impl] }   # 1
-  - { from: OP, to: JUDGE-BUTLER, domain: 판정, ids: [decision-bus] }   # 1
+  - { from: OP, to: REVIEW-LOOP, domain: 판정, ids: [decision-bus] }   # 1
   - { from: OP, to: MEMORY-STEWARD, domain: 기억, ids: [memory-steward-agent] }   # 1
   - { from: GUARDIAN, to: STOCK-OPS, domain: 주식 수집·신호, ids: [cron-backtest-cycle-1c7c, cron-buzz-dict-evolve-39e7, cron-buzz-discovery-0bf7, cron-buzz-validate-6b20, cron-collect-market-backbone-4d6e, cron-collect-market-daily-c60f, cron-dart-disclosure-alert-5ded, cron-market-posture-cycle-13de, cron-oos-verify-f0df, cron-price-guard-cycle-ae3f, cron-regime-refresh-cycle-7aa7, cron-weekly-alpha-1a2a, cron-x-breaking-alert-1373] }   # 13
   - { from: GUARDIAN, to: FED-AUDITOR, domain: 연방 항상성 진단(관측·감사), ids: [cron-mirror-freshness-watch-cdf4, cron-ops-health-check-436d, cron-silent-fallback-watch-865f, federation-health-sweep, hq-unhealthy, ops-dash-snapshot-1209, signal-judge, signal-tick] }   # 8

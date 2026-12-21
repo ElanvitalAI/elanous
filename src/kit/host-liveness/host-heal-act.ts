@@ -192,15 +192,17 @@ function liveCtx(now: Date, stateRoot?: string, ledgerPath?: string): LiveCtx {
 const lanOf = (c: LiveCtx, host: string): string | null => {
   try { return (require('../../fleet/host-doctor.js') as typeof import('../../fleet/host-doctor.js')).ledgerLanAddress(host, c.path, c.now) ?? null; } catch { return null; }
 };
-function livePorts(c: LiveCtx, o: { readonly post: ((key: string, to: string, body: string) => number | null) | null; readonly probes: readonly import('../../guardian-agent/hosts.js').HostProbe[] }): HealPorts {
+type HealSsh = (host: string, lan: string, cmd: string, timeoutSec: number) =>
+  { status: number | null; stdout: string; stderr: string };
+function livePorts(c: LiveCtx, o: { readonly post: ((key: string, to: string, body: string) => number | null) | null; readonly probes: readonly import('../../guardian-agent/hosts.js').HostProbe[] }, transport?: HealSsh): HealPorts {
   const { spawnSync } = require('node:child_process') as typeof import('node:child_process');
   const { mkdirSync, writeFileSync } = require('node:fs') as typeof import('node:fs');
   const { dirname } = require('node:path') as typeof import('node:path');
   const rl = require('../../resource-ledger/resource-ledger.js') as typeof import('../../resource-ledger/resource-ledger.js');
   const ob = require('./observations.js') as typeof import('./observations.js');
   const el = require('../elan-ledger/index.js') as typeof import('../elan-ledger/index.js');
-  const ssh = (host: string, lan: string, cmd: string, timeoutSec: number) => spawnSync('ssh', ['-o', 'BatchMode=yes', '-o', `ConnectTimeout=${c.obs.altPathTimeoutSec}`, '-o', `HostName=${lan}`, '-o', `HostKeyAlias=${host}`, '-o', 'StrictHostKeyChecking=yes', host, cmd],
-    { encoding: 'utf8', timeout: timeoutSec * 1000 }); // not-policy: unit conversion
+  const ssh: HealSsh = transport ?? ((host, lan, cmd, timeoutSec) => spawnSync('ssh', ['-o', 'BatchMode=yes', '-o', `ConnectTimeout=${c.obs.altPathTimeoutSec}`, '-o', `HostName=${lan}`, '-o', `HostKeyAlias=${host}`, '-o', 'StrictHostKeyChecking=yes', host, cmd],
+    { encoding: 'utf8', timeout: timeoutSec * 1000 })); // not-policy: unit conversion
   const line = (s: unknown) => String(s ?? '').split('\n').map(l => l.trim()).filter(Boolean).at(-1) ?? '';
   return {
     reup: (host, lan, route) => {
@@ -259,7 +261,7 @@ export async function liveHostHealAct({ post, ...input }: LiveHealInput): Promis
 }
 
 export type HealWorkerMessage = { mail: [string, string, string] } | { results: HealResult[] } | { error: string };
-export function runLiveHealBatch(o: LiveHealInput): HealResult[] {
+export function runLiveHealBatch(o: LiveHealInput, transport?: HealSsh): HealResult[] {
   const rl = require('../../resource-ledger/resource-ledger.js') as typeof import('../../resource-ledger/resource-ledger.js');
   const batch = liveCtx(o.now, o.stateRoot, o.ledgerPath);
   const ob = require('./observations.js') as typeof import('./observations.js');
@@ -268,7 +270,7 @@ export function runLiveHealBatch(o: LiveHealInput): HealResult[] {
   return o.downAging.flatMap(({ host, downSince }, index) => {
     const now = index === 0 ? o.now : new Date(o.now.getTime() + (performance.now() - started));
     const c = { ...batch, now };
-    const ports = livePorts(c, { post: o.post, probes: o.probes });
+    const ports = livePorts(c, { post: o.post, probes: o.probes }, transport);
     const lanAddress = lanOf(c, host);
     let events: readonly { event: string }[];
     try { events = rl.readResourceLedgerShared(c.path); }

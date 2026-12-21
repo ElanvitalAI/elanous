@@ -1,0 +1,1 @@
+{"schema": 1, "entries": {"supervisors/GOAL-TRIGGER-REACTIVE-TO-SUPERVISOR-LIST-PROOF": {"expect": "green", "greenSince": "2026-12-20", "reason": "Trigger placement preserves supervisor accountability and dispatch identity."}}}

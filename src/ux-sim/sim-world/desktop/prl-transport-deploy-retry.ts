@@ -7,8 +7,8 @@ import { strict as assert } from 'node:assert';
 import { mkdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { prlTransportOptions } from '../../../land-graph/win-receipt-runner.js';
-import { carrierShare, guest, prlctlTransport } from '../../../land-graph/win-scenario-prlctl-transport.js';
-import type { DeploySettings } from '../../../land-graph/win-scenario-runner.js';
+import { carrierShare, guest, prlctlTransport, withSnapshot, type PrlRun } from '../../../land-graph/win-scenario-prlctl-transport.js';
+import { deploySettings } from '../../../land-graph/win-scenario-runner.js';
 import type { SimWorldScenario } from '../types.js';
 import { fakePrl } from './win-scenario-prlctl-transport.js';
 
@@ -18,16 +18,22 @@ const SHARE_ID = '00000000-0000-4000-8000-0000000000a1';
 
 export async function exerciseDeployRetry(root: string) {
   const po = prlTransportOptions();
+  const settings = deploySettings('a'.repeat(40));
   const home = join(root, 'carrier-home');
   mkdirSync(home, { recursive: true });
   const runner = readFileSync(RUNNER);
-  const deploy = async (fake: ReturnType<typeof fakePrl>, share: boolean, sleeps: number[]) => {
-    fake.run(['resume', 'vm'], 1);
+  const target = { host: 'local', vm: 'vm', snapshot: 'base' };
+  const transient = { status: 1, stdout: '', stderr: 'PrlJob_GetResult: Invalid argument' };
+  const deployGuest = async (run: PrlRun, share: boolean, sleeps: number[]) => {
     const sh = share ? carrierShare('local', { ...po.share, home }, undefined, SHARE_ID) : undefined;
-    const t = prlctlTransport({ run: fake.run, vm: 'vm', dir: root, timeoutMs: 1000, python: 'py', config: () => ({ ok: 1 }),
+    const t = prlctlTransport({ run, vm: 'vm', dir: root, timeoutMs: 1000, python: 'py', config: () => ({ ok: 1 }),
       ...(sh ? { share: sh } : {}), retry: po.retry, settle: po.settle, denyGuestPaths: po.denyGuestPaths, sleep: ms => sleeps.push(ms) });
     // the config fake ignores the deploy settings
-    try { await t.deploy(steps, undefined as unknown as DeploySettings); } finally { sh?.cleanup(); }
+    try { await t.deploy(steps, settings); } finally { sh?.cleanup(); }
+  };
+  const deploy = async (fake: ReturnType<typeof fakePrl>, share: boolean, sleeps: number[]) => {
+    fake.run(['resume', target.vm], 1);
+    await deployGuest(fake.run, share, sleeps);
   };
   const shareDir = join(home, po.share.hostShare, SHARE_ID);   // the guest's view of the share (\\Mac\<share>\<id>) in the fake
   const transientEvery = (k: number) => (n: number) => n % k === 0;
@@ -47,8 +53,14 @@ export async function exerciseDeployRetry(root: string) {
   // B · no share (fallback): numbered parts are idempotent, so retries never double a chunk — bytes identical.
   {
     const sleeps: number[] = [];
-    const fake = fakePrl({ transient: transientEvery(4) });
-    await deploy(fake, false, sleeps);
+    const fake = fakePrl();
+    fake.run(['resume', target.vm], 1);
+    // Drop replies AFTER applying the writes, including the first part.
+    let writes = 0;
+    await deployGuest((args, ms) => {
+      const result = fake.run(args, ms);
+      return args.at(-1)!.includes('Set-Content') && writes++ % 4 === 0 ? transient : result;
+    }, false, sleeps);
     assert(fake.files.get('uia_runner.py')?.equals(runner), 'fallback bytes identical under retries');
     assert(sleeps.length > 0);
   }
@@ -90,8 +102,57 @@ export async function exerciseDeployRetry(root: string) {
     let n = 0;
     const fake = fakePrl({ transient: (_k, body) => body === 'exit 0' && ++n <= 3 && n !== 2 });
     fake.run(['resume', 'vm'], 1);
-    await guest(fake.run, 'vm', 1000, undefined, { settle: po.settle }).ready(5_000, 1);
+    await guest(fake.run, 'vm', 1000, undefined, { settle: po.settle, retry: po.retry, sleep: () => {} }).ready(5_000, 1);
     assert(fake.calls.filter(c => c.at(-1) === 'exit 0').length >= 3 + po.settle);
+  }
+
+  // A failed probe followed by a healthy guest must still abort on a terminal error.
+  // Inject at the actual deploy boundary, then require a second snapshot switch before handoff.
+  for (const [fault, message] of [
+    ['timeout', 'guest readiness timeout'],
+    ['denied', 'guest readiness'],
+    ['interrupted', 'guest readiness'],
+    ['exhausted', 'guest readiness (prlctl transient, retries exhausted)'],
+    ['unknown share', 'guest check: unexpected response'],
+  ] as const) {
+    const fake = fakePrl({ shareDir });
+    const sleeps: number[] = [];
+    let injected = 0;
+    const run: PrlRun = (args, ms) => {
+      const result = fake.run(args, ms);
+      const body = args.at(-1)!;
+      if (fault === 'unknown share') return body.includes('Test-Path') ? { status: 0, stdout: 'unknown' } : result;
+      if (body !== 'exit 0' || injected >= (fault === 'exhausted' ? po.retry.tries : 1)) return result;
+      injected++;
+      if (fault === 'timeout') return { ...transient, status: null, timedOut: true };
+      if (fault === 'interrupted') return { ...transient, status: null };
+      if (fault === 'denied') return { status: 1, stdout: '', stderr: 'Access denied' };
+      return transient;
+    };
+    const out = await withSnapshot(target, run, () => deployGuest(run, true, sleeps));
+    assert.equal(out.error, message);
+    assert.equal(out.restore.ok, true);
+    assert.equal(fake.state(), 'suspended');
+    assert.equal(fake.calls.filter(c => c[0] === 'snapshot-switch').length, 2);
+    assert.equal(fake.files.size, 0);
+    if (fault !== 'unknown share') assert.equal(fake.execs(), injected);
+    assert.deepEqual(sleeps, Array.from({ length: Math.max(0, injected - 1) },
+      (_, i) => Math.min(po.retry.maxMs, po.retry.baseMs * 2 ** i)));
+  }
+
+  // Lose the script reply after its side effect. Replaying the script could duplicate it.
+  {
+    const fake = fakePrl();
+    const run: PrlRun = (args, ms) => {
+      const result = fake.run(args, ms);
+      return args.at(-1)!.includes('probe.ps1') ? transient : result;
+    };
+    const out = await withSnapshot(target, run, async () =>
+      guest(run, target.vm, 1000, undefined, { retry: po.retry, sleep: () => assert.fail() }).script('probe.ps1'));
+    assert.match(out.error ?? '', /not retried/);
+    assert(fake.files.has('probe.json'));
+    assert.equal(fake.execs(), 2);
+    assert(out.restore.ok);
   }
 
   // G · the share path refuses a guest that also sees the carrier's home share.

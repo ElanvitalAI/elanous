@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HOT-FILE-SPLIT-WORKER-FLEET-72008B": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Independent wait and rules gate modules preserve inline settings and reject invalid input."
+    }
+  }
+}

@@ -9,12 +9,13 @@
 #    Known-pattern file lists are NOT copied: they stay in src/kit/smart-merge/policy.yaml (repair_lane.take_main · generators ·
 #    v2.lockfile_paths · v2.generated_patterns · registry/append files) and the graph reads them from there.
 schema: smart-merge-graph/1
+auto_merge_target: 0.6
 
 # The merge loop.
 merge:
   # main moved between the merge and the push (ls-remote) → merge the new main again, at most this many times per run
   max_main_moves: 2
-  # verify RED after the LLM step → the LLM gets the error once more (then the decision card)
+  # verify RED after the LLM step → the LLM gets the error once more (then repair)
   llm_retries: 1
   # a PR head this many commits behind main is merged even when merge-tree says clean (pregate overlay is per main)
   stale_behind: 300
@@ -37,8 +38,8 @@ llm:
   # the resolver's version — ARG success-rate facts count only runs of this version; bump it when the resolver changes
   # (intent-1 = intent context ⊕ owner verdict ⊕ follow-up edit ⊕ door brain · 12-04)
   # (hunk-1 = conflict blocks only for files ≥ hunk_first_min_chars ⊕ the refusal reason fed to the next brain · 12-17 — the
-  #  intent-1 window (LLM ok 0 of 30+ in 7 d) no longer latches skip-llm over the new resolver)
-  resolver: hunk-1
+  #  hunk-2 adds bounded two-sided context and retries rejected deterministic resolutions)
+  resolver: hunk-2
   # SMART-MERGE-HUNK-FIRST (12-17): a conflicted file at or over this many chars is resolved block by block — the LLM never
   # rewrites the whole file (12-10~12-17: whole-file outputs «one-side» · «invalid» · «dropped N main lines» on every brain)
   hunk_first_min_chars: 4000
@@ -66,15 +67,11 @@ arg:
     # A file that conflicted in this many runs inside the window is HOT: PRs touching it merge one at a time (a per-file lock ·
     # the second PR waits for the next train instead of racing the first one's push).
     - { id: hot-file-serialize, fact: file_conflicts, at_least: 3, action: serialize }
-    # A resolution type whose success rate falls under this (with at least min_samples runs) is skipped: the LLM step goes
-    # straight to the decision card (no spend on a resolver that keeps failing) · a known-pattern type falls back to the LLM.
-    # SMART-MERGE-SKIP-LLM-LATCH (12-07 · Claude OP P0): counted per resolved FILE the rule latched — 12-07 9/33 files = 0.27 while
-    # 7/17 runs = 0.41 merged; skipped, no new sample came, so it held for the whole 24 h window (61 runs → 53 cards). unit: run =
-    # one run one sample · probe_every_min = half-open: one LLM try when the last one is this old → the rate can recover by itself.
-    - { id: llm-low-success, fact: success_rate.llm, below: 0.3, min_samples: 5, unit: run, probe_every_min: 30, action: skip-llm }
+    # Low resolver success is telemetry only.
+    - { id: llm-low-success, fact: success_rate.llm, below: 0.3, min_samples: 5, unit: run, probe_every_min: 30, action: observe-llm }
     - { id: known-low-success, fact: success_rate.known, below: 0.5, min_samples: 5, action: known-to-llm }
 
-# Failure → the author's decision card (kit/incident) after autopsy@1 · the lesson goes to the landing knowhow ledger
+# Security-4 failure → the author's decision card (kit/incident) after autopsy@1 · the lesson goes to the landing knowhow ledger
 # (the TRAIN-MANAGER loop agent's knowhow/learned.md).
 card:
   owner_fallback: TRAIN-MANAGER
@@ -89,7 +86,7 @@ lesson:
 # files · the main commits' own PR bodies). Bounded wait: silent past wait_s = proceed without.
 intent:
   from: 'loop:train-manager@1'
-  ask: ['loop:dispatch@1', 'loop:run-doctor@1']
+  ask: []  # use published cell and main intent immediately
   wait_s: 90
   max_chars: 3000
   # the full message (squash = the main PR's body) of this many main commits that touched each conflicted file

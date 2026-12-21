@@ -51,6 +51,7 @@ export function withResearchIsolation(manifest: SkillManifest): SkillManifest {
  *  text the skill produced, `ok` reflects whether the skill
  *  declared a successful run. */
 export interface ResearchInvocationOutcome {
+  source?: string;
   output: string;
   ok: boolean;
   error?: string;
@@ -113,16 +114,29 @@ export async function invokeResearchAxes(
   return fanOutAxisEvidence(questions, deps);
 }
 
-async function defaultInvoker(
+export async function defaultInvoker(
   skillName: string,
   args: string,
   onProgress?: (delta: string) => void,
   signal?: AbortSignal,
   skillRootDir?: string,
+  nativeSearch = async (query: string, signal?: AbortSignal) => {
+    const { dispatchOmniSearch } = await import('../skills/tools/omni-search.js');
+    return dispatchOmniSearch({ query }, { signal });
+  },
 ): Promise<ResearchInvocationOutcome> {
   const { parseSkillMd, executeSkill } = await import('../skills/runner.js');
   const manifest = parseSkillMd(skillName, skillRootDir);
   if (!manifest) {
+    if (skillName === DEFAULT_SKILL) {
+      try {
+        const result = await nativeSearch(args, signal);
+        return { source: 'OmniSearch', output: result.output, ok: result.metadata.totalHits > 0,
+          ...(result.metadata.totalHits > 0 ? {} : { error: 'OmniSearch returned no search hits' }) };
+      } catch (error) {
+        return { source: 'OmniSearch', output: '', ok: false, error: `OmniSearch unavailable: ${error instanceof Error ? error.message : String(error)}` };
+      }
+    }
     return {
       output: '',
       ok: false,
@@ -159,7 +173,7 @@ export async function invokeResearch(
   const finishedAt = new Date();
   const result: ExternalResearchResult = {
     topic,
-    skill: skillName,
+    skill: outcome.source ?? skillName,
     startedAt: startedAt.toISOString(),
     finishedAt: finishedAt.toISOString(),
     durationMs: finishedAt.getTime() - startedAt.getTime(),

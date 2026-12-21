@@ -61,7 +61,7 @@ export async function regateWorld(root: string, pr: number) {
     breaker: { blockedUntil: () => 0, clear: () => {}, strike: (subject: string) => { strikes.push(subject); return { count: 1, backoff: false, until: 0, cardNow: false }; } } as unknown as ServeDeps['breaker'],
   };
   const took = await pickTrain(deps, policy, new Set(), new Set());
-  return { took, rows, strikes, queued: lines.map((l) => l.pr) };
+  return { paths, d, head, took, rows, strikes, queued: lines.map((l) => l.pr) };
 }
 
 const policy = parseLandTrainPolicy(readFileSync(new URL('../../../../graphs/policies/land-train.yaml', import.meta.url), 'utf8'));
@@ -80,7 +80,13 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const rows: Record<string, unknown>[] = [];
       const deps: ServeDeps = {
         queue: { read: () => lines, take: (t) => { lines = lines.filter((l) => !t.includes(l.pr)); }, requeue: () => {} },
-        resolve, ledger: (e) => { rows.push(e); intakeRows.push(e); }, runTrain: async () => { throw new Error('unused'); }, wait: async () => {},
+        resolve,
+        ledger: e => {
+          rows.push(e);
+          intakeRows.push(e);
+          appendFileSync(join(r, 'land-graph', 'train.jsonl'), JSON.stringify({ ...e, at: new Date().toISOString() }) + '\n');
+        },
+        runTrain: async () => { throw new Error('unused'); }, wait: async () => {},
         claimTake: liveClaimTake(r, lock),
       };
       return { deps, rows, lines: () => lines.map((l) => l.pr) };
@@ -94,7 +100,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       try {
         const s = serve(r, [a, b], async () => ({ cars: [car(a), car(b)], skipped: [] }));
         const took = (await pickTrain(s.deps, policy, new Set(), new Set())).map((c) => c.pr);
-        if (took.join() !== `${a},${b}`) bad.push(`C1 took [${took}] want [${a},${b}] while tick.lock held`);
+        if (took.join() !== `${a},${b}` || s.lines().length || !s.rows.some(e => e.event === 'train.take' && String(e.prs) === took.join())) bad.push(`C1 took [${took}] want [${a},${b}] while tick.lock held`);
         ctx.recorder.event('train.claim.c1', { took });
       } finally { tick(); }
     }
@@ -114,6 +120,12 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const took = (await pickTrain(s.deps, policy, new Set(), new Set())).map((c) => c.pr);
       const got = reasons(s.rows).join(' ');
       if (took.join() !== `${b}` || got !== `${a}:lane-claimed`) bad.push(`E1 lane claim: took [${took}] · «${got}»`);
+      // A departure fence applies only to cars the claim check actually offered.
+      const mixed = serve(r, [a, b], s.deps.resolve);
+      const fenced = await pickTrain(mixed.deps, policy, new Set(), new Set(), undefined, undefined, () => false);
+      const skips = reasons(mixed.rows).join(' ');
+      if (fenced.length || skips !== `${a}:lane-claimed ${b}:fenced` || mixed.lines().join() !== `${a},${b}`)
+        bad.push(`E1 mixed claim: ${skips} · queued [${mixed.lines()}]`);
     }
     { // E2 receipt-regate — the real resolveCars branch through pickTrain
       const w = await regateWorld(root('e2'), a);
@@ -122,6 +134,12 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const regateRow = w.rows.some((e) => e.event === 'train.receipt-regate' && e.pr === a);
       if (w.took.length || got !== `${a}:receipt-regate` || w.queued.join() !== `${a}` || w.strikes.length || !regateRow)
         bad.push(`E2 regate: took ${w.took.length} · «${got}» · queued [${w.queued}] · strikes ${w.strikes.length} · regate row ${regateRow}`);
+      // The next resolution can already see a landing. Even without a parking callback the line must survive.
+      appendFileSync(join(w.d.stateRoot, 'land-graph', 'ledger.jsonl'), JSON.stringify({ at: w.d.now().toISOString(), mode: 'live', event: 'landing', pr: a, head: w.head }) + '\n');
+      const early = serve(w.d.stateRoot, [a], prs => resolveCars(prs, w.paths, w.d));
+      await pickTrain(early.deps, policy, new Set(), new Set());
+      if (reasons(early.rows).join() !== `${a}:lane-claimed` || early.lines().join() !== String(a))
+        bad.push(`E1 resolve claim: ${reasons(early.rows)} · queued [${early.lines()}]`);
       ctx.recorder.event('train.claim.e2', { got, queued: w.queued });
     }
     { // C2 tick yields
@@ -131,15 +149,16 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const prs = [pr(a), pr(b)];
       const rcpt = (p: PrInfo): Receipt => ({ dir: `/sim/PREGATE-GREEN/${p.number}-sim`, head: p.head, host: 'sim', focused: [`src/cb/${p.number}.test.ts`], rawDir: '', focusedExit: 0, grade: 'L2' });
       const landed: number[] = [];
+      const train = serve(r, [a], async () => ({ cars: [car(a)], skipped: [] }));
       const deps: LandDeps = {
         now: () => new Date(), stateRoot: r, mode: 'live', slots: 4,
-        listPrs: async () => prs, prNow: async (n) => prs.find((p) => p.number === n) ?? null,
+        listPrs: async () => prs,
+        prNow: async n => {
+          if (n === a && train.lines().length) await pickTrain(train.deps, policy, new Set(), new Set());
+          return prs.find(p => p.number === n) ?? null;
+        },
         receipt: (n, head) => { const p = prs.find((x) => x.number === n); return p && p.head === head ? rcpt(p) : null; },
         olderReceiptHead: () => null, focused: () => ({ pass: 1, fail: 0 }), security: () => [],
-        staleRevert: (p) => {
-          if (p.number === a) appendFileSync(join(r, 'land-graph', 'train.jsonl'), `${JSON.stringify({ at: new Date().toISOString(), event: 'train.take', prs: [a] })}\n`);
-          return { ok: true };
-        },
         land: async (p) => { landed.push(p.number); return { rc: 0, text: 'merged' }; },
         post: () => {}, record: () => {},
       };

@@ -13,7 +13,7 @@ import type { SharedOpenPr } from '../../pr-tool/census.js';
  * seat) instead of each caller paging `gh api graphql` with body ⊕ files(first:100) per PR (11-28 20:0x: 56 such queries in
  * 295 s from 23 seat processes → GitHub's secondary limit). Rows keep the old shape: files = [{ path }].
  */
-export function readAllOpenPrs(target: { readonly cwd?: string; readonly args: readonly string[] }, timeoutMs?: number): unknown {
+export function readAllOpenPrs(target: { readonly caller?: string; readonly cwd?: string; readonly args: readonly string[] }, timeoutMs?: number): unknown {
   const repo = target.args[0] === '--repo' ? target.args[1] : undefined;
   const policy = liveGhGovernorPolicy();
   if (!policy) throw new Error('gh-governor policy unreadable (graphs/policies/gh-governor.yaml) — open PR snapshot unavailable');
@@ -25,7 +25,7 @@ export function readAllOpenPrs(target: { readonly cwd?: string; readonly args: r
     const snapshot = readOpenPrSnapshot(t, {
       stateRoot: effectiveInstanceRoot(), now: Date.now, policy, sleep: sleepSync,
       ...(timeoutMs === undefined ? {} : { timeoutMs, totalTimeoutMs: timeoutMs }),
-      run: (args, opts) => runGhCliWithResult(args, opts),
+      run: (args, opts) => runGhCliWithResult(args, target.caller ? { ...opts, caller: target.caller } : opts),
     });
     // A bounded work-pull must not turn missing or out-of-date PRs into permission to reassign.
     if (timeoutMs !== undefined && (snapshot.source === 'stale' || snapshot.skipped?.length)) {

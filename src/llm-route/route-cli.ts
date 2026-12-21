@@ -178,10 +178,18 @@ export function routeCopyKeepsFail(file: string, pr: string, head: string, resul
   }
 }
 
-/** Drop a caller's --save: the router persists only after the head re-check. */
-function withoutSave(args: readonly string[]): string[] {
+/** Only the selected route supplies engine flags. The router owns saving after the head re-check. */
+function routedReviewExtras(args: readonly string[]): string[] {
   const out: string[] = [];
-  for (let i = 0; i < args.length; i++) { if (args[i] === '--save') { i++; continue; } if (args[i]!.startsWith('--save=')) continue; out.push(args[i]!); }
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!;
+    if (/^--acp(?:=|$)/u.test(arg)) continue;
+    if (/^--(?:save|model|acp-backend|acp-model)(?:=|$)/u.test(arg)) {
+      if (!arg.includes('=') && !args[i + 1]?.startsWith('-')) i++;
+      continue;
+    }
+    out.push(arg);
+  }
   return out;
 }
 
@@ -229,7 +237,7 @@ export function runRoutedReview(n: string, extra: readonly string[], dep: Routed
     if (d.alarm) dep.err(d.alarm);
     if (!d.route || !d.def) { dep.err(`[review route] no route — ${d.via === 'wait' ? 'waiver path' : 'no candidate'} (#${n} ${head.slice(0, 12)})`); return 3; }
     dep.err(`[review route] #${n} ${head.slice(0, 12)} → ${d.route} (${d.def.provider}/${d.def.model}) via ${d.via}`);
-    const args = ['self', 'review', n, ...selfReviewArgsFor(d.def, dep.engines), '--json', ...withoutSave(extra), ...(fullTried && !extra.includes('--full') ? ['--full'] : [])];
+    const args = ['self', 'review', n, ...selfReviewArgsFor(d.def, dep.engines), '--json', ...routedReviewExtras(extra), ...(fullTried && !extra.includes('--full') ? ['--full'] : [])];
     // REVIEW-NO-HARDCODED-REVIEWERS: the mix decision's account env rides every route (the route's own env wins — its account) ·
     // ELANOUS_REVIEW_TERRA_ALLOWED is no longer sent: no reader in src (rg 12-17 — a dead flag)
     // SMART-RECEIPT-GAPS-REVIEW: a --full this router added names itself (an inherited adder · the caller's --full keeps its own).

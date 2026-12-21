@@ -1,0 +1,23 @@
+graph_id: guardian-machine-lifecycle
+version: 1
+supervisors:
+  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [repair, hitl] }
+loop:
+  title: Replace unhealthy workers and retire drained machines
+  root: 수호자
+  managed_by: trigger-registry
+  owner: GUARDIAN
+  scope: hq
+  description: Run the machine lifecycle graph once per fresh worker observation.
+  trigger: { cron: '* * * * *', period_key: 'machine-lifecycle.yaml#period_min' }
+  goal: { kind: file-mtime, path: '{stateRoot}/machine-lifecycle/sweep-last.jsonl' }
+  failure: { goal_deadline_min: 90, max_attempts: 1, backoff_sec: [60] }
+entry_node: decide
+terminal_nodes: [done, failed]
+terminal_status: { done: done, failed: failed }
+nodes:
+  - { node_id: decide, kind: decision, recipe: 'cmd:guardian-machine-sweep', max_visits: 1 }
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+edges:
+  - { from: decide, on: outcome, map: { ok: done, fail: failed, error: failed } }

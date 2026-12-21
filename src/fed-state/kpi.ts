@@ -1,12 +1,12 @@
 // fed-state reader — federation KPIs (one definition for pulse · board · CLI).
 import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { fedGitDir, mainCommits } from './main-landings.js';
+export { fedGitDir };
 import { aggregateLandAttribution, buildAttributedLandFact, type LandAttributionSummary } from '../kit/land-attribution/index.js';
 import type { StageRow } from '../kit/stage-ledger/index.js';
 import { loadRailPolicy } from '../kit/stage-ledger/rail.js';
-import { type Fact, readFacts } from './ledger.js';
+import { FACT_WINDOW_CARRY_MS, type Fact, readFacts, readHandFactsBefore } from './ledger.js';
 import { simulationKpi } from './simulation-kpi.js';
 import { defaultSeatStateRoot } from '../knowledge/docs-roots.js';
 import { elanousStateRoot } from '../autopilot/state-paths.js';
@@ -346,13 +346,23 @@ export function fedKpi(opts: { window?: string; now?: Date; path?: string; rubri
   railLedger?: RailLedgerSource } = {}): FedKpi {
   const end = opts.now ?? new Date();
   const start = new Date(end.getTime() - parseWindow(opts.window ?? '1h'));
-  // hand state carries over: read everything up to end (hand facts are few; window filter applied inside).
-  const { facts } = readFacts({ until: end, path: opts.path });
-  // Lands mostly happen outside `pr land` (judge poller · direct merges) and never write a land fact — the
-  // KPI read landed 0/h while main took 13 merges/h (OP 11-26 08:0x). main's first-parent «(#N)» commits are
-  // the land truth; fold them in (deduped by ref in computeFedKpi). Explicit-path callers (tests) stay pure.
-  const lands = opts.path ? [] : opts.gitLands === false ? [...(opts.extraLands ?? [])] : gitLandFacts(start, end);
+  // FED-FACTS-WINDOW-READ — hand state still crosses the window edge, but `eln fed kpi` must not slurp the monolith.
+  // 24h of day-segments / reverse tail covers a hand that went idle just before this window; older hand and work:empty rows come
+  // from the sidecar (one index build per ledger, then append-only).
+  const since = new Date(start.getTime() - FACT_WINDOW_CARRY_MS);
+  const { facts: windowed } = readFacts({ since, until: end, path: opts.path });
+  const olderHands = readHandFactsBefore(opts.path, since.getTime(), end.getTime(), !!opts.path || process.env.NODE_ENV !== 'test');
+  const facts = olderHands.length ? [...windowed, ...olderHands] : windowed;
+  // Explicit ledger callers stay pure. Preserve PR facts for attribution, but measure output by commit.
+  const commits = opts.path || opts.gitLands === false ? null : mainCommits(start, end);
+  const lands = opts.path ? [] : commits?.map(({ ts, title, body, pr }) =>
+    buildAttributedLandFact({ ts, subject: title, commitBody: body, pr, source: 'git:main' }) as Fact) ?? opts.extraLands ?? [];
   const k = computeFedKpi(lands.length ? [...facts, ...lands] : facts, start, end, 'OP', opts.hasWork, liveHandPredicate(), opts.path ? undefined : liveSeatCanon());
+  if (commits) {
+    k.landed = commits.length;
+    k.landedPerHour = round1(k.landed / k.hours);
+    k.handsPerLand = computeHandsPerLand(k.handRaises, k.landed);
+  }
   // Lands from git carry no decider — only ledger facts feed the achievement count.
   try {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -388,8 +398,6 @@ export function liveHasWork(end: Date): ((seat: string) => boolean) | undefined 
 
 /** First-parent main merge commits in [start, end) as land facts. Fail-open (no repo → []), cached 60 s per window. */
 const gitLandCache = new Map<string, { at: number; facts: Fact[] }>();
-/** The HQ checkout the land counts read (ELANOUS_FED_GIT_DIR overrides) — one place for both git readers below. */
-export const fedGitDir = (): string => process.env.ELANOUS_FED_GIT_DIR || join(homedir(), 'elanous-hq', 'repo.git');
 export function gitLandFacts(start: Date, end: Date, gitDir: string = fedGitDir()): Fact[] {
   return readGitLandFacts(start, end, gitDir) ?? [];
 }
@@ -411,23 +419,9 @@ export function readGitLandFacts(start: Date, end: Date, gitDir: string = fedGit
   return facts;
 }
 
-/**
- * KPI-MEASURE-GIT-FIRST (12-04 18:43 실측: git 13 lands/h · `eln fed kpi` light «landed/h 0» — the pulse throughput row it fell back on
- * stopped at 08:06Z because op-pulse's measure node times out at 120 s on the loaded HQ, and the fact ledger holds no land facts by
- * design). Lands per window straight from main's first-parent «(#N)» commits — the same reading `--advanced` uses — with an explicit
- * «unmeasured» (null) when git cannot answer, so no reader ever turns a missing writer into 0. Distinct PR numbers.
- */
-export function gitLandCount(start: Date, end: Date, run: (args: string[]) => { status: number | null; stdout: string } = (args) => {
-  const gitDir = fedGitDir();
-  if (!existsSync(gitDir)) return { status: null, stdout: '' };
-  const r = spawnSync('git', ['--git-dir', gitDir, ...args], { encoding: 'utf8', timeout: 20_000 }); // 출처: one local first-parent log · 20 s on a load-90 HQ
-  return { status: r.status, stdout: String(r.stdout ?? '') };
-}): number | null {
-  try {
-    const r = run(['log', 'origin/main', '--first-parent', `--since=${start.toISOString()}`, `--until=${end.toISOString()}`, '--format=%x1e%cI%x1f%s%x1f%b']);
-    if (r.status !== 0) return null;
-    return new Set(parseGitLandLog(r.stdout, start, end).map(f => f.ref ?? JSON.stringify(f))).size;
-  } catch { return null; }
+/** Unavailable history is distinct from a measured empty window. */
+export function gitLandCount(start: Date, end: Date, run?: Parameters<typeof mainCommits>[2]): number | null {
+  return mainCommits(start, end, run)?.length ?? null;
 }
 
 /** Pure: `%cI\t%s` lines OR `%x1e%cI%x1f%s%x1f%b` records → land facts for commits whose subject ends «(#N)» in [start, end). */

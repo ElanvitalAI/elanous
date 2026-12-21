@@ -11,6 +11,7 @@
 // `eln secret` vault in this process after the person allowed it in the side panel (once · always · no), and sets the values
 // from an isolated world through the CDP relay. Results, log lines and receipts carry the host and field names only.
 
+import { permitsNavigation, handoffRequired } from '../browser-shared/page-trust.js';
 import { browserCursor, trimDecided, type CursorStatus } from '../browser-shared/browser-agent-cursor.js';
 import { browserRunContext } from '../browser-world/receipts.js';
 import { krDocsAttachmentExpression } from '../browser-shared/kr-docs-page.js';
@@ -440,6 +441,9 @@ export class CompanionHub {
     const generation = this.driveGeneration;
     const tab = await this.targetTab(args);
     const where = { tabId: tab.id, url: tab.url, title: tab.title };
+    if (!relay && action === 'navigate' && !permitsNavigation(tab.url, args.url)) {
+      throw new CompanionError('refused', handoffRequired);
+    }
     if (relay) {
       if (!this.ext?.data.relayDrive) throw new CompanionError('refused', 'Update the Elanous extension to approve signed-in browser steps on your phone.');
       if (generation !== this.driveGeneration) throw new CompanionError('refused', 'The shared browser stopped driving.');
@@ -464,7 +468,7 @@ export class CompanionHub {
       if (gate.refused) throw new CompanionError('consent-denied', gate.refused);
       if (gate.card) return { code: 'consent-required', tabId: tab.id, confirmation: gate.card, output: gate.card.text };
     }
-    const cdp = this.cdpFor(tab.id, relay ? { generation, url: tab.url } : undefined);
+    const cdp = this.cdpFor(tab.id, { generation, url: tab.url });
     switch (action) {
       case 'snapshot': return { ...where, ...(await snapshotAction(cdp, limits)) };
       case 'screenshot': return { ...where, ...(await screenshotAction(cdp)) };
@@ -506,7 +510,7 @@ export class CompanionHub {
         if (typeof args.url !== 'string') throw new CompanionError('bad-request', 'url must be a string');
         const refused = refusedNavigation(args.url, this.policy);
         if (refused) throw new CompanionError('refused', refused);
-        const done = await this.request({ type: 'request', op: 'navigate', tabId: tab.id, url: args.url, ...(relay ? { expectedUrl: tab.url } : {}) });
+        const done = await this.request({ type: 'request', op: 'navigate', tabId: tab.id, url: args.url, expectedUrl: tab.url });
         return { tabId: tab.id, url: typeof done.url === 'string' ? done.url : args.url, title: typeof done.title === 'string' ? done.title : '' };
       }
       case 'fill': return { ...where, ...(await this.fill(tab, args)) };
@@ -533,7 +537,7 @@ export class CompanionHub {
     const usernameSelector = text(args.usernameSelector);
     const passwordSelector = text(args.passwordSelector);
     try {
-      const done = await fillSavedSignIn(this.cdpFor(tab.id), {
+      const done = await fillSavedSignIn(this.cdpFor(tab.id, { generation: this.driveGeneration, url: tab.url }), {
         host, vault: this.vault, present, submit: args.submit === true,
         ...(usernameSelector ? { usernameSelector } : {}),
         ...(passwordSelector ? { passwordSelector } : {}),

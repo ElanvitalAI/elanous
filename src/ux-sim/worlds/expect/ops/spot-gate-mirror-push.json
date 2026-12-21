@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/SPOT-GATE-MIRROR-PUSH": {
+      "expect": "green",
+      "reason": "SPOT-GATE-MIRROR-PUSH: role:gate/test readiness requires the gate mirror; mirror-less hosts get no gate/shard work (push rc=128 0).",
+      "greenSince": "2026-12-22"
+    }
+  }
+}

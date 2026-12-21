@@ -42,6 +42,7 @@ export interface CloudInventoryDeps extends ReconcileDeps {
 export interface CloudInventoryResult {
   readonly at: string;
   readonly status: 'clean' | 'incident';
+  readonly excluded?: Readonly<Record<string, string>>;
   readonly report: ReconcileReport;
   readonly incidents: readonly CloudInventoryIncident[];
   readonly deadlines: readonly CloudOnlyDeadline[];
@@ -68,7 +69,13 @@ export async function reconcileCloudInventory(deps: CloudInventoryDeps = {}): Pr
 
   const providerOf = (h: HostFact): string | null => (h.tags ?? []).find(t => t.startsWith('cloud:'))?.slice(6)
     ?? Object.entries(schema.reconcile.providerHostPrefixes).find(([pre]) => h.host.startsWith(pre))?.[1] ?? null;
-  const incidents: CloudInventoryIncident[] = inv.providers.filter(p => !census.measured.includes(p)).map(provider => {
+  // Exclusions declare unmeasured scope. Registry, cloud or unresolved deadline evidence revokes them.
+  const excluded = Object.fromEntries(Object.entries(inv.excluded ?? {}).filter(([provider]) =>
+    inv.providers.includes(provider) && !census.measured.includes(provider) && !census.unavailable.includes(provider)
+    && ![...active, ...(seen.facts?.retired ?? [])].some(h => providerOf(h) === provider)
+    && !census.instances.some(i => i.provider === provider)
+    && !previous?.deadlines.some(d => d.provider === provider)));
+  const incidents: CloudInventoryIncident[] = inv.providers.filter(p => !census.measured.includes(p) && !excluded[p]).map(provider => {
     const hosts = active.filter(h => providerOf(h) === provider).map(h => h.host);
     const why = census.unavailable.includes(provider) ? 'census unavailable' : 'no census door';
     return { kind: 'census-blind' as const, provider, hosts,
@@ -103,11 +110,11 @@ export async function reconcileCloudInventory(deps: CloudInventoryDeps = {}): Pr
   const costReport = costDue ? renderDailyVmCostReport({ at, providers: inv.providers, instances: census.instances, measured: census.measured,
     presentStates: schema.reconcile.presentStates, usdPerDay: schema.reconcile.remnantUsdPerDay }) : null;
 
-  const result: CloudInventoryResult = { at, status: incidents.length ? 'incident' : 'clean', report, incidents, deadlines, costReport,
+  const result: CloudInventoryResult = { at, status: incidents.length ? 'incident' : 'clean', report, excluded, incidents, deadlines, costReport,
     costReportAt: costReport ? at : lastCost };
   try {
     (log ?? ((name, data) => debug.log('loop.guardian', name, data, { level: incidents.length ? 'warn' : 'info' })))('cloud-inventory', {
-      status: result.status, measured: census.measured, unavailable: census.unavailable,
+      status: result.status, excluded, measured: census.measured, unavailable: census.unavailable,
       incidents: incidents.map(i => `${i.kind}:${i.provider}:${i.hosts.join('+')}`),
       overdue: deadlines.filter(d => d.overdue).map(d => d.host), costReport: costReport !== null });
   } catch { /* observation never breaks the reconcile */ }

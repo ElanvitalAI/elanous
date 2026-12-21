@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-48452-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-20 LAND-REPAIR-48452",
+      "reason": "PR #48452 rejects stale and failing receipts and lands once with a green receipt for the repaired head."
+    }
+  }
+}

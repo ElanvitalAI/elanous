@@ -23,10 +23,10 @@ import { parse } from 'yaml';
 import { contractFromDocument, missingContractBlocks, type GoalContract } from '../kit/goal-contract/index.js';
 import { loadCellDoorPolicy, planCellNew } from '../kit/cell-door/index.js';
 import { prCellIds } from '../kit/cell-busy/index.js';
-import type { ChecklistAddInput } from '../release-loop/checklist.js';
+import type { ChecklistAddInput, ChecklistItem } from '../release-loop/checklist.js';
 import type { FinishJob } from './finisher.js';
 import type { PrInfo, TickResult } from './land-graph.js';
-import { CLOSE_PROPOSAL_ACTION } from './conflict-route.js';
+import { CLOSE_PROPOSAL_ACTION, REBUILD_ACTION } from './conflict-route.js';
 
 export interface RepairCellPolicy {
   perTickMax: number;
@@ -90,7 +90,7 @@ export function loadRepairCellPolicy(path = repairCellPolicyPath()): RepairCellP
 
 /** One refused decision of this tick. `finisher` = the finisher kind that owns the refusal (decision next «finisher <kind>») · null = none.
  *  `rework` = a repair-lane `skip · merge-conflict` verdict (semantic conflict · «the author reworks») — no finisher runs on that head. */
-export interface RefusedPr { pr: PrInfo; cls: string; why: string; finisher: string | null; rework?: boolean;
+export interface RefusedPr { pr: PrInfo; cls: string; why: string; finisher: string | null; rework?: boolean; rebuild?: boolean;
   /** ELAN-REPAIR-GOAL-CONTRACT-MISSING: the blocking review's must-fix findings on this head (policy review_classes only). */
   mustFix?: readonly string[] }
 
@@ -100,7 +100,75 @@ export function repairClaimOf(p: Pick<RepairCellPolicy, 'claims'>, pr: number, c
   return t ? t.replaceAll('{pr}', String(pr)).replaceAll('{cls}', cls) : null;
 }
 
+interface RepairBoard {
+  version: string;
+  ids: ReadonlySet<string>;
+  items?: ReadonlyMap<string, ChecklistItem>;
+}
+
+const rebuildPrescription = 'Preserve both sides of the conflict on a new branch from main.';
+const rebuildNext = 'next: Rebuild on main, verify both changes, push the new branch and run pregate light';
+const checkoutNext = (pr: PrInfo) => `next: check out ${pr.headRef ?? `pull/${pr.number}/head`}, fix, push → pregate light → gh pr ready · the land graph lands it`;
+
+const routeStart = '<!-- repair-cell:generated:start -->';
+const routeEnd = '<!-- repair-cell:generated:end -->';
+const authorFinisher = 'finisher: repair lane rework verdict (merge-conflict) · the author is the only repairer';
+const legacyRoute = /^prescription: [^\n]*\nnext: check out [^\n]+, fix, push → pregate light → gh pr ready · the land graph lands it$/;
+
+function routingBlock(finisher: string, prescription: string, next: string, marked = true): string {
+  const lines = [`finisher: ${finisher}`, `prescription: ${prescription}`, next];
+  return (marked ? [routeStart, ...lines, routeEnd] : lines).join('\n');
+}
+const rebuildBlock = routingBlock(REBUILD_ACTION, rebuildPrescription, rebuildNext);
+
+const checkoutNextRe = /^next: check out [^\n]+?, fix, push → pregate light → gh pr ready · the land graph lands it/;
+
+// The generated value a field line starts with (so text a user appended after it on the same line can be kept) · null = unknown.
+function generatedPrefix(line: string, prescriptions: readonly string[]): string | null {
+  const known = [`finisher: ${REBUILD_ACTION}`, authorFinisher, `prescription: ${rebuildPrescription}`, rebuildNext,
+    ...prescriptions.map(p => `prescription: ${p}`)];
+  const hit = known.filter(k => line.startsWith(k)).sort((a, b) => b.length - a.length)[0];
+  return hit ?? line.match(checkoutNextRe)?.[0] ?? null;
+}
+
+// Only rewrite generated routing lines. Preserve annotations and all other checklist fields.
+function promotedBody(item: ChecklistItem | undefined, r: RefusedPr, prescriptions: readonly string[] = []): string | undefined {
+  const body = item?.body;
+  if (!r.rebuild || !item || !body || item.status !== 'yellow' || item.source !== `PR #${r.pr.number}`) return;
+  const lines = body.split('\n');
+  if (!body.includes('Auto-registered by the land steward (LAND-REPAIR-CELL-AUTO)') ||
+      !lines[1]?.includes(` · head: ${r.pr.head.slice(0, 12)} · author: `)) return;
+  if (!body.includes('\nrefusal: merge-conflict — ')) return;
+  const start = lines.indexOf(routeStart);
+  const end = lines.indexOf(routeEnd);
+  if (start !== -1 || end !== -1) {
+    if (start < 0 || end <= start || start !== lines.lastIndexOf(routeStart) || end !== lines.lastIndexOf(routeEnd)) return;
+    // Markers bound the routing fields, but intervening lines belong to the user.
+    const block = lines.slice(start + 1, end);
+    for (const replacement of rebuildBlock.split('\n').slice(1, -1)) {
+      const prefix = replacement.slice(0, replacement.indexOf(':') + 2);
+      const matches = block.flatMap((line, i) => line.startsWith(prefix) ? [i] : []);
+      if (matches.length !== 1) return; // Ambiguous field ownership. Leave the cell intact.
+      const current = block[matches[0]!]!;
+      // A note the user appended after the generated value on the same line stays after the new value.
+      const generated = generatedPrefix(current, prescriptions);
+      const note = generated ? current.slice(generated.length) : '';
+      lines[start + 1 + matches[0]!] = replacement + note;
+    }
+  } else {
+    // Migrate only the old generated sequence, including partially promoted cells.
+    const i = lines.findIndex(line => line === authorFinisher || line === `finisher: ${REBUILD_ACTION}`);
+    if (i < 0 || !legacyRoute.test(lines.slice(i + 1, i + 3).join('\n'))) return;
+    lines.splice(i, 3, rebuildBlock);
+  }
+  // Keep the original evidence and any inline annotation after the generated author directive.
+  const updated = lines.join('\n').replace('\nrefusal: merge-conflict — repair lane: semantic conflict — the author reworks',
+    () => `\nrefusal: merge-conflict — ${r.why.slice(0, 400)} · original conflict:`);
+  return updated === body ? undefined : updated;
+}
+
 export type RepairCellPlan =
+  | { pr: number; kind: 'promote'; id: string; body: string; expected: ChecklistItem }
   | { pr: number; kind: 'add'; id: string; input: ChecklistAddInput; deadEnd: string }
   | { pr: number; kind: 'skip'; why: string };
 
@@ -109,9 +177,9 @@ const LIVE: ReadonlySet<FinishJob['state']> = new Set(['running', 'resolving']);
 
 /**
  * Which refused PRs get a repair cell this tick (pure). `jobs` = the finisher book's jobs · `ids` = the current board's cell ids.
- * Every PR that matched a policy class comes back as `add` (≤ perTickMax) or `skip` with the reason; unlisted classes are omitted.
+ * Every PR that matched a policy class comes back as `add` or `promote` (≤ perTickMax combined) or `skip` with the reason; unlisted classes are omitted.
  */
-export function planRepairCells(refused: readonly RefusedPr[], jobs: readonly FinishJob[], ids: ReadonlySet<string>, p: RepairCellPolicy, originalOf?: (pr: PrInfo) => GoalContract | undefined): RepairCellPlan[] {
+export function planRepairCells(refused: readonly RefusedPr[], jobs: readonly FinishJob[], ids: ReadonlySet<string>, p: RepairCellPolicy, originalOf?: (pr: PrInfo) => GoalContract | undefined, items?: RepairBoard['items']): RepairCellPlan[] {
   const out: RepairCellPlan[] = [];
   const seen = new Set<number>();
   let adds = 0;
@@ -122,7 +190,9 @@ export function planRepairCells(refused: readonly RefusedPr[], jobs: readonly Fi
     if (rx === undefined) continue;
     seen.add(pr.number);
     const id = `${p.cell.idPrefix}${pr.number}`;
-    if (ids.has(id)) { out.push({ pr: pr.number, kind: 'skip', why: `${id} already on the board` }); continue; }
+    const existing = items?.get(id);
+    const bodyUpdate = promotedBody(existing, r, Object.values(p.classes));
+    if (ids.has(id) && !bodyUpdate) { out.push({ pr: pr.number, kind: 'skip', why: `${id} already on the board` }); continue; }
     if (pr.state !== 'OPEN') { out.push({ pr: pr.number, kind: 'skip', why: `PR ${pr.state.toLowerCase()}` }); continue; }
     if (pr.draft) { out.push({ pr: pr.number, kind: 'skip', why: 'draft' }); continue; }
     if (pr.crossRepo) { out.push({ pr: pr.number, kind: 'skip', why: 'cross-repo head (no hand can push there)' }); continue; }
@@ -133,8 +203,12 @@ export function planRepairCells(refused: readonly RefusedPr[], jobs: readonly Fi
     if (r.finisher && !dead.length) { out.push({ pr: pr.number, kind: 'skip', why: `finisher ${r.finisher} owns it` }); continue; }
     if (adds >= p.perTickMax) { out.push({ pr: pr.number, kind: 'skip', why: `per_tick_max ${p.perTickMax} reached` }); continue; }
     adds++;
+    if (existing && bodyUpdate) {
+      out.push({ pr: pr.number, kind: 'promote', id, body: bodyUpdate, expected: existing });
+      continue;
+    }
     const deadEnd = dead.length ? dead.map(j => `${j.kind} ${j.state}: ${(j.why ?? '').slice(0, 200)}`).join(' · ')
-      : r.rework ? `repair lane rework verdict (${r.cls}) · the author is the only repairer` : `no finisher kind for ${r.cls}`;
+      : r.rebuild ? REBUILD_ACTION : r.rework ? `repair lane rework verdict (${r.cls}) · the author is the only repairer` : `no finisher kind for ${r.cls}`;
     const h12 = pr.head.slice(0, 12);
     const advice = r.cls === 'stale-base-revert' ? ownRevertAdvice(pr.head, r.why) : null;
     const claim = advice
@@ -147,9 +221,9 @@ export function planRepairCells(refused: readonly RefusedPr[], jobs: readonly Fi
       // verbatim (terra r1): every finding whole, its own lines kept — the repairer reads the reviewer's words, not a summary
       // each finding byte for byte between its own markers (no indent, no trim, no cut)
       ...(r.mustFix?.length ? [`must-fix (review of ${h12}) — ${r.mustFix.length} finding(s), verbatim:`, ...r.mustFix.flatMap((m, i) => [`<<< must-fix ${i + 1}`, m, `>>> must-fix ${i + 1}`])] : []),
-      `finisher: ${deadEnd}`,
-      `prescription: ${advice ?? rx}`,
-      advice ? 'next: verify the head and intent before editing the PR body. The land graph rechecks the same head.' : `next: check out ${pr.headRef ?? `pull/${pr.number}/head`}, fix, push → pregate light → gh pr ready · the land graph lands it`,
+      r.rebuild ? rebuildBlock : routingBlock(deadEnd, advice ?? rx,
+        advice ? 'next: verify the head and intent before editing the PR body. The land graph rechecks the same head.' : checkoutNext(pr),
+        r.cls === 'merge-conflict'),
       `Auto-registered by the land steward (LAND-REPAIR-CELL-AUTO): the finisher path is exhausted for this head.`,
     ].join('\n');
     out.push({
@@ -192,13 +266,15 @@ export function repairCellContract(id: string, pr: number, cls: string, claim?: 
 
 /** The land tick's port (LandDeps.repairCell): policy · the current board's ids · `checklist add` (live only) — `reuse` = the id
  *  already lives on another board: re-register it on this board (`--allow-duplicate-id`), the old board keeps its history row. */
-export interface RepairCellDeps { policy(): RepairCellPolicy; board(): { version: string; ids: ReadonlySet<string> } | null; add(version: string, input: ChecklistAddInput, o?: { reuse?: boolean }): void;
+export interface RepairCellDeps { policy(): RepairCellPolicy; board(): RepairBoard | null;
+  promote?(version: string, expected: ChecklistItem, body: string): void;
+  add(version: string, input: ChecklistAddInput, o?: { reuse?: boolean }): void;
   /** LAND-REFUSAL-SELF-HEAL ④: the red line of a PREGATE-RED step (receipt dir · step) for the cell body · null = unreadable. */
   redLine?(dir: string, step: string): string | null;
   /** ELAN-REPAIR-GOAL-CONTRACT-MISSING: the must-fix findings of the latest review of this PR head · null = none / unreadable. */
   mustFix?(pr: number, head: string): readonly string[] | null }
 /** TickResult.repairCells — added · would-add · add-failed · skip with why · error = policy / board unreadable. */
-export interface RepairCellTick { version?: string; outcomes: Array<{ pr: number; id?: string; action: 'added' | 'reused' | 'would-add' | 'add-failed' | 'skip'; why: string }>; error?: string }
+export interface RepairCellTick { version?: string; outcomes: Array<{ pr: number; id?: string; action: 'promoted' | 'would-promote' | 'promotion-failed' | 'added' | 'reused' | 'would-add' | 'add-failed' | 'skip'; why: string }>; error?: string }
 
 /** The checklist door's cross-board collision («다른 판에 이미 있는 칸» · addItem without --allow-duplicate-id). */
 const OTHER_BOARD = /다른 판에 이미 있는 칸|already (?:exists )?on another board/u;
@@ -206,7 +282,7 @@ const OTHER_BOARD = /다른 판에 이미 있는 칸|already (?:exists )?on anot
 /** LAND-REPAIR-CELL-AUTO: plan this tick's repair cells and (live) register them · every failure is reported, never thrown. */
 export function repairCellPass(rc: RepairCellDeps, decisions: TickResult['decisions'], prs: ReadonlyMap<number, PrInfo>, jobs: readonly FinishJob[], live: boolean, red?: ReadonlyMap<number, { dir: string; steps: readonly string[] }>, canStart?: () => boolean): RepairCellTick {
   let policy: RepairCellPolicy;
-  let board: { version: string; ids: ReadonlySet<string> } | null;
+  let board: RepairBoard | null;
   try { policy = rc.policy(); } catch (e) { return { outcomes: [], error: `policy unreadable: ${String(e).slice(0, 200)}` }; }
   if (canStart && !canStart()) return { outcomes: [] };
   try { board = rc.board(); } catch (e) { return { outcomes: [], error: `board unreadable: ${String(e).slice(0, 200)}` }; }
@@ -236,7 +312,7 @@ export function repairCellPass(rc: RepairCellDeps, decisions: TickResult['decisi
       // no findings read = no cell this tick (a cell without them would block the next ones: its id is then «on the board»)
       if (!must?.length) { held.push({ pr: x.pr, action: 'skip', why: `${x.cls}: the review findings of ${pr.head.slice(0, 12)} are not readable yet — retried next tick` }); continue; }
     }
-    refused.push({ pr, cls: x.cls, why: lines.length ? `${x.why} · red line ${lines.join(' · ')} · receipt ${r!.dir}` : x.why, finisher: fin, ...(rework ? { rework } : {}), ...(must?.length ? { mustFix: must } : {}) });
+    refused.push({ pr, cls: x.cls, why: lines.length ? `${x.why} · red line ${lines.join(' · ')} · receipt ${r!.dir}` : x.why, finisher: fin, ...(x.next?.action === REBUILD_ACTION ? { rebuild: true } : {}), ...(rework ? { rework } : {}), ...(must?.length ? { mustFix: must } : {}) });
   }
   const outcomes: RepairCellTick['outcomes'] = [...held];
   let sourceRows: ReturnType<typeof import('../release-loop/checklist.js').listChecklist>['items'] | undefined;
@@ -252,11 +328,23 @@ export function repairCellPass(rc: RepairCellDeps, decisions: TickResult['decisi
   };
   if (canStart && !canStart()) return { version: board.version, outcomes };
   let plans: RepairCellPlan[];
-  try { plans = planRepairCells(refused, jobs, board.ids, policy, originalOf); }
+  try { plans = planRepairCells(refused, jobs, board.ids, policy, originalOf, board.items); }
   catch (e) { return { version: board.version, outcomes, error: `repair planning failed: ${String(e).slice(0, 200)}` }; }
   for (const p of plans) {
     if (canStart && !canStart()) break;
     if (p.kind === 'skip') { outcomes.push({ pr: p.pr, action: 'skip', why: p.why }); continue; }
+    if (p.kind === 'promote') {
+      try {
+        if (live) {
+          if (!rc.promote) throw new Error('repair board cannot promote cells');
+          rc.promote(board.version, p.expected, p.body);
+        }
+        outcomes.push({ pr: p.pr, id: p.id, action: live ? 'promoted' : 'would-promote', why: REBUILD_ACTION });
+      } catch (e) {
+        outcomes.push({ pr: p.pr, id: p.id, action: 'promotion-failed', why: String(e).slice(0, 200) });
+      }
+      continue;
+    }
     if (!live) { outcomes.push({ pr: p.pr, id: p.id, action: 'would-add', why: p.deadEnd }); continue; }
     try { rc.add(board.version, p.input); outcomes.push({ pr: p.pr, id: p.id, action: 'added', why: p.deadEnd }); }
     catch (e) {

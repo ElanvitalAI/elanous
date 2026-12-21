@@ -54,20 +54,22 @@ export const simWorldScenarios: SimWorldScenario[] = [{
       return { ok: false, reason: 'dead owner blocked handoff', diff: successor.result.line };
 
     const path = convergeSnapshotPath(root);
-    const seat = plan.prefix + ctx.seed;
+    // This runtime is canary-only. Observe the seat created by the successful
+    // retry instead of asking automatic convergence to spawn an excluded model.
+    const seat = retry.result.seat!;
+    if (!seat) throw Error('Successful CLI retry did not produce a seat');
     const start = Date.parse('2026-12-20T00:00:00Z');
     const sample = async (min: number, mode: 'empty' | 'unknown' | 'repair' = 'empty') => {
-      let opened = false;
+      const opened = mode === 'repair';
       await runHandConvergeTick({
         stateRoot: root, healthRoot: root, now: () => start + min * 60_000,
+        hosts: () => [{ host, roles: ['hand'], ncpu: 8, load1: 0, loadAt: new Date(start + min * 60_000).toISOString(),
+          health: 'healthy', source: 'ledger', hq: false, paid: false, paidApproved: false, priority: 1, note: null }],
         desired: () => Number(mode === 'repair'), weights: () => ({ [brain]: 1 }), openCell: () => null,
         panes: async () => mode === 'unknown' ? null : opened ? [{ seat, host, working: false }] : [],
         federation: { read: () => JSON.stringify({ hosts: { [host]: {} }, seats: opened
           ? { [seat]: { runtime: plan.runtime, model: plan.modelId } } : {} }) },
-        spawn: async (target, model) => {
-          opened = target === host && model === brain;
-          return { outcome: 'spawned', seat, line: seat };
-        },
+        spawn: async () => { throw new Error('unexpected automatic spawn'); },
         stop: async () => { throw new Error('unexpected stop'); },
       });
       return JSON.parse(readFileSync(path, 'utf8')).brains[brain];

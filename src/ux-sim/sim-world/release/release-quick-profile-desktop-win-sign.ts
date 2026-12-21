@@ -3,9 +3,9 @@ import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, sig
 import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { parse } from 'yaml';
-import { createRun, desktopReleaseWarning, lintDesktopSteps, loadRun, readLedger, saveRun, stepsFor, tickRelease, type ExecDeps } from '../../../release-loop/release-graph-exec.js';
+import { createRun, desktopReleaseWarning, lintDesktopSteps, loadRun, readLedger, resumeFrom, saveRun, stepsFor, tickRelease, type ExecDeps } from '../../../release-loop/release-graph-exec.js';
 import { renderSecretEnvExports } from '../../../nexus/config/secrets/env-import.js';
-import { runDailyDesktop } from '../../../../scripts/release-loop/desktop-daily.js';
+import { runDailyDesktop, runDailyDesktopCli } from '../../../../scripts/release-loop/desktop-daily.js';
 import { desktopReleasePolicy, runDesktopBuild } from '../../../../scripts/release-loop/desktop-build-node.js';
 import { decodePowerShellCommand, runDesktopWinSign, windowsSignPolicy, type WinSignCommandRunner } from '../../../../scripts/release-loop/desktop-win-sign-node.js';
 import { fakeScp } from '../../../../scripts/release-loop/desktop-win-sign-scp.fixture.js';
@@ -17,7 +17,7 @@ import type { SimWorldScenario } from '../types.js';
 
 // The chain comes from the policy (graphs/policies/release-desktop-steps.yaml) — no node id literal in the scene (PLUGIN-ONLY-RATCHET).
 const chain = (parse(readFileSync(join(import.meta.dir, '../../../../graphs/policies/release-desktop-steps.yaml'), 'utf8')) as { steps: Array<{ id: string }> }).steps.map(s => s.id);
-const [, SIGN, STAGE] = chain as [string, string, string, string];
+const [, SIGN, , PUBLISH] = chain as [string, string, string, string];
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'RELEASE-QUICK-PROFILE-DESKTOP-WIN-SIGN',
@@ -42,6 +42,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     for (const id of chain) {
       assert.throws(() => lintDesktopSteps(steps.filter(s => s.id !== id)), /requires quick/);
       assert.throws(() => lintDesktopSteps(steps.map(s => s.id === id ? { ...s, needs: [] } : s)), /requires quick/);
+      assert.throws(() => lintDesktopSteps(steps.map(s => s.id === id ? { ...s, hard: false } : s)), /requires quick/);
     }
     ctx.recorder.step('quick-bypass-refused');
     // Resume at the actual desktop tail. No public release, OS signing service or cloud is contacted.
@@ -89,10 +90,17 @@ Number of verified signatures: 1
 Succeeded`) };
     // The cloud edge only: an in-memory bucket behind a fake `gcloud storage cp` and a CDN that serves it (etag · 304 · generation).
     let generation = 0;
+    let rejectWrite = '';
+    let rejected = false;
+    let lostSignReceipt = true;
     const gcloud: CommandRunner = (program, args) => {
       if (program !== 'gcloud' || args[0] !== 'storage' || args[1] !== 'cp') return { status: 1, stdout: '', stderr: 'scene: only the upload edge is bound' };
       const [file, destination] = args.slice(-2) as [string, string];
       assert.ok(destination.startsWith(feed.bucket + '/'));
+      if (rejectWrite && destination.endsWith('/' + rejectWrite)) {
+        rejected = true;
+        return { status: 1, stdout: '', stderr: 'Injected storage write failure' };
+      }
       objects.set(destination.slice(feed.bucket.length + 1), readFileSync(file));
       generation += 1;
       return ok();
@@ -154,15 +162,22 @@ Succeeded`) };
           if (step.id === chain[0]) writeFileSync(join(logs, 'verify.rc'), '0');
           const args = [step.id, version, prepared, cut];
           const receipt = join(logs, step.id + '.receipt.json');
-          if (step.id === SIGN) {
+          if (step.id === SIGN && lostSignReceipt) {
             await assert.rejects(runDailyDesktop(args, receipt, { ...deps, sign: context =>
               runDesktopWinSign(context, { run: () => ({ ...ok(), status: 1 }), facts: { hosts: [] } as never }) }), /Unsigned fallback/);
-            const failed = structuredClone(state);
-            failed.steps[step.id] = { status: 'done', exit: 1 };
-            assert.match(desktopReleaseWarning(failed)!, /desktop-win-sign/);
+            // A broken wrapper reports zero despite the missing signature receipt.
+            writeFileSync(rc, '0');
+            return;
           }
-          if (step.id === chain[3]) {
+          if (step.id === PUBLISH && rejectWrite) {
+            const code = await runDailyDesktopCli(args, receipt, { ...deps, logError: () => {} });
+            assert.equal(code, 1);
+            writeFileSync(rc, String(code));
+            return;
+          }
+          if (step.id === PUBLISH) {
             // (a) no standing approval → the real publish node uploads nothing and comes back partial with a warning
+            const beforeGrantCheck = generation;
             const noGrant = { ...feed, standing_approvals: [] };
             const side = logs + '-no-grant';
             cpSync(logs, side, { recursive: true });
@@ -171,7 +186,7 @@ Succeeded`) };
             await assert.rejects(runDailyDesktop(args, sideReceipt, { ...deps, feed: (context, options) => runWindowsFeedNode(context, {
               ...options, run, trustedKeys, verifier, fetchFeed: cdn, publishGraphDeps: publishGraph(noGrant),
               finish: (node, v, value) => { blocked = value; return options!.finish!(node, v, value); } }) }), /Incomplete desktop visit/);
-            assert.equal(objects.size, 0, 'no feed write without the standing approval');
+            assert.equal(generation, beforeGrantCheck, 'no feed write without the standing approval');
             // Without the grant the real plan node fails («No Windows signing grant») and the graph's own route refuses → autopsy →
             // failed. The upload node never ran.
             assert.deepEqual(feedNodes, [{ node: 'plan', route: undefined }, { node: 'autopsy', route: 'refuse' }], JSON.stringify(feedNodes));
@@ -187,9 +202,38 @@ Succeeded`) };
         return process.pid;
       },
     };
-    for (const _ of chain) {
+    const retryAfterFailure = async (id: string) => {
+      await tickRelease(version, executor);
+      const failed = loadRun(root, version)!;
+      assert.equal(failed.hardStop?.step, id, 'missing desktop hard stop for ' + id);
+      assert.ok(desktopReleaseWarning(failed)?.includes(id));
+      const rows = readLedger(root, version).filter(row => row.step === id);
+      assert.equal(rows.filter(row => row.kind === 'step-done').length, 0);
+      assert.ok(!rows.some(row => row.feedStatus === 'done'));
+      assert.ok(rows.some(row => row.kind === 'step-failed'));
+      resumeFrom(root, version, id, 'scene', now, planOptions);
       await tickRelease(version, executor);
       assert.equal(jobs.length, 1);
+    };
+    for (const id of chain) {
+      await tickRelease(version, executor);
+      assert.equal(jobs.length, 1);
+      if (id === SIGN) {
+        await jobs.shift()!();
+        await retryAfterFailure(id);
+        lostSignReceipt = false;
+      }
+      if (id === PUBLISH) {
+        for (rejectWrite of [name, feed.windows_manifest]) {
+          rejected = false;
+          await jobs.shift()!();
+          assert.ok(rejected, 'expected a write to ' + rejectWrite);
+          assert.ok(!objects.has(feed.feed_prefix + feed.windows_stable_path + feed.windows_manifest));
+          await retryAfterFailure(id);
+          feedNodes.length = 0;
+        }
+        rejectWrite = '';
+      }
       await jobs.shift()!();
     }
     await tickRelease(version, executor);

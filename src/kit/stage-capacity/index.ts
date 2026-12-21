@@ -3,7 +3,7 @@
 // S: 12-18 lands 28 → 7/h and no organ raised a breach — hands submitted 0 pregates/h, review fell 48 → 4/h, the doctor read only the
 //    land refusal ledger («merge conflict») and DSP · RUN-DOCTOR stayed green on latency KPIs with 9 idle hands.
 // A: one fold per tick: readings (1st-class ledgers · live.ts) → conversion rates (6 h moving · clamp) → stage targets back-solved from
-//    the land target → table rows (value vs target) → the front red (the front-most stage below its target, only while lands are short)
+//    the land target → table rows (value vs target) → the front red (largest measured wait or unmeasured check share, then pipeline order)
 //    → organ KPIs (primary = own stage throughput ≥ back-solved target) → capacity requests (resource → GUARDIAN · demand → COS → BRD)
 //    → council minutes (cause · action · owner · due). Pure: no clock, no file.
 // 세 얼굴: 관측 = the row live.ts writes (desired.jsonl ⊕ latest.json) / 판단 근거 = this fold over the policy / 수복과 인계 = the doctor's
@@ -25,8 +25,8 @@ export interface StageCapacityPolicy {
   readonly board: { loadLimit: number; railTarget: number; doors: Record<StageId, string> };
   readonly owner: string;
   readonly writer: string;
-  readonly rates: { readonly windowH: number; readonly minSamples: number; readonly claimablePerWorkingHand: number; readonly claimableCapPerLiveHand: number } & Readonly<Record<RateId, RateRule>>;
-  readonly sources: { readonly factsTailBytes: number; readonly deskTailBytes: number; readonly reviewTailBytes: number; readonly trainTailBytes: number; readonly pregateKind: string;
+  readonly rates: { readonly windowH: number; readonly minSamples: number; readonly headcountExpansionCap: number; readonly claimablePerWorkingHand: number; readonly claimableCapPerLiveHand: number } & Readonly<Record<RateId, RateRule>>;
+  readonly sources: { readonly outputTimeoutMs: number; readonly factsTailBytes: number; readonly deskTailBytes: number; readonly reviewTailBytes: number; readonly trainTailBytes: number; readonly pregateKind: string;
     readonly notAuthorRequesters: readonly string[]; readonly passVerdicts: readonly string[]; readonly maxSnapshotAgeMin: number };
   readonly stages: readonly StageRule[];
   readonly onlyWhenLandBelowTarget: boolean;
@@ -65,9 +65,11 @@ export function parseStageCapacityPolicy(raw: unknown, ownerOf: DomainOwner): { 
   const r = (d.rates ?? {}) as Record<string, any>;
   const rates: Record<string, unknown> = {
     windowH: num(r.window_h, 'rates.window_h', errors, true), minSamples: num(r.min_samples, 'rates.min_samples', errors),
+    headcountExpansionCap: num(r.headcount_expansion_cap, 'rates.headcount_expansion_cap', errors),
     claimablePerWorkingHand: num(r.claimable_per_working_hand, 'rates.claimable_per_working_hand', errors, true),
     claimableCapPerLiveHand: num(r.claimable_cap_per_live_hand, 'rates.claimable_cap_per_live_hand', errors, true),
   };
+  if (!Number.isSafeInteger(r.headcount_expansion_cap)) errors.push('rates.headcount_expansion_cap: integer required');
   for (const id of RATE_IDS) {
     const x = (r[id] ?? {}) as Record<string, unknown>;
     const rule = { min: num(x.min, `rates.${id}.min`, errors, true), max: num(x.max, `rates.${id}.max`, errors, true), default: num(x.default, `rates.${id}.default`, errors, true) };
@@ -76,6 +78,7 @@ export function parseStageCapacityPolicy(raw: unknown, ownerOf: DomainOwner): { 
   }
   const s = (d.sources ?? {}) as Record<string, any>;
   const sources = {
+    outputTimeoutMs: Math.max(1, Math.trunc(num(s.output_timeout_ms, 'sources.output_timeout_ms', errors, true))),
     factsTailBytes: num(s.facts_tail_bytes, 'sources.facts_tail_bytes', errors, true),
     deskTailBytes: num(s.desk_tail_bytes, 'sources.desk_tail_bytes', errors, true), reviewTailBytes: num(s.review_tail_bytes, 'sources.review_tail_bytes', errors, true),
     trainTailBytes: num(s.train_tail_bytes, 'sources.train_tail_bytes', errors, true), pregateKind: str(s.pregate_kind, 'sources.pregate_kind', errors),
@@ -145,6 +148,7 @@ export interface FlowSample {
   throughput?: number | null; hourlyTarget?: number; median?: number | null;
 }
 export interface StageReadings {
+  readonly checks?: { total: number; unmeasured: number } | null;
   readonly flow?: Partial<Record<StageId, FlowSample>>;
   readonly claimable: number | null;
   readonly handsWorking: number | null;
@@ -175,7 +179,7 @@ export interface StageReadings {
   /** window_h counts — the conversion rates' samples */
   readonly window: {
     readonly taken: number | null; readonly landed: number | null;
-    readonly reviewResults: number | null; readonly reviewPassed: number | null;
+    readonly reviewResults: number | null; readonly reviewPassed: number | null; readonly reviewRework?: number | null;
     readonly pregateDone: number | null; readonly pregateGreen: number | null;
     readonly submits: number | null; readonly handsWorkingMean: number | null;
   };
@@ -186,22 +190,21 @@ export interface StageReadings {
   readonly reviewers: readonly { readonly reviewer: string; readonly assigned: number; readonly lastResultAt: number | null; readonly openSince?: number | null }[] | null;
 }
 
-export interface Rate { readonly value: number; readonly source: 'measured' | 'default'; readonly raw: number | null; readonly samples: number | null; readonly clamped: boolean }
+export interface Rate { readonly reworkRate?: number; readonly value: number; readonly source: 'measured' | 'default'; readonly raw: number | null; readonly samples: number | null; readonly clamped: boolean }
 export interface StageRow {
   readonly running?: number | null; readonly room?: number | null; readonly overload?: number | null;
+  readonly pressureShare?: number;
   readonly waitP50Min?: number | null; readonly waitP90Min?: number | null;
-  readonly throughputPerHour?: number | null; readonly targetPerHour?: number; readonly lever?: string;
+  readonly throughputPerHour?: number | null; readonly targetPerHour?: number | null; readonly lever?: string;
   readonly id: StageId; readonly label: string; readonly unit: string; readonly owner: string; readonly doctorStage: string; readonly action: string;
-  readonly value: number | null; readonly target: number;
+  readonly value: number | null; readonly target: number | null;
   /** throughput below target (null = unmeasured) */
   readonly below: boolean | null;
   /** the queue in front · the piled line · its oldest item (min) */
-  readonly queue: number | null; readonly queueNeed: number; readonly queueAgeMin: number | null;
+  readonly queue: number | null; readonly queueNeed: number | null; readonly queueAgeMin: number | null;
   /** the bottleneck reading: below ∧ queue piled (null = below but the queue unmeasured) · starved = below with an empty queue (the cause is upstream) */
   readonly red: boolean | null; readonly starved: boolean;
-  /** STAGE-FRONT-RED-REACHABLE (QW-3 · 12-18 TRAIN-MANAGER 진단): the back-solved target is above what the live resource can ever give
-   *  (working hands 250 > live hands 29 — land 50 ÷ train 0.884 ÷ review 0.592 ÷ GREEN 0.397 × cycle 1.038 h). The red verdict judges the
-   *  reachable ceiling (all live hands working) · the back-solved number stays as this information line ⊕ the GUARDIAN resource request. */
+  /** When staffing needs expansion, judge against live hands and send the capped target to GUARDIAN. */
   readonly unreachable?: string;
   readonly why: string;
 }
@@ -213,9 +216,11 @@ export interface StageTable {
   readonly landTarget: number;
   readonly rates: Readonly<Record<RateId, Rate>>;
   readonly stages: readonly StageRow[];
-  /** verdict: front = the front-most stage below its target with its queue piled · none piled → the front-most below stage (lands short) · clear = lands on target · held = a stage at or before
+  /** verdict: front = highest pressure share during an emergency, otherwise first piled deficit · none piled → the front-most below stage (lands short) · clear = lands on target · held = a stage at or before
    *  the would-be front is unmeasured · unmeasured = lands unmeasured */
   readonly verdict: { readonly state: 'front' | 'clear' | 'held' | 'unmeasured'; readonly front: StageId | null; readonly unmeasured: readonly StageId[]; readonly line: string };
+  /** When urgent pressure takes the board, preserve the ordered diagnosis for the doctor. */
+  readonly throughputVerdict?: StageTable['verdict'];
   readonly organs: readonly OrganKpi[];
   readonly requests: readonly CapacityRequest[];
   readonly reviewers: { readonly dead: readonly string[]; readonly alive: readonly string[] } | null;
@@ -236,31 +241,45 @@ export function conversionRates(r: StageReadings, p: StageCapacityPolicy): Recor
   };
   const perHour = w.submits === null ? null : w.submits / p.rates.windowH;
   const cycleRule = p.rates.hand_pr_cycle_h;
-  const cycle: Rate = w.handsWorkingMean === null || w.submits === null || w.submits < p.rates.minSamples || !perHour
+  const cycle: Rate = w.handsWorkingMean === null || w.handsWorkingMean <= 0 || w.submits === null || w.submits < p.rates.minSamples || !perHour
     ? { value: cycleRule.default, source: 'default', raw: null, samples: w.submits, clamped: false }
     : (() => { const raw = w.handsWorkingMean / perHour; const value = clamp(raw, cycleRule); return { value: round1000(value), source: 'measured' as const, raw: round1000(raw), samples: w.submits, clamped: value !== raw }; })();
   return {
     train_success: ratio('train_success', w.landed, w.taken),
-    review_pass: ratio('review_pass', w.reviewPassed, w.reviewResults),
+    review_pass: {
+      ...ratio('review_pass', w.reviewPassed, w.reviewResults),
+      ...(w.reviewResults && w.reviewResults >= p.rates.minSamples && w.reviewPassed !== null && w.reviewRework != null
+        ? { reworkRate: w.reviewRework / w.reviewResults } : {}),
+    },
     pregate_green: ratio('pregate_green', w.pregateGreen, w.pregateDone),
     hand_pr_cycle_h: cycle,
   };
 }
 const round1000 = (n: number) => Math.round(n * 1000) / 1000;
 
-/** The back-solved stage targets (대표 12-18 13:1x): train = L ÷ train success · review = train ÷ review pass · pregate GREEN = review
- *  (a GREEN is a review request) · submits = pregate ÷ GREEN rate · working hands = submits × hand PR cycle · claimable = hands × 2. */
-export function stageTargets(landTarget: number, rates: Readonly<Record<RateId, Rate>>, p: StageCapacityPolicy, handsLive: number | null = null) {
+// Review throughput counts every attempt, including repeated failures. Each author-card
+// result adds a submission; legacy ledgers without dispositions charge every failure.
+// Cycle is working hand-hours per submit.
+function capacityPlan(landTarget: number, rates: Readonly<Record<RateId, Rate>>, p: StageCapacityPolicy, handsLive: number | null) {
   const land = landTarget;
   const train = land / rates.train_success.value;
   const review = train / rates.review_pass.value;
-  const pregate = review;
+  const pass = rates.review_pass;
+  const rework = pass.reworkRate ?? (1 - (pass.raw ?? pass.value));
+  const pregate = train + review * rework;
   const impl = pregate / rates.pregate_green.value;
-  const hands = Math.ceil(impl * rates.hand_pr_cycle_h.value);
+  const demand = Math.ceil(impl * rates.hand_pr_cycle_h.value);
+  const ceiling = handsLive === null ? null : handsLive + p.rates.headcountExpansionCap;
+  const hands = ceiling === null ? null : Math.min(demand, ceiling);
   // 12-18 hole ⑧: the loss-multiplied chain inflated claimable to ~110 — the hands alive can consume at most live × cap
-  const backSolved = Math.ceil(hands * p.rates.claimablePerWorkingHand);
-  const supply = handsLive !== null && handsLive > 0 ? Math.min(backSolved, Math.ceil(handsLive * p.rates.claimableCapPerLiveHand)) : backSolved;
-  return { supply, hands, impl: round1(impl), pregate: round1(pregate), review: round1(review), train: round1(train), land };
+  const backSolved = hands === null ? null : Math.ceil(hands * p.rates.claimablePerWorkingHand);
+  const supply = backSolved !== null && handsLive !== null && handsLive > 0 ? Math.min(backSolved, Math.ceil(handsLive * p.rates.claimableCapPerLiveHand)) : backSolved;
+  const targets = { supply, hands, impl: round1(impl), pregate: round1(pregate), review: round1(review), train: round1(train), land };
+  return { targets, demand, ceiling, rework: pass.reworkRate };
+}
+
+export function stageTargets(landTarget: number, rates: Readonly<Record<RateId, Rate>>, p: StageCapacityPolicy, handsLive: number | null = null) {
+  return capacityPlan(landTarget, rates, p, handsLive).targets;
 }
 
 const queueOf = (r: StageReadings, id: StageId): number | null => ({
@@ -295,11 +314,11 @@ function reviewerLife(r: StageReadings, p: StageCapacityPolicy, nowMs: number): 
 }
 
 /** The resource-bound reading of a red stage (policy requests.resource_bound) — true = the owner cannot fix it with its own flow. */
-function resourceBound(rule: string | undefined, r: StageReadings, life: StageTable['reviewers'], handsTarget: number): string | null {
+function resourceBound(rule: string | undefined, r: StageReadings, life: StageTable['reviewers'], handsTarget: number | null): string | null {
   switch (rule) {
     case 'room_zero_with_waiting': return (r.pregateWaiting ?? 0) >= 1 && r.pregateRoom === 0 ? `pregate 대기 ${r.pregateWaiting} · room 0` : null;
     case 'dead_or_no_reviewer': return life && (life.dead.length || !life.alive.length) ? `리뷰어 죽음 ${life.dead.join(',') || '-'} · 산 리뷰어 ${life.alive.length}` : null;
-    case 'live_hands_below_target': return r.handsLive !== null && r.handsLive < handsTarget ? `살아 있는 손 ${r.handsLive} < 손 목표 ${handsTarget}` : null;
+    case 'live_hands_below_target': return handsTarget !== null && r.handsLive !== null && r.handsLive < handsTarget ? `살아 있는 손 ${r.handsLive} < 손 목표 ${handsTarget}` : null;
     default: return null;
   }
 }
@@ -307,20 +326,22 @@ function resourceBound(rule: string | undefined, r: StageReadings, life: StageTa
 /** One fold: readings → the stage table (the desired row). */
 export function foldStageTable(r: StageReadings, landTarget: number, p: StageCapacityPolicy, nowMs: number): StageTable {
   const rates = conversionRates(r, p);
-  const targets = { ...stageTargets(landTarget, rates, p, r.handsLive), judge: r.flow?.judge?.hourlyTarget ?? landTarget, 'rail-install': p.board.railTarget };
+  const { targets: planned, demand, ceiling: expansionCeiling, rework } = capacityPlan(landTarget, rates, p, r.handsLive);
+  const targets = { ...planned, judge: r.flow?.judge?.hourlyTarget ?? landTarget, 'rail-install': p.board.railTarget };
   const stages: StageRow[] = p.stages.map(s => {
     const value = valueOf(r, s.id);
     const target = targets[s.id];
     // QW-3: a stage whose target the live resource cannot reach (policy requests.resource_bound live_hands_below_target) is judged against
     // the live ceiling — 12-18 «working hands 22 < 250» made hands the front red for good and muted every later organ
-    const ceiling = p.requests.resourceBound[s.id] === 'live_hands_below_target' && r.handsLive !== null && r.handsLive < target ? r.handsLive : null;
+    const ceiling = p.requests.resourceBound[s.id] === 'live_hands_below_target' && r.handsLive !== null && target !== null && r.handsLive < target ? r.handsLive : null;
     const unreachable = ceiling === null ? undefined : `목표 ${target} > 살아 있는 손 ${ceiling}(닿을 수 없음 — 판정은 ${ceiling} 기준 · 수호자 자원 요청)`;
-    const below = value === null ? null : value < (ceiling ?? target);
+    const below = value === null || target === null ? null : value < (ceiling ?? target);
     const queue = queueOf(r, s.id);
-    const queueNeed = Math.max(s.queue.min, Math.ceil(s.queue.ratio * targets[s.queue.of ?? s.id]));
+    const queueTarget = targets[s.queue.of ?? s.id];
+    const queueNeed = queueTarget === null ? null : Math.max(s.queue.min, Math.ceil(s.queue.ratio * queueTarget));
     const queueAgeMin = queueAgeOf(r, s.id);
     const aged = s.queue.ageMin !== undefined && queueAgeMin !== null && queueAgeMin >= s.queue.ageMin;
-    const piled = queue === null ? null : queue >= s.queue.min && (queue >= queueNeed || aged);
+    const piled = queue === null || queueNeed === null ? null : queue >= s.queue.min && (queue >= queueNeed || aged);
     const sample = r.flow?.[s.id];
     const room = s.id === 'pregate' ? r.pregateRoom : sample?.room ?? null;
     const running = sample?.running ?? null;
@@ -329,24 +350,32 @@ export function foldStageTable(r: StageReadings, landTarget: number, p: StageCap
     const stock = s.id === 'supply' || s.id === 'hands';
     const overload = s.id === 'pregate' && queue !== null && room !== null && (running !== null || queue > room * p.board.loadLimit)
       ? Math.max(0, queue + (running ?? 0) - Math.floor(room * p.board.loadLimit)) : null;
-    const pressure = (overload ?? 0) > 0;
+    const checks = s.id === 'pregate' ? r.checks : null;
+    const blocked = checks && checks.total > 0 && checks.unmeasured > 0;
+    const pressure = (overload ?? 0) > 0 || !!blocked;
+    const waitP50Min = sample?.median ?? percentile(.5);
+    // Compare median time spent waiting as a fraction of the reporting hour with the fraction of checks denied measurement.
+    const waitShare = Math.min(1, Math.max(0, waitP50Min ?? 0) / 60); // not-policy: minutes per hour
+    const pressureShare = Math.max(waitShare, blocked ? checks.unmeasured / checks.total : 0);
     const unknownPressure = s.id === 'pregate' && overload === null;
     const throughputRed = below === null ? null : below && piled;
     const red = pressure || throughputRed === true ? true : unknownPressure ? null : throughputRed;
     const starved = red === false && below === true && piled === false;
-    const q = queue === null ? '대기 ?' : `대기 ${queue}${queue >= queueNeed ? '≥' : '<'}${queueNeed}${queueAgeMin !== null ? ` · 가장 오래 ${queueAgeMin}분` : ''}`;
-    return { id: s.id, label: s.label, unit: s.unit, owner: s.owner, doctorStage: s.doctorStage, action: s.action, value, target, below,
-      running, room, overload, waitP50Min: sample?.median ?? percentile(.5), waitP90Min: percentile(.9),
+    const q = queue === null || queueNeed === null ? '대기 ?' : `대기 ${queue}${queue >= queueNeed ? '≥' : '<'}${queueNeed}${queueAgeMin !== null ? ` · 가장 오래 ${queueAgeMin}분` : ''}`;
+    return { id: s.id, label: s.label, unit: s.unit, owner: s.owner, doctorStage: s.doctorStage, action: blocked ? 'Check test-run capacity and retry unmeasured checks' : s.action, value, target, below,
+      running, room, overload, pressureShare, waitP50Min, waitP90Min: percentile(.9),
       throughputPerHour: stock ? sample?.throughput ?? null : value, targetPerHour: stock ? targets.impl : target, lever: p.board.doors[s.id],
       queue, queueNeed, queueAgeMin, red, starved, ...(unreachable ? { unreachable } : {}),
-      why: pressure ? `Pregate queue ${queue} + running ${running ?? '?'} exceeds room ${room}` : unknownPressure && red === null ? 'Pregate pressure unmeasured' : value === null ? `${s.label} 미측정` : `${s.label} ${round1(value)}${below ? ' < ' : ' ≥ '}${ceiling ?? target} ${s.unit} · ${q}${starved ? ' (굶주림)' : ''}` };
+      why: blocked ? `Test-run capacity: ${checks.unmeasured}/${checks.total} train checks unmeasured` : target === null && !pressure ? `${s.label} 목표 미측정` : pressure ? `Pregate queue ${queue} + running ${running ?? '?'} exceeds room ${room}` : unknownPressure && red === null ? 'Pregate pressure unmeasured' : value === null ? `${s.label} 미측정` : `${s.label} ${round1(value)}${below ? ' < ' : ' ≥ '}${ceiling ?? target} ${s.unit} · ${q}${starved ? ' (굶주림)' : ''}` };
   });
   const land = stages.find(s => s.id === 'land')!;
   let verdict: StageTable['verdict'];
-  const unmeasured = stages.filter(s => s.value === null || (s.id === 'pregate' && s.red === null)).map(s => s.id);
-  const pressure = stages.find(s => (s.overload ?? 0) > 0);
-  if (pressure) verdict = { state: 'front', front: pressure.id, unmeasured, line: pressure.why };
-  else if (land.value === null) verdict = { state: 'unmeasured', front: null, unmeasured, line: '착지/h 미측정 — 판정 없음' };
+  const unmeasured = stages.filter(s => s.value === null || s.target === null || (s.id === 'pregate' && s.red === null)).map(s => s.id);
+  const urgent = stages.find(s => (s.overload ?? 0) > 0 || (s.id === 'pregate' && r.checks?.unmeasured));
+  const ranked = stages.filter(s => s.red && s.pressureShare).sort((a, b) => b.pressureShare! - a.pressureShare!);
+  // Only direct capacity evidence bypasses the normal land-target and missing-input guards.
+  const pressure = urgent && (ranked[0] ?? urgent);
+  if (land.value === null) verdict = { state: 'unmeasured', front: null, unmeasured, line: '착지/h 미측정 — 판정 없음' };
   else if (p.onlyWhenLandBelowTarget && !land.below) verdict = { state: 'clear', front: null, unmeasured, line: `착지 ${land.value}/h ≥ ${land.target} — 단계 판정 없음` };
   else {
     let held: StageId | null = null; let front: StageRow | null = null;
@@ -370,6 +399,8 @@ export function foldStageTable(r: StageReadings, landTarget: number, p: StageCap
       } else verdict = { state: 'clear', front: null, unmeasured, line: '단계 모두 목표 이상' };
     }
   }
+  const throughputVerdict = verdict;
+  if (pressure) verdict = { state: 'front', front: pressure.id, unmeasured, line: pressure.why };
   const info = stages.filter(x => x.unreachable).map(x => `${x.id} ${x.unreachable}`);
   if (info.length) verdict = { ...verdict, line: `${verdict.line} · 정보: ${info.join(' · ')}` };
   const life = reviewerLife(r, p, nowMs);
@@ -384,11 +415,11 @@ export function foldStageTable(r: StageReadings, landTarget: number, p: StageCap
       else if (k.kpi === 'hand_prs_per_hour') { value = r.handOutput?.prsPerHour ?? null; target = targets.land; }
       else if (k.kpi === 'working_hand_ratio') {
         value = r.handsWorking !== null && r.handsLive ? round1000(r.handsWorking / r.handsLive) : null;
-        target = r.handsLive ? round1000(Math.min(1, targets.hands / r.handsLive)) : null;
+        target = r.handsLive && targets.hands !== null ? round1000(Math.min(1, targets.hands / r.handsLive)) : null;
       } else if (k.fromStage) { value = valueOf(r, k.fromStage); target = targets[k.fromStage]; }
       else if (k.violateAt !== undefined) target = k.dir === 'at_most' ? k.violateAt - 1 : k.violateAt;
       const own = k.stage ?? k.fromStage;
-      const front = verdict.state === 'front' ? verdict.front : null;
+      const front = throughputVerdict.front;
       // a stage-throughput KPI breaches only on its OWN bottleneck (below ∧ queue piled): an earlier front red · or its own stages starved
       // (below with an empty queue — the cause is upstream) suppress it · its queue unmeasured = unmeasured (12-18 hole ⑧ ⊕ TC flow sim)
       const mine = [...new Set([k.stage, k.fromStage].filter((x): x is StageId => !!x))].map(id => stages.find(x => x.id === id)!);
@@ -407,14 +438,19 @@ export function foldStageTable(r: StageReadings, landTarget: number, p: StageCap
   for (const s of stages) {
     // #48004 r1 edge: an unreachable target keeps its GUARDIAN resource request while lands are short even when every live hand works
     if (s.red !== true && !(s.unreachable && landShort)) continue;
-    const bound = s.overload ? s.why : resourceBound(p.requests.resourceBound[s.id], r, life, targets.hands);
+    const bound = s.overload || (s.id === 'pregate' && r.checks?.unmeasured) ? s.why : resourceBound(p.requests.resourceBound[s.id], r, life, targets.hands);
     if (bound) requests.push({ to: p.requests.resourceTo, stage: s.id, kind: 'resource', why: `${s.why} · 자원 묶임: ${bound}` });
     if (s.id === 'supply') requests.push({ to: p.requests.demandTo, next: p.requests.demandNext, stage: s.id, kind: 'demand', why: `${s.why} — 지시→칸 수요 공급` });
   }
   return {
     schema: 'stage-capacity-desired@1', at: new Date(nowMs).toISOString(), owner: p.owner, writer: p.writer, landTarget, rates, stages, verdict, organs, requests,
+    ...(pressure ? { throughputVerdict } : {}),
     reviewers: life,
     aux: {
+      checks_unmeasured: r.checks?.unmeasured ?? null, checks_total: r.checks?.total ?? null,
+      hands_demand: demand, hands_expansion_ceiling: expansionCeiling,
+      review_failure_rate: rates.review_pass.raw === null ? null : round1000(1 - rates.review_pass.raw),
+      review_rework_rate: rework === undefined ? null : round1000(rework), hand_submits_per_hour: round1000(1 / rates.hand_pr_cycle_h.value),
       hand_claims_per_hour: r.handOutput?.claimsPerHour ?? null, hand_prs_window: r.handOutput?.windowPrs ?? null,
       hands_live: r.handsLive, idle_with_work: r.idleWithWork, idle_with_work_seats: [...(r.idleWithWorkSeats ?? [])],
       new_branches_per_hour: r.newBranchesPerHour ?? null, pregate_reds_per_hour: r.pregateRedsPerHour, pregate_waiting: r.pregateWaiting,
@@ -438,11 +474,15 @@ export function organFlow(t: StageTable, actor: string, kpi: string): { kpi: str
     : { kpi: k.kpi, dir: k.dir, value: k.value, target: k.target };
 }
 
+function handSupplyLine(t: StageTable, output: OrganKpi): string {
+  return `${output.actor} handoffs/h ${output.value ?? '?'}/${output.target ?? '?'} · claims/h ${t.aux.hand_claims_per_hour ?? '?'} · live hands ${t.aux.hands_live ?? '?'}`;
+}
+
 /** One text line (doctor report · council minutes). */
 export function tableLine(t: StageTable): string {
-  const cell = (s: StageRow) => `${s.id} ${s.value === null ? '?' : round1(s.value)}/${s.target}${s.red ? '🔴' : s.starved ? '⚪' : s.red === false ? '' : '❔'}[${s.queue ?? '?'}]`;
+  const cell = (s: StageRow) => `${s.id} ${s.value === null ? '?' : round1(s.value)}/${s.target ?? '?'}${s.red ? '🔴' : s.starved ? '⚪' : s.red === false ? '' : '❔'}[${s.queue ?? '?'}]`;
   const output = t.organs.find(k => k.kpi === 'hand_prs_per_hour');
-  const supply = output ? ` · DSP handoffs/h ${output.value ?? '?'}/${output.target} · claims/h ${t.aux.hand_claims_per_hour ?? '?'} · live hands ${t.aux.hands_live ?? '?'}` : '';
+  const supply = output ? ` · ${handSupplyLine(t, output)}` : '';
   return `${t.stages.map(cell).join(' → ')} · ${t.verdict.line}${supply}`;
 }
 
@@ -460,7 +500,8 @@ export function councilMinutes(t: StageTable, p: StageCapacityPolicy, nowMs: num
   for (const k of t.organs) {
     if (k.breached !== true) continue;
     const subject = k.kpi === 'review_oldest_queued_min' ? (t.aux.review_queued_oldest as readonly string[] | undefined) ?? [] : [];
-    out.push({ ...(subject.length ? { subject } : {}), key: `organ:${k.actor}:${k.kpi}`, stage: null, owner: k.actor, next: [p.owner], cause: `${k.actor} ${k.kpi} ${k.value} (목표 ${k.dir === 'at_least' ? '≥' : '≤'} ${k.target})`, action: `${k.kpi} 위반 — 자기 레버(self-breach-levers.yaml)를 당기고 결과를 원장에 남긴다`, kpi: k.kpi, verify: met(organMetKey(k.actor, k.kpi)), due });
+    const context = k.kpi === 'hand_prs_per_hour' ? ` · ${handSupplyLine(t, k)}` : '';
+    out.push({ ...(subject.length ? { subject } : {}), key: `organ:${k.actor}:${k.kpi}`, stage: null, owner: k.actor, next: [p.owner], cause: `${k.actor} ${k.kpi} ${k.value} (목표 ${k.dir === 'at_least' ? '≥' : '≤'} ${k.target})${context}`, action: `${k.kpi} 위반 — 자기 레버(self-breach-levers.yaml)를 당기고 결과를 원장에 남긴다`, kpi: k.kpi, verify: met(organMetKey(k.actor, k.kpi)), due });
   }
   for (const q of t.requests) {
     out.push({ key: `request:${q.kind}:${q.stage}`, stage: q.stage, owner: q.to, next: q.next ? [q.next] : [p.owner], cause: q.why, action: q.kind === 'resource' ? 'Check available slots and expand capacity within policy' : `칸 수요 공급 — ${q.next ?? ''} 로 지시→칸`, kpi: `stage_${q.stage}_throughput`, verify: met(`stage_${q.stage}`), due });

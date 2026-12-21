@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-424015": {
+      "expect": "green",
+      "greenSince": "0.4.22 TC-MAIL-424015",
+      "reason": "The synthetic SOLAR-OPTIMIZE supply-hole incident is delegated with evidence and safe resolution boundaries."
+    }
+  }
+}

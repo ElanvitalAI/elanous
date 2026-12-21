@@ -94,6 +94,11 @@ test('warm depth counts queued/launching only, orders current then next, and exc
       { cellId: 'TC-B', version: '0.2.16', title: 'TC other' },
     ] },
   ]);
+  expect(result.proposals).toEqual([
+    { kind: 'cell-proposal', seat: 'MK', cellId: 'CLAIMS1', version: '0.2.15', title: 'Claims' },
+    { kind: 'cell-proposal', seat: 'MK', cellId: 'KNOW-FIND', version: '0.2.16', title: 'Knowledge discovery' },
+    { kind: 'cell-proposal', seat: 'TC', cellId: 'TC-B', version: '0.2.16', title: 'TC other' },
+  ]);
   expect(authorDepthLines(result)).toEqual([
     'MK 6/6 · 대기 0 · 목표 2 · 모자람 2 → CLAIMS1, KNOW-FIND',
     'TC 5/8 · 대기 1 · 목표 5 · 모자람 4 → TC-B',

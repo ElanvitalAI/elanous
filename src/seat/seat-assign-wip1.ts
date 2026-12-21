@@ -35,7 +35,7 @@ export function priorityRank(priority: string | undefined, p: Wip1Policy): numbe
   return at >= 0 ? at : p.priorityOrder.indexOf(p.unrankedAs);
 }
 
-export type HeldCell = Pick<ChecklistItem, 'id' | 'status' | 'owner' | 'priority' | 'updatedAt'> & Partial<Pick<ChecklistItem, 'writer'>>;
+export type HeldCell = Pick<ChecklistItem, 'id' | 'status' | 'owner' | 'priority' | 'updatedAt'> & Partial<Pick<ChecklistItem, 'writer' | 'dispatchKind'>>;
 
 const holderOf = (c: HeldCell, nowMs: number, windowMs: number): string => wipWriterSeat(c, nowMs, windowMs) ?? ownerSeat(c.owner);
 

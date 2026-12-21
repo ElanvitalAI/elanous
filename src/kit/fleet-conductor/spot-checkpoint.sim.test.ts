@@ -63,7 +63,7 @@ test('capsule loop: the notice snapshots once, forced · later polls do not repe
   const loop = startCapsuleCheckpointer({ policy: shipped().capsule, emit: l => lines.push(l),
     snapshot: (reason, force) => { snaps.push(`${reason}|${force}`); return { ref: 'r', head: 'h', line: `CHECKPOINT ${reason}` }; },
     poll: async () => ({ action: 'terminate', time: 't' }), timers: { every: (ms, fn) => { ticks.push({ ms, fn }); return () => undefined; } } });
-  expect(ticks.map(t => t.ms)).toEqual([180_000, 5_000]);
+  expect(ticks.map(t => t.ms)).toEqual([180_000, 1_000]);
   ticks[1]!.fn(); await Promise.resolve(); await Promise.resolve();
   ticks[1]!.fn(); await Promise.resolve();
   expect(snaps).toEqual(['interruption-notice action=terminate time=t|true']);

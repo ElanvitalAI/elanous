@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/phone-relay-paseo": {
+      "expect": "green",
+      "reason": "`phone link` without a tailnet hands out a relay link whose pinned daemon key and /client URL carry a real encrypted request to the host, and a swapped key is refused.",
+      "greenSince": "2026-12-14"
+    }
+  }
+}

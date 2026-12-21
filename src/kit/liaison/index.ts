@@ -11,6 +11,7 @@
 // 세 얼굴: 관측 = 사건 팬아웃 버스 줄(refs incident:<key> ⊕ seat:<구독자> ⊕ liaison:<kind>) ⊕ `<snapshots>/situation.json` ⊕ WORLD·루프 턴의
 //          «상황» 줄 / 판단 근거 = liaison-map.yaml(answerable · sla_min · up · events · kpi_tree) ⊕ throughput-targets.yaml /
 //          수복과 인계 = answerable=false 상대의 대기는 up 으로(fed-state waiting-missing) · 구독 사건의 답은 예산 밖 · lint 빨강 = eln federation lint.
+import { organId } from '../../loop-agent/organ-id.js';
 import { landingPolicy } from '../../loops/rail-landing-policy.js';
 import { lintFlowKpi, type FlowKpiContract } from '../../federation/flow-kpi.js';
 import { readFileSync } from 'node:fs';
@@ -160,6 +161,17 @@ export function parseLiaisonMap(text: string, path = LIAISON_MAP_PATH): { map: L
     const sign = r.sign === '+' || r.sign === '-' ? r.sign : null;
     if (!r.stage || !sign) { errors.push(`kpi_tree.stages: stage and sign (+|-) required (${JSON.stringify(r.stage ?? '?')})`); continue; }
     const w = obj(r.want);
+    for (const bound of ['at_most', 'at_least']) {
+      const ref = w[bound];
+      if (typeof ref === 'string' && ref.startsWith('director-catch.yaml#')) {
+        const { opsNumber } = require('../ops-values/reader.js') as typeof import('../ops-values/reader.js');
+        w[bound] = opsNumber(ref);
+      }
+      if (typeof ref === 'string' && ref.startsWith('hand-triage.yaml#')) {
+        const { triagePolicy } = require('../stall-elan/triage-policy.js') as typeof import('../stall-elan/triage-policy.js');
+        w[bound] = triagePolicy()[ref.split('#')[1]!];
+      }
+    }
     if (w.at_most === '$rail.lag_card_min') w.at_most = landingPolicy().lag_card_min;
     const want: Want | null = 'at_least' in w ? { at_least: w.at_least as number | string } : 'at_most' in w ? { at_most: w.at_most as number | string } : null;
     const ownerDeclared = up(r.owner) || null;
@@ -203,11 +215,11 @@ export function resetLiaisonCacheForTest(): void { cache = null; }
 export interface AliasSource { readonly forwards: ReadonlyMap<string, string>; readonly voices: ReadonlyMap<string, string> }
 /** The main address of `address`: an actor · an old address (forward / automation chain) · a loop voice. Unknown → itself. */
 export function mainAddress(map: LiaisonMap, address: string, aliases?: AliasSource | null): string {
-  let cur = up(address);
+  let cur = organId(address);
   for (let i = 0; i < 8 && !map.actors.has(cur); i++) {
     const next = aliases?.forwards.get(cur) ?? aliases?.voices.get(cur);
     if (!next || next === cur) break;
-    cur = next;
+    cur = organId(next);
   }
   return cur;
 }
@@ -297,6 +309,12 @@ export const originRef = (host: string, id: number): string => `origin:${host}:$
 export interface Situation {
   readonly at: string;
   readonly readyToClaimPerH?: number | null;
+  /** SUPPLY-KPI-PICKABLE-PER-IDLE — BRD's control KPI: the conductor-pickable goals ÷ idle bodies (kit/supply-pickable) · null = unmeasured */
+  readonly pickablePerIdle?: number | null;
+  readonly pickableGoals?: number | null;
+  readonly pickableIdle?: import('../supply-pickable/index.js').IdleBodies | null;
+  readonly pickableWhy?: Readonly<Record<string, number>> | null;
+  readonly pickableFloor?: number | null;
   readonly blockResolveP50Min?: number | null;
   readonly prescriptionConsumeP50Min?: number | null;
   readonly fleetGoalsDonePerHour?: number | null;
@@ -384,7 +402,10 @@ function handSwitchFragment(h: Situation['handSwitch']): string {
 const wantValue = (v: number | string, targets: Readonly<Record<string, number>>): number | null => {
   if (typeof v === 'number') return v;
   const m = /^\$targets\.([a-z_]+)$/u.exec(v);
-  return m && typeof targets[m[1]!] === 'number' ? targets[m[1]!]! : null;
+  if (!m) return null;
+  if (typeof targets[m[1]!] === 'number') return targets[m[1]!]!;
+  // SUPPLY-KPI-PICKABLE-PER-IDLE: a target the situation does not carry (pickable_per_idle) is read from its one source
+  try { return (require('../../loop-agent/v3/agent-yaml.js') as typeof import('../../loop-agent/v3/agent-yaml.js')).standingThroughputTarget(m[1]!); } catch { return null; }
 };
 /** The stage short of its want by the largest relative gap (0..1). Unmeasured stages are skipped. null = every stage meets it. */
 export function weakestStage(map: LiaisonMap, s: Situation): { stage: KpiStage; value: number; want: string; gap: number } | null {
@@ -474,9 +495,9 @@ export function lintLiaisonMap(i: LiaisonLintInput): LiaisonFinding[] {
   const known = (a: string) => map.actors.has(a);
   for (const a of map.actors.values()) {
     if (i.deadOrForwarded.has(a.address)) err('liaison-alias-as-actor', `actors.${a.address}: addresses.yaml says ${a.address} is an old/dead address (→ ${i.deadOrForwarded.get(a.address) || 'nobody'}) — use the main address`);
-    for (const r of [...(a.up ? [a.up] : []), ...a.side, ...a.down, ...(a.deputy ? [a.deputy] : [])]) if (!known(r)) err('liaison-unknown-actor', `actors.${a.address}: ${r} is not an actor`);
+    for (const r of [...(a.up ? [a.up] : []), ...a.side, ...a.down, ...(a.deputy ? [a.deputy] : [])]) if (!known(organId(r))) err('liaison-unknown-actor', `actors.${a.address}: ${r} is not an actor`);
     if (a.answerable !== false && a.slaMin <= 0) err('liaison-sla', `actors.${a.address}: answers (${String(a.answerable)}) but sla_min is ${a.slaMin}`);
-    if (a.deputy === a.address) err('liaison-self-deputy', `actors.${a.address}: deputy is itself — a silent body's mail would have nowhere to go`);
+    if (a.deputy && organId(a.deputy) === a.address) err('liaison-self-deputy', `actors.${a.address}: deputy is itself — a silent body's mail would have nowhere to go`);
     if (a.kind !== 'person' && !a.up) err('liaison-no-up', `actors.${a.address}: no up — a wait on it has nowhere to climb`);
   }
   // ELAN-ADDRESS-FROM-LEDGER B3 (TRIGGER-STEWARD-MULTILANE 3차): an addresses.yaml forward / automation target must reach a liaison
@@ -491,18 +512,18 @@ export function lintLiaisonMap(i: LiaisonLintInput): LiaisonFinding[] {
     }
     if (!loop && seen.has(cur) && i.deadOrForwarded.get(cur)) loop = true;
     if (loop) err('liaison-forward-unknown', `addresses.yaml ${from} → ${target}: forward loop at ${cur} — the mail circles and nobody reads it`);
-    else if (!known(cur)) err('liaison-forward-unknown', `addresses.yaml ${from} → ${target}: reaches ${cur || '(nobody)'}, not a liaison-map actor — the mail has no reader`);
+    else if (!known(organId(cur))) err('liaison-forward-unknown', `addresses.yaml ${from} → ${target}: reaches ${cur || '(nobody)'}, not a liaison-map actor — the mail has no reader`);
   }
   // the up chain ends at a person (no cycle)
   for (const a of map.actors.values()) {
     const seen = new Set<string>(); let cur: Actor | undefined = a;
-    while (cur?.up && !seen.has(cur.address)) { seen.add(cur.address); cur = map.actors.get(cur.up); }
+    while (cur?.up && !seen.has(cur.address)) { seen.add(cur.address); cur = map.actors.get(organId(cur.up)); }
     if (cur && cur.up && seen.has(cur.address)) { err('liaison-up-cycle', `actors.${a.address}: the up chain loops (${[...seen].join(' → ')})`); break; }
   }
   // loop agents ⇄ loop actors · answerable matches the voice budget · up = the agent's L0
   const loopAddr = new Map(i.loopAgents.map(l => [up(l.address), l]));
   for (const l of i.loopAgents) {
-    const a = map.actors.get(up(l.address));
+    const a = map.actors.get(organId(l.address));
     if (!a) { err('liaison-loop-missing', `loop agent ${l.id} (${l.address}) is not an actor in liaison-map.yaml`); continue; }
     if (a.kind !== 'loop') err('liaison-loop-kind', `actors.${a.address}: is loop agent ${l.id} — kind must be loop`);
     const want: Answerable | null = l.voicePerHour === null ? null : l.voicePerHour > 0 ? 'budget' : false;
