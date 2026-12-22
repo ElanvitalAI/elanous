@@ -6571,6 +6571,67 @@ PTY intelligence reaches stage two: elanous works inside Codex and Claude Code, 
 
 ---
 
+# 0.4.24
+
+Source: https://docs.elanous.ai/releases/0-4-24/
+
+## What you get
+
+- **Safer browser automation and consent**: Require confirmation before irreversible browser actions, isolate agent browser profiles by default, organize agent spaces into tab groups, and display agent cursor paths.
+- **Stronger credential and privacy protection**: Support consented autofill from external password managers, autofill SMS one-time passcodes with origin checks and masking, mask sensitive data in browser recordings and captures, and block known secrets from being copied to the clipboard.
+- **Extension security and management**: Review extension permissions before installation, verify signed extension packages, enforce extension allow and block lists, and automatically update extensions at startup and daily.
+- **Expanded browser workflows**: Preview style changes before drafting site edits, recall task-labeled visits locally, and keep the browser unlocked for agents after a restart during a user turn.
+- **More reliable desktop setup and updates**: Check for updates from the menu even when stuck in initial setup, cancel stalled update downloads automatically, resume interrupted Windows updates after a power loss, and keep setup navigation buttons visible inside the window.
+- **Improved Windows, macOS, and classroom experience**: Prevent offline Documents folders from rolling back Windows installations, avoid freezes when disconnecting a class code while preserving student work, add Korean and English localization to the office interface, and improve multi-monitor, HiDPI, accessibility, and Windows IME text input.
+- **Clearer status cards and billing transparency**: Deliver task result cards to Telegram and the terminal, highlight a single clear action when human input is needed, notify before switching to paid credits instead of falling back silently, and prevent silent model swaps or cross-organization API key mismatches.
+- **Video and media editing**: Deliver editable motion source with scoped scene rendering and support subject-aware social video reframing for phone-width screens.
+
+---
+
+# 0.4.23
+
+Source: https://docs.elanous.ai/releases/0-4-23/
+
+## What you get
+
+- Use the browser from chat and other tools to navigate pages, record demonstrations, and replay them as recipes. Page and destination checks help prevent actions on untrusted sites, while vault-backed credential and one-time-code filling keeps sign-ins convenient.
+- Run risky computer and PowerShell tasks in a virtual machine snapshot first, with rollback available if something goes wrong. Verified permission checks also help make screen and input actions safer.
+- Use uBlock Lite in the desktop browser, with browser extensions restricted to an approved set.
+- Get a smoother desktop setup and update experience: Windows can install Git for Codex, and clearer checks help identify signing or update problems on Windows and macOS.
+- Open Atelier as a standalone desktop app, use localized names in menus and exports, and bring your own provider keys for supported creative tools.
+
+## Feat
+
+## Fix
+
+## Security
+
+## Known issues
+
+---
+
+# 0.4.22
+
+Source: https://docs.elanous.ai/releases/0-4-22/
+
+## What you get
+
+- On Windows, you can launch PowerShell without Git Bash, with Git Bash available as an optional install.
+- MCP tool listings now include `update_plan`, making planning tools easier to discover.
+- Screen workflows can be turned into reusable recipes, dry-run, and checked for robustness.
+- If a practice session ends, you’ll receive a notice and can retry it.
+- Windows API replays now require an approved recipe and UI automation, adding a safety check before replay.
+
+## Feat
+
+## Fix
+
+## Security
+
+## Known issues
+
+---
+
 # 0.4.21
 
 Source: https://docs.elanous.ai/releases/0-4-21/
