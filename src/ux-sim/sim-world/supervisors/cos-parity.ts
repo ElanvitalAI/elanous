@@ -83,7 +83,8 @@ async function sceneInbox(ctx: SimWorldScenarioContext): Promise<SimWorldScenari
         if (rep[0]!.body.includes('\n') || !rep[0]!.body.includes(`msg:${id}`)) return fail('one-line-with-id', `seed ${seed}: ${rep[0]!.body}`);
         const waited = Date.parse(rep[0]!.createdAt) - Date.parse(w.store.getMessage(id)!.createdAt);
         if (!(waited >= 0 && waited <= 15 * MIN)) return fail('answer-within-15m', `seed ${seed}: ${waited}`);
-        if (JSON.stringify(receiptStates(w.store, id)) !== '["posted","delivered","seen"]') return fail('receipts-seen', `seed ${seed}: ${JSON.stringify(receiptStates(w.store, id))}`);
+        // ORDER-LEDGER-RECEIPT-SLA (#48459): a replied request records acceptance as well as seen.
+        if (JSON.stringify(receiptStates(w.store, id)) !== '["posted","delivered","seen","accepted"]') return fail('receipts-seen', `seed ${seed}: ${JSON.stringify(receiptStates(w.store, id))}`);
         if (w.store.explicitAck(COS, id) !== 'acked') return fail('acked', `seed ${seed} #${id}`);
       }
       const commit = readBus(w.stateRoot, 'OP').filter(i => i.type === 'commitment' && i.from === COS && i.owner === COS && i.doneWhen === 'OP 앞 판정 우편 0통' && i.refs.includes(`msg:${r}`));
@@ -142,8 +143,7 @@ async function sceneDependencyWait(ctx: SimWorldScenarioContext): Promise<SimWor
   return { ok: true };
 }
 
-/** COS 문 3단 (대표 11-30 08:1x · OPS-RULES «OP 우편 3단 정책 — COS 문»): 100 mails to OP — ① urgent 3 (CEO · P0 · incident) reach OP at
- *  once · ② important 7 (✋ 2 · decision 5) wait in COS's box: 2 ✋ COS can answer (runner-status) are answered and leave · the other 5
+/** COS 문 3단 (대표 11-30 08:1x · OPS-RULES «OP 우편 3단 정책 — COS 문»): 100 mails to OP — ① crown stays at OP; P0 · incident reach the OP organ through COS · ② important 7 (✋ 2 · decision 5) wait in COS's box: 2 ✋ COS can answer (runner-status) are answered and leave · the other 5
  *  become ONE card after the 30-min window (CROWN 12-03 · steward-mail brief_window_min) (no card before it · Jev asked once per row) · ③ routine 90 sit in COS's box and fold into
  *  ONE card · every row handled once · COS's voice answers none of them · the steward stale 16 min → held in COS's box · 121 min → the door opens · the ledger
  *  keeps the original addressee. */
@@ -172,10 +172,12 @@ async function sceneDoor(ctx: SimWorldScenarioContext): Promise<SimWorldScenario
       const routine = Array.from({ length: 90 }, (_, i) => post(door, { from: hands[i % 10]!, to: 'OP', kind: kinds[i % 4]!, intent: 'info', body: `s${seed} 진행 ${i}: 칸 C-${i} 시험 통과` }));
       const box = (seat: string) => (w.store.db.query('SELECT id FROM msg_messages WHERE recipient = ? ORDER BY id').all(seat) as Array<{ id: number }>).map(r => r.id);
       const tierOf = (id: number) => (w.store.getMessage(id)!.refs ?? []).find(r => r.startsWith('door-tier:')) ?? '-';
-      if (JSON.stringify(box('OP')) !== JSON.stringify(urgent)) return fail('op-gets-urgent-only', `seed ${seed}: ${JSON.stringify(box('OP'))}`);
-      if (JSON.stringify(box(COS)) !== JSON.stringify([...runner, ...other, ...routine])) return fail('cos-gets-important-and-routine', `seed ${seed}: ${box(COS).length}`);
+      // OP-SENDERS-REROUTE (#44661): crown remains in the Director box; incidents wake the organ through COS.
+      if (JSON.stringify(box('OP')) !== JSON.stringify(urgent.slice(0, 1))) return fail('op-gets-crown-only', `seed ${seed}: ${JSON.stringify(box('OP'))}`);
+      if (JSON.stringify(box(COS)) !== JSON.stringify([...urgent.slice(1), ...runner, ...other, ...routine])) return fail('cos-gets-urgent-important-and-routine', `seed ${seed}: ${box(COS).length}`);
+      if (urgent.slice(1).some(id => tierOf(id) !== 'door-tier:urgent')) return fail('urgent-to-organ', `seed ${seed}`);
       if ([...runner, ...other].some(id => tierOf(id) !== 'door-tier:important') || routine.some(id => tierOf(id) !== 'door-tier:routine')) return fail('tiers', `seed ${seed}`);
-      if (![...runner, ...other, ...routine].every(id => (w.store.getMessage(id)!.refs ?? []).includes('forwarded-from:OP'))) return fail('ledger-keeps-addressee', `seed ${seed}`);
+      if (![...urgent.slice(1), ...runner, ...other, ...routine].every(id => (w.store.getMessage(id)!.refs ?? []).includes('forwarded-from:OP'))) return fail('ledger-keeps-addressee', `seed ${seed}`);
       const pol = readStewardMailPolicy();
       const reasonOf = (id: number) => { const m = w.store.getMessage(id)!; return stewardRoute({ id, from: m.from, to: 'OP', body: m.body, kind: m.kind ?? null, intent: m.intent ?? null, priority: m.priority ?? null, crownDirective: m.crownDirective ?? null, refs: m.refs ?? [] }, pol)?.reason; };
       if (JSON.stringify(urgent.map(reasonOf)) !== '["crown","p0","p0"]') return fail('urgent-three', `seed ${seed}: ${JSON.stringify(urgent.map(reasonOf))}`);

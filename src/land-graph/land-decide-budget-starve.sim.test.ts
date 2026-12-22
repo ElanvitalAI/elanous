@@ -122,7 +122,9 @@ describe('LAND-DECIDE-BUDGET-STARVE · receipt identity', () => {
   test('the current head is measured once per main sha — not once per older review it is compared with', () => {
     const g = fakeGit();
     const id = createReceiptIdentity({ git: g.git as never, policy: () => POLICY, ensure: () => { g.calls.push('ensure'); } });
-    for (let i = 2; i < 12; i++) expect(id.carries('review-clear', H(i), H(1)).same).toBe(true);
+    // #48918 (LAND-OVERLAP-ONE-FUNCTION): review-clear also reads main overlap on top of identity — these two tests count the identity
+    // measurement only, so they carry a kind that is identity alone (pregate-green).
+    for (let i = 2; i < 12; i++) expect(id.carries('pregate-green', H(i), H(1)).same).toBe(true);
     // 11 distinct heads → 11 merge-bases (the old code paid 20: the current head again for every older head)
     expect(g.calls.filter(c => c === 'merge-base').length).toBe(11);
     expect(g.calls.filter(c => c === 'ensure').length).toBe(11);
@@ -132,9 +134,9 @@ describe('LAND-DECIDE-BUDGET-STARVE · receipt identity', () => {
     const disk = new Map<string, unknown>();
     const store = { get: (k: string) => disk.get(k) as never, set: (k: string, v: unknown) => { disk.set(k, v); } };
     const a = fakeGit();
-    createReceiptIdentity({ git: a.git as never, policy: () => POLICY, store }).carries('review-clear', H(2), H(1));
+    createReceiptIdentity({ git: a.git as never, policy: () => POLICY, store }).carries('pregate-green', H(2), H(1));
     const b = fakeGit();
-    expect(createReceiptIdentity({ git: b.git as never, policy: () => POLICY, store }).carries('review-clear', H(2), H(1)).same).toBe(true);
+    expect(createReceiptIdentity({ git: b.git as never, policy: () => POLICY, store }).carries('pregate-green', H(2), H(1)).same).toBe(true);
     expect(b.calls.filter(c => c === 'merge-base').length).toBe(0);
   });
 

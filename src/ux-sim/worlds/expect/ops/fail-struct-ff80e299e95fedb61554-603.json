@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FAIL-STRUCT-FF80E299E95FEDB61554-603": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "An install with no passing probe rings «Fleet canary below target» while it is undecided. Once an audited decision opens it, the alarm stops repeating and the measured ratio stays 0."
+    }
+  }
+}

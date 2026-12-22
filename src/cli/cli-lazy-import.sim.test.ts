@@ -6,6 +6,9 @@ import { parse } from 'yaml';
 import { withCliStdinFifo } from '../ux-sim/cli-stdin-fifo.js';
 import { simCli } from '../ux-sim/in-process-cli.js';
 import { helpCacheDir, helpCacheKey, readHelpCache, writeHelpCache } from './help-cache.js';
+import { knownGithubCaller } from '../../test/known-github-caller.js';
+
+knownGithubCaller();
 
 /**
  * CLI-LAZY-IMPORT scene — the non-TUI light lane (graphs/policies/cli-lazy-import.yaml).

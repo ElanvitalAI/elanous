@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/GOAL-FLEET-DESKTOP-VIEW-PROOF": {
+      "expect": "green",
+      "reason": "Capsule registry renders two rows and three measured KPI tiles through the real Fleet view tab.",
+      "greenSince": "2026-12-21"
+    },
+    "elan-organ/GOAL-FLEET-DESKTOP-VIEW-EMPTY": {
+      "expect": "green",
+      "reason": "Empty capsule registry renders the explicit empty state and three KPI tiles.",
+      "greenSince": "2026-12-21"
+    },
+    "elan-organ/GOAL-FLEET-DESKTOP-VIEW-HOST-OFFLINE": {
+      "expect": "green",
+      "reason": "Host heartbeat expiry preserves both rows and greys them out.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

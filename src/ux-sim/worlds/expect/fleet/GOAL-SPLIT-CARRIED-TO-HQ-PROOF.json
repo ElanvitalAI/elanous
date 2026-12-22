@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/GOAL-SPLIT-CARRIED-TO-HQ-PROOF": {
+      "expect": "green",
+      "reason": "12-22 828a: a host that knows no HQ hands its split back. HQ writes both cells at the parent's priority and the parent waits for them. RED before: the split was lost.",
+      "greenSince": "2026-12-22 SPLIT-CARRIED-TO-HQ"
+    },
+    "fleet/GOAL-SPLIT-CARRIED-TO-HQ-PROOF-REFUSED": {
+      "expect": "green",
+      "reason": "L2: the board refuses the second cell. The goal goes to autopsy with that cell named, and does not wait.",
+      "greenSince": "2026-12-22 SPLIT-CARRIED-TO-HQ"
+    },
+    "fleet/GOAL-SPLIT-CARRIED-TO-HQ-PROOF-FOREIGN-ROW": {
+      "expect": "green",
+      "reason": "L2: a row that is not a child of the goal. Nothing is written.",
+      "greenSince": "2026-12-22 SPLIT-CARRIED-TO-HQ"
+    },
+    "fleet/GOAL-SPLIT-CARRIED-TO-HQ-PROOF-SPLIT-ALREADY-IN": {
+      "expect": "green",
+      "reason": "L2: the same split came back after its cells landed. The goal does not wait again.",
+      "greenSince": "2026-12-22 SPLIT-CARRIED-TO-HQ"
+    }
+  }
+}

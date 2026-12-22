@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FLEET-DEMAND-ONE-COUNT-PROOF": {
+      "expect": "green",
+      "reason": "12-22 13:29 «impl 0/3817»: HQ load 2.74 per core turned every waiting fleet goal into zero demand, and the hand queue counted the same board again. The forecast reads the conductor's count; HQ load stops only relayed brains above relay_hq_load_per_cpu_max. Using the general overload line or adding the hand queue makes this scene RED.",
+      "greenSince": "2026-12-22 FLEET-DEMAND-ONE-COUNT"
+    }
+  }
+}

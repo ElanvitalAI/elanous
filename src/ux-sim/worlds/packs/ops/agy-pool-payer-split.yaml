@@ -1,0 +1,13 @@
+schema: 1
+world: ops
+scenarios:
+  - id: GOAL-AGY-POOL-PAYER-SPLIT-PROOF
+    module: src/ux-sim/sim-world/ops/agy-pool-payer-split.ts
+  - id: GOAL-AGY-POOL-PAYER-SPLIT-QUOTA
+    module: src/ux-sim/sim-world/ops/agy-pool-payer-split.ts
+  - id: GOAL-AGY-POOL-PAYER-SPLIT-PARTIAL
+    module: src/ux-sim/sim-world/ops/agy-pool-payer-split.ts
+  - id: GOAL-AGY-POOL-PAYER-SPLIT-BOTH
+    module: src/ux-sim/sim-world/ops/agy-pool-payer-split.ts
+  - id: GOAL-AGY-POOL-PAYER-SPLIT-UNMAPPED
+    module: src/ux-sim/sim-world/ops/agy-pool-payer-split.ts

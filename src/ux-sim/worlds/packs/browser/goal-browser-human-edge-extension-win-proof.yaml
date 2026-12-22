@@ -1,0 +1,11 @@
+schema: 1
+world: browser
+scenarios:
+  - id: GOAL-BROWSER-HUMAN-EDGE-EXTENSION-WIN-PROOF
+    module: src/ux-sim/sim-world/browser/GOAL-BROWSER-HUMAN-EDGE-EXTENSION-WIN-PROOF.ts
+  - id: GOAL-BROWSER-HUMAN-EDGE-EXTENSION-WIN-PROOF-missing-extension
+    module: src/ux-sim/sim-world/browser/GOAL-BROWSER-HUMAN-EDGE-EXTENSION-WIN-PROOF.ts
+  - id: GOAL-BROWSER-HUMAN-EDGE-EXTENSION-WIN-PROOF-managed-install
+    module: src/ux-sim/sim-world/browser/GOAL-BROWSER-HUMAN-EDGE-EXTENSION-WIN-PROOF.ts
+  - id: GOAL-BROWSER-HUMAN-EDGE-EXTENSION-WIN-PROOF-old-version
+    module: src/ux-sim/sim-world/browser/GOAL-BROWSER-HUMAN-EDGE-EXTENSION-WIN-PROOF.ts

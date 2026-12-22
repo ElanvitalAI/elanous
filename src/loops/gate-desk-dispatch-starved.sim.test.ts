@@ -12,7 +12,7 @@ import { afterEach, expect, setDefaultTimeout, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { listLaunches, loadRunTimeoutPolicy, parseRunTimeoutPolicy, type RunTimeoutPolicy } from './trigger-launch.js';
+import { listLaunches, loadRunTimeoutPolicy, parseRunTimeoutPolicy, runTimeoutSec, type RunTimeoutPolicy } from './trigger-launch.js';
 import { openTriggerRegistry, registerTrigger, tickTriggers, type TriggerDecl, type TriggerTickDeps } from './trigger-registry.js';
 
 setDefaultTimeout(60_000); // 출처: #45212 sims — 200+ launches on a loaded host exceed bun's 5 s default
@@ -161,4 +161,11 @@ test('parser: start_rate_exempt must be a boolean · absent = counted · the shi
   expect(shipped.startRate?.max).toBeGreaterThan(0); // 출처: #45212 — the start gate itself stays for the think lane
   // fleet-conductor (think · LLM authoring) is a reserve member (FLEET-CONDUCTOR-TICK-STARVED 12-12 · first in line lost to aged ordinary triggers), not the reflex lane
   expect(loadRunTimeoutPolicy().reserve?.graphs).toContain('fleet-conductor');
+});
+
+test('reflex per_graph: a measured exception outlives the lane limit · the others keep it', () => {
+  const shipped = parseRunTimeoutPolicy(readFileSync(join(import.meta.dir, '../..', 'graphs', 'policies', 'trigger-registry.yaml'), 'utf8'));
+  expect(['hq-backup-chain-tail', 'hq-backup-chain-status', 'gate-desk'].map(id => runTimeoutSec(shipped, id, 15, 'reflex'))).toEqual([840, 840, 240]);
+  expect(() => parseRunTimeoutPolicy('version: 1\nrun_timeout: { default_sec: 60, lag_warn_sec: 60, defer_sec: 30 }\n'
+    + 'run_concurrency: { hq_max: 3, reflex_lane: { max: 2, run_timeout_sec: 60, per_graph: { a: 0 } } }\n')).toThrow('per_graph must be a map');
 });

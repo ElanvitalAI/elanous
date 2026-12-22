@@ -75,9 +75,11 @@ export function parseCapacityPolicy(text: string): CapacityPolicy {
 
 // ── ledger rows ────────────────────────────────────────────────────────────────────────────────────────────────────────
 interface RowBase { readonly v: 1; readonly id: string; readonly type: string; readonly at: string; readonly by: string; readonly why: string }
-export interface ScaleReason { readonly queued: number; readonly oldestAgeMin: number; readonly estMin: number; readonly targetMin: number; readonly running: number; readonly room: number; readonly needSlots: number;
+export interface ScaleReason { readonly eligibleHosts?: readonly string[]; readonly hostRoom?: number; readonly capRoom?: number | null; readonly queued: number; readonly oldestAgeMin: number; readonly estMin: number; readonly targetMin: number; readonly running: number; readonly room: number; readonly needSlots: number;
   /** DESK-ROOM-AVOID-HONEST: free slots left out of `room` because every queued job of the group avoids that host · absent = 0. */
-  readonly avoidedRoom?: number; readonly roomZero?: Readonly<Record<string, number>> }
+  readonly avoidedRoom?: number; readonly roomZero?: Readonly<Record<string, number>>;
+  /** Total slots required by service time / target wait, before the fixed scale-request limit. */
+  readonly requiredSlots?: number }
 export interface RequestRow extends RowBase { readonly type: 'request'; readonly kind: 'scale-up' | 'scale-down' | 'reallocate'; readonly lane: string; readonly slots: number; readonly reason: ScaleReason; readonly jobKind?: string; readonly requiredHostTag?: string; readonly excludedHostTag?: string; readonly ttlMin: number; readonly expiresAt: string; readonly leaseIds?: readonly string[] }
 export interface ResponseRow extends RowBase { readonly type: 'response'; readonly requestId: string; readonly requestKind: RequestRow['kind']; readonly lane: string; readonly decision: 'approved' | 'partial' | 'refused' | 'expired'; readonly grantedSlots: number; readonly hosts: readonly string[]; readonly leaseIds: readonly string[]; readonly costEstKrw: number; readonly noCandidateNeed?: number; readonly card?: string; readonly refusalClass?: RefusalClass; readonly cardKey?: string }
 export interface RoomEntry { readonly host: string; readonly slots: number; readonly freeSlots: number; readonly leaseId: string; readonly grantedAt: string; readonly expiresAt: string | null }
@@ -130,6 +132,7 @@ export function estMinutes(jobs: readonly Job[], kind: string, policy: CapacityP
  */
 export function planScale(i: { jobs: readonly Job[]; kinds: JobKinds; policy: CapacityPolicy; room: Readonly<Record<string, number>>; rows: readonly CapRow[]; state: ScaleState; nowMs: number; by?: string; scaleSlotsMax?: number;
   roomZero?: Readonly<Record<string, Readonly<Record<string, number>>>>;
+  /** Why the hosts that carry a tagged kind's tags are closed (reason → hosts). */ kindRoomZero?: Readonly<Record<string, Readonly<Record<string, number>>>>;
   /** Host room per lane before any lane cap (free host slots less desk runners). */ hostRoom?: Readonly<Record<string, number>>;
   /** Capability-filtered free slots by kind, before applying the shared lane cap. */
   kindHostRoom?: Readonly<Record<string, number>>;
@@ -240,7 +243,8 @@ export function planScale(i: { jobs: readonly Job[]; kinds: JobKinds; policy: Ca
     const prev = i.state.lanes[key] ?? { overSince: memberPrev.length ? Math.min(...memberPrev) : null, emptySince: null };
     // A wall-clock rollback must not leave hysteresis anchored in the future indefinitely.
     const m: LaneMemory = { overSince: over ? Math.min(prev.overSince ?? now, now) : null, emptySince: laneIdle ? Math.min(prev.emptySince ?? now, now) : null };
-    const reason: ScaleReason = { roomZero: i.roomZero?.[lane], queued: queuedJobs.length, oldestAgeMin: Math.round(oldest * 10) / 10, estMin: Math.round(estMax * 10) / 10, targetMin: Number.isFinite(targetMin) ? targetMin : 0, running, room, needSlots, ...(avoidedRoom > 0 ? { avoidedRoom } : {}) };
+    const eligibleHosts = Object.entries(groupFree ?? {}).filter(([host, free]) => free > 0 && queuedJobs.some(job => (hostFree || taggedFree?.[job.kind]?.[host] !== undefined) && !jobAvoidNow(job, i.kinds.desk, now).avoid.has(host))).map(([host]) => host);
+    const reason: ScaleReason = { eligibleHosts, hostRoom, capRoom: capLeft, roomZero: i.roomZero?.[lane], queued: queuedJobs.length, oldestAgeMin: Math.round(oldest * 10) / 10, estMin: Math.round(estMax * 10) / 10, targetMin: Number.isFinite(targetMin) ? targetMin : 0, running, room, needSlots, requiredSlots: Math.ceil(load + activeSlots), ...(avoidedRoom > 0 ? { avoidedRoom } : {}) };
     const held = (roomRow?.lanes[lane] ?? []);
     const heldSlots = held.reduce((s, h) => s + h.slots, 0);
     const busy = [...pending, ...requests].some((r) => r.lane === lane);
@@ -263,15 +267,23 @@ export function planScale(i: { jobs: readonly Job[]; kinds: JobKinds; policy: Ca
     // A full step of pregate pressure confirmed on the next tick need not wait out the normal blip filter.
     const urgentPregate = lane === 'pregate' && needSlots >= policy.stepMaxSlots
       && prev.overSince !== null && now > prev.overSince;
+    // Confirmed urgent pregate demand must still reach guardian facts; spare room alone is not proof of underfill.
+    // Once scale-up is refused, use the existing room/recovery path instead of repeating that request.
+    const refusedWithRoom = room > 0 && i.rows.some(r => r.type === 'response' && r.decision === 'refused'
+      && i.rows.some(q => q.type === 'request' && q.id === r.requestId && q.lane === lane && q.kind === 'scale-up'));
     if (kind && capabilityBlocked) {
-      action = `${askKind}: blocked on capability ${kind.requiredHostTag} · ${reason.queued} queued`;
-      if (!busy && cooled && !capBound) {
+      // 12-22: «blocked on capability» read as «no host has it» while every capable host was only full. Say why those hosts are closed.
+      const closed = Object.entries(i.kindRoomZero?.[kind.id] ?? {}).map(([why, n]) => `${why} ${n}`).join(' · ');
+      action = closed ? `${askKind}: no room for ${kind.requiredHostTag} (its hosts: ${closed}) · ${reason.queued} queued`
+        : `${askKind}: blocked on capability ${kind.requiredHostTag} · ${reason.queued} queued`;
+      if (!busy && cooled && !capBound && room <= 0) {
         const slots = Math.min(Math.max(Math.min(...kindsIn.map((k) => k.slots)), Math.ceil(needSlots)), policy.stepMaxSlots, limit, headroom ?? Infinity);
         requests.push({ ...base, id: rid('request', now, `${lane}-up`), type: 'request', kind: requestKind, slots,
           jobKind: askKind, requiredHostTag: kind.requiredHostTag, excludedHostTag: kind.excludedHostTag, why: requestKind === 'reallocate' ? `lease-held: reallocate existing idle test slots · ${action}` : action });
       }
     } else if (over && m.overSince !== null && (urgentPregate || now - m.overSince >= policy.scaleUpAfterMin * MIN)) {
       if (capBound) action = `over · cap-bound (cap room ${capLeft} ≤ host room ${hostRoom}) · raise the stage-slots cap, not hosts`;
+      else if (room > 0 && (!urgentPregate || refusedWithRoom)) action = 'over · dispatcher underfill with usable room';
       else if (busy) action = 'over · waiting answer';
       else if (!cooled) action = 'over · cooldown';
       else {

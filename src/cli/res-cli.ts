@@ -1,3 +1,4 @@
+import { join } from 'node:path';
 // RES-POLICY-GUARDIAN — `eln res …`: the RES kingdom's policy, guardian patrol, shadow comparison and judgment capsule.
 //   res policy show|check   — the single policy every seat/tool reads; in-policy = no RES approval (`res.policy allowed {rule}`)
 //                             `check --actual <v> --actor <who>` = a decision point records the pair (guardian ⊕ actual) itself
@@ -283,11 +284,31 @@ export function registerResCommands(program: Command): void {
       console.log(`lease ${l.id} requested · ${l.host} ttl ${l.ttlMin}m — res-burst-lease activates it on the next trigger tick`);
     });
   // RES-CAPACITY-LEASE (대표 11-25 22:4x): ask for a SIZE, the planner picks the host and the lease graph readies it.
-  const capacityRun = async (req: import('../res-graphs/capacity.js').CapacityRequest, opts: { json?: boolean; dryRun?: boolean; root?: string; discover?: boolean }) => {
+  const capacityRun = async (req: import('../res-graphs/capacity.js').CapacityRequest, opts: { json?: boolean; dryRun?: boolean; root?: string; discover?: boolean; regular?: boolean; provider?: string; apply?: boolean }) => {
     const cap = await import('../res-graphs/capacity.js');
     const r = await leaseRoot(opts); const now = new Date();
     if (opts.discover) cap.discoverCatalog(r, now);
     const d = cap.planCapacity(r, req, now);
+    if (!(d.outcome === 'picked' && d.picks.every(p => p.tier === 1))) {
+      if (req.count !== 1 || req.cpu || opts.apply === false) throw Error('Cloud supply requires one RAM-sized lifecycle request with apply enabled');
+      if (opts.dryRun) { console.log(JSON.stringify({ outcome: 'plan', order: 'local > spot > approved fixed', regular: !!opts.regular })); return; }
+      const sw = await import('../res-graphs/spot-workers.js');
+      const vm = (await import('../res-graphs/vm-lease.js')).loadVmPolicy();
+      const deps = sw.liveDeps(opts.root ? { input: { vars: { stateRoot: r, seatState: join(r, 'seat') } } } : {});
+      deps.root = r;
+      if (opts.provider && opts.provider !== 'auto') deps.policy = { ...deps.policy,
+        offers: deps.policy.offers.filter(o => o.provider === opts.provider), replaceOffers: deps.policy.replaceOffers.filter(o => o.provider === opts.provider) };
+      await sw.nodeFacts(deps);
+      const out = await sw.nodeLaunch(deps, undefined, { ...req, localRefusals: d.rejected, regular: !!opts.regular, budgetUsd: req.budgetUsd ?? vm.caps.budgetUsdPerLease });
+      if (out.outcome === 'ok' && typeof out.host === 'string') {
+        if ((await sw.nodeJoin(deps, out.host)).outcome !== 'ok' || (await sw.nodeOnboard(deps, out.host)).outcome !== 'ok') {
+          out.outcome = 'fail'; out.why = 'Readiness pending; GUARDIAN and HEAL retain the fleet row';
+        }
+      }
+      console.log(JSON.stringify(out));
+      if (out.outcome !== 'ok') process.exitCode = 2;
+      return;
+    }
     const leases = d.outcome === 'picked' && !opts.dryRun ? cap.commitCapacity(r, req, d, now) : [];
     if (opts.json) { await writeStdoutJson(JSON.stringify({ request: req, decision: d, leases }, null, 2) + '\n'); }
     else {
@@ -296,8 +317,7 @@ export function registerResCommands(program: Command): void {
       if (d.outcome === 'picked' && opts.dryRun) console.log('(dry run — no lease written)');
     }
     const { debug } = await import('../debug/log.js');
-    debug.log('res.capacity', d.outcome, { ramGiB: req.ramGiB, count: req.count, hosts: d.outcome === 'refused' ? [] : d.picks.map(p => p.host) });
-    if (d.outcome !== 'picked') process.exitCode = d.outcome === 'needs-ceo' ? 3 : 2;
+    debug.log('res.capacity', d.outcome, { ramGiB: req.ramGiB, count: req.count, hosts: d.picks.map(p => p.host) });
   };
   // GUARDIAN-SERVICE-HOST (OP 12-10 16:0x): the door's service shape — request → reconcile (ensure steps) → active · stop → 잔재 0.
   const serviceDeps = async (log: (l: string) => void) => {
@@ -482,15 +502,17 @@ export function registerResCommands(program: Command): void {
     .option('--count <n>', 'machines', '1').option('--budget <usd>', 'cloud spend this request may use without a CEO card')
     .requiredOption('--reason <text>', 'why').option('--requester <seat>', 'who asked', process.env.ELANOUS_TRACK ?? 'OP')
     .option('--discover', 'refresh the host catalog (ssh/cloud map) first').option('--dry-run', 'decide only').option('--json').option('--root <dir>', 'state root (tests)')
-    .option('--provider <name>', 'vm: make a machine with this provider adapter (res-vm-providers.yaml: azure · aws · gcp)')
+    .option('--provider <name>', 'auto (default) | aws | gcp | azure; Windows uses the Azure VM adapter')
     .option('--os <os>', 'linux (default) | windows11 | windows-server — a provider without that image refuses by name')
-    .option('--size <sku>', 'vm: a priced size from res-vm-providers.yaml (default: the provider default)').option('--regular', 'vm: pay-as-you-go instead of spot')
+    .option('--size <sku>', 'vm: a priced size from res-vm-providers.yaml (default: the provider default)').option('--regular', 'allow fixed fallback after spot exhaustion (explicit lifecycle request)')
     .option('--admin-from <cidr...>', 'vm: extra admin (RDP/ssh) source CIDRs (never wider than /8)')
     .action(async (opts: { ram?: string; cpu?: string; ttl: string; count: string; budget?: string; reason: string; requester: string; discover?: boolean; dryRun?: boolean; json?: boolean; root?: string;
       kind?: string; name?: string; dns?: string; secret?: string[]; apply?: boolean; provider?: string; os?: string; size?: string; regular?: boolean; adminFrom?: string[] }) => {
       if (opts.kind === 'service') { await serviceRequest(opts); return; }
-      if ((opts.provider || opts.os) && await vmRequest(opts)) return;
+      if ((opts.os && opts.os !== 'linux') && await vmRequest(opts)) return;
+      if (opts.provider && !['auto', 'aws', 'gcp', 'azure'].includes(opts.provider)) throw Error('Unknown supply provider');
       if (opts.kind && opts.kind !== 'capacity') { console.error(`--kind must be capacity or service (got ${opts.kind})`); process.exitCode = 2; return; }
+      if (opts.size || opts.adminFrom) throw Error('Linux supply uses --ram and policy-managed admin access');
       if (!opts.ram) { console.error('--ram is required for a capacity lease (or --kind service)'); process.exitCode = 2; return; }
       const { parseSize } = await import('../res-graphs/capacity.js');
       await capacityRun({ ramGiB: parseSize(opts.ram), cpu: opts.cpu ? Number(opts.cpu) : null, ttlMin: parseTtl(opts.ttl), count: Number(opts.count),

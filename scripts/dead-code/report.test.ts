@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { analyzeReachability, inventoryRoots, renderMarkdown, trackedModules } from './report.ts';
+import { analyzeReachability, inventoryRoots, renderMarkdown, trackedModules } from './report.js';
 
 let root: string;
 const put = (file: string, text: string) => {

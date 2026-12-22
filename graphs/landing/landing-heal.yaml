@@ -17,7 +17,7 @@ loop:
   description: 수리 레인(반복 거절·stale-base PR 을 main 에 맞춰 수리 push) ⊕ 하니스 PR의 must-fix와 착지 뒤 검증 필요성 관측
   owner: TC # org duty «landing» — failure cards (goal deadline) go here
   trigger:
-    cron: '*/10 * * * *'   # REPAIR-THROUGHPUT (대표 12-01 10:2x): */30 → */10 · a new churn refusal does not wait — graphs/triggers/landing-repair.yaml
+    cron: '7,37 * * * *'   # TRIGGER-CADENCE-FITS (12-22): one run takes 18.8 min · */10 really ran every 60 min · a new churn refusal does not wait — graphs/triggers/landing-repair.yaml
   goal:
     kind: file-mtime
     path: '{stateRoot}/land-graph/repair-lane.json'

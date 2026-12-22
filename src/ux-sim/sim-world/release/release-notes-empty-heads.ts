@@ -19,7 +19,7 @@ function git(cwd: string, ...args: string[]) {
   return execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', env: GIT_ENV }).trim();
 }
 
-type Sample = 'normal' | 'empty' | 'customer' | 'path' | 'secret' | 'unchanged';
+type Sample = 'normal' | 'empty' | 'customer' | 'path' | 'secret' | 'unchanged' | 'not-yet' | 'only-not-yet';
 
 async function drive(root: string, sample: Sample) {
   const repo = join(root, 'repo');
@@ -65,6 +65,9 @@ async function drive(root: string, sample: Sample) {
   const output: Record<Sample, string> = {
     normal: SUMMARY, empty: '<!-- nothing -->', customer: '- Improved support for Example Customer.',
     path: '- Inspect /Users/host-a/private/logs.', secret: '- Use Authorization: Bearer sample_secret_value_0123456789.', unchanged: '',
+    // The first sentence is the public 0.4.23 text.
+    'not-yet': '- Use the browser from chat and other tools to navigate pages, record demonstrations, and replay them as recipes. Page and destination checks help prevent actions on untrusted sites.\n- The desktop reconnects after sleep.',
+    'only-not-yet': '- Run a recorded recipe again with one click.',
   };
   const deps: ExecDeps = {
     stateRoot: root, planOptions, now, mode: () => 'live', detect: async () => null, alive: () => false,
@@ -157,6 +160,19 @@ export const simWorldScenarios = [
         && result.publishedNotes?.includes('## What you get\n\n- The desktop reconnects after sleep.')
         && result.started.indexOf('notes-public') >= 0 && result.started.indexOf('publish') > result.started.indexOf('notes-public');
       return ok ? { ok: true } : { ok: false, diff: JSON.stringify(result) };
+    },
+  },
+  {
+    id: 'RELEASE-NOTES-NOT-YET',
+    title: 'A landed feature that does not work yet is told to the summary and dropped if it says so anyway, without stopping the release',
+    async run(ctx) {
+      const claimed = await drive(join(ctx.universeRoot, 'claimed'), 'not-yet');
+      const only = await drive(join(ctx.universeRoot, 'only'), 'only-not-yet');
+      ctx.recorder.event('release.notes-not-yet', { published: claimed.publishedNotes });
+      const ok = (claimed.prompts[0] ?? '').includes('These do not work yet') && !claimed.failure && claimed.started.includes('publish')
+        && claimed.publishedNotes === '# Elanous 0.4.16\n\n## What you get\n\n- Page and destination checks help prevent actions on untrusted sites.\n- The desktop reconnects after sleep.\n\n## Fix\n'
+        && only.started.includes('publish') && only.publishedNotes === '# Elanous 0.4.16\n\n## What you get\n\n- This release includes stability and usability improvements.\n\n## Fix\n';
+      return ok ? { ok: true } : { ok: false, diff: JSON.stringify({ claimed, only }) };
     },
   },
 ] satisfies readonly SimWorldScenario[];

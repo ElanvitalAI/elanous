@@ -49,11 +49,12 @@ test('fast lane → desk → ten pull measurements → nine green, one new ratch
     const scale = planScale({ jobs: store.list(), kinds, policy: loadCapacityPolicy(), room: {}, rows: [], state: { lanes: {} }, nowMs });
     const capacity = loadCapacityPolicy();
     const demand = Math.ceil(cars.length * capacity.estDefaultMin['cheap-check']! / capacity.targetWaitMin['cheap-check']!);
-    expect(scale.lanes.find(l => l.lane === 'pregate' && l.queued === cars.length)?.needSlots).toBe(demand);
+    expect(scale.lanes.find(l => l.lane === 'cheap-check' && l.queued === cars.length)?.needSlots).toBe(demand);
     const host = randomUUID();
-    const desk = dispatchOnce(store, kinds, { nowMs, runnerHost: host, alive: () => true, kill() {},
-      room: lane => lane === 'pregate' ? [{ host, free: cars.length, slotCap: cars.length }] : [], launch: () => process.pid });
-    expect(desk.launched).toHaveLength(cars.length);
+    // one tick starts a bounded number (job-kinds admission.new_per_tick)
+    const launched = cars.flatMap(() => dispatchOnce(store, kinds, { nowMs, runnerHost: host, alive: () => true, kill() {},
+      room: lane => lane === 'cheap-check' ? [{ host, free: cars.length, slotCap: cars.length }] : [], launch: () => process.pid }).launched);
+    expect(launched).toHaveLength(cars.length);
     const policy = { ...loadPregateRatchet()!, tests: ['guard.test.ts'] };
     const rows = store.list().map(job => {
       const id = randomUUID().replaceAll('-', '');

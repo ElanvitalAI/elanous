@@ -49,10 +49,15 @@ export interface PullEvent { readonly kind: string; readonly [k: string]: unknow
 
 const minutesSince = (now: Date, iso: string | undefined): number => (iso ? (now.getTime() - Date.parse(iso)) / 60_000 : Infinity);
 
-/** The hosts to pull now: each host of a placed ship-mode batch — or one the conductor lost less than `after_lost_min` ago (a host
+/** CAPSULE-HANDOVER-EDGES: a subagent or child harness body names its work in checkpoint refs on every host, so HQ keeps a copy from every
+ *  host — a fixed host nobody may take back can still die. */
+export const keepsCheckpoint = (b: { readonly ship?: boolean; readonly executionPath?: string }): boolean =>
+  b.ship === true || b.executionPath === 'subagent' || b.executionPath === 'capsule';
+
+/** The hosts to pull now: each host of a placed batch whose bodies keep checkpoints — or one the conductor lost less than `after_lost_min` ago (a host
  *  that answers again still hands over its last checkpoint) — due by `every_min` (`notice_every_min` under a going-away fact). */
 export function hostsDue(l: LedgerView, s: CheckpointState, p: SpotCheckpointPolicy['hq'], now: Date, ports: Pick<CheckpointPorts, 'goingAway'>): string[] {
-  const live = (b: LedgerView['batches'][string]): boolean => (b.ship === true || (b.executionPath === 'mission' && ports.goingAway(b.host))) &&
+  const live = (b: LedgerView['batches'][string]): boolean => (keepsCheckpoint(b) || (b.executionPath === 'mission' && ports.goingAway(b.host))) &&
     (b.state === 'placed' || (b.state === 'lost' && minutesSince(now, b.lostAt) < p.afterLostMin));
   const hosts = [...new Set(Object.values(l.batches).filter(live).map(b => b.host))];
   const due = hosts.filter(h => minutesSince(now, s.hosts[h]?.pulledAt) >= (ports.goingAway(h) ? p.noticeEveryMin : p.everyMin));
@@ -61,6 +66,10 @@ export function hostsDue(l: LedgerView, s: CheckpointState, p: SpotCheckpointPol
   const last = (h: string): number => { const t = s.hosts[h]?.pulledAt; return t ? Date.parse(t) : 0; };
   return due.sort((a, b) => Number(ports.goingAway(b)) - Number(ports.goingAway(a)) || last(a) - last(b) || a.localeCompare(b));
 }
+
+export const checkpointRow = (p: Pick<SpotCheckpointPolicy['hq'], 'fetchRefPrefix'>, host: string, ref: PulledRef, now: Date): CheckpointRow => ({ host,
+  branch: parkBranch(ref.goal, ref.head), step: ref.reason ?? 'checkpoint', goal: ref.goal, ref: `${p.fetchRefPrefix}${host}/${ref.goal}`,
+  head: ref.head, base: ref.base, reason: ref.reason, at: now.toISOString() });
 
 /** One pull tick. Mutates `s` · returns the events. A checkpoint is kept only for a goal still placed on that host. */
 export function checkpointPass(input: { ledger: LedgerView; state: CheckpointState; policy: SpotCheckpointPolicy['hq']; now: Date; ports: CheckpointPorts }):
@@ -88,7 +97,7 @@ export function checkpointPass(input: { ledger: LedgerView; state: CheckpointSta
       if (!g || g.host !== host || (g.status !== 'placed' && g.status !== 'verified')) continue;
       const prev = s.goals[ref.goal];
       if (prev && prev.host === host && prev.head === ref.head) continue;
-      s.goals[ref.goal] = { host, branch: parkBranch(ref.goal, ref.head), step: ref.reason ?? 'checkpoint', goal: ref.goal, ref: `${p.fetchRefPrefix}${host}/${ref.goal}`, head: ref.head, base: ref.base, reason: ref.reason, at: now.toISOString() };
+      s.goals[ref.goal] = checkpointRow(p, host, ref, now);
       const notice = (ref.reason ?? '').startsWith('interruption-notice');
       events.push({ kind: notice ? 'checkpoint-notice' : 'checkpoint', host, cell: ref.goal, head: ref.head, reason: ref.reason });
     }
@@ -96,10 +105,11 @@ export function checkpointPass(input: { ledger: LedgerView; state: CheckpointSta
   return { pulled, failed, deferred, events };
 }
 
-/** The checkpoint a re-placed goal resumes from: a host-fault re-place (cls infra) ⊕ a checkpoint taken on ANOTHER host. */
-export function resumeFor(s: CheckpointState, g: { readonly id: string; readonly cls?: string }, host: string): CheckpointRow | null {
+/** The checkpoint a re-placed goal resumes from: a host-fault re-place (cls infra) ⊕ a checkpoint taken on ANOTHER host. A goal
+ *  promoted to a heavier body continues from the lighter body's work on any host, its own included. */
+export function resumeFor(s: CheckpointState, g: { readonly id: string; readonly cls?: string; readonly promotion?: unknown }, host: string): CheckpointRow | null {
   const ck = s.goals[g.id];
-  if (!ck || g.cls !== 'infra' || ck.host === host) return null;
+  if (!ck || g.cls !== 'infra' || (ck.host === host && !g.promotion)) return null;
   return ck;
 }
 
@@ -181,9 +191,12 @@ export function liveFetchCheckpoints(host: string, input: { policy: SpotCheckpoi
 
 /** push the checkpoint commit from the store into the next host's fleet checkout (HQ's ssh · a new ref per head · never forced). */
 export function liveSeedResume(host: string, ck: CheckpointRow, input: { policy: SpotCheckpointPolicy; storeAbs: string; remoteRepo: string; url?: (host: string) => string }):
-  { ok: true; ref: string } | { ok: false; detail: string } {
+  { ok: true; ref: string } | { ok: false; detail: string; broken?: true } {
   if (!SAFE.test(host) || !SAFE.test(ck.goal) || !/^[0-9a-f]{40}$/.test(ck.head)) return { ok: false, detail: 'unsafe host, goal or head' };
   const ref = resumeRefOf(input.policy.hq, ck);
   const r = gitIn(input.storeAbs, input.policy.hq)(['push', '-q', input.url ? input.url(host) : `${host}:${input.remoteRepo.replace(/^~\//, '')}`, `${ck.head}:${ref}`, ...(ck.branch ? [`${ck.head}:refs/heads/${parkBranch(ck.goal, ck.head)}`] : [])]);
-  return r.status === 0 ? { ok: true, ref } : { ok: false, detail: why('push', r) };
+  if (r.status === 0) return { ok: true, ref };
+  // A door that is shut opens again; work HQ cannot read any more never comes back, on this host or another.
+  const gone = gitIn(input.storeAbs, input.policy.hq)(['rev-list', '--objects', '--quiet', ck.head, ...(ck.base ? ['--not', ck.base] : [])]).status !== 0 && existsSync(input.storeAbs);
+  return { ok: false, detail: why('push', r), ...(gone ? { broken: true as const } : {}) };
 }

@@ -27,15 +27,18 @@ import { selectFrom, tryHostTagSchema, type HostTagSchema } from './host-tags.js
 import { capacityRouteOrder, loadCapacityPolicy, validDiskFreeMb, type CapacityPolicy } from './capacity.js';
 import { eligibleKnob, eligibleOverride } from './cap-knobs.js';
 
-export const ROUTE_PURPOSES = ['pregate', 'full-gate', 'tsc', 'test-run', 'ta-launch', 'hand-placement', 'review', 'burst'] as const;
+export const ROUTE_PURPOSES = ['pregate', 'cheap-check', 'full-gate', 'tsc', 'test-run', 'ta-launch', 'hand-placement', 'review', 'burst'] as const;
 export type RoutePurpose = typeof ROUTE_PURPOSES[number];
+/** The routes the gate desk borrows judge bodies from. The evidence door admits a desk-reserved host by the same list, so a host
+ *  the desk may pick is never refused at the door (E4-RESERVED-HOST-ROUTE). */
+export const JUDGE_BODY_PURPOSES = ['pregate', 'hand-placement'] as const satisfies readonly RoutePurpose[];
 export const isRoutePurpose = (v: unknown): v is RoutePurpose => typeof v === 'string' && (ROUTE_PURPOSES as readonly string[]).includes(v);
 
 export const PURPOSE_ROLE: Readonly<Record<RoutePurpose, HostRole>> = {
-  pregate: 'gate', 'full-gate': 'gate', tsc: 'gate', 'test-run': 'test', 'ta-launch': 'hand', 'hand-placement': 'hand', review: 'review', burst: 'burst',
+  'cheap-check': 'hand', pregate: 'gate', 'full-gate': 'gate', tsc: 'gate', 'test-run': 'test', 'ta-launch': 'hand', 'hand-placement': 'hand', review: 'review', burst: 'burst',
 };
 /** Purposes that are heavy (never on the HQ host whatever its roles say). */
-const HEAVY: ReadonlySet<RoutePurpose> = new Set(['pregate', 'full-gate', 'tsc', 'test-run', 'review', 'burst']);
+const HEAVY: ReadonlySet<RoutePurpose> = new Set(['pregate', 'cheap-check', 'full-gate', 'tsc', 'test-run', 'review', 'burst']);
 
 export interface Eligibility { readonly host: string; readonly ok: boolean; readonly why: string; readonly fact: HostFact }
 
@@ -56,7 +59,7 @@ export function newWorkHold(target: string, facts: ResourceFacts = resourceFacts
 }
 
 /** Purposes gated by the spot boot repository probe. */
-const BOOT_GATED: ReadonlySet<RoutePurpose> = new Set(['pregate', 'tsc']);
+const BOOT_GATED: ReadonlySet<RoutePurpose> = new Set(['pregate', 'cheap-check', 'tsc']);
 
 /** Pure: is this host routable for the purpose, and why not. */
 export function eligibility(f: HostFact, purpose: RoutePurpose, schema: HostTagSchema | null = tryHostTagSchema(), gate = liveReadinessGate(), nowMs = Date.now()): Eligibility {

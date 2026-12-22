@@ -6,6 +6,9 @@ import { collectPriorDraftFindings, goalTitleFromTargetGoalFile, type PriorDraft
 import { runSelfImplement, type ReviewDiffContext } from './orchestrator.js';
 import { format } from '../agent-substrate/pr-comment-meta.js';
 import { seams as testSeams } from './test-seams.js';
+import { knownGithubCaller } from '../../test/known-github-caller.js';
+
+knownGithubCaller();
 
 const now = new Date().toISOString();
 const base = { title: '같은 골', state: 'OPEN', isDraft: true, createdAt: now, mergedAt: null } as const;

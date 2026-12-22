@@ -1,0 +1,9 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: GOAL-OFFICE-RELAY-EXCEL-COM-STEP-PROOF
+    module: src/ux-sim/sim-world/desktop/office-relay-excel-com-step.ts
+  - id: GOAL-OFFICE-RELAY-EXCEL-COM-STEP-MISSING-APP
+    module: src/ux-sim/sim-world/desktop/office-relay-excel-com-step.ts
+  - id: GOAL-OFFICE-RELAY-EXCEL-COM-STEP-LOCKED
+    module: src/ux-sim/sim-world/desktop/office-relay-excel-com-step.ts

@@ -39,7 +39,7 @@ test('Scene 4 through release roster-reconcile: rollback, 28 repairs and a clean
     mkdirSync(dirname(file), { recursive: true });
     const queue = [1, 2, 3, 4, 5].map(n => `${46000 + n}|queued\n`).join('') + '47001|keep\n';
     writeFileSync(file, queue);
-    const snapshot = snapshotPath(root, { slug: null });
+    const snapshot = snapshotPath(root, { slug: null, cwd: repo });
     mkdirSync(dirname(snapshot), { recursive: true });
     const run = () => simCli(['--config-dir', root, 'release', 'roster-reconcile', '--version', version, '--repo', repo, '--json'],
       { mode: 'spawn', stateRoot: root, allowPaths: [['release', 'roster-reconcile']],

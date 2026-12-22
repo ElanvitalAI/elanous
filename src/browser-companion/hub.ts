@@ -11,9 +11,10 @@
 // `eln secret` vault in this process after the person allowed it in the side panel (once · always · no), and sets the values
 // from an isolated world through the CDP relay. Results, log lines and receipts carry the host and field names only.
 
-import { permitsNavigation, handoffRequired } from '../browser-shared/page-trust.js';
+import { companionReadiness } from './edge-readiness.js';
+import { permitsNavigation, handoffRequired, webOrigin } from '../browser-shared/page-trust.js';
 import { browserCursor, trimDecided, type CursorStatus } from '../browser-shared/browser-agent-cursor.js';
-import { browserRunContext } from '../browser-world/receipts.js';
+import { browserRunContext, receiptCursorPoint } from '../browser-world/receipts.js';
 import { krDocsAttachmentExpression } from '../browser-shared/kr-docs-page.js';
 import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -29,6 +30,7 @@ import {
 } from '../browser-shared/browser-agent-actions.js';
 import { credentialHostFor, credentialIds, fillSavedSignIn, savedSignInWhat, SiteConsent, type ConsentAnswer, type SiteVault } from '../browser-shared/site-credentials.js';
 import { verifyCompanionMemberAccount } from './member-account.js';
+import { rotatePassword, settlePasswordRotation } from './password-rotation.js';
 import { liveSiteVault } from './site-vault.js';
 import {
   checkPairingCode,
@@ -76,7 +78,7 @@ const STATUS: Record<CompanionErrorCode, number> = {
 };
 
 
-interface Socket { send(text: string): unknown; close(code?: number, reason?: string): unknown; data: { authed: boolean; browser: string; relayDrive?: true } }
+interface Socket { send(text: string): unknown; close(code?: number, reason?: string): unknown; data: { authed: boolean; token?: string; browser: string; browserVersion?: string; relayDrive?: true } }
 
 export interface HubOptions {
   policy?: CompanionPolicy;
@@ -180,7 +182,7 @@ export class CompanionHub {
 
   start(): { port: number; code: string } {
     const hub = this;
-    this.server = Bun.serve<{ authed: boolean; browser: string; relayDrive?: true }, never>({
+    this.server = Bun.serve<{ authed: boolean; token?: string; browser: string; browserVersion?: string; relayDrive?: true }, never>({
       hostname: '127.0.0.1',
       port: this.opts.port ?? this.policy.hub.port,
       async fetch(req, server) {
@@ -273,6 +275,12 @@ export class CompanionHub {
         this.pairing = newPairingCode(this.policy.pairing.codeDigits, this.now()); // a code pairs once
         this.log('[companion] paired a new extension');
       }
+      // A profile that reconnects by itself never takes over from another one the person connected; its own stale socket is replaced.
+      if (msg.resume === true && this.ext && this.ext !== ws && this.ext.data.token !== token) {
+        this.log('[companion] kept the connected profile; another one tried to reconnect by itself');
+        ws.close(4002, 'another profile is connected');
+        return;
+      }
       this.welcome(ws, token, msg);
       return;
     }
@@ -300,10 +308,12 @@ export class CompanionHub {
     }
   }
 
-  private welcome(ws: Socket, token: string, connection: { browser?: unknown; relayDrive?: unknown }, receipt: AccountPairingReceipt | null = null): void {
+  private welcome(ws: Socket, token: string, connection: { browser?: unknown; browserVersion?: unknown; relayDrive?: unknown }, receipt: AccountPairingReceipt | null = null): void {
     ws.data.authed = true;
+    ws.data.token = token;
     ws.data.relayDrive = connection.relayDrive === true ? true : undefined;
     ws.data.browser = typeof connection.browser === 'string' ? connection.browser.slice(0, 60) : 'browser';
+    ws.data.browserVersion = typeof connection.browserVersion === 'string' ? connection.browserVersion.slice(0, 60) : undefined;
     if (this.ext && this.ext !== ws) {
       this.revokeDrive();
       this.ext.close(4002, 'replaced by a newer connection');
@@ -323,6 +333,7 @@ export class CompanionHub {
     }
     ws.data.relayDrive = connection.relayDrive === true ? true : undefined;
     ws.data.browser = typeof connection.browser === 'string' ? connection.browser.slice(0, 60) : 'browser';
+    ws.data.browserVersion = typeof connection.browserVersion === 'string' ? connection.browserVersion.slice(0, 60) : undefined;
     const id = newToken();
     const timer = setTimeout(() => {
       this.clearAccountRequest();
@@ -427,10 +438,12 @@ export class CompanionHub {
   }
 
   async action(action: CompanionAction, args: Record<string, unknown>, recordCursor?: (status: CursorStatus) => void): Promise<Record<string, unknown>> {
+    const readiness = companionReadiness(this.ext?.data ?? null, this.policy.edge);
     if (action === 'state') {
       // The pairing code only while nothing is paired (a code pairs once; after that there is nothing to type).
-      return { paired: this.paired, browser: this.ext?.data.browser ?? null, shared: this.publicTabs(), port: this.port, ...(this.accountPairingReceipt && this.paired ? { accountPairingReceipt: this.accountPairingReceipt } : {}), ...(this.paired ? {} : { pairing: this.pairingInfo() }) };
+      return { readiness, paired: this.paired, browser: this.ext?.data.browser ?? null, shared: this.publicTabs(), port: this.port, ...(this.accountPairingReceipt && this.paired ? { accountPairingReceipt: this.accountPairingReceipt } : {}), ...(this.paired ? {} : { pairing: this.pairingInfo() }) };
     }
+    if (this.ext && !readiness.ready) throw new CompanionError('refused', JSON.stringify(readiness));
     const limits = { actionTimeoutMs: this.policy.hub.elementWaitMs, snapshotMaxLines: this.policy.hub.snapshotMaxLines, snapshotLineChars: this.policy.hub.snapshotLineChars };
     if (action === 'tabs') {
       const listed = await this.request({ type: 'request', op: 'tabs' });
@@ -440,6 +453,9 @@ export class CompanionHub {
     const relay = args.relayDrive === true;
     const generation = this.driveGeneration;
     const tab = await this.targetTab(args);
+    if (args.recipeOrigin !== undefined && (!webOrigin(tab.url) || args.recipeOrigin !== webOrigin(tab.url))) {
+      throw new CompanionError('refused', 'The recipe site changed. Open the original site and retry.');
+    }
     const where = { tabId: tab.id, url: tab.url, title: tab.title };
     if (!relay && action === 'navigate' && !permitsNavigation(tab.url, args.url)) {
       throw new CompanionError('refused', handoffRequired);
@@ -470,7 +486,7 @@ export class CompanionHub {
     }
     const cdp = this.cdpFor(tab.id, { generation, url: tab.url });
     switch (action) {
-      case 'snapshot': return { ...where, ...(await snapshotAction(cdp, limits)) };
+      case 'snapshot': return { ...where, ...(await snapshotAction(cdp, limits, args)) };
       case 'screenshot': return { ...where, ...(await screenshotAction(cdp)) };
       case 'click':
       case 'scroll':
@@ -526,9 +542,35 @@ export class CompanionHub {
     const target = credentialHostFor(tab.url, rules);
     if (!('host' in target)) throw new CompanionError('refused', `${target.refused} — hand this step to the person: ask them to sign in in the shared tab themselves`);
     const host = target.host;
-    let present: { username: boolean; password: boolean };
+    let present: Awaited<ReturnType<SiteVault['has']>>;
     try { present = await this.vault.has(host); } catch {
       throw new CompanionError('no-credential', 'the secret vault could not be read — hand this step to the person: ask them to sign in in the shared tab themselves');
+    }
+    if (args.rotate === true && present.pendingRotation) {
+      const result = await settlePasswordRotation(host, this.vault, async () => {
+        if (!tab.navigationId) return 'unknown';
+        const reply = await this.request({ type: 'request', op: 'consent', tabId: tab.id, host,
+          expectedUrl: tab.url, navigationId: tab.navigationId, waitMs: rules.consentWaitMs,
+          question: { message: `Did ${host} accept the new password?`,
+            detail: 'Your saved sign-in still has the old password. Elanous keeps both passwords whatever you answer.',
+            buttons: { once: 'Yes, use the new password', always: 'Not sure yet', deny: 'No, keep the old password' } } });
+        return reply.answer === 'once' ? 'accepted' : reply.answer === 'deny' ? 'rejected' : 'unknown';
+      });
+      this.log(`[companion] password rotation settled host=${host} outcome=${result.rotation}`);
+      return result;
+    }
+    if (args.rotate === true) {
+      const result = await rotatePassword(this.cdpFor(tab.id, { generation: this.driveGeneration, url: tab.url }), host, this.vault, async () => {
+        if (!tab.navigationId) return false;
+        const reply = await this.request({ type: 'request', op: 'consent', tabId: tab.id, host,
+          expectedUrl: tab.url, navigationId: tab.navigationId, waitMs: rules.consentWaitMs,
+          question: { message: `Generate and save a new password for ${host}?`,
+            detail: 'Elanous fills the current and new passwords and keeps both. Your saved sign-in changes only after you confirm that the site accepted the new one.',
+            buttons: { once: 'Allow once', always: 'Allow this change', deny: "Don't allow" } } });
+        return reply.answer === 'once' || reply.answer === 'always';
+      }, args.submit === true);
+      this.log(`[companion] password rotation pending host=${host} revision=${result.revision} submitted=${result.submitted}`);
+      return result;
     }
     if (!present.password) {
       throw new CompanionError('no-credential', `no saved sign-in for ${host} — hand this step to the person: ask them to sign in in the shared tab themselves (they can save one for next time with «eln secret set ${credentialIds(host, rules).password}»)`);
@@ -544,7 +586,7 @@ export class CompanionHub {
         ask: (fields) => this.askSignIn(tab, host, fields),
       });
       this.log(`[companion] sign-in filled host=${host} fields=${done.fields.join(',')} submitted=${done.submitted}`);
-      return { filled: done.fields, host, submitted: done.submitted };
+      return { filled: done.fields, host, submitted: done.submitted, ...(present.pendingRotation ? { pendingRotation: true } : {}) };
     } catch (err) {
       if (err instanceof BrowserActionError && err.code === 'consent-denied') {
         throw new CompanionError('consent-denied', `the person did not allow the saved sign-in for ${host} — nothing was filled; they sign in in the shared tab themselves`);
@@ -658,6 +700,7 @@ export class CompanionHub {
         ...(args.relayDrive === true ? {} : browserRunContext(args)),
         action, url: typeof r.url === 'string' ? r.url : '', title: typeof r.title === 'string' ? r.title : '', input, ok: out.ok,
         ...(out.ok ? {} : { code: out.code }), result: summary, ms,
+        cursorPoint: receiptCursorPoint(r),
         ...(cursor === 'cursor_shown' || cursor === 'cursor_failed' ? { cursor } : {}),
         ...(typeof confirmation?.cardId === 'string' ? { card: confirmation.cardId } : {}),
         ...(out.ok && action === 'screenshot' && typeof r.dataB64 === 'string' ? { shotPng: r.dataB64 } : {}),

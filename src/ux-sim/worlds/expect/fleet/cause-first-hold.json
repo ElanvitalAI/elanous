@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/CAUSE-FIRST-HOLD-ON": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "With the switch on, goals that name only a repeated failure are not taken by the real board read nor placed, the hold says how many, and running ones are left alone."
+    },
+    "fleet/CAUSE-FIRST-HOLD-OFF": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "With the switch off nothing is held."
+    },
+    "fleet/CAUSE-FIRST-HOLD-PAUSED": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A tick paused by the failure share places nothing and still reports how many goals wait for a cause."
+    }
+  }
+}

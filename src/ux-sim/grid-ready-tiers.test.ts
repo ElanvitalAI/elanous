@@ -120,7 +120,7 @@ describe('grid-ready-tiers over fake-cloud-vm', () => {
 
   test('rejects malformed demand and lease capacity', () => {
     const fleet = createFakeCloudVm();
-    const vm = { id: 'hot', imageDigest: IMAGE, state: 'ready' as const, readyAt: EPOCH, activeLeases: 0, poweredOnMs: 0, estimatedCost: 0, terminationProtected: true };
+    const vm = { id: 'hot', imageDigest: IMAGE, hourlyCost: 36, state: 'ready' as const, readyAt: EPOCH, activeLeases: 0, poweredOnMs: 0, estimatedCost: 0, terminationProtected: true };
     expect(() => decideGridReadyTier({ demand: -1, hosts: [], imageDigest: IMAGE })).toThrow('demand');
     expect(() => decideGridReadyTier({ demand: 1, hosts: [{ vm, maxLeases: 0 }], imageDigest: IMAGE })).toThrow('maxLeases');
   });

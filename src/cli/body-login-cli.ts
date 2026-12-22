@@ -12,6 +12,13 @@ export function registerBodyCommands(program: Command): void {
       process.exitCode = result === 'signed-in' ? 0 : 1;
     });
   const body = program.command('body').description('Subscription bodies on hosts (agy · claude · grok) — sign-in door');
+  body.command('manifest').description('Policy manifest; null capability means no live runtime advertisement')
+    .option('--json').action(async () => {
+      const { bodyManifest } = await import('../worker/body-picker.js');
+      const { loadWorkerFleetPolicy } = await import('../worker/fleet-policy.js');
+      const { writeStdoutJson } = await import('./stdout-json.js');
+      await writeStdoutJson(JSON.stringify({ schema: 'body-manifest@1', source: 'policy', bodies: bodyManifest(loadWorkerFleetPolicy(), []) }, null, 2) + '\n');
+    });
   body.command('login <host> <body>')
     .description('Sign a subscription body into a host: the CLI\'s own sign-in → approve in the Elanous browser → loopback relay → verify → tag body:<b>=ok')
     .option('--account <email>', 'account to pick in the browser (default: the account this machine\'s own agy uses)')

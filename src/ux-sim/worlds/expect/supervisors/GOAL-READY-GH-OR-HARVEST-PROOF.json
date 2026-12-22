@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-READY-GH-OR-HARVEST-PROOF": {
+      "expect": "green",
+      "reason": "A measured GitHub login or HQ harvest path opens the mission pad, neither closes it, and without a login HQ publishes the mission's commit. Dropping the alternative bundle or the mission harvest makes this scene RED.",
+      "greenSince": "2026-12-22 READY-GH-OR-HARVEST"
+    }
+  }
+}

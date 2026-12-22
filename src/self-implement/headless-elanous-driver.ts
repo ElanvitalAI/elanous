@@ -1,3 +1,4 @@
+import { getAgentEventEmitter, type AgentEventEmitter } from '../agent-events/emit.js';
 // 헤드리스 elanous 드라이버 (2026-07-19) — "내부 drive-tui".
 //
 // 대표 지시: 외부 scripts/drive-tui.ts 가 하듯 elanous TUI 를 PTY 로 띄워 구동하되, elanous 가
@@ -9,6 +10,7 @@
 //   → feature 프롬프트 전송 → 완료(GOAL-COMPLETE 마커 / 화면 안정화)까지 대기 → 트랜스크립트 캡처.
 // bin 은 repo 절대경로라 worktree 에 node_modules 없어도 main 것으로 해석(drive-tui 실증).
 
+import { implementWallSec } from '../worker/work-limits.js';
 import { appendFileSync, closeSync, existsSync, openSync, readFileSync, readSync, statSync, watch, type FSWatcher } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { constants as osConstants } from 'node:os';
@@ -969,6 +971,8 @@ export interface HeadlessGoalLoopPtyOptions {
   escalateTier?: EscalateTier;
   /** 호출 단위 구현 자식 두뇌. provider와 model은 함께, 공백 없는 값으로 지정해야 하며 명시 선택은 승격보다 우선한다. */
   childLlm?: ChildLlmSelection;
+  /** Local frame lifecycle seam; null disables the optional surface. */
+  childTabEmitter?: AgentEventEmitter | null;
   maxWaitSec?: number;   // soft 데드라인(기본 600). 초과해도 최근 활동이 있으면 hard 까지 연장.
   /** ★ adaptive 타임아웃(dev-harness 정책) — soft(maxWaitSec) 초과 후에도 **최근 출력활동**이 있으면
    *  여기까지 연장(복잡/외부참조 작업이 살아있는데 잘리는 것 방지). 무활동이면 soft 에서 종료. 기본 5400. */
@@ -1329,6 +1333,7 @@ export async function runHeadlessGoalLoopPty(opts: HeadlessGoalLoopPtyOptions): 
   const controlInboxDir = resolveControlInboxDir(space.id);
   const { key: screenKey } = resolveHarnessScreenKey(space.id, opts.cwd);
   const executionId = mintPtyId('self');
+  const childTabEmitter = opts.childTabEmitter === undefined ? getAgentEventEmitter() : opts.childTabEmitter;
   const contextSource = `elanous://harness/${encodeURIComponent(runId)}/${encodeURIComponent(executionId)}`;
   const boundaryRequestsEnv = harnessBoundaryRequestsEnv(executionId);
   const boundaryResponsesEnv = harnessBoundaryResponsesEnv(executionId);
@@ -1341,6 +1346,8 @@ export async function runHeadlessGoalLoopPty(opts: HeadlessGoalLoopPtyOptions): 
   const emitDone = (data: Record<string, unknown>): void => {
     if (doneEmitted) return;
     doneEmitted = true;
+    if (spawned) childTabEmitter?.child.end(executionId, data.reachedCompletion === true,
+      `Harness child finished: ${String(data.exitReason ?? 'unknown').slice(0, 60)}`);
     if (spawned) observeExternalEvent({ origin: 'harness-child', kind: 'finished',
       summary: `Harness child finished: ${String(data.exitReason ?? 'unknown').slice(0, 60)}`, source: contextSource });
     debug.log('self-implement', 'headless.done', {
@@ -1506,6 +1513,8 @@ export async function runHeadlessGoalLoopPty(opts: HeadlessGoalLoopPtyOptions): 
     },
     });
     spawned = true;
+    childTabEmitter?.child.start({ id: executionId, source: 'harness', label: 'Harness child',
+      cwd: opts.cwd, immediateTab: true });
     observeExternalEvent({ origin: 'harness-child', kind: 'started', summary: 'Harness child started', source: contextSource });
     phase = 'initialization';
   const ptyId = h.id;
@@ -1614,7 +1623,7 @@ export async function runHeadlessGoalLoopPty(opts: HeadlessGoalLoopPtyOptions): 
     //   hard 까지 연장(살아있는 복잡 작업이 600s 컷에 잘리는 것 방지) · 무활동이면 soft 에서 종료 · hard=절대상한.
     //   iteration 단위(=poll tick·prod pollMs≈1000ms 이라 ≈초). /cancel(#21) 이 hard 도 조기 종료 가능.
     const softI = opts.maxWaitSec ?? 600;
-    const hardI = Math.max(softI, opts.maxHardWaitSec ?? DEFAULT_MAX_HARD_WAIT_SEC);
+    const hardI = Math.max(softI, implementWallSec(opts.maxHardWaitSec ?? DEFAULT_MAX_HARD_WAIT_SEC));
     // ⛔⛔⭐ 90 → 240 (2026-07-30 실측 · 대표 지시 *"자식의 상한이 너무 낮네요. 이제 매우 복잡한
     //   작업도 요구하고 있지 않나요"*). **90 은 우리가 요구를 늘리기 전에 정해진 수**다.
     //   ⭐ 위 연장 정책의 의도는 *"살아있는 복잡 작업이 컷에 잘리는 것 방지"* 인데,

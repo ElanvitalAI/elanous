@@ -1,0 +1,17 @@
+schema: 1
+id: office-helpdesk-cim-diag
+# Operating clamp for the diagnose window. Code reads this default; live override is the ops-value ledger.
+eventCap: 64
+classes:
+  - Win32_Printer
+  - Win32_Service
+  - NetAdapter
+eventLogs:
+  - System
+  - Application
+# PS 5.1 query shape the sub-captain runs. This unit never shells out.
+queries:
+  printer: Get-CimInstance -ClassName Win32_Printer
+  service: Get-CimInstance -ClassName Win32_Service
+  adapter: Get-NetAdapter
+  events: Get-WinEvent -LogName System,Application -MaxEvents 64

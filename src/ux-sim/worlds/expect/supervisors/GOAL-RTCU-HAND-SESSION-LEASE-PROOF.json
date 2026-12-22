@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-RTCU-HAND-SESSION-LEASE-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21 RTCU-HAND-SESSION-LEASE",
+      "reason": "Concurrent live grabs refuse before brain binding; ownership lasts through cleanup, stale close cannot release a successor, and failed startup releases its lease."
+    }
+  }
+}

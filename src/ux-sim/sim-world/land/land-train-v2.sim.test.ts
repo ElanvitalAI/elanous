@@ -3,6 +3,8 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import type { SimWorldScenarioContext } from '../types.js';
+import { createTrainCheck } from '../../../land-graph/train/check.js';
+import { parseLandTrainPolicy } from '../../../land-graph/train/plan.js';
 import { simWorldScenarios } from './land-train-v2.js';
 
 setDefaultTimeout(120_000); // 출처: graphs/policies/sim-at-land.yaml (graph runner per scene · two runs in some scenes)
@@ -44,3 +46,26 @@ for (const scene of simWorldScenarios) {
     });
   }
 }
+
+test('shard placement reads replacement policies without rebuilding the checker', async () => {
+  const base = parseLandTrainPolicy(readFileSync(resolve(import.meta.dir, '../../../../graphs/policies/land-train.yaml'), 'utf8'));
+  let policy = base;
+  const hosts: string[] = [];
+  const check = createTrainCheck({
+    check: async () => { throw new Error('expected shard placement'); },
+    now: () => 0,
+    ledger: () => {},
+    shards: {
+      pool: async () => [{ host: 'wk-a', spot: false }, { host: 'wk-b', spot: false }],
+      run: async (_kind, host) => { hosts.push(host.host); return { verdict: 'green', detail: 'measured' }; },
+    },
+  }, () => policy);
+  // Replace the policy after construction, as the graph's adapt node does.
+  policy = { ...base, check: { ...base.check, shards: ['tsc'], avoidHosts: ['wk-a'] } };
+  expect((await check('candidate', 'base', [], false)).verdict).toBe('green');
+  expect(hosts).toEqual(['wk-b']);
+  hosts.length = 0;
+  policy = { ...base, check: { ...base.check, shards: ['tsc'], avoidHosts: ['wk-b'] } };
+  expect((await check('next-candidate', 'base', [], false)).verdict).toBe('green');
+  expect(hosts).toEqual(['wk-a']);
+});

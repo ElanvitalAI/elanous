@@ -1,0 +1,21 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-FLEET-ROOM-BY-BODY-COST-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-FLEET-ROOM-BY-BODY-COST-PROOF.ts
+  - id: FLEET-ROOM-BY-BODY-COST-JUST-PLACED
+    module: src/ux-sim/sim-world/supervisors/GOAL-FLEET-ROOM-BY-BODY-COST-PROOF.ts
+  - id: FLEET-ROOM-BY-BODY-COST-ROOT-DISK
+    module: src/ux-sim/sim-world/supervisors/GOAL-FLEET-ROOM-BY-BODY-COST-PROOF.ts
+  - id: FLEET-ROOM-BY-BODY-COST-ROOT-DISK-LOW
+    module: src/ux-sim/sim-world/supervisors/GOAL-FLEET-ROOM-BY-BODY-COST-PROOF.ts
+  - id: FLEET-ROOM-BY-BODY-COST-LITTLE-RAM
+    module: src/ux-sim/sim-world/supervisors/GOAL-FLEET-ROOM-BY-BODY-COST-PROOF.ts
+  - id: FLEET-ROOM-BY-BODY-COST-MSB1-17-46
+    module: src/ux-sim/sim-world/supervisors/GOAL-FLEET-ROOM-BY-BODY-COST-PROOF.ts
+  - id: FLEET-ROOM-BY-BODY-COST-CLOSED-HOST
+    module: src/ux-sim/sim-world/supervisors/GOAL-FLEET-ROOM-BY-BODY-COST-PROOF.ts
+  - id: FLEET-ROOM-BY-BODY-COST-MANY-SETTLED
+    module: src/ux-sim/sim-world/supervisors/GOAL-FLEET-ROOM-BY-BODY-COST-PROOF.ts
+  - id: FLEET-ROOM-BY-BODY-COST-ROOT-DISK-UNKNOWN
+    module: src/ux-sim/sim-world/supervisors/GOAL-FLEET-ROOM-BY-BODY-COST-PROOF.ts

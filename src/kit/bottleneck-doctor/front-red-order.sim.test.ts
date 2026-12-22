@@ -90,7 +90,7 @@ test('S1c · a refusal share does not hijack a measured review hold or stopped r
 test('S2 · land at target, greens red → judge is still named (the downstream stage is not lost)', () => {
   const d = pick(facts({ ...replay.metrics, lands_per_hour: 52, train_stall_min: 0, review_held_prs: 2 }));
   expect(d.candidates[0]?.stage).toBe('judge');
-  expect(d.candidates[0]?.owner).toBe('JUDGE-BUTLER');
+  expect(d.candidates[0]?.owner).toBe(config.owners[policy.checks.greens_per_hour!.liaison!]);
 });
 
 test('S3 · measurement — distinct review-held PRs in the audit window (train holds ⊕ land-graph refusals) · unmeasured = null', () =>

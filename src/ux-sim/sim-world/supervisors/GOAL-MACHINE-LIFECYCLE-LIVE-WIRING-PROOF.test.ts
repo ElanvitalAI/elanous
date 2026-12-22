@@ -89,7 +89,7 @@ for (const retain of [false, true]) test('test universe · GUARDIAN tick → 96%
     expect(actions).toEqual(['describe-instance-attribute', 'describe-instances', 'verify', 'delete-device', 'terminate-instances', 'wait', 'reuse']);
     expect(listTriggers(db)[0]?.lastStatus).toBe('done');
     expect(existsSync(join(stateRoot, 'machine-lifecycle/sweep-last.jsonl'))).toBe(true);
-    expect(w.fleet().workers).toMatchObject([{ market: 'on-demand', provider: 'aws', state: 'ready' }]);
+    expect(w.fleet().workers).toMatchObject([{ market: 'spot', fixed: true, type: 'r8g.2xlarge', provider: 'aws', state: 'ready' }]);
     expect(readResourceLedger(worldLedgerPath).some(e => e.event === 'world-actor' && e.actor.host === host && e.actor.meta?.registryState === 'retired')).toBe(true);
     expect((await machineTrigger({ input: { vars, stage: 'live' } }, false, d, hosts, observe)).plan).toEqual([]);
   } finally { db.close(); w.restoreEnv(); rmSync(stateRoot, { recursive: true, force: true }); }

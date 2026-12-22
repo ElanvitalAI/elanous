@@ -29,5 +29,14 @@ preauth:
 
 notes:
   what_you_get: hard # hard or advisory for an empty section in a release with changes
-  brain: brain-base
-  timeout_ms: 45000
+  # The brain comes from brain-door.yaml roles.release-notes. The wait for one brain (12-22: 425 changes took claude 19 s and agy more than 45 s).
+  timeout_ms: 90000
+  # Used only when no brain can answer: neutral words that claim no feature. The release goes on and a card asks a person to edit the
+  # notes. Landed titles are never published instead (scripts/release-notes.ts).
+  fallback: This release includes stability and usability improvements.
+  # Landed but not working for a person yet: the summary is told, and a sentence that matches is dropped (src/release-loop/not-yet-claims.ts).
+  # Delete a row when the feature passes on a real machine.
+  not_yet:
+    # 12-22 real Mac and Windows runs: a replay stops at the first button (cell BROWSER-RECIPE-RUN-APPROVAL · 0.4.25).
+    - say: Replaying a recorded browser demonstration or recipe.
+      match: '\b(?:re-?play\w*|re-?run\w*|repeat\w*|run\w* (?:them|it) again)\b[^.]*\b(?:recipe|demonstration|recording)|\b(?:recipe|demonstration|recording)s?\b[^.]*\b(?:re-?play\w*|re-?run\w*|repeat\w*|again)\b'

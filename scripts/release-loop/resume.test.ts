@@ -1,5 +1,5 @@
-import { expect, setDefaultTimeout, test } from 'bun:test';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { afterAll, expect, setDefaultTimeout, test } from 'bun:test';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -25,6 +25,15 @@ setDefaultTimeout(15_000);
 
 const SHA = 'a'.repeat(40);
 const VERSION = '0.2.19';
+
+// Pod/worktree checkouts install root packages only; provide the directory-only preflight fixture for resume tests
+// that use the repo checkout as commandRoot while stubbing graph execution, then remove only what this module created.
+const podPwaNodeModules = join(import.meta.dir, '../..', 'apps', 'pwa', 'node_modules');
+const createdPodPwaNodeModules = !existsSync(podPwaNodeModules);
+if (createdPodPwaNodeModules) mkdirSync(podPwaNodeModules, { recursive: true });
+afterAll(() => {
+  if (createdPodPwaNodeModules) rmdirSync(podPwaNodeModules);
+});
 
 test('release resume resolves a failed branch id to its saved fork without moving successful siblings', () => {
   const state = { path: ['traffic-npm-published', 'release-post-publish-join', 'failed'], fanOuts: {
@@ -71,6 +80,7 @@ test('waive the failed tui node on the saved release path; record the original f
     if (ctx.nodeId === 'version-release' || ctx.nodeId === 'cut-branch') return { exitCode: 0, stdout: JSON.stringify({ outcome: 'ok', version: VERSION, commit: SHA, branch: `release/${VERSION}` }) + '\n', stderr: '' };
     if (ctx.nodeId === 'tui') return { exitCode: 1, stdout: '{"outcome":"fail","summary":"help-closes"}\n', stderr: '' };
     if (ctx.nodeId === 'docs') return { exitCode: 0, stdout: JSON.stringify({ outcome: 'ok', branch: `release-docs/${VERSION}`, worktree: docsTree }) + '\n', stderr: '' };
+    if (ctx.nodeId === 'desktop-win-sign') return { exitCode: 0, stdout: '{"outcome":"partial","verdict":"pass"}\n', stderr: '' };
     if (ctx.nodeId === 'known-issues') {
       expect(body).toContain('bun scripts/release-loop/known-issues-node.ts');
       const child = spawnSync('bash', ['-c', body], {
@@ -163,6 +173,7 @@ test('a waived tui whose recorded failure has exit null (killed or timed out) st
     if (ctx.nodeId === 'version-release' || ctx.nodeId === 'cut-branch') return { exitCode: 0, stdout: JSON.stringify({ outcome: 'ok', version: VERSION, commit: SHA, branch: `release/${VERSION}` }) + '\n', stderr: '' };
     if (ctx.nodeId === 'tui') return { exitCode: 1, stdout: '{"outcome":"fail","summary":"help-closes"}\n', stderr: '' };
     if (ctx.nodeId === 'docs') return { exitCode: 0, stdout: JSON.stringify({ outcome: 'ok', branch: `release-docs/${VERSION}`, worktree: docsTree }) + '\n', stderr: '' };
+    if (ctx.nodeId === 'desktop-win-sign') return { exitCode: 0, stdout: '{"outcome":"partial","verdict":"pass"}\n', stderr: '' };
     if (ctx.nodeId === 'known-issues') {
       const context = JSON.parse(readFileSync(opts.env!.ELANOUS_GRAPH_CONTEXT!, 'utf8')) as GraphContext;
       const previousStateDir = process.env.ELANOUS_STATE_DIR;
@@ -238,6 +249,7 @@ test('accepted regressions without a waiver are persisted and delivered to the g
     if (ctx.nodeId === 'gate-cutover-switch') return { exitCode: 0, stdout: '{"outcome":"legacy"}\n', stderr: '' };
     if (ctx.nodeId === 'version-release' || ctx.nodeId === 'cut-branch') return { exitCode: 0, stdout: JSON.stringify({ outcome: 'ok', version: VERSION, commit: SHA, branch: `release/${VERSION}` }), stderr: '' };
     if (ctx.nodeId === 'tui' && ++tuiVisits === 1) return { exitCode: 1, stdout: '{"outcome":"fail"}', stderr: '' };
+    if (ctx.nodeId === 'desktop-win-sign') return { exitCode: 0, stdout: '{"outcome":"partial"}', stderr: '' };
     return { exitCode: 0, stdout: '{"outcome":"ok","verdict":"pass"}', stderr: '' };
   };
   const git = (args: string[]) => args[0] === 'ls-remote' ? `${SHA}\trefs/heads/release/${VERSION}` : args[0] === 'rev-parse' ? SHA : '';
@@ -398,6 +410,7 @@ test.each(['partial', 'unknown'] as const)('real publish entrypoint routes %s pu
       process.env.ELANOUS_GRAPH_CONTEXT = opts.env!.ELANOUS_GRAPH_CONTEXT;
       try {
         const result = runPublish((command, args) => {
+          if (command === 'git' && args[0] === 'ls-remote') return { status: 0, stdout: `${commit}\t${args.at(-1)}\n`, stderr: '' };
           if (command === 'git') return { status: 0, stdout: args[1]?.endsWith('pages.json') ? '{"pages":[]}' : `# ${version}\n\nRelease notes\n`, stderr: '' };
           if (command === 'bun' && args[0] === 'bin/elanous.mjs') return { status: 0, stdout: JSON.stringify(publication === 'partial'
             ? { published: true, ok: false, tag: `v${version}`, error: 'asset inventory incomplete' }
@@ -414,6 +427,7 @@ test.each(['partial', 'unknown'] as const)('real publish entrypoint routes %s pu
       npmPublishCalls++;
       return { exitCode: 0, stdout: '{"outcome":"ok","verdict":"pass"}', stderr: '' };
     }
+    if (context.nodeId === 'desktop-win-sign') return { exitCode: 0, stdout: '{"outcome":"partial","verdict":"pass"}', stderr: '' };
     return { exitCode: 0, stdout: '{"outcome":"ok","verdict":"pass"}', stderr: '' };
   };
   try {
@@ -638,6 +652,7 @@ test('release resume graph consumes the exact gate-waiver event and routes its n
     // The gate output may not carry a commit; the event remains bound to the saved release cut.
     if (ctx.nodeId === 'gate') return { exitCode: 1, stdout: JSON.stringify({ outcome: 'error', commit: cutTip, introduced: [], introducedIds: [], error: 'pod sweep incomplete: worker interrupted' }) + '\n', stderr: '' };
     if (ctx.nodeId === 'receipt-audit') receiptAuditRuns++;
+    if (ctx.nodeId === 'desktop-win-sign') return { exitCode: 0, stdout: '{"outcome":"partial","verdict":"pass"}\n', stderr: '' };
     return { exitCode: 0, stdout: '{"outcome":"ok","verdict":"pass"}\n', stderr: '' };
   };
   const graph = async (...args: Parameters<typeof runGraph>) => {

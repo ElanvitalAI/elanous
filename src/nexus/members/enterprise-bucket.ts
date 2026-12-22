@@ -65,6 +65,7 @@ export interface EnterpriseBucketMembershipPort {
 export interface EnterpriseBucketApiOptions {
   readonly dbPath: string;
   readonly memberStore: Pick<MemberStore, 'memberForSession'>;
+  readonly authenticateMember?: (request: Request) => { id: string } | null;
   readonly membershipPort?: EnterpriseBucketMembershipPort;
   readonly now?: () => Date;
 }
@@ -320,7 +321,8 @@ export function createEnterpriseBucketApi(options: EnterpriseBucketApiOptions) {
 
     const token = readSessionToken(request);
     const now = nowIso();
-    const member = token ? options.memberStore.memberForSession(token, now) : null;
+    const member = options.authenticateMember ? options.authenticateMember(request)
+      : token ? options.memberStore.memberForSession(token, now) : null;
     if (!member) {
       return json(401, { error: 'unauthorized' });
     }
@@ -599,6 +601,7 @@ export function createEnterpriseBucketApi(options: EnterpriseBucketApiOptions) {
 /** Lazily binds the enterprise shared bucket API under `/v1/orgs/:orgId/bucket/*`. */
 export function createEnterpriseBucketRoute(options: {
   readonly memberStore: Pick<MemberStore, 'memberForSession'>;
+  readonly authenticateMember?: (request: Request) => { id: string } | null;
   readonly membershipPort?: EnterpriseBucketMembershipPort;
   readonly dbPath?: string;
   readonly now?: () => Date;
@@ -607,6 +610,7 @@ export function createEnterpriseBucketRoute(options: {
   const getApi = () => (api ??= createEnterpriseBucketApi({
     dbPath: options.dbPath ?? join(nexusRootDir(), 'members', 'enterprise-buckets.sqlite'),
     memberStore: options.memberStore,
+    authenticateMember: options.authenticateMember,
     ...(options.membershipPort ? { membershipPort: options.membershipPort } : {}),
     ...(options.now ? { now: options.now } : {}),
   }));

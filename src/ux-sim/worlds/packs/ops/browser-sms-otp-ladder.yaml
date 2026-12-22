@@ -1,0 +1,6 @@
+schema: 1
+world: ops
+scenarios:
+  - id: BROWSER-SMS-OTP-LADDER
+    module: src/ux-sim/sim-world/ops/browser-sms-otp-ladder.ts
+    packages: [apps/desktop]

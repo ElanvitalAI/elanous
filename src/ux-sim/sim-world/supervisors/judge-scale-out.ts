@@ -174,7 +174,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
     async run(ctx) {
       const agent = butlerAgent();
       const sc = agent.scale!;
-      const lit = { queueAgeTargetMin: 10, maxParallel: 8, perHost: 4, shardBy: 'cell+head', leaseTtlMin: 2 };
+      const lit = { queueAgeTargetMin: 10, maxParallel: 8, perHost: 4, shardBy: 'cell+head', leaseTtlMin: 2, retryMax: 2, retryBackoffMin: 10, parkMin: 240, elan: { template: 'scale-capsule-task', kinds: ['judge-candidate', 'e4-run'] } };
       if (JSON.stringify(sc) !== JSON.stringify(lit)) return fail('NUMGUARD: agent.yaml scale ≠ literal', { got: sc, lit });
       const w = world(agent);
       try {
@@ -428,7 +428,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
     async run(ctx) {
       const agent = reviewAgent();
       const sc = agent.scale!;
-      const lit = { queueAgeTargetMin: 10, maxParallel: 8, perHost: 4, shardBy: 'pr+head', leaseTtlMin: 2 };
+      const lit = { queueAgeTargetMin: 10, maxParallel: 8, perHost: 4, shardBy: 'pr+head', leaseTtlMin: 2, retryMax: 2, retryBackoffMin: 10, parkMin: 240, elan: { template: 'scale-capsule-task', kinds: ['security-review'] } };
       if (JSON.stringify(sc) !== JSON.stringify(lit)) return fail('NUMGUARD: review-loop scale ≠ literal', { got: sc, lit });
       const prs = perReviewerSlots();
       if (prs !== 4) return fail('NUMGUARD: per_reviewer_slots ≠ literal', prs);
@@ -580,9 +580,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
     },
   },
   {
-    // R⑤ 리뷰 루프 본 틱 실패 중 디스패처: review-loop body 에 loop-scale-out.dispatch 가 있고 observe 실패에도 닿는가.
+    // REVIEW-LOOP-NO-INLINE-SCALE: capsule execution must not hold the review tick open.
     id: 'RSO-TICK-FAIL-DISPATCH',
-    title: 'review-loop body: scale-out dispatch reached on observe ok and on observe error',
+    title: 'review-loop body: no inline scale-out dispatch on observe success or error',
     async run() {
       const body = (parse(readFileSync(join(REPO, 'graphs', 'loop-agents', 'review-loop', 'agent.yaml'), 'utf8')) as { body: { entry_node: string; nodes: Array<{ node_id: string; kind: string }>; edges?: Array<{ from: string; map: Record<string, string> }> } }).body;
       const kindOf = new Map(body.nodes.map((n) => [n.node_id, n.kind]));
@@ -594,7 +594,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       // the v2 shell walker runs a node by its kind only when the compiled tick graph carries the kind (supervisor.ts graphOf)
       const { graphOf } = await import('../../../loop-agent/v3/supervisor.js');
       const kindInGraph = graphOf(reviewAgent()).nodes.some((n) => n.kind === 'loop-scale-out.dispatch');
-      return compare('RSO-TICK-FAIL-DISPATCH', { onOk: reaches('ok'), onError: reaches('error'), kindInGraph }, { onOk: true, onError: true, kindInGraph: true });
+      return compare('RSO-TICK-FAIL-DISPATCH', { onOk: reaches('ok'), onError: reaches('error'), kindInGraph }, { onOk: false, onError: false, kindInGraph: false });
     },
   },
 ];

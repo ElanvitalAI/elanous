@@ -1,0 +1,5 @@
+schema: 1
+world: elan-organ
+scenarios:
+  - id: M5-BRAIN-PACE-RUBRIC-BODY
+    module: src/ux-sim/sim-world/elan-organ/m5-contract-scenes.ts

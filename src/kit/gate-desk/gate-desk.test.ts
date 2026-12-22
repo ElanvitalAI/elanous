@@ -690,3 +690,16 @@ test('empty pool separates a held spot, an unfilled ask, budget and an empty cat
   const threshold = (v: string) => parseCapacityPolicy(yaml.replace(/refusal_card_after: .*/, v)).refusalCardAfter;
   expect([threshold(''), threshold('refusal_card_after: 0'), threshold('refusal_card_after: 5')]).toEqual([3, 1, 5]);
 });
+
+test('cheap-check runs at most one check per server at a time through desk placement', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'gate-desk-cheap-one-')); dirs.push(dir);
+  const store = fileDeskStore(dir, () => 0);
+  submit(store, kinds, { kind: 'cheap-check', by: 'hand-line', params: { pr: '1', head: 'a'.repeat(40), main: '1'.repeat(40) } }, 0);
+  submit(store, kinds, { kind: 'cheap-check', by: 'hand-line', params: { pr: '2', head: 'b'.repeat(40), main: '1'.repeat(40) } }, 1);
+  const deps = { nowMs: 1_000, runnerHost: 'hq0', alive: () => true, kill: () => {}, launch: () => 21, room: () => [{ host: 'srv-1', free: 4 }] };
+  const first = dispatchOnce(store, kinds, deps);
+  expect(first.launched).toHaveLength(1);
+  expect(first.launched[0]?.host).toBe('srv-1');
+  const second = dispatchOnce(store, kinds, { ...deps, nowMs: 2_000 });
+  expect(second.launched).toHaveLength(0);
+});

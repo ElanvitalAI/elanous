@@ -1,0 +1,11 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-READY-CLEANUP-APART-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-READY-CLEANUP-APART-PROOF.ts
+  - id: GOAL-READY-CLEANUP-APART-PROOF-STILL-CLEANING
+    module: src/ux-sim/sim-world/supervisors/GOAL-READY-CLEANUP-APART-PROOF.ts
+  - id: GOAL-READY-CLEANUP-APART-PROOF-CLEANUP-MISSING
+    module: src/ux-sim/sim-world/supervisors/GOAL-READY-CLEANUP-APART-PROOF.ts
+  - id: GOAL-READY-CLEANUP-APART-PROOF-CLEANUP-HUNG
+    module: src/ux-sim/sim-world/supervisors/GOAL-READY-CLEANUP-APART-PROOF.ts

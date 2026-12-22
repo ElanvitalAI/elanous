@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-AUDITOR-SCORE-BY-OUTCOME-PROOF": {
+      "expect": "green",
+      "greenSince": "AUDITOR-SCORE-BY-OUTCOME",
+      "reason": "Green claims contradicted by independent outcomes fail; healthy stays healthy; restart dedupes and deadline escalates once."
+    },
+    "supervisors/GOAL-AUDITOR-SCORE-BY-OUTCOME-PROOF-stale-host-loss": {
+      "expect": "green",
+      "greenSince": "AUDITOR-SCORE-BY-OUTCOME",
+      "reason": "Stale desk and lost load probes remain unmeasured and capped without resetting the incident."
+    },
+    "supervisors/GOAL-AUDITOR-SCORE-BY-OUTCOME-PROOF-deadline-retry": {
+      "expect": "green",
+      "greenSince": "AUDITOR-SCORE-BY-OUTCOME",
+      "reason": "Failed owner delivery retries; a real threaded reply suppresses deadline escalation."
+    }
+  }
+}

@@ -52,8 +52,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         ELANOUS_TOOLS: 'webterm', ELANOUS_HISTORY_DIR: historyDir,
       }).migrated.map(row => row.switchId), ['global.historyDir'], 'Only the unset history switch migrates');
       const after = readFileSync(path, 'utf8');
-      const { version, ...stored } = JSON.parse(after);
+      const { version, stateGeneration, ...stored } = JSON.parse(after);
       deepStrictEqual(version, 1);
+      deepStrictEqual(typeof stateGeneration === 'number' && stateGeneration >= 1, true);
       deepStrictEqual(stored, { ...config, global: { ...config.global, historyDir } });
 
       const restartedConfig = resolveNexusRelayConfig(buildUserConfig(path));

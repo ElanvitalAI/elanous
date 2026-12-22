@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-IMMUNE-FAILURE-INBOX-ONE-DOOR-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-IMMUNE-FAILURE-INBOX-ONE-DOOR-PROOF.ts }

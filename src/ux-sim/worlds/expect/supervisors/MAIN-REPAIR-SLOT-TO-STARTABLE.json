@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MAIN-REPAIR-SLOT-TO-STARTABLE": {
+      "expect": "green",
+      "greenSince": "2026-12-22 MAIN-REPAIR-SLOT-TO-STARTABLE",
+      "reason": "A main repair that waits for a file no longer holds the slot another repair could use."
+    }
+  }
+}

@@ -4,10 +4,10 @@
 // ended `aborted` with the child's own «needs-decompose» verdict and were retried with the same text. Focused tests against the
 // shipped policy with the live summaries as literals.
 import { describe, expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { hostBatchCapacity, loadFleetConductorPolicy, nodeAutopsy, nodeHarvest, nodePlace, nodeRoute, readLedger, type ConductorPorts, type GoalRow } from './graph-nodes.js';
+import { conductorTestDir } from './conductor-test-dir.js';
 import { classifyEnvelope } from './index.js';
 
 const policy = loadFleetConductorPolicy();
@@ -32,7 +32,7 @@ describe('FLEET-SALVAGE-TO-REPAIR · classes', () => {
 
 describe('FLEET-SALVAGE-TO-REPAIR · autopsy and route', () => {
   test('autopsy: a salvaged draft becomes LAND-REPAIR-<pr> (routed) and the goal ends naming it · a second salvage of the same PR adds nothing', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'fc-salvage-'));
+    const dir = conductorTestDir('fc-salvage-');
     try {
       const goals = {
         'REVIEW-WAIVER-BUDGET': row('REVIEW-WAIVER-BUDGET', { status: 'autopsy', host: 'mbp', summary: SALVAGED }),
@@ -53,7 +53,7 @@ describe('FLEET-SALVAGE-TO-REPAIR · autopsy and route', () => {
   });
 
   test('route: the cards already open for salvaged drafts become their repair goals (the write node picks them up)', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'fc-salvage-recard-'));
+    const dir = conductorTestDir('fc-salvage-recard-');
     try {
       const goals = {
         'DESKTOP-SHELL-1': row('DESKTOP-SHELL-1', { status: 'carded', cls: 'salvaged-draft', why: 'salvaged-draft',
@@ -71,7 +71,7 @@ describe('FLEET-SALVAGE-TO-REPAIR · autopsy and route', () => {
 
 describe('FLEET-SALVAGE-TO-REPAIR · place', () => {
   test('a preemptible host takes only cell goals · the repairs wait for a hand host with a GitHub door', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'fc-salvage-place-'));
+    const dir = conductorTestDir('fc-salvage-place-');
     try {
       const goals = {
         'LAND-REPAIR-43132': row('LAND-REPAIR-43132', { kind: 'land-repair', goal: 'repair goal', at: '2026-12-06T09:00:00.000Z' }),
@@ -100,7 +100,7 @@ describe('FLEET-SALVAGE-TO-REPAIR · place', () => {
 describe('FLEET-DECOMPOSE-FLEET-FAILURES', () => {
   const TIMEOUT = 'over 90 min · incomplete blocked · stopped: goal timeout: over 90 min · CAPSULE_KEPT capsule-66570b23-19a branch=capsule/66570b23-19a';
   test('autopsy: a spent goal-timeout gets one split placement (not a card) · the next spent one is a card · the batch carries the fleet attempts', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'fc-split-'));
+    const dir = conductorTestDir('fc-split-');
     try {
       // 출처: 내부 문서 `WORKER-CONTRACT` · attempts = placement.retry_max (3) → retries spent
       const goals = { 'KD-CHAT-ENTRY-EVENT-PREP': row('KD-CHAT-ENTRY-EVENT-PREP', { status: 'autopsy', attempts: 3, goal: 'g', summary: TIMEOUT }) };
@@ -119,7 +119,7 @@ describe('FLEET-DECOMPOSE-FLEET-FAILURES', () => {
   });
 
   test('route: the spent cards already open get their one split placement · a repair never splits · hq-unknown is a host fact', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'fc-split-recard-'));
+    const dir = conductorTestDir('fc-split-recard-');
     try {
       const goals = {
         'CELL-SPENT': row('CELL-SPENT', { status: 'carded', attempts: 3, goal: 'g', cls: 'goal-timeout', why: 'goal-timeout · retries spent', summary: TIMEOUT }),
@@ -144,15 +144,15 @@ describe('FLEET-YIELD-KPI', () => {
       goals: { A: { pr: 1 }, B: { cls: 'aborted' }, C: { cls: 'aborted' }, D: { cls: 'goal-timeout' }, E: { cls: 'x' } },
       pregates: [{ at: at(10) }, { at: at(100) }, { at: at(500) }],
     }, policy, NOW);
-    expect(y.kpi).toEqual({ goals_to_pr_ratio: 0.333, prs_short: 1, runs: 6, prs: 2 });
+    expect(y.kpi).toEqual({ goals_to_pr_ratio: 0.333, prs_short: 1, runs: 6, prs: 2, abort_reasons_by_body: {}, abort_batches_measured: 0 });
     expect(y.top_drops).toEqual([{ cls: 'aborted', n: 2 }, { cls: 'goal-timeout', n: 1 }]);
     expect(fleetYield({ events: [], batches: {}, goals: {}, pregates: [] }, policy, NOW).kpi.goals_to_pr_ratio).toBeNull();
   });
 });
 
 describe('FLEET-BATCH-LIVENESS', () => {
-  test('a host that does not answer unreachable_ticks harvests in a row loses its batch now (goals placed again, no attempt) · an answer resets the count', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'fc-live-'));
+  test('a host that does not answer unreachable_ticks harvests in a row loses its batch once its old body must have stopped (goals placed again, no attempt) · an answer resets the count', () => {
+    const dir = conductorTestDir('fc-live-');
     try {
       const goals = { G1: row('G1', { status: 'placed', batch: 'b-silent', host: 'spot-j', attempts: 1 }), G2: row('G2', { status: 'placed', batch: 'b-ok', host: 'msb1' }) };
       const batches = {
@@ -166,7 +166,7 @@ describe('FLEET-BATCH-LIVENESS', () => {
       nodeHarvest({ now: NOW, dir, runId: 'r1', policy, ports });
       let l = readLedger({ dir });
       expect([l.batches['b-silent']!.state, l.batches['b-silent']!.silentTicks, l.batches['b-ok']!.silentTicks]).toEqual(['placed', 1, 1]);
-      for (let i = 1; i < policy.placement.unreachableTicks; i++) nodeHarvest({ now: NOW, dir, runId: `r${i + 1}`, policy, ports });
+      for (let i = 1; i < policy.placement.unreachableTicks; i++) nodeHarvest({ now: new Date(+NOW + (policy.placement.bodyLease.oldBuildMin + i) * 60_000), dir, runId: `r${i + 1}`, policy, ports });
       l = readLedger({ dir });
       expect(l.batches['b-silent']!.state).toBe('lost');
       expect(l.goals.G1).toMatchObject({ status: 'verified', attempts: 1, cls: 'infra', infraRequeues: 1 });
@@ -178,7 +178,7 @@ describe('FLEET-BATCH-LIVENESS', () => {
 
 describe('FLEET-DECOMPOSE-FLEET-FAILURES · split now', () => {
   test('the child\'s needs-decompose verdict → the split placement at once, carrying ≥ retry_max fleet failures to the host', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'fc-split-now-'));
+    const dir = conductorTestDir('fc-split-now-');
     try {
       const goals = { 'FLEET-BATCH-659-RECLAIM': row('FLEET-BATCH-659-RECLAIM', { status: 'autopsy', attempts: 1, goal: 'g',
         summary: 'incomplete blocked · terminal aborted (failed) · CHILD_RESULT FLEET-BATCH-659-RECLAIM pr=none needs-decompose fencing design' }) };

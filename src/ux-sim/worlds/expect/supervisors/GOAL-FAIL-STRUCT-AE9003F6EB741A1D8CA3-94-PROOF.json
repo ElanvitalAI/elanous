@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FAIL-STRUCT-AE9003F6EB741A1D8CA3-94-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22 FAIL-STRUCT-AE9003F6EB741A1D8CA3-94",
+      "reason": "SUPPLY roster-depth and idle-placement constraints are enforced without false supply-refill breaches during stage-cap, draining, or verified-queue placement holds."
+    }
+  }
+}

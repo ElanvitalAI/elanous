@@ -8,7 +8,7 @@ loop:
   title: "HQ backup chain — status"
   root: 수호자
   managed_by: trigger-registry
-  lane: reflex   # deterministic · LLM 0 · seconds (tail 17 s · status < 5 s) — never starved behind hq_max (12-13: the t1 mirror trigger sat 25 of 40 windows «cap-deferred»)
+  lane: reflex   # deterministic · LLM 0 — never starved behind hq_max · its own run limit = trigger-registry.yaml reflex_lane.per_graph
   description: >-
     백업 나이(RPO) 검사 — 위반 시 연방 건강 원장 한 줄 · 12시간 넘으면 P0 텔레그램. scripts/hq-backup-chain.ts status --alert · rows in seat-state/RES/evidence/hq-backup/CHAIN.tsv · a failed link or an RPO
     violation writes one fed-health row (owner GUARDIAN).
@@ -21,7 +21,7 @@ loop:
     kind: file-mtime
     path: '{stateRoot}/loops/host-schedule/hq-backup-chain-status.stamp'
   failure:
-    goal_deadline_min: 4
+    goal_deadline_min: 15
     max_attempts: 1
 entry_node: run
 terminal_nodes: [done, failed]
@@ -32,7 +32,7 @@ nodes:
     max_visits: 1
     input:
       command: "[ -r {seatState}/OP/tools/gcp-auto-env.sh ] && . {seatState}/OP/tools/gcp-auto-env.sh; bun {runtimeRoot}/scripts/hq-backup-chain.ts status --alert"
-      timeout_sec: 230
+      timeout_sec: 840
       stamp: '{stateRoot}/loops/host-schedule/hq-backup-chain-status.stamp'
       log: '{stateRoot}/loops/host-schedule/hq-backup-chain-status.log'
   - { node_id: done, kind: gate, recipe: none, max_visits: 1 }

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/FLEET-GOAL-CARRIES-CELL": {
+      "expect": "green",
+      "greenSince": "0.4.24 FLEET-GOAL-CARRIES-CELL",
+      "reason": "A fleet goal takes its cell body and open failure record to the host as data on both launch doors; a goal whose failure record is closed is not launched."
+    }
+  }
+}

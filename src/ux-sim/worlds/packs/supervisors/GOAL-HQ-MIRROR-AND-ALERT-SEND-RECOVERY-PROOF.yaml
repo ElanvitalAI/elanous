@@ -1,0 +1,17 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-HQ-MIRROR-AND-ALERT-SEND-RECOVERY-PROOF-killed
+    module: src/ux-sim/sim-world/supervisors/GOAL-HQ-MIRROR-AND-ALERT-SEND-RECOVERY-PROOF.ts
+  - id: GOAL-HQ-MIRROR-AND-ALERT-SEND-RECOVERY-PROOF-overload
+    module: src/ux-sim/sim-world/supervisors/GOAL-HQ-MIRROR-AND-ALERT-SEND-RECOVERY-PROOF.ts
+  - id: GOAL-HQ-MIRROR-AND-ALERT-SEND-RECOVERY-PROOF-send-failed
+    module: src/ux-sim/sim-world/supervisors/GOAL-HQ-MIRROR-AND-ALERT-SEND-RECOVERY-PROOF.ts
+  - id: GOAL-HQ-MIRROR-AND-ALERT-SEND-RECOVERY-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-HQ-MIRROR-AND-ALERT-SEND-RECOVERY-PROOF.ts
+  - id: GOAL-HQ-MIRROR-AND-ALERT-SEND-RECOVERY-PROOF-push-cut
+    module: src/ux-sim/sim-world/supervisors/GOAL-HQ-MIRROR-AND-ALERT-SEND-RECOVERY-PROOF.ts
+  - id: GOAL-HQ-MIRROR-AND-ALERT-SEND-RECOVERY-PROOF-apply-cut
+    module: src/ux-sim/sim-world/supervisors/GOAL-HQ-MIRROR-AND-ALERT-SEND-RECOVERY-PROOF.ts
+  - id: GOAL-HQ-MIRROR-AND-ALERT-SEND-RECOVERY-PROOF-stage-then-hash
+    module: src/ux-sim/sim-world/supervisors/GOAL-HQ-MIRROR-AND-ALERT-SEND-RECOVERY-PROOF.ts

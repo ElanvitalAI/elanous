@@ -113,9 +113,13 @@ policies:
   block_resolve_p50_max_min: 60
   deputy_takeover_max_min: 15
   tick_budget_sec: 90
+  run_ledger_budget_sec: 20
   tick_wall_budget_sec: 120
   tick_act_reserve_sec: 15
   tick_maintenance_reserve_sec: 5
+  restart_quiet_start_kst_min: 200
+  restart_quiet_end_kst_min: 420
+  restart_person_quiet_min: 30
   tick_finish_reserve_sec: 10
   repair_budget_sec: 60
   repair_lag_target_min: 15

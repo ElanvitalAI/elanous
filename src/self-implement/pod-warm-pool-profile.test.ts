@@ -33,7 +33,8 @@ describe('warm-pool profile', () => {
       expect(resolveWarmPoolQuota('landing', host, 'standard')).toBe(0);
       expect(resolveWarmPoolQuota('feature', host, 'lite')).toBe(0);
     }
-    expect(resolveWarmPoolQuota('fixed', 'mbp', 'lite')).toBe(7);
+    // 1047ccf6ad: the sold host has no default warm-worker capacity.
+    expect(resolveWarmPoolQuota('fixed', 'mbp', 'lite')).toBe(0);
     expect(resolveWarmPoolQuota('fixed', 'mbp', 'standard')).toBe(0);
     expect(resolveWarmPoolQuota('fixed', 'minih', 'lite')).toBe(0);
     expect(resolveWarmPoolQuota('fixed', 'unknown-host', 'standard')).toBe(0);

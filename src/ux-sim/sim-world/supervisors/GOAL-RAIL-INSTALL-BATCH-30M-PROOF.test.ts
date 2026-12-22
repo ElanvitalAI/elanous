@@ -64,8 +64,9 @@ for (const mark of ['main-RED', 'CEO-urgent']) test(mark + ' installs inside the
   s.land(0);
   await s.tick(30);
   Object.assign(s.info, { commit: s.main(), installedAt: at(30).toISOString() });
-  if (mark === 'main-RED') saveIncident(s.dir, { status: 'red', head: s.main(), failingChecks: ['ratchet'], fixPr: 32 });
+  const red = s.main();
   s.land(32);
+  if (mark === 'main-RED') saveIncident(s.dir, { status: 'red', head: red, failingChecks: ['ratchet'], fixPr: 32 });
   expect(await merged(s, 32, mark)).toBeTrue();
   await s.tick(32);
   expect(s.calls.map(c => c.sha)).toEqual([s.info.commit, s.main()]);

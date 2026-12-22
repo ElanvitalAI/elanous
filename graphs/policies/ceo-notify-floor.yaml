@@ -1,0 +1,16 @@
+# CEO channel: suppress only listed routine notices; unmatched alerts pass.
+# Observation: notify-noise/<UTC day>.jsonl feeds fed kpi notify_noise.
+# Judgment: explicit actionable notices win; watcher decisions require progress DOWN and a recorded revive failure.
+# Repair/handoff: COS keeps routine rows; missing progress/cause stays unmeasured, never invented.
+version: 1
+kinds: [op-report, ops-report, ops-alert]
+down_after_min: 20
+human_after_down_min: 10
+# Clamp timing on read; all operational values live here.
+min_window_min: 1
+max_window_min: 1440
+routine: ['\[self-update\].*approved', '\[self-update\].*update held', '\[self-update\].*installed\s+([a-f0-9]+),?\s+desired\s+\1\b']
+watcher: ['\[homeostasis · [\w-]+\].*?(?:Watcher|감시자) [\w-]+']
+decision: ['decision needed:', 'decision required:', '결정 필요:', '결정 요청:']
+incident: ['\[incident\]', '\b(security incident|money loss|service outage|main RED prolonged)\b']
+summary: ['\[hourly summary\]', '\[hourly-summary\]', '\[hourly report\]', '^\[정시 보고\]']

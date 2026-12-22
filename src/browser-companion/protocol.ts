@@ -9,6 +9,7 @@ import policyPack from '../../graphs/policies/browser-companion.yaml';
 import type { CredentialRules } from '../browser-shared/site-credentials.js';
 
 export interface CompanionPolicy {
+  readonly edge: { readonly minimumMajor: number; readonly managedInstallAllowed: boolean };
   readonly hub: {
     readonly port: number;
     readonly discoveryFile: string;
@@ -57,6 +58,7 @@ function list(v: unknown, where: string): string[] {
 
 export function parseCompanionPolicy(raw: unknown = policyPack): CompanionPolicy {
   if ((raw as Record<string, unknown> | null)?.version !== 1) throw new Error('browser-companion policy: version must be 1');
+  const edge = sec(raw, 'edge');
   const hub = sec(raw, 'hub');
   const pairing = sec(raw, 'pairing');
   const consent = sec(raw, 'consent');
@@ -72,6 +74,10 @@ export function parseCompanionPolicy(raw: unknown = policyPack): CompanionPolicy
   const idPrefix = credentials.id_prefix;
   if (typeof idPrefix !== 'string') throw new Error('browser-companion policy: credentials.id_prefix must be a string');
   return {
+    edge: {
+      minimumMajor: Math.min(999, Math.max(1, Math.floor(num(edge, 'minimum_major', 'edge')))),
+      managedInstallAllowed: edge.managed_install_allowed === true,
+    },
     hub: {
       port,
       discoveryFile: str(hub, 'discovery_file', 'hub'),
@@ -191,8 +197,8 @@ export interface AccountPairingReceipt {
 
 /** Extension → hub. */
 export type ExtMessage =
-  | { type: 'account-pairing'; browser?: string; relayDrive?: true }
-  | { type: 'hello'; code?: string; token?: string; browser?: string; version?: string; relayDrive?: true }
+  | { type: 'account-pairing'; browser?: string; browserVersion?: string; relayDrive?: true }
+  | { type: 'hello'; code?: string; token?: string; resume?: true; browser?: string; version?: string; browserVersion?: string; relayDrive?: true }
   | { type: 'result'; id: number; ok: true; result: Record<string, unknown> }
   | { type: 'result'; id: number; ok: false; code: string; error: string }
   | { type: 'shared'; tabs: SharedTab[] }

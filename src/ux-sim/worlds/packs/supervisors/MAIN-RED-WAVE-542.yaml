@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: MAIN-RED-WAVE-542
+    module: src/ux-sim/sim-world/supervisors/MAIN-RED-WAVE-542.ts

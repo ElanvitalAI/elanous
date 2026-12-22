@@ -1,0 +1,40 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-RUN-DOCTOR-OBSERVE-BOUNDED-PROOF": {
+      "expect": "green",
+      "reason": "Slow receipt reads preserve first-tick action and resume the entire cohort.",
+      "greenSince": "2026-12-22 RUN-DOCTOR-OBSERVE-BOUNDED"
+    },
+    "supervisors/RUN-DOCTOR-LEDGER-CURSOR": {
+      "expect": "green",
+      "reason": "Slow ledger reads resume past the newest-file cap despite new arrivals.",
+      "greenSince": "2026-12-22 RUN-DOCTOR-OBSERVE-BOUNDED"
+    },
+    "supervisors/RUN-DOCTOR-TAIL-BOUND": {
+      "expect": "green",
+      "reason": "Only bounded tail rows reach diagnosis from a 60 MiB ledger.",
+      "greenSince": "2026-12-22 RUN-DOCTOR-OBSERVE-BOUNDED"
+    },
+    "supervisors/RUN-DOCTOR-MISSING-HEAD": {
+      "expect": "green",
+      "reason": "A missing PR head does not contaminate adjacent receipts.",
+      "greenSince": "2026-12-22 RUN-DOCTOR-OBSERVE-BOUNDED"
+    },
+    "supervisors/RUN-DOCTOR-BUDGET-RED": {
+      "expect": "green",
+      "reason": "An exhausted act slice reports a red reading with the reason.",
+      "greenSince": "2026-12-22 RUN-DOCTOR-OBSERVE-BOUNDED"
+    },
+    "supervisors/RUN-DOCTOR-RULES-ACT-WHEN-LATE": {
+      "expect": "green",
+      "reason": "Rule-planned repairs keep their reserved time when observe, the ledger pass or the brain runs late.",
+      "greenSince": "2026-12-22 RUN-DOCTOR-RULES-ACT-WHEN-LATE"
+    },
+    "supervisors/RUN-DOCTOR-ACT-SHARE-ENDS": {
+      "expect": "green",
+      "reason": "A late tick stops acting when its reserve ends; the rest runs next tick, none twice.",
+      "greenSince": "2026-12-22 RUN-DOCTOR-RULES-ACT-WHEN-LATE"
+    }
+  }
+}

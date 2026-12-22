@@ -11,6 +11,9 @@ import { planClaudePluginSetup, type ClaudePluginSetupPlan } from './claude-plug
 import { debug } from '../debug/log.js';
 import { buildUserConfig, saveUserConfig, type UserConfig } from '../user-config.js';
 import { addSource, listSources } from '../intake-plane/intake-sources.js';
+import { knownGithubCaller } from '../../test/known-github-caller.js';
+
+knownGithubCaller();
 
 const ELANOUS_AUTH = JSON.stringify({ version: 1, providers: { 'openai-codex': { tokens: { accessToken: 'access', refreshToken: 'refresh' } } } });
 const CODEX_AUTH = JSON.stringify({ tokens: { access_token: 'access', refresh_token: 'refresh' } });

@@ -135,11 +135,13 @@ describe('HOST-LIVENESS-ONE-PROBE', () => {
     const probes: ConditionProbes = {
       now: () => new Date(nowMs),
       watch: async () => null,
-      readJson: () => ({}),
-      mtimeMs: () => {
-        if (shouldThrow) throw new Error('stat-timeout');
-        return mtimeVal;
+      readJson: () => {
+        if (shouldThrow) throw new Error('read-timeout');
+        if (mtimeVal === null) return undefined;
+        const scopes = [{ scope: 'host', ok: true, error: null, seen: 1, appeared: 0, gone: 0, declared: 0 }];
+        return { at: new Date(mtimeVal).toISOString(), lines: scopes.length, seeded: 0, scopes };
       },
+      mtimeMs: () => mtimeVal,
       readLines: () => [],
       cells: async () => [],
       idleSeats: async () => [],

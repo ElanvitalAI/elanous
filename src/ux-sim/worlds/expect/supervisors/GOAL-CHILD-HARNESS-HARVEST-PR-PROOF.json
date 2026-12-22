@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CHILD-HARNESS-HARVEST-PR-PROOF": {
+      "expect": "green",
+      "reason": "Checked patch becomes PR with cell and proof references.",
+      "greenSince": "2026-12-21 CHILD-HARNESS-HARVEST-PR"
+    },
+    "supervisors/GOAL-CHILD-HARNESS-HARVEST-PR-PROOF-RATCHET-RED": {
+      "expect": "green",
+      "reason": "Host ratchet RED records autopsy and prevents push/PR.",
+      "greenSince": "2026-12-21 CHILD-HARNESS-HARVEST-PR"
+    },
+    "supervisors/GOAL-CHILD-HARNESS-HARVEST-PR-PROOF-ISOLATION-RED": {
+      "expect": "green",
+      "reason": "Host isolation RED records autopsy and prevents push/PR.",
+      "greenSince": "2026-12-21 CHILD-HARNESS-HARVEST-PR"
+    }
+  }
+}

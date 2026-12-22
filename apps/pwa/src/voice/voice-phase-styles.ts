@@ -10,6 +10,7 @@ import type { VoicePhase } from './use-voice-controller';
 export const VOICE_DOT_COLOR: Record<VoicePhase, string> = {
   idle: 'bg-slate-400',
   connecting: 'bg-amber-500',
+  standby: 'bg-slate-400',
   listening: 'bg-emerald-500',
   processing: 'bg-sky-500',
   speaking: 'bg-fuchsia-500',
@@ -19,6 +20,7 @@ export const VOICE_DOT_COLOR: Record<VoicePhase, string> = {
 export const VOICE_PHASE_LABEL: Record<VoicePhase, string> = {
   idle: '음성 대기',
   connecting: '연결 중…',
+  standby: 'Say “Elanous” to wake',
   listening: '듣는 중',
   processing: '생각 중',
   speaking: '말하는 중',

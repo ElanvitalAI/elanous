@@ -35,6 +35,14 @@ const EDIT_FILE: LLMToolSpec = {
 };
 export const RELAY_MISSION_TOOLS: readonly LLMToolSpec[] = [RUN_SHELL, WRITE_FILE, EDIT_FILE];
 
+/** The mission tools; RunShell takes a time of its own when this host allows one. */
+function relayMissionTools(maxCommandSec?: number): LLMToolSpec[] {
+  if (!maxCommandSec) return [...RELAY_MISSION_TOOLS];
+  const shell: LLMToolSpec = { ...RUN_SHELL, parameters: { type: 'object', required: ['command'], properties: { command: { type: 'string' },
+    timeout_sec: { type: 'number', description: `Seconds this command may run, up to ${maxCommandSec}. Set it for long tests and builds.` } } } };
+  return RELAY_MISSION_TOOLS.map(tool => tool === RUN_SHELL ? shell : tool);
+}
+
 /** A WriteFile / EditFile call, run in `cwd`. The target stays inside the checkout (no absolute path · no `..` · no symlink out). */
 export function runFileTool(name: 'WriteFile' | 'EditFile', args: Record<string, unknown>, cwd: string): { exit: number; out: string } {
   const path = typeof args.path === 'string' ? args.path : '';
@@ -76,10 +84,12 @@ export interface TryResult { ok: boolean; turns: number; toolRuns: { command: st
 
 /** One tool loop through a provider: every RunShell call executes here, in `cwd`. Pure over the provider and the runner. */
 export async function relayTryLoop(provider: { streamChat?: (m: LLMMessage[], o?: Record<string, unknown>) => AsyncGenerator<LLMStreamEvent> }, prompt: string, cwd: string,
-  run: (command: string, cwd: string) => { exit: number | null; out: string } | Promise<{ exit: number | null; out: string }> = runHere, maxTurns = 6, sessionId = `relay-try-${process.pid}`, requireFirstTool = false,
+  run: (command: string, cwd: string, timeoutSec?: number) => { exit: number | null; out: string } | Promise<{ exit: number | null; out: string }> = (command, dir) => runHere(command, dir), maxTurns = 6, sessionId = `relay-try-${process.pid}`, requireFirstTool = false,
   mission?: {
     /** offer WriteFile / EditFile next to RunShell (the relay mission's edit contract) */
     fileTools?: boolean;
+    /** the most seconds one command may ask for (RunShell `timeout_sec`) */
+    maxCommandSec?: number;
     onTurn(): void;
     onText(answer: string, canContinue: boolean): { prompt?: string; error?: string; blocked?: boolean };
   }): Promise<TryResult> {
@@ -94,7 +104,7 @@ export async function relayTryLoop(provider: { streamChat?: (m: LLMMessage[], o?
     resolved = null;
     const calls: { id: string; name: string; args: Record<string, unknown> }[] = [];
     let text = '';
-    for await (const e of provider.streamChat!(messages, { tools: mission?.fileTools ? [...RELAY_MISSION_TOOLS] : [RUN_SHELL], ...(requireFirstTool && turn === 1 ? { toolChoice: 'required' } : {}), sessionId, onResolvedProvider: (p: string, m: string) => { resolved = `${p} ${m}`; } })) {
+    for await (const e of provider.streamChat!(messages, { tools: mission?.fileTools ? relayMissionTools(mission.maxCommandSec) : [RUN_SHELL], ...(requireFirstTool && turn === 1 ? { toolChoice: 'required' } : {}), sessionId, onResolvedProvider: (p: string, m: string) => { resolved = `${p} ${m}`; } })) {
       if (e.type === 'text') text += e.delta;
       if (e.type === 'tool_call') calls.push({ id: e.id, name: e.name, args: e.args });
     }
@@ -126,7 +136,8 @@ export async function relayTryLoop(provider: { streamChat?: (m: LLMMessage[], o?
         results.push({ type: 'tool_result' as const, tool_use_id: c.id, content: `unknown tool ${c.name}`, isError: true });
         continue;
       }
-      const r = await run(command, cwd);
+      const asked = c.args.timeout_sec;
+      const r = await run(command, cwd, typeof asked === 'number' && Number.isFinite(asked) && asked > 0 ? asked : undefined);
       toolRuns.push({ command, host: hostname().split('.')[0]!, cwd, exit: r.exit, out: r.out.slice(0, 400) });
       results.push({ type: 'tool_result' as const, tool_use_id: c.id, content: r.out.slice(0, 8000) || `(exit ${r.exit})`, isError: r.exit !== 0 });
     }

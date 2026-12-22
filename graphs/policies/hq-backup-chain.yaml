@@ -30,6 +30,18 @@ rpo:
   mirror_min: 30              # P1 fed-health row past this
   mirror_p0_min: 45           # P0 (telegram) past this
 mirror:
+  recovery: # [value, minimum, maximum], clamped on read; no machine identity in code
+    nice: [19, 1, 19]
+    idle_seconds: [60, 1, 300]
+    attempts: [3, 1, 5]
+    notify_ms: [30000, 1000, 60000]
+    timeout_ms: [600000, 1000, 900000]
+    backoff_ms: [60000, 1000, 900000]
+    max_backoff_ms: [3600000, 60000, 86400000]
+    load_ratio: [3, 0.1, 4] # the periodic copy completes on the standby at 2.0 (12-22: 64 on 32 cores)
+    overload_checks: [2, 1, 5]
+    facts_ms: [300000, 1000, 900000]
+    standby_tags: [lifecycle:standby, role:standby, role:mirror]
   ledger: seat-state/RES/evidence/hq-backup/LEDGER.tsv   # relative to the HQ root · rows «ts cmd mode result seconds … detail»
 
 # Crons (Asia/Seoul) — the triggers carry the same values (pinned by scripts/hq-backup-chain.test.ts).
@@ -98,6 +110,7 @@ sets:
       - resource-facts
       - review-results                  # review result ledger (one JSON per reviewed head · READINESS gap #16)
       - gh-governor                     # GitHub budget governor state (cooldown · budget snapshot)
+      - release/landed-but-yellow-cache.json   # carried by the old daily only
   # HQ-root dirs (relative to ~/elanous-hq · tier-2 · staged under hq/): the public distribution hub (6 GB — the 04:40 full carries
   # it whole, an incremental only its changed files) and the HQ-side review results. Restored to <target>/.restored/hq/ (or --hq-root-to).
   hq_root_paths:
@@ -108,6 +121,18 @@ sets:
   seat_state:
     root: seat-state            # relative to the HQ root (~/elanous-hq)
     max_age_days: 14
+    # Carried at any age, one directory level each: seat documents and tools (the old daily alone kept those past max_age_days) and the
+    # ledgers and plans under evidence/ (12-22: 101 MB of 207 GB). Run output one level down (583 MB of json) and media stay out.
+    keep_max_mb: 5
+    keep:
+      - { dir: '.', ext: [md, tsv, yaml, yml, json, txt] }
+      - { dir: '*', ext: [md, tsv, yaml, yml, json, txt] }
+      - { dir: '*/tools', ext: [sh, py, ts, tsv, json, md] }
+      - { dir: '*/evidence', ext: [md, tsv, jsonl, yaml, yml, json] }
+      - { dir: '*/evidence/*', ext: [md, tsv, jsonl, yaml, yml] }
+  # What rebuilds the HQ host itself: config.json with every secret-looking value redacted, launch agents without inline values, the
+  # crontab, the unpushed branches and the installed version. Staged under host/, restored to <target>/.restored/host.
+  host_facts: true
   memory_dirs:                  # relative to $HOME
     - .claude/projects/-Users-joosung-elanous-hq-repo-git/memory
     - .claude/projects/-Users-joosung-elanous-hq-seats-OP/memory
@@ -135,11 +160,12 @@ sets:
     - '._*'                     # macOS AppleDouble (xattr) shadows — a Linux restore read 166k of them as fake .db files (G3)
     - 'critpath-prepared'
     - 'rehearsal'
+    - 'land-graph/smart-merge/wt'  # detached checkouts of PRs being merged — `git worktree add` makes them again (12-22: 166k of 369k files in the full)
   seat_state_exclude_globs:
     - '*.log'
     - '*.raw'
     - 'worktree*'
-    - 'evidence'                # raw screens and run logs — the hq-survival-backup daily keeps 14 days of them
+    - 'evidence'                # raw screens and run logs (its ledgers and plans travel through seat_state.keep)
 
 # Columns read for a ledger's «last record time» (MANIFEST ledgers[].lastRecordAt). The newest value across matching columns wins;
 # epoch s/ms and ISO strings are read. A file without such a column falls back to its newest jsonl line or mtime.

@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Expense portal · SimKit</title>
+<h1>Expense entry</h1>
+<p>Practice with synthetic expenses. Data lasts only for this session.</p>
+<form action="/expenses" method="post">
+  <label>Expense description <input name="name" data-el="name" required></label>
+  <button name="action" value="preview" data-el="preview">Preview expense</button>
+  <button name="action" value="next" data-el="next">Save and enter next</button>
+</form>
+<output aria-live="polite"></output>
+<script>
+document.querySelector('form').addEventListener('submit', async event => {
+  event.preventDefault();
+  const body = new FormData(event.target);
+  body.set('action', event.submitter.value);
+  const response = await fetch(event.target.action, { method: 'POST', body });
+  const result = await response.json();
+  document.querySelector('output').textContent = response.ok ? result.status : result.error;
+});
+</script>
+</html>

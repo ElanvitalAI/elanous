@@ -22,7 +22,8 @@
 import type { ToolRuntime, ToolSurface, ToolRunResult } from '../tool-runtime/types.js';
 import { dispatchToolByName, listToolRuntimes, getToolRuntime } from '../tool-runtime/registry.js';
 import { findNativeTool } from '../native-tool-catalog.js';
-import { browserGroup, browserNames } from './browser-group.js';
+import { browserGroup, browserNames, desktopBrowserNames, harnessBrowserGroup } from './browser-group.js';
+import { browserRunContext } from '../browser-world/receipts.js';
 import { estimateTokens } from '../tokens.js';
 import { debug } from '../debug/log.js';
 import { buildCliAgentTools } from '../cli/agent-cli.js';
@@ -63,6 +64,8 @@ export interface McpServerContext {
    *  Default 'mcp' so tools intended for MCP (catalog surface
    *  contains 'mcp') show up. */
   surface?: ToolSurface;
+  /** Trusted harness binding: expose only the shared desktop browser door. */
+  browserMode?: 'desktop';
   /** PFC capture seam origin tag (Post-Closure FU · 2026-05-13). The
    *  outermost transport sets this when handing the request in:
    *    • mcp-http   — POST /v1/mcp   (Streamable HTTP transport)
@@ -142,18 +145,22 @@ export async function handleMcpRequest(
         await ensureDefaultMcpToolRuntimes();
         const surface = ctx.surface ?? 'mcp';
         const runtimes = listToolRuntimes(surface).filter(runtime =>
-          (runtime.id !== 'msg_inbox' && runtime.id !== 'msg_ack') || Boolean(ctx.authenticatedSeat),
+          browserAllowed(runtime, ctx) &&
+          ((runtime.id !== 'msg_inbox' && runtime.id !== 'msg_ack') || Boolean(ctx.authenticatedSeat)),
         );
 
         const scoped = runtimes.filter(rt => !ctx.tokenScope || isToolAllowedForScope(rt.spec.name, ctx.tokenScope));
         const grouped = surface === 'mcp' && scoped.some(isBrowserMember);
         const visible = grouped ? scoped.filter(rt => !isBrowserMember(rt)) : scoped;
         const tools = visible.map(rt => runtimeToMcpTool(rt, surface));
-        const scopedTools = grouped ? [...tools, browserGroup] : tools;
-        logMcpToolsList(visible, surface, ctx.origin, grouped);
+        const group = ctx.browserMode === 'desktop' ? harnessBrowserGroup : browserGroup;
+        const scopedTools = grouped ? [...tools, group] : tools;
+
         const triggerTools = ctx.mcpTrigger && resolveVerifiedMcpPat(ctx.mcpTrigger)
           ? mcpTriggerToolDescriptors()
           : [];
+        const browserTools = grouped ? scopedTools.slice(tools.length) : tools.filter((_, i) => isBrowserMember(visible[i]!));
+        logMcpToolsList(visible, surface, ctx.origin, grouped, browserTools);
         return { ...base, result: { tools: triggerTools.length ? [...scopedTools, ...triggerTools] : scopedTools } };
       }
 
@@ -201,7 +208,7 @@ export async function handleMcpRequest(
         const surface = ctx.surface ?? 'mcp';
         if (surface === 'mcp' && name === browserGroup.name) {
           const members = listToolRuntimes(surface).filter(rt =>
-            isBrowserMember(rt) &&
+            isBrowserMember(rt) && browserAllowed(rt, ctx) &&
             (!ctx.tokenScope || isToolAllowedForScope(rt.id, ctx.tokenScope)));
           if (!members.length) return { ...base, error: { code: -32601, message: 'unknown tool: browser' } };
           if (!Object.keys(args).length && !Array.isArray(args)) {
@@ -221,7 +228,7 @@ export async function handleMcpRequest(
         if (isAsideClient && !runId) logAsideRunIdDrop(name, req.params);
         const asideReturn = runId !== undefined;
         const isExposedOnSurface = listToolRuntimes(surface).some(runtime => runtime.id === rt?.id);
-        if (!rt || !isExposedOnSurface) {
+        if (!rt || !isExposedOnSurface || !browserAllowed(rt, ctx)) {
           if (asideReturn) {
             try {
               debug.log('mcp-server.aside', 'elanous-tool-call', { runId, toolName: name });
@@ -263,6 +270,7 @@ export async function handleMcpRequest(
               buildChildToolCatalog: (childCwd: string) => buildCliAgentTools(agentConfig, undefined, childCwd),
             } : {}),
           });
+          recordBrowserHandReceipt(name, args, ctx, 'ok' in out ? out.ok === true : null);
           if (isMcpAgent && 'taskId' in out && typeof out.taskId === 'string') {
             debug.log('mcp.agent', 'spawned', {
               taskId: out.taskId,
@@ -281,6 +289,7 @@ export async function handleMcpRequest(
           emitProxyCallIntent(name, ctx.origin, true);
           return { ...base, result: toMcpToolCallResult(out) };
         } catch (err) {
+          recordBrowserHandReceipt(name, args, ctx, false);
           const msg = err instanceof Error ? err.message : String(err);
           if (asideReturn) {
             try { debug.log('mcp-server.aside', 'elanous-tool-result', { runId, toolName: name, ok: false, errorClass: err instanceof Error ? err.name : 'unknown' }); }
@@ -323,6 +332,22 @@ async function ensureDefaultMcpToolRuntimes(): Promise<void> {
   }
 }
 
+/** Client identity is self-reported, not authorization. Record handles only, never page content. */
+function recordBrowserHandReceipt(name: string, args: Record<string, unknown>, ctx: McpServerContext, ok: boolean | null): void {
+  if ((ctx.surface ?? 'mcp') !== 'mcp' || !desktopBrowserNames.has(name)) return;
+  const run = browserRunContext(args);
+  if (!run) return;
+  try {
+    debug.log('mcp.browser', 'hand-receipt', {
+      ...run, client: ctx.clientName ?? null, tool: name, ok,
+    });
+  } catch { /* Observation must not change the browser result. */ }
+}
+
+function browserAllowed(rt: ToolRuntime, ctx: McpServerContext): boolean {
+  return ctx.browserMode !== 'desktop' || !isBrowserMember(rt) || desktopBrowserNames.has(rt.id);
+}
+
 function isBrowserMember(rt: ToolRuntime): boolean {
   return browserNames.has(rt.id) && rt.spec.name === rt.id;
 }
@@ -332,6 +357,7 @@ function logMcpToolsList(
   surface: ToolSurface,
   origin: McpServerContext['origin'],
   grouped: boolean,
+  browserTools: readonly { name: string }[],
 ): void {
   try {
     let nativeToolCount = Number(grouped);
@@ -342,7 +368,7 @@ function logMcpToolsList(
       surface,
       origin: origin ?? null,
       totalToolCount: tools.length + Number(grouped),
-      browserStartupTokenEstimate: grouped ? estimateTokens(JSON.stringify([browserGroup])) : 0,
+      browserStartupTokenEstimate: browserTools.length ? estimateTokens(JSON.stringify(browserTools)) : 0,
       nativeToolCount,
       proxyToolCount: tools.length + Number(grouped) - nativeToolCount,
     });

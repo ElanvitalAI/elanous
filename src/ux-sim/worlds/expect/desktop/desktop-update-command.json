@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-UPDATE-COMMAND": {
+      "expect": "green",
+      "reason": "The terminal command starts only the installer that matches the signed feed and our Authenticode publisher.",
+      "greenSince": "2026-12-22"
+    }
+  }
+}

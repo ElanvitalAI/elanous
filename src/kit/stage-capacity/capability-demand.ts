@@ -31,6 +31,8 @@ const clamp = (v: number, max: number) => {
 function policy() {
   const p = parse(readFileSync(join(import.meta.dir, '../../../graphs/policies/capability-demand.yaml'), 'utf8'));
   return {
+    kpi: () => ({ hit: clamp(p.warm_hit_min, windows['15m']), diskEta: clamp(p.disk_restore_eta_min, windows['1h']),
+      bytes: Math.floor(clamp(p.kpi_tail_bytes, 64 * 1024 * 1024)), horizon: windows['15m'] }),
     age: clamp(p.max_age_min, windows['1h']), pathAge: clamp(p.path_max_age_min, windows['1h']),
     history: clamp(p.history_min, windows['4h']),
     bytes: Math.floor(clamp(p.tail_bytes, 4 * 1024 * 1024)),
@@ -38,6 +40,13 @@ function policy() {
     phase: (warm: boolean) => clamp(p.phase_multiplier[warm ? 'pre_cut' : 'normal'], 10),
     minutes: (bundle: Bundle) => clamp(p.service_min[bundle], windows['4h']),
   };
+}
+
+export const capabilityKpiPolicy = () => policy().kpi();
+export function launchBundle(stage: string) {
+  if (stage.startsWith('warm/')) return stage.slice('warm/'.length);
+  const source = stage === 'impl' ? 'fleet' : stage;
+  return Object.hasOwn(sources, source) ? sources[source as Source][1] : null;
 }
 
 function writeDemand(root: string, rows: Row[]) {

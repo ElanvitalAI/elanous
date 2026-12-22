@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SUBAGENT-ANSWERED-BRAIN": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "The batch result names the brain that answered, for light and worktree bodies."
+    }
+  }
+}

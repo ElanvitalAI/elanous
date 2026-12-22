@@ -127,13 +127,11 @@ test('SIM-RELAY-PUBLIC: host disconnect closes its audience and a reconnect esta
   }
 });
 
-test('SIM-RELAY-PUBLIC: records the current public Host routing blocker without changing production routing', async () => {
+test('SIM-RELAY-PUBLIC: public Host routing recognizes <slug>--<user>.elanous.app without blocker', async () => {
   const world = await createFakeRelayWorld();
   try {
-    expect(await world.probePublicHostRouting()).toBe(
-      'loadNexusAppHost only recognizes *.app.localhost; app--user.elanous.app has no production Host-routing seam',
-    );
-    expect(world.observation().hostRoutingBlocker).toContain('app--user.elanous.app');
+    expect(await world.probePublicHostRouting()).toBeNull();
+    expect(world.observation().hostRoutingBlocker).toBeNull();
   } finally {
     world.close();
   }

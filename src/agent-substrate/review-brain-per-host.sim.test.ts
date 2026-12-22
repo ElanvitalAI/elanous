@@ -44,6 +44,7 @@ test('12-07 11:1x: Claude stays on signed-in HQ, then the same PR falls back to 
   const held = new Promise<void>(resolve => { finish = resolve; });
   const deps: PlacementRunDeps = {
     hosts: () => ({ localCap: hosts[0]!.cap, hosts: hosts.map(h => ({ ...h, inflight: inflight.get(h.host) ?? 0 })) }),
+    place: ({ candidates }) => candidates.map(c => c.host),
     isHq: () => true,
     brainChoices: () => {
       const rows = door.status();
@@ -195,16 +196,33 @@ test('SIGTERM wakes a live placement wait and exits 75 within one second', async
       localHost: ports.localHost, reviewArgv: ['43740'], prArgs: ['43740'], env: {}, policy: loadReviewPlacementPolicy(),
     }, {
       ...ports, hosts: () => ({ localCap: 0, hosts: [] }),
-      log: event => { if (event === 'wait') setTimeout(() => process.kill(process.pid, 'SIGTERM'), 0); },
+      log: event => {
+        if (event === 'wait') {
+          process.stdout.write('WAIT_READY\\n');
+          setTimeout(() => process.kill(process.pid, 'SIGTERM'), 0);
+        }
+      },
     });
-  `], { stdout: 'ignore', stderr: 'pipe' });
-  const deadline = setTimeout(() => child.kill('SIGKILL'), 1000); // Source: OP's TERM scene requires exit within one second.
+  `], { stdout: 'pipe', stderr: 'pipe' });
+  let deadline: ReturnType<typeof setTimeout> | undefined;
+  const safety = setTimeout(() => child.kill('SIGKILL'), 10_000);
   try {
+    const reader = child.stdout.getReader();
+    const decoder = new TextDecoder();
+    let buf = '';
+    while (!buf.includes('WAIT_READY')) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+    }
+    reader.releaseLock();
+    deadline = setTimeout(() => child.kill('SIGKILL'), 1000); // Source: OP's TERM scene requires exit within one second.
     expect(await child.exited).toBe(75);
     expect(await new Response(child.stderr).text()).toContain('interrupted by SIGTERM');
     console.log('[synthetic] SIGTERM during live wait → exit 75 within 1 s');
   } finally {
-    clearTimeout(deadline);
+    if (deadline) clearTimeout(deadline);
+    clearTimeout(safety);
     rmSync(root, { recursive: true, force: true });
   }
 });
@@ -218,8 +236,9 @@ test('12-09 00:1x: terra reviews on the HQ lane with the account that has room �
   const at = Date.parse('2026-12-09T00:15:00+09:00');
   const reset = Date.parse('2026-12-10T07:37:26Z');
   const placement = loadReviewPlacementPolicy();
-  expect(placement.localSlots?.terra).toBe(2); // the YAML lane (review-host-caps.yaml placement.acp_local_slots.terra)
-  const policy = { ...loadReviewMixPolicy(), mix: { terra: 1, 'claude-acp': 1, 'gemini-acp': 0 } };
+  const terraSlots = placement.localSlots?.terra ?? 0;
+  expect(terraSlots).toBeGreaterThan(0); // the YAML lane (review-host-caps.yaml placement.acp_local_slots.terra)
+  const policy = { ...loadReviewMixPolicy(), mix: { terra: 1, 'claude-acp': 1, 'gemini-acp': 0 }, whenBlocked: ['grok'] as const };
   const usage = [
     { provider: 'codex', account: 'default', status: 'ok', usedPercent: 100, resetsAt: reset },
     { provider: 'codex', account: 'team', status: 'ok', usedPercent: 68, resetsAt: reset },
@@ -239,6 +258,7 @@ test('12-09 00:1x: terra reviews on the HQ lane with the account that has room �
   const held = new Promise<void>(resolve => { finish = resolve; });
   const deps: PlacementRunDeps = {
     hosts: () => ({ localCap: 0, hosts: hosts.slice(1) }),
+    place: ({ candidates }) => candidates.map(c => c.host),
     isHq: () => true,
     brainChoices: () => { const rows = door.status(); return (host, reviewer) => door.forHostRoute(host, policy.reviewers[reviewer].engine, rows); },
     claimLocalAcp: (slots, reviewer) => claimLocalReviewAcpSlot(dir, slots, reviewer),
@@ -256,12 +276,14 @@ test('12-09 00:1x: terra reviews on the HQ lane with the account that has room �
   };
   const active: Promise<number | null>[] = [];
   try {
-    active.push(run(44156), run(44174));
-    expect(local.map(b => [b.reviewer, b.account])).toEqual([['terra', expect.stringMatching(/^(team|third)$/u)], ['terra', expect.stringMatching(/^(team|third)$/u)]]);
+    for (let k = 0; k < terraSlots; k++) active.push(run(44156 + k));
+    expect(local.map(b => [b.reviewer, b.account])).toEqual(
+      Array.from({ length: terraSlots }, () => ['terra', expect.stringMatching(/^(team|third)$/u)]),
+    );
     expect(remote).toEqual([]); // no review host has an account with room
-    // the third terra call while both HQ slots are held: no local slot · no remote account → no review body anywhere (waits/fails)
+    // the next terra call while all HQ slots are held: no local slot · no remote account → no review body anywhere (waits/fails)
     expect(await run(44387)).toBe(75);
-    expect(local).toHaveLength(2);
+    expect(local).toHaveLength(terraSlots);
     expect(remote).toEqual([]);
   } finally {
     finish();
@@ -280,7 +302,9 @@ test('12-09 06:2x: a third terra call while both HQ terra slots are busy waits f
   const at = Date.parse('2026-12-09T06:22:59+09:00');
   const reset = Date.parse('2026-12-10T07:37:26Z');
   const placement = loadReviewPlacementPolicy();
-  const policy = { ...loadReviewMixPolicy(), mix: { terra: 1, 'claude-acp': 1, 'gemini-acp': 0 } };
+  const terraSlots = placement.localSlots?.terra ?? 0;
+  expect(terraSlots).toBeGreaterThan(0);
+  const policy = { ...loadReviewMixPolicy(), mix: { terra: 1, 'claude-acp': 1, 'gemini-acp': 0 }, whenBlocked: ['grok'] as const };
   const usage = [
     { provider: 'codex', account: 'default', status: 'ok', usedPercent: 100, resetsAt: reset },
     { provider: 'codex', account: 'team', status: 'ok', usedPercent: 73, resetsAt: reset },
@@ -300,6 +324,7 @@ test('12-09 06:2x: a third terra call while both HQ terra slots are busy waits f
   let slept = 0;
   const deps: PlacementRunDeps = {
     hosts: () => ({ localCap: 0, hosts: hosts.slice(1) }),
+    place: ({ candidates }) => candidates.map(c => c.host),
     isHq: () => true,
     brainChoices: () => { const rows2 = door.status(); return (host, reviewer) => door.forHostRoute(host, policy.reviewers[reviewer].engine, rows2, reviewer === 'grok'); },
     claimLocalAcp: (slots, reviewer) => claimLocalReviewAcpSlot(dir, slots, reviewer),
@@ -319,8 +344,8 @@ test('12-09 06:2x: a third terra call while both HQ terra slots are busy waits f
   };
   const active: Promise<number | null>[] = [];
   try {
-    active.push(run(44310), run(43890));
-    expect(local.map(b => b.reviewer)).toEqual(['terra', 'terra']);
+    for (let k = 0; k < terraSlots; k++) active.push(run(44310 + k));
+    expect(local.map(b => b.reviewer)).toEqual(Array.from({ length: terraSlots }, () => 'terra'));
     const third = run(44478);
     active.push(third);
     await new Promise(r => setTimeout(r, 50));
@@ -330,7 +355,7 @@ test('12-09 06:2x: a third terra call while both HQ terra slots are busy waits f
     // the other half is tried (claude-acp · not signed-in on the HQ) — the last resort grok never is
     expect(rows.filter(r => r.event === 'fallback').map(r => r.data.reviewer)).toEqual(['claude-acp']);
     expect(slept).toBeGreaterThan(0);
-    expect(local.map(b => b.reviewer)).toEqual(['terra', 'terra', 'terra']);
+    expect(local.map(b => b.reviewer)).toEqual(Array.from({ length: terraSlots + 1 }, () => 'terra'));
     expect(rows.find(r => r.event === 'wait')?.data.why).toContain('local terra slots busy — busy is not limited · waits for the slot before grok');
     console.log(`[synthetic] #44478 ${rows.find(r => r.event === 'wait')?.data.why} → terra on mshq`);
   } finally {

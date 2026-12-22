@@ -2,3 +2,10 @@
 max_added_nodes: 1
 # Cell E1: no measured gain within 20 minutes restores the prior revision.
 verify_window_ms: 1200000
+# M5-ARG-AB-GRAPH-VARIANT: paired A/B comparison of baseline vs ARG-adjusted graph variant.
+ab:
+  min_trials: 1
+  max_trials: 5
+  tie_band: 0.1
+  min_throughput_ratio: 1.1
+  trial_timeout_ms: 60000

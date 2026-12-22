@@ -153,7 +153,8 @@ export interface Rig {
   session: FakeSession;
 }
 
-/** The browser partition's session: records permission handlers, `download(name)` plays one will-download → done. */
+/** The browser partition's session: records permission handlers, `download(name)` plays one will-download → done. As in Electron, the
+ *  event can be stopped and names the page that asked (`source`): the pane saves a file only for a page the person holds. */
 export class FakeSession extends Emitter {
   requestPermission?: (...args: [...Parameters<Parameters<PaneSession['setPermissionRequestHandler']>[0]>, unknown]) => void;
   checkPermission?: (...args: [...Parameters<Parameters<PaneSession['setPermissionCheckHandler']>[0]>, string, unknown]) => boolean;
@@ -161,20 +162,22 @@ export class FakeSession extends Emitter {
   setPermissionCheckHandler(handler: NonNullable<FakeSession['checkPermission']>) { this.checkPermission = handler; }
   /** Simulate a download; returns where the app saved it. Writes the file so the next one with the same name clashes. */
   /** Start a download without finishing it (two can run at once); `finish` writes the file and completes it. */
-  startDownload(name: string): { path: string; finish(write: (path: string) => void): void } {
+  startDownload(name: string, source: FakeWebContents): { path: string; finish(write: (path: string) => void): void } {
     let saved = '';
     const item = new Emitter() as Emitter & { getFilename(): string; setSavePath(p: string): void };
     item.getFilename = () => name;
     item.setSavePath = (p: string) => { saved = p; };
-    this.emit('will-download', {}, item);
+    this.emit('will-download', { preventDefault() {} }, item, source);
     return { path: saved, finish: (write) => { write(saved); item.emit('done', {}, 'completed'); } };
   }
-  download(name: string, write: (path: string) => void): string {
+  download(name: string, write: (path: string) => void, source: FakeWebContents): string {
     let saved = '';
     const item = new Emitter() as Emitter & { getFilename(): string; setSavePath(p: string): void };
     item.getFilename = () => name;
     item.setSavePath = (p: string) => { saved = p; };
-    this.emit('will-download', {}, item);
+    let stopped = false;
+    this.emit('will-download', { preventDefault() { stopped = true; } }, item, source);
+    if (stopped) return '';
     write(saved);
     item.emit('done', {}, 'completed');
     return saved;

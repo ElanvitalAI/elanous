@@ -1,12 +1,13 @@
 import { isAbsolute, join } from 'node:path';
 import { liveGreenDir } from '../../commitment/pregate-receipt-dir.js';
-import { emptyTrainResult, type TrainPorts } from './body.js';
+import { emptyTrainResult, type CheckResult, type TrainPorts } from './body.js';
 import { FAST_CHECKS, heavyReason } from './fast-lane.js';
 import { greenReceiptIn } from './green-intake.js';
+import { landOwned } from './system-share.js';
 import type { Car, LandTrainPolicy } from './plan.js';
 import type { ServeDeps } from './queue.js';
 
-type Ports = Pick<TrainPorts, 'now' | 'ledger' | 'history' | 'main' | 'build' | 'fast' | 'verifyReceipt' | 'land'>;
+type Ports = Pick<TrainPorts, 'now' | 'ledger' | 'history' | 'main' | 'build' | 'fast' | 'verifyReceipt' | 'land' | 'systemSharePct' | 'covers' | 'headVerdict'>;
 
 // One extra departure shares the queue's claim, overlap, drain and review fences.
 // Only real train landings advance recovery. A second stall breaks the streak.
@@ -64,7 +65,7 @@ export function individualLane(ports: Ports, root: string) {
       const out = emptyTrainResult();
       const fast = ports.fast!, policy = hooks!.pickPolicy!;
       const allowed = () => open && !hooks?.signal?.aborted && (!hooks?.beforeLand || hooks.beforeLand()) && !fast.cut();
-      async function measure(car: Car, main: string) {
+      async function measure(car: Car, main: string): Promise<{ main: string; commit: string | null; check: CheckResult }> {
         const built = await ports.build(main, [car]);
         if (!built.commit || !built.merged.length) {
           const conflict = built.conflicts[0];
@@ -85,10 +86,14 @@ export function individualLane(ports: Ports, root: string) {
           const result = await results[i]!;
           if ('error' in result) throw result.error;
           const tip = await ports.main();
-          const { main, commit, check } = tip === base ? result : await measure(car, tip);
+          const { main, commit, check } = tip === base || result.check.waiting || ports.covers?.(car, base, tip) ? result : await measure(car, tip);
           if (!allowed()) { out.sentBack.push({ pr, why: 'Individual departure ended' }); continue; }
+          if (check.waiting?.[pr]) {
+            out.sentBack.push({ pr, why: check.detail, park: { head, jobKey: check.waiting[pr] } });
+            continue;
+          }
           if (check.verdict === 'red') {
-            if (drop?.({ pr, head, cls: 'individual-red', core: [check.detail] })) out.culprits.push({ pr, head, why: check.detail });
+            if (await drop?.({ pr, head, cls: 'individual-red', core: [check.detail] })) out.culprits.push({ pr, head, why: check.detail });
             else retry(check.detail);
             continue;
           }
@@ -99,11 +104,12 @@ export function individualLane(ports: Ports, root: string) {
             retry(fresh && 'why' in fresh ? fresh.why : 'Individual admission changed');
             continue;
           }
-          const merged = await ports.land(car, { main, commit, checks: FAST_CHECKS, prs: { [pr]: head }, lane: 'individual' },
+          const merged = await landOwned(ports, car, { main, commit, checks: FAST_CHECKS, prs: { [pr]: head }, lane: 'individual' },
             hooks?.signal, allowed, hooks?.drillAdmission);
+          if (merged.shadow) { out.sentBack.push({ pr, why: merged.detail, park: { head, until: Infinity } }); continue; }
           if (!merged.landed) { retry(merged.detail); continue; }
           out.landed.push({ pr, head, train: 0, mergeSha: merged.mergeSha });
-          ports.ledger({ event: 'individual.landed', lane: 'individual', pr, head, mergeSha: merged.mergeSha });
+          ports.ledger({ event: 'individual.landed', main, carriedFrom: check.carriedFrom?.[pr], lane: 'individual', pr, head, mergeSha: merged.mergeSha });
           try { await fast.post(car); }
           catch (error) { ports.ledger({ event: 'individual.post-review-error', pr, head, error: String(error) }); }
         } catch (error) { retry(String(error)); }

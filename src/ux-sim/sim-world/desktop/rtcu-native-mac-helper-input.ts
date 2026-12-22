@@ -8,6 +8,9 @@
 //     a failed post after some input → applied-unknown retry false.
 // No real helper, no CGEvent, no AX action, no network. The real Swift process is proven in
 // apps/desktop/src/mac-hand-helper.process.test.ts on its fake input seam. Real input waits for a dedicated VM / account.
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { supervisedStep } from './rtcu-native-execute-through-gate.js';
 import { PassThrough } from 'node:stream';
 import { isDeepStrictEqual } from 'node:util';
@@ -121,6 +124,8 @@ async function hostSession(backend: NativeInputBackend, rows: ScreenLedgerRow[])
   const host = createNativeComputerUseHost({
     gateway: { key: '', baseUrl: 'http://127.0.0.1:1', model: 'fixture' }, policy: { timeoutMs: 1000, pollMs: 10 },
     brain: async () => brain, backend, ledger: { append: row => { rows.push(row); } },
+    // Each fake desktop has its own hand lease; the default root is this computer's real one.
+    leaseRoot: mkdtempSync(join(tmpdir(), 'mac-hand-lease-')),
   });
   const session = await host.bind({ data: { mode: 'background' } }, new AbortController().signal);
   return { execute: (command: { cmd_id: string; line: string }, signal: AbortSignal) =>

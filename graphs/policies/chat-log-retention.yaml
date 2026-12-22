@@ -1,0 +1,6 @@
+# Chat mirror logs (`chat-<yyyymmddhhmmss>.log` · src/debug/log.ts). DIRECTOR 12-22: after two weeks one bundle a day, kept for good
+# (they hold call times, models and usage). 12-22 HQ held 240,450 of them (13.2 GB, 41 days) because the start-up sweep only looks at debug-*.log.
+# Read by src/mss/logging/chat-archive.ts · run by `eln logs archive-chat` (a plan unless --apply).
+version: 1
+archive_after_days: 14
+max_days_per_run: 60   # one run handles at most this many days of files, oldest first

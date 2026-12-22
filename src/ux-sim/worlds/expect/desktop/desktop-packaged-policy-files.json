@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-PACKAGED-POLICY-FILES": {
+      "expect": "green",
+      "reason": "The packed desktop bundle reads its own policy files; without module locations it is RED; the build gate drives the agent browser and rejects a failing step; an app without a named policy file, or with an old copy, is RED.",
+      "greenSince": "2026-12-22"
+    }
+  }
+}

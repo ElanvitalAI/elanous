@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-HQ-VIEW-NOT-HERE-PROOF": {
+      "expect": "green",
+      "reason": "12-22 828a: an empty mailbox on a worker says «not visible from this host», rc 4, in text and in JSON. RED before: «No messages», rc 0.",
+      "greenSince": "2026-12-22 HQ-VIEW-NOT-HERE"
+    },
+    "supervisors/GOAL-HQ-VIEW-NOT-HERE-PROOF-WORKER-WITH-MAIL": {
+      "expect": "green",
+      "reason": "L2: mail that is really here is listed as before.",
+      "greenSince": "2026-12-22 HQ-VIEW-NOT-HERE"
+    },
+    "supervisors/GOAL-HQ-VIEW-NOT-HERE-PROOF-HQ": {
+      "expect": "green",
+      "reason": "L2: an empty mailbox at HQ is an empty mailbox.",
+      "greenSince": "2026-12-22 HQ-VIEW-NOT-HERE"
+    },
+    "supervisors/GOAL-HQ-VIEW-NOT-HERE-PROOF-OWN-MACHINE": {
+      "expect": "green",
+      "reason": "L2: a machine nobody leased a credential to serves itself. Its empty mailbox stays empty.",
+      "greenSince": "2026-12-22 HQ-VIEW-NOT-HERE"
+    },
+    "supervisors/GOAL-HQ-VIEW-NOT-HERE-PROOF-FREEZE": {
+      "expect": "green",
+      "reason": "L2: HQ during a write freeze still answers reads.",
+      "greenSince": "2026-12-22 HQ-VIEW-NOT-HERE"
+    }
+  }
+}

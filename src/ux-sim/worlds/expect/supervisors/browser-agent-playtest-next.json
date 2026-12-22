@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-BROWSER-AGENT-PLAYTEST-NEXT-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21 BROWSER-AGENT-PLAYTEST-NEXT",
+      "reason": "One reproduced bug writes a pinned board cell with its recipe."
+    },
+    "supervisors/BROWSER-PLAYTEST-NEXT-REDELIVERY": {
+      "expect": "green",
+      "greenSince": "2026-12-21 BROWSER-AGENT-PLAYTEST-NEXT",
+      "reason": "Concurrent retries reuse the original cell without overwriting owner decisions."
+    },
+    "supervisors/BROWSER-PLAYTEST-NEXT-NONBUG": {
+      "expect": "green",
+      "greenSince": "2026-12-21 BROWSER-AGENT-PLAYTEST-NEXT",
+      "reason": "Non-bugs write nothing; a subsequent reproduced bug writes one cell."
+    },
+    "supervisors/BROWSER-PLAYTEST-NEXT-STORE-FAILURE": {
+      "expect": "green",
+      "greenSince": "2026-12-21 BROWSER-AGENT-PLAYTEST-NEXT",
+      "reason": "A real store failure rejects filing; retry after repair writes one cell."
+    }
+  }
+}

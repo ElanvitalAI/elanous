@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, spyOn } from 'bun:test';
 import { createHash, randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import type { SpawnSyncOptions } from 'node:child_process';
@@ -9,6 +9,8 @@ import { spawnSync } from 'node:child_process';
 import { PassThrough } from 'node:stream';
 import { Command } from 'commander';
 import { debug } from '../../src/debug/log.js';
+import { recordWorldEvents } from '../../src/resource-ledger/resource-ledger.js';
+import { resetResourceFactsCache } from '../../src/kit/resource-facts/facts.js';
 import { runLandingPodShadowJob } from '../../src/cli/pr-land-pod-shadow-job.js';
 import { realGateRemoteRunner } from '../../src/self-implement/gate-remote.js';
 import { setGitCommandRunnerForTesting } from '../../src/git-fs/runner.js';
@@ -245,6 +247,28 @@ const fakeRemoteSsh: typeof realGateRemoteRunner.ssh = (host, script) => {
 let prodFreezeRoot: string;
 let isolatedStateDir: string;
 let savedStateDir: string | undefined;
+// PR-CLI-TEST-ANSWERS: landing hosts come only from the world ledger (#47443), and an isolated home has none. This file's world is the
+// two hosts its fake remote answers for; the code-default seeds are retired so they are no candidates.
+const savedFacts = { ledger: process.env.RESOURCE_FACTS_LEDGER, policy: process.env.RESOURCE_FACTS_POLICY };
+let factsDir: string;
+beforeAll(() => {
+  factsDir = mkdtempSync(join(tmpdir(), 'pr-cli-facts-'));
+  const ledger = join(factsDir, 'events.jsonl');
+  process.env.RESOURCE_FACTS_LEDGER = ledger;
+  process.env.RESOURCE_FACTS_POLICY = join(factsDir, 'absent-policy.json');
+  const host = (id: string, meta: Record<string, unknown>): void => recordWorldEvents([{ event: 'world-actor', at: '2026-12-13T00:00:00.000Z', by: 'loop:guardian',
+    actor: { id: `host:${id}`, kind: 'host', mode: 'owner', registered: true, host: id, owner: 'RES', meta } }], ledger);
+  for (const id of ['minim5', 'mbp', 'mshq', 'aws1', 'aws2', 'gcp1']) host(id, { registryState: 'retired' });
+  remoteExpect.hosts.forEach((id, i) => host(id, { roles: ['gate'], health: 'healthy', priority: i + 1, registryHealth: 'ready',
+    ncpu: 32 - i, load1: 0, memAvailGb: 64, factsAt: new Date().toISOString() }));
+  resetResourceFactsCache();
+});
+afterAll(() => {
+  if (savedFacts.ledger === undefined) delete process.env.RESOURCE_FACTS_LEDGER; else process.env.RESOURCE_FACTS_LEDGER = savedFacts.ledger;
+  if (savedFacts.policy === undefined) delete process.env.RESOURCE_FACTS_POLICY; else process.env.RESOURCE_FACTS_POLICY = savedFacts.policy;
+  resetResourceFactsCache();
+  rmSync(factsDir, { recursive: true, force: true });
+});
 // Both freeze authorities are isolated: the operational root (injected) and the local universe (ELANOUS_STATE_DIR).
 beforeEach(() => {
   realGateRemoteRunner.ssh = fakeRemoteSsh;
@@ -276,9 +300,22 @@ const emptyGitCwd = (): string => {
   return isolatedGitCwd;
 };
 afterAll(() => { if (isolatedGitCwd) rmSync(isolatedGitCwd, { recursive: true, force: true }); });
-const runPrLand = (opts: PrLandOpts = {}, deps: PrLandDeps = {}) => realRunPrLand(opts, { ...deps, prodFreezeRoot });
+// PR-CLI-TEST-ANSWERS: guards added after these fakes ask Git three read-only questions, and an unanswered one refuses the landing
+// (fail-closed, on purpose) — 53 tests stopped there for a month. A fake that has no answer says: nothing committed on the branch,
+// nothing dirty, and a listed path differs from the base (so it is no revert). An answer a test does give, or a refusal with a reason
+// (`err`), is left as it is.
+const answerGuardReads = (run: CmdRunner): CmdRunner => (cmd, args, opts) => {
+  const answer = run(cmd, args, opts);
+  if (answer.ok || answer.err || cmd !== 'git' || args[0] !== 'diff' || args[1] !== '--name-only') return answer;
+  const rest = args.slice(2);
+  if (rest.join(' ') === 'HEAD' || (rest.length === 2 && rest[0] === '--no-renames' && rest[1]!.endsWith('...HEAD'))) return { ok: true, out: '' };
+  if (rest.length === 4 && rest[0] === '--no-renames' && rest[2] === '--') return { ok: true, out: `${rest[3]}\n` };
+  return answer;
+};
+const landDeps = (deps: PrLandDeps): PrLandDeps => ({ ...deps, prodFreezeRoot, ...(deps.run ? { run: answerGuardReads(deps.run) } : {}) });
+const runPrLand = (opts: PrLandOpts = {}, deps: PrLandDeps = {}) => realRunPrLand(opts, landDeps(deps));
 const runPrLandFileScope = runPrLand;
-const registerPrCommands = (program: Command, deps: PrLandDeps = {}) => realRegisterPrCommands(program, { ...deps, prodFreezeRoot });
+const registerPrCommands = (program: Command, deps: PrLandDeps = {}) => realRegisterPrCommands(program, landDeps(deps));
 
 const baseDeps = {
   get prodFreezeRoot() { return prodFreezeRoot; },
@@ -570,7 +607,7 @@ describe('elanous pr land', () => {
     try {
       expect(await runPrLand({}, { ...baseDeps, run, manager, out: sink.out })).toBe(0);
       expect(calls).toEqual(['find', 'upsert', 'merge']);
-      expect(viewCalls).toEqual([['pr', 'view', '42', '--json', 'title,headRefOid,baseRefName,mergedAt,mergeCommit']]);
+      expect(viewCalls).toEqual([['pr', 'view', '42', '--json', 'title,body,labels,headRefOid,baseRefName,mergedAt,mergeCommit']]);
       expect(upserts).toEqual([expect.objectContaining({
         branch: 'feat/land', worktreePath: process.cwd(), base: 'origin/main', draft: false,
       })]);
@@ -578,7 +615,7 @@ describe('elanous pr land', () => {
         '✓ branch: feat/land',
         '✓ base: origin/main',
         '✓ typecheck: scripts/ci-typecheck-changed.ts PASS — changed files have no new type errors.',
-        '✓ isolation-gate: scripts/ci-isolation-hardcode-gate.ts PASS — no new homedir+.elanous hardcoding.',
+        '✓ isolation-gate: scripts/ci-isolation-hardcode-gate.ts PASS — whole-tree scan matches scripts/isolation-hardcode-baseline.txt.',
         '✓ mock-module-restore-gate: scripts/ci-mock-module-restore-gate.ts PASS — no new un-restored mock.module.',
         '✓ model-hardcode-gate: scripts/ci-model-hardcode-gate.ts PASS — no new hardcoded model id.',
         '✓ daemon-port-gate: scripts/ci-daemon-port-gate.ts PASS — no new daemon port literals.',
@@ -1142,7 +1179,7 @@ describe('elanous pr land', () => {
       args: ['pr', 'view', 'https://github.com/example/repo/pull/42', '--json', 'labels', '--jq', '.labels[].name'],
     }, {
       cmd: 'gh',
-      args: ['pr', 'view', '42', '--json', 'title,headRefOid,baseRefName,mergedAt,mergeCommit'],
+      args: ['pr', 'view', '42', '--json', 'title,body,labels,headRefOid,baseRefName,mergedAt,mergeCommit'],
     }, {
       cmd: 'gh',
       args: ['pr', 'view', 'https://github.com/example/repo/pull/42', '--json', 'baseRefName', '--jq', '.baseRefName'],
@@ -1327,6 +1364,7 @@ describe('elanous pr land', () => {
     const stagedStatus = (paths: readonly string[]) => paths.map((path) => `M  ${path}`).join('\0') + '\0';
     const landRun = (paths: readonly string[]) => (cmd: string, args: readonly string[]) => {
       if (cmd === 'git' && args[0] === 'status') return { ok: true, out: stagedStatus(paths) };
+      if (cmd === 'git' && args[0] === 'diff' && args.includes('--name-only')) return { ok: true, out: paths.join('\n') };
       return baseLookupRun(cmd, args);
     };
 
@@ -1485,8 +1523,8 @@ describe('elanous pr land', () => {
         if (cmd === 'gh' && args[0] === 'pr' && args[1] === 'view' && args.includes('title,body,headRefOid,headRefName,headRepositoryOwner,headRepository,author')) {
           return { ok: true, out: JSON.stringify({ title: 'PR intent', body: 'append a row', headRefOid: fixture.head, headRefName: 'feat/land', headRepositoryOwner: { login: 'example' }, headRepository: { name: 'repo' }, author: { login: 'unknown-author' } }) };
         }
-        if (cmd === 'gh' && args[0] === 'pr' && args[1] === 'view' && args.includes('headRefOid,headRefName,headRepositoryOwner,headRepository')) {
-          return { ok: true, out: JSON.stringify({ headRefOid: fixture.head, headRefName: 'feat/land', headRepositoryOwner: { login: 'example' }, headRepository: { name: 'repo' } }) };
+        if (cmd === 'gh' && args[0] === 'pr' && args[1] === 'view' && args.includes('headRefOid,headRefName,headRepositoryOwner,headRepository,labels')) {
+          return { ok: true, out: JSON.stringify({ headRefOid: fixture.head, headRefName: 'feat/land', headRepositoryOwner: { login: 'example' }, headRepository: { name: 'repo' }, labels: [] }) };
         }
         if (cmd === 'gh' && args[0] === 'pr' && args[1] === 'view' && args.includes('mergeable,mergeStateStatus')) return { ok: true, out: 'CONFLICTING DIRTY\n' };
         if (cmd === 'gh' && args[0] === 'pr' && args[1] === 'view' && args.includes('mergeable')) return { ok: true, out: 'CONFLICTING' };
@@ -2857,7 +2895,8 @@ describe('elanous pr land', () => {
       const gateCalls: string[] = [];
       expect(await runPrLand({ pr: '51', expectedHead: HEAD, heavyRemote: true }, {
         ...baseDeps, manager, out: sink.out,
-        run: (cmd, args) => cmd === 'git' && args[0] === 'diff' && args.includes('--name-only')
+        // The scope-revert guard reads the same range by its short name first and has its own refusal; here only the pinned read fails.
+        run: (cmd, args) => cmd === 'git' && args[0] === 'diff' && args.at(-1) === 'refs/remotes/origin/main...HEAD'
           ? { ok: false, out: '', err: 'unreadable' }
           : inner(cmd, args),
         runTypecheckGate: () => { gateCalls.push('typecheck'); return true; },
@@ -3156,14 +3195,17 @@ describe('elanous pr land', () => {
     it('keeps the remote-tracking comparison when local and remote refs match', async () => {
       const result = await landWithBaseRefs({ remoteExists: true, localFiles: 'src/same.ts\n', remoteFiles: 'src/same.ts\n' });
       expect(result.code).toBe(0);
-      expect(result.diffCalls).toEqual(['refs/remotes/origin/main...HEAD']);
+      // The scope-revert guard reads first, against the base as given; every changed-files read after it must use the remote ref.
+      expect(result.diffCalls.slice(0, 2)).toEqual(['main...HEAD', 'HEAD']);
+      expect([...new Set(result.diffCalls.slice(2))]).toEqual(['refs/remotes/origin/main...HEAD']);
       expect(result.sink.logs.some((line) => line.startsWith('⚠ changed-files:'))).toBe(false);
     });
 
     it('falls back to the local base and says so when the remote-tracking ref is absent', async () => {
       const result = await landWithBaseRefs({ remoteExists: false, localFiles: 'src/local-only.ts\n', remoteFiles: '' });
       expect(result.code).toBe(0);
-      expect(result.diffCalls).toEqual(['main...HEAD']);
+      expect(result.diffCalls.slice(0, 2)).toEqual(['main...HEAD', 'HEAD']);
+      expect([...new Set(result.diffCalls.slice(2))]).toEqual(['main...HEAD']);
       expect(result.sink.logs).toContain('⚠ changed-files: 원격 추적 ref origin/main 없음 — 로컬 main 기준으로 계산합니다.');
     });
   });

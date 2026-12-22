@@ -22,9 +22,10 @@ const SHIPPED = loadPregateRatchet();
 /** the shipped policy narrowed to the one glob the throwaway checkout carries (scripts/ratchets/*.test.ts) */
 const ONLY_RATCHETS: PregateRatchet = { ...SHIPPED!, tests: ['scripts/ratchets/*.test.ts'] };
 
-interface Payload { failure: string | null; grade: string; steps: { name: string; exit: number; sec?: number; missing?: string[] }[] }
+interface Payload { failure: string | null; grade: string; steps: { name: string; exit: number; sec?: number; missing?: string[]; baseline?: string }[];
+  ratchetBaseline?: { newRed?: string[]; preexisting?: string[]; grown?: Record<string, string[]>; differs?: string[]; error?: string } }
 
-function pregate(prFile: string, ratchet: PregateRatchet | null, withRatchet = true, extraRatchet?: [string, string], siblingTest = false): Payload {
+function pregate(prFile: string, ratchet: PregateRatchet | null, withRatchet = true, extraRatchet?: [string, string], siblingTest = false, mainThen?: Record<string, string>): Payload {
   const repo = mkdtempSync(join(tmpdir(), 'pregate-ratchet-'));
   try {
     const git = (...a: string[]) => execFileSync('git', a, { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -44,6 +45,13 @@ function pregate(prFile: string, ratchet: PregateRatchet | null, withRatchet = t
     put(prFile, 'export const changed = 1;\n');
     if (siblingTest) put(prFile.replace(/\.[cm]?[jt]sx?$/u, '.test.ts'), "import { expect, test } from 'bun:test';\ntest('covers the change', () => { expect(1).toBe(1); });\n");
     git('add', '-A'); git('commit', '-qm', 'pr');
+    if (mainThen) { // main moved on after the PR branched
+      const pr = git('rev-parse', 'HEAD');
+      git('checkout', '-q', '--detach', 'refs/remotes/origin/main');
+      for (const [rel, text] of Object.entries(mainThen)) put(rel, text);
+      git('add', '-A'); git('commit', '-qm', 'main moved'); git('update-ref', 'refs/remotes/origin/main', git('rev-parse', 'HEAD'));
+      git('checkout', '-q', '--detach', pr);
+    }
     let out = '';
     try { out = execFileSync(process.execPath, ['-e', buildPregateLightScript(ratchet)], { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }); }
     catch (e) { out = String((e as { stdout?: string }).stdout ?? ''); }
@@ -119,7 +127,7 @@ describe('TRAIN-RATCHET-BEFORE-BOARD (shipped pregate-light.yaml · real pregate
       expect(() => parsePregateLightPolicy("schema: 1\nratchet: { timeout_sec: 300, per_test_timeout_sec: " + bad + ", tests: ['scripts/ratchets/*.test.ts'] }\n")).toThrow('ratchet.per_test_timeout_sec');
   });
 
-  test('⑥ PREGATE-RATCHET-PER-TEST-TIMEOUT: a slow (6s) ratchet is RED without per_test_timeout_sec and GREEN with shipped per_test_timeout_sec', () => {
+  test('⑥ PREGATE-RATCHET-PER-TEST-TIMEOUT: a slow (6s) ratchet fails without per_test_timeout_sec and is GREEN with shipped per_test_timeout_sec', () => {
     const slowMs = 6000; // 출처: C1 완료 조건 (6s slow ratchet exceeding Bun default 5s timeout)
     const slowProbe: [string, string] = ['scripts/ratchets/slow-ratchet.test.ts', [
       "import { expect, test } from 'bun:test';",
@@ -132,9 +140,51 @@ describe('TRAIN-RATCHET-BEFORE-BOARD (shipped pregate-light.yaml · real pregate
     const rWithout = withoutLimit.steps.find((s) => s.name === 'ratchet');
     const rWith = withLimit.steps.find((s) => s.name === 'ratchet');
     console.log(`[pregate-ratchet ⑥] without per_test_timeout_sec: failure ${withoutLimit.failure} · exit ${rWithout?.exit} · ${rWithout?.sec}s | with ${ONLY_RATCHETS.perTestTimeoutSec}s: failure ${withLimit.failure} · exit ${rWith?.exit} · ${rWith?.sec}s`);
-    expect([withoutLimit.failure, rWithout?.exit !== 0]).toEqual(['ratchet', true]);
+    // main times out on it as well, so it does not stop the PR
+    expect([withoutLimit.ratchetBaseline?.preexisting?.length, rWithout?.baseline]).toEqual([1, 'preexisting-only']);
     expect([withLimit.failure, withLimit.steps.map((s) => [s.name, s.exit])]).toEqual([null, [['diff-check', 0], ['ratchet', 0]]]);
   }, 30_000);
+});
+
+describe('a ratchet main already fails', () => {
+  const FILE = 'scripts/ratchets/refactor-radius.test.ts', NAME = `${FILE} > refactor-radius: no new review notes under .rules/reviews`;
+  const redMain = { '.rules/reviews/old.md': 'x\n' };
+  const step = (p: Payload) => p.steps.find((s) => s.name === 'ratchet');
+
+  test('main fails the same test with the same list → the PR passes, and the receipt names it', () => {
+    const p = pregate('docs/notes.md', ONLY_RATCHETS, true, undefined, false, redMain);
+    expect([p.failure, step(p)?.exit, step(p)?.baseline]).toEqual([null, 0, 'preexisting-only']);
+    expect([p.ratchetBaseline?.newRed, p.ratchetBaseline?.preexisting]).toEqual([[], [NAME]]);
+  });
+
+  test('the PR adds one more to the list main fails on → RED, and only the added one is named', () => {
+    const p = pregate('.rules/reviews/mine.md', ONLY_RATCHETS, true, undefined, false, redMain);
+    expect([p.failure, p.ratchetBaseline?.newRed]).toEqual(['ratchet', [NAME]]);
+    expect(p.ratchetBaseline?.grown?.[NAME]).toEqual([expect.stringContaining('.rules/reviews/mine.md')]);
+  });
+
+  test('a test of the same name newly fails in another file → RED', () => {
+    const twin: [string, string] = ['scripts/ratchets/twin.test.ts', [
+      "import { expect, test } from 'bun:test';", "import { existsSync } from 'node:fs';",
+      "test('refactor-radius: no new review notes under .rules/reviews', () => { expect(existsSync('docs/notes.md')).toBe(false); });", ''].join('\n')];
+    const p = pregate('docs/notes.md', ONLY_RATCHETS, true, twin, false, redMain);
+    expect([p.failure, p.ratchetBaseline?.newRed, p.ratchetBaseline?.preexisting]).toEqual(['ratchet', [NAME.replace(FILE, twin[0])], [NAME]]);
+  });
+
+  test('main repaired the ratchet after the PR branched → judged on the merged tree, not on the old one', () => {
+    const broken: [string, string] = ['scripts/ratchets/fixed-on-main.test.ts', "import { expect, test } from 'bun:test';\ntest('gate', () => expect(1).toBe(2));\n"];
+    const p = pregate('docs/notes.md', ONLY_RATCHETS, true, broken, false, { [broken[0]]: broken[1].replace('toBe(2)', 'toBe(1)') });
+    expect([p.failure, step(p)?.exit]).toEqual([null, 0]);
+  });
+
+  test('main got a new required ratchet after the PR branched → the merged tree has it; a PR that conflicts with main keeps its own tree and is RED', () => {
+    const added = 'scripts/ratchets/added-on-main.test.ts', ratchet = { ...ONLY_RATCHETS, tests: [...ONLY_RATCHETS.tests, added] };
+    const onMain = { [added]: "import { expect, test } from 'bun:test';\ntest('new rule', () => expect(1).toBe(1));\n" };
+    const clean = pregate('docs/notes.md', ratchet, true, undefined, false, onMain);
+    expect([clean.failure, step(clean)?.exit, step(clean)?.missing]).toEqual([null, 0, undefined]);
+    const conflict = pregate('docs/notes.md', ratchet, true, undefined, false, { ...onMain, 'docs/notes.md': 'written on main too\n' });
+    expect([conflict.failure, step(conflict)?.exit, step(conflict)?.missing]).toEqual(['ratchet-missing', 1, [added]]);
+  });
 });
 
 describe('path-required scenes through the light job and persisted receipt', () => {

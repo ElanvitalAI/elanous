@@ -9,7 +9,7 @@ import type { DailyRegressionScenario } from './scenarios.js';
 
 interface BurstMail { id: number; from: string; intent: string; kind: string; crown?: string; deadline?: string; replyTo?: number; to: string; body: string }
 
-/** 30 mails: 2 crown · 3 alert · 5 requests with deadlines · 10 info · 5 duplicates (re-sent info) · 5 self-wakes. */
+/** 30 mails: 2 crown · 3 alert · 5 requests with deadlines · 10 info · 5 duplicate subjects (Re: avoids exact-body folding before triage) · 5 self-wakes. */
 function thirty(): BurstMail[] {
   const out: BurstMail[] = [];
   let id = 7000;
@@ -18,7 +18,7 @@ function thirty(): BurstMail[] {
   for (let i = 0; i < 5; i += 1) out.push({ id: id++, from: 'JUD', intent: 'request', kind: 'request', deadline: '2026-11-25T18:00', to: 'OP', body: `착지 판정 요청 ${i}` });
   for (let i = 0; i < 10; i += 1) out.push({ id: id++, from: i % 2 ? 'UX' : 'TC', intent: 'info', kind: 'info', to: 'OP', body: `진행 보고 ${i}` });
   out.push({ id: id++, from: 'OPC', intent: 'request', kind: 'request', crown: '9102', to: 'OP', body: '발행 노트 영어로' });
-  for (let i = 0; i < 5; i += 1) out.push({ id: id++, from: i % 2 ? 'UX' : 'TC', intent: 'info', kind: 'info', to: 'OP', body: `진행 보고 ${i}` });
+  for (let i = 0; i < 5; i += 1) out.push({ id: id++, from: i % 2 ? 'UX' : 'TC', intent: 'info', kind: 'info', to: 'OP', body: `Re: 진행 보고 ${i}` });
   for (let i = 0; i < 5; i += 1) out.push({ id: id++, from: 'OP', intent: 'info', kind: 'wake', to: 'OP', body: `self wake ${i}` });
   return out;
 }
@@ -41,10 +41,26 @@ export const dr17: DailyRegressionScenario = {
     const { createChildNoticeProducers } = await import('../../../tui/core/notice-producers.js');
     const { seatMailBundleText } = await import('../../../tui/seat-mail-digest.js');
     const { triageBundleText, triageHumanText } = await import('../../../tui/triage/bulk-triage-hook.js');
+    const { readStewardMailPolicy } = await import('../../../kit/mail-route/steward-mail.js');
+    const { digestMs } = readStewardMailPolicy();
+    // Exact resends fold before the card. Verify the old id is accounted for by
+    // the merge receipt and the newer id survives, then test subject folds below.
+    const { TRIAGE_MERGED_CANCEL_REASON } = await import('../../../tui/triage/merged-reason.js');
+    const repeats = createNextTuiQueue({ log: () => {}, turnLifeLog: () => {} });
+    const merged: number[] = [];
+    repeats.onTransition(item => {
+      if (item.cancelReason === TRIAGE_MERGED_CANCEL_REASON && item.msgId !== undefined) merged.push(item.msgId);
+    });
+    const producer = createChildNoticeProducers(repeats);
+    for (const id of [1, 2]) producer.seatMessageArrived({
+      id, sender: 'TC', fromSeat: 'TC', recipient: 'OP', kind: 'info', intent: 'info', body: '진행 보고 0',
+    });
+    eq('exact resend: older merged, newer queued', [merged, repeats.logicalItems.map(item => item.msgId)], [[1], [2]]);
     const outDir = join(ctx.universeRoot, 'OP', '.triage');
     mkdirSync(outDir, { recursive: true });
     const run = (label: string, mails: BurstMail[]) => {
-      const queue = createNextTuiQueue({ log: () => {}, turnLifeLog: () => {} });
+      let now = Date.now();
+      const queue = createNextTuiQueue({ now: () => now, log: () => {}, turnLifeLog: () => {} });
       const producers = createChildNoticeProducers(queue);
       for (const m of mails) {
         producers.seatMessageArrived({ id: m.id, sender: m.from, fromSeat: m.from, kind: m.kind, intent: m.intent, recipient: m.to,
@@ -52,6 +68,8 @@ export const dr17: DailyRegressionScenario = {
       }
       const logs: Array<Record<string, unknown>> = [];
       let turns = 0;
+      // The first idle boundary follows the steward digest window (#40917).
+      now += digestMs;
       const drained = queue.drainNotices();
       if (drained.kind !== 'notices') { failures.push(`${label}: no bundle`); return null; }
       turns += 1; // one idle boundary = one bundle turn
@@ -94,7 +112,7 @@ export const dr17: DailyRegressionScenario = {
     ].join('\n');
     const humanLogs: Array<Record<string, unknown>> = [];
     const h = triageHumanText(human, (event, data) => { humanLogs.push({ event, ...data }); });
-    eq('human: 7 asks · 2 P0', h.card ? [h.card.received, h.card.counts.p0, h.card.counts.p1] : null, [7, 2, 5]);
+    eq('human: 7 asks · 2 P0', h.card ? [h.card.received, h.card.counts.p0, h.card.counts.p1, h.card.counts.p2] : null, [7, 2, 0, 5]);
     eq('human: P0 first', h.card?.entries.slice(0, 2).map((e) => e.priority), ['P0', 'P0']);
     eq('human: original text kept', h.text.endsWith(human), true);
     if (h.card) writeFileSync(join(outDir, 'human.card.txt'), `${h.card.text}\n`);

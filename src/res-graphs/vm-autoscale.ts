@@ -252,7 +252,7 @@ export function guardAutoscale(facts: AutoscaleFacts, clock: ClockState, pol: Vm
         why: `${p.why} · ${Math.round(sustainedFor)}/${pol.pressure.sustainMin}분` };
       const cost = rate === null ? null : facts.monthSpendUsd + rate * pol.budget.startHorizonH;
       let deny: string | null = pol.protect.includes(host) ? 'protect'
-        : order?.pregate.length ? 'Idle paid gate capacity'
+        : order?.usable?.pregate.length ? 'Idle paid gate capacity'
         : !sustained ? 'pressure not sustained'
         : rate === null ? 'rate unknown (cloud-rates.tsv) — budget cannot be checked'
         : cost! > budgetUsd ? `budget: $${cost!.toFixed(0)} > $${budgetUsd.toFixed(0)} (월 ${pol.budget.monthlyKrw}원)`
@@ -454,7 +454,7 @@ export function nodeAct(d: AutoscaleDeps): Out {
   if (!dec || dec.choice === 'keep' || !dec.host) return { outcome: 'fail', why: 'no stop/start decision on file' };
   if (minutesBetween(d.now, new Date(dec.ts)) > d.policy.maxFactAgeMin) return { outcome: 'fail', why: `decision stale (${dec.ts}) — not acting on an old verdict` };
   if (d.policy.protect.includes(dec.host)) return { outcome: 'fail', why: `${dec.host} protected (refused at act too)` };
-  if (dec.choice === 'start' && costOrder(d.stateRoot,d.now)?.pregate.length)
+  if (dec.choice === 'start' && costOrder(d.stateRoot,d.now)?.usable?.pregate.length)
     return { outcome:'fail', why:'Idle paid gate capacity' };
   const would = { action: dec.choice, host: dec.host, confidence: dec.confidence, decidedBy: dec.decidedBy, why: dec.why };
   // Live by default (대표 11-25 · 12-04 01:30 «그림자 모드 만들지 말라»): safety = the guards ⊕ the budget ⊕ cloud-vm.sh's own refusals

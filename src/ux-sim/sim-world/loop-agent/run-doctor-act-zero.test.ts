@@ -57,18 +57,26 @@ describe('RUN-DOCTOR-ACT-ZERO-1 sim-world conformance', () => {
 
     const held = Promise.withResolvers<void>();
     const started = Promise.withResolvers<void>();
+    const holderStartedAt = new Date();
     const holder = runLockedTick(home, async () => {
       started.resolve();
       await held.promise;
       return { at: 'holder' };
-    });
+    }, () => holderStartedAt);
     await started.promise;
 
     try {
       for (let i = 0; i < burstSize; i += 1) {
         const res = await driveRealTick(root);
         expect(res.code).toBe(0);
-        expect(JSON.parse(res.out)).toEqual({ skipped: 'tick-running' });
+        // fd7eceb72e: a skipped tick identifies the live holder instead of reporting an opaque skip.
+        const skipped = JSON.parse(res.out) as { skipped: string; holder: { pid: number; startedAt: string; ageSec: number } };
+        expect(skipped).toEqual({
+          skipped: 'tick-running',
+          holder: { pid: process.pid, startedAt: holderStartedAt.toISOString(), ageSec: expect.any(Number) },
+        });
+        expect(Number.isInteger(skipped.holder.ageSec)).toBe(true);
+        expect(skipped.holder.ageSec).toBeGreaterThanOrEqual(0);
         expect(existsSync(join(home, 'last-tick.json'))).toBe(false);
         expect(readFileSync(join(home, 'state.json'), 'utf8')).toBe(stateBefore);
       }

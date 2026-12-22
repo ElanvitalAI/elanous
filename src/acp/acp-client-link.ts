@@ -396,6 +396,8 @@ class V2Link implements AcpLink {
     if (this.turns.has(req.sessionId)) throw new Error(`Session ${req.sessionId} already has a turn in flight`);
     let turn!: V2Turn;
     const idle = new Promise<Rec>((resolve, reject) => { turn = { started: false, resolve, reject }; });
+    // The request can fail first and leave nobody waiting here; the close that follows must not become an unhandled error.
+    idle.catch(() => {});
     // Registered before the request goes out: the running/idle snapshots that follow belong to this turn.
     this.turns.set(req.sessionId, turn);
     try {

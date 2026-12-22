@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { decideGraphApproval, runGraph } from '../../src/graph-runner/runner.js';
 import { runDesktopAssetsUpload } from './desktop-assets-upload-node.js';
+import { runDesktopWinVerdict } from './desktop-win-sign-node.js';
 import type { CommandRunner, GraphContext } from './node-verdict.js';
 
 function sha256Hex(content: string | Buffer): string {
@@ -83,6 +84,7 @@ async function createUploadFixture(root: string, version = '0.4.17') {
     commit,
     signed: true,
     signing: 'mac-ad-hoc/windows-signed',
+    verification: { signature: 'valid', timestamped: true, publisherCn: 'Fixture Publisher', sha256: sha256Hex(signedExeBytes) },
     assetsDir: signedDir,
     unsignedAssetsDir: unsignedDir,
     assets: signedAssets,
@@ -98,7 +100,6 @@ async function createUploadFixture(root: string, version = '0.4.17') {
     dmgName,
     exeName,
     noticeName,
-    unsignedExeSha: sha256Hex(unsignedExeBytes),
     signedExeSha: sha256Hex(signedExeBytes),
     unsignedAssets,
     signedAssets,
@@ -160,7 +161,7 @@ describe('desktop-assets-upload-node upload plan wiring', () => {
     }
   });
 
-  test('rejection, timeout/error, fallback, or absent sign receipt uploads unsigned desktop-build assets', async () => {
+  test('rejection, timeout/error, fallback, or unproven signature publishes the Mac assets and no Windows installer', async () => {
     const cases: Array<{
       name: string;
       outputs: (fx: Awaited<ReturnType<typeof createUploadFixture>>) => Record<string, Record<string, unknown>>;
@@ -203,18 +204,27 @@ describe('desktop-assets-upload-node upload plan wiring', () => {
             version: fx.version,
             commit: fx.commit,
             signed: false,
-            fallback: 'unsigned_fallback',
-            fallbackReason: 'no-healthy-signing-host',
+            fallback: 'skip_windows',
+            fallbackReason: 'preflight-failed',
             assetsDir: fx.unsignedDir,
             assets: fx.unsignedAssets,
           },
         }),
-        expectedReason: 'win-sign-fallback:no-healthy-signing-host',
+        expectedReason: 'win-sign-failed:preflight-failed',
       },
       {
         name: 'absent-sign-receipt',
         outputs: (fx) => ({ ...fx.baseOutputs }),
-        expectedReason: 'unsigned-default',
+        expectedReason: 'no-signed-windows-installer',
+      },
+      {
+        name: 'signed-claim-without-proof',
+        outputs: (fx) => ({
+          ...fx.baseOutputs,
+          'desktop-win-sign': { ...fx.signedSignOutput, verification: undefined },
+          'approve-win-signed-upload': { outcome: 'approved' },
+        }),
+        expectedReason: 'no-signed-windows-installer',
       },
     ];
 
@@ -237,7 +247,8 @@ describe('desktop-assets-upload-node upload plan wiring', () => {
         expect(result.uploadReason).toBe(item.expectedReason);
         expect(result.assetsDir).toBe(fx.unsignedDir);
         expect(gh.uploadedFiles.every((file) => file.startsWith(fx.unsignedDir))).toBe(true);
-        expect(gh.remoteAssets.find((asset) => asset.name === fx.exeName)?.digest).toBe(`sha256:${fx.unsignedExeSha}`);
+        expect(gh.remoteAssets.map(asset => asset.name).filter(name => name === fx.noticeName || name.endsWith('.exe'))).toEqual([]);
+        expect(gh.remoteAssets.some(asset => asset.name === fx.dmgName)).toBe(true);
       } finally {
         rmSync(root, { recursive: true, force: true });
       }
@@ -300,11 +311,71 @@ describe('desktop-assets-upload-node upload plan wiring', () => {
         expect(resumed.path).toContain('desktop-win-sign');
         expect(resumed.path).toContain('approve-win-signed-upload');
         expect(resumed.path).toContain('desktop-assets-upload');
-        const expectedSha = decision === 'approved' ? fx.signedExeSha : fx.unsignedExeSha;
         const expectedDir = decision === 'approved' ? fx.signedDir : fx.unsignedDir;
         expect(gh.uploadedFiles.every(file => file.startsWith(
           /\.(zip|blockmap|yml)$/.test(file) ? fx.unsignedDir : expectedDir))).toBe(true);
-        expect(gh.remoteAssets.find((asset) => asset.name === fx.exeName)?.digest).toBe(`sha256:${expectedSha}`);
+        expect(gh.remoteAssets.find((asset) => asset.name === fx.exeName)?.digest).toBe(decision === 'approved' ? `sha256:${fx.signedExeSha}` : undefined);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    }
+  }, 60_000);
+
+  test('a failed signature skips Windows only; the rest of the release runs and a resume uploads Windows only', async () => {
+    const graphPath = join(import.meta.dir, '../../graphs/release/release-loop.yaml');
+    for (const failure of [
+      { outcome: 'fail', verdict: 'fail', signed: false, causeKind: 'win-sign-lease-timeout' },
+      { outcome: 'partial', verdict: 'flaky', signed: false, signing: 'mac-ad-hoc/windows-unsigned', fallbackReason: 'verification-failed' },
+    ]) {
+      const root = mkdtempSync(join(tmpdir(), 'desktop-upload-resume-'));
+      try {
+        const fx = await createUploadFixture(root);
+        const gh = createFakeGhRunner();
+        let signed = false, visits: string[] = [];
+        const runBash = async (_body: string, opts: { env?: NodeJS.ProcessEnv }) => {
+          const ctx = JSON.parse(readFileSync(opts.env!.ELANOUS_GRAPH_CONTEXT!, 'utf8')) as GraphContext;
+          visits.push(ctx.nodeId!);
+          const outputs: Record<string, () => unknown> = {
+            'cut-branch': () => ({ outcome: 'ok', verdict: 'pass', commit: fx.commit }),
+            cutoff: () => ({ outcome: 'ok', verdict: 'pass', cutoff: { sha: fx.commit } }),
+            prepare: () => ({ outcome: 'ok', verdict: 'pass', out: fx.prepared, commit: fx.commit }),
+            'gate-cutover-switch': () => ({ outcome: 'legacy', verdict: 'pass' }),
+            'pod-reuse-prep': () => ({ outcome: 'legacy', verdict: 'legacy', reason: 'fixture', receiptPath: '' }),
+            'desktop-build': () => fx.baseOutputs['desktop-build'],
+            'desktop-win-sign': () => signed ? fx.signedSignOutput
+              : { ...failure, version: fx.version, commit: fx.commit, assetsDir: fx.unsignedDir, assets: fx.unsignedAssets },
+            'desktop-assets-upload': () => runDesktopAssetsUpload(ctx, gh.run),
+            'desktop-win-verdict': () => runDesktopWinVerdict(ctx),
+          };
+          const output = await (outputs[ctx.graphId === 'pod-reuse-prep' ? 'pod-reuse-prep' : ctx.nodeId!]
+            ?? (() => ({ outcome: 'ok', verdict: 'pass', summary: 'fixture' })))() as { outcome: string };
+          return { exitCode: output.outcome === 'fail' ? 1 : 0, stdout: JSON.stringify(output) + '\n', stderr: '' };
+        };
+        const first = await runGraph(graphPath, {
+          input: { version: fx.version, previousVersion: '0.4.16', cutSha: fx.commit, candidatePath: 'fixture:win-sign' },
+          deps: { root, runBash }, quiet: true,
+        });
+        const names = () => gh.uploadedFiles.map(file => basename(file)).sort();
+        const macNames = names();
+        expect(macNames).toContain(fx.dmgName);
+        expect(macNames.filter(name => name === fx.noticeName || name.endsWith('.exe'))).toEqual([]);
+        expect(visits).toEqual(expect.arrayContaining(['desktop-feed-release', 'traffic-verify-complete', 'pwa-formal-update', 'ops-upgrade', 'release-showcase']));
+        expect(visits).not.toContain('traffic-failed-restore');
+        expect(visits).not.toContain('desktop-feed-publish');
+        expect(first.status).toBe('failed');
+        const verdict = String(first.nodes.find(node => node.nodeId === 'desktop-win-verdict')?.output);
+        expect(verdict).toContain(failure.causeKind ?? 'win-sign-failed:verification-failed');
+        expect(verdict).toContain(`eln release resume --run ${first.runId} --from desktop-win-sign`);
+
+        signed = true; visits = []; gh.uploadedFiles.length = 0;
+        const paused = await runGraph(graphPath, { resumeRunId: first.runId, fromNodeId: 'desktop-win-sign', deps: { root, runBash }, quiet: true });
+        expect(paused.pending?.nodeId).toBe('approve-win-signed-upload');
+        decideGraphApproval(paused.graphId, paused.runId, 'approved', 'crown-test', root);
+        const resumed = await runGraph(graphPath, { resumeRunId: first.runId, deps: { root, runBash }, quiet: true });
+        expect(resumed.status).toBe('done');
+        expect(visits).toEqual(['desktop-win-sign', 'desktop-win-feed-stage', 'desktop-feed-publish', 'desktop-assets-upload', 'desktop-win-verdict']);
+        expect(names()).toEqual([fx.noticeName, fx.exeName].sort());
+        expect(gh.remoteAssets.find(asset => asset.name === fx.exeName)?.digest).toBe(`sha256:${fx.signedExeSha}`);
       } finally {
         rmSync(root, { recursive: true, force: true });
       }

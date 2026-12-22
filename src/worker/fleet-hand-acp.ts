@@ -20,7 +20,7 @@ export function createFleetAcpHand(backend: string, cwd: string, handoffDir: str
         const events: HandEvent[] = [];
         const missionId = randomUUID();
         const result = await runAcpHandTurn({
-          spec, cwd, prompt: request.task, signal, protocolVersions: spec.protocolVersions ?? [1],
+          spec, cwd, prompt: request.task, signal, requireTools: true, watchFiles: true, protocolVersions: spec.protocolVersions ?? [1],
           emit(type, payload) {
             if (eventTypes.has(type) && typeof payload === 'object' && payload !== null) {
               events.push({ ...payload, type: type as HandEventType, ts: new Date().toISOString() });

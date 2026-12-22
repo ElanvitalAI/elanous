@@ -73,8 +73,8 @@ export function runLandTickBudget(root: string) {
   writeLedgers(root, hourRows(at4, { classifyHolds: 2 }));
   live(at4, true);
   audits.push(runAudit({ stateRoot: root, nowMs: at4, run, policy, branchOf }));
-  // Edge: a window of cards with no recipient only — the org sensor (FED-AUDITOR) does not consume prescriptions (ELAN-CENSUS-1209
-  // #20) → its share goes to the stand-in (RUN-DOCTOR) as an owner-request row per PR.
+  // Edge: empty-recipient cards receive a durable COS assignment before refusal ranking.
+  // Incident-backed cards already have an owner and are not reassigned.
   const edgeRoot = join(root, 'ownerless-edge');
   writeLedgers(edgeRoot, { train: [], ledger: [
     ...[43719, 43721].map((pr, k): Row => ({ at: iso(T0 - (10 + k) * 60_000), event: 'card', cls: 'held', pr, head: '9'.repeat(40), to: [] })),
@@ -121,8 +121,7 @@ export function landTickBudgetFailures(scene: ReturnType<typeof runLandTickBudge
   if (!a4.verify?.cleared || a4.escalate) f.push(`a4 ${JSON.stringify({ v: a4.verify, e: a4.escalate })}`);
   if (scene.stored !== 4) f.push(`stored ${scene.stored}`);
   const o = 'reason' in scene.ownerless ? null : scene.ownerless;
-  if (!o || o.first?.class !== 'ownerless-card' || o.receivers['FED-AUDITOR'] !== 'no-consume'
-    || JSON.stringify(o.acts.map(a => `${a.act}:${a.owner}:${a.pr}`)) !== JSON.stringify(['owner-request:RUN-DOCTOR:43721', 'owner-request:RUN-DOCTOR:43719'])) {
+  if (!o || o.top.some(c => c.id === 'ownerless-card') || o.acts.some(a => a.class === 'ownerless-card')) {
     f.push(`ownerless edge ${JSON.stringify(o?.acts.map(a => `${a.act}:${a.owner}:${a.pr}`))}`);
   }
   return f;

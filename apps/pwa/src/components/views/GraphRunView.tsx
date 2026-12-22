@@ -1,5 +1,9 @@
 'use client';
 
+import { FleetView } from './FleetView';
+import type { DaemonClient } from '@/lib/daemon-client';
+import type { FleetViewModel } from '../../../../../src/domains/fleet-view';
+import { chatCardLabel } from '../../../../../src/domains/chat-card';
 import { useEffect, useRef, useState, type ReactElement } from 'react';
 import {
   emptyViewTabState,
@@ -80,6 +84,7 @@ function normalizeRun(run: unknown): GraphRunViewModel | null {
 }
 
 function tabLabelFor(open: ViewOpen): string {
+  if (open.view === 'fleet') return chatCardLabel('view.fleet.title');
   if (open.view === 'stock') return `Stock · ${String(open.params.tickers)}`;
   const runId = open.params.runId ?? open.params.run ?? '';
   const graph = open.params.graph ?? '';
@@ -253,6 +258,9 @@ export function GraphRunView({ open, run, onOpenLog, onSelectNode }: GraphRunVie
 }
 
 export interface GraphRunTabPanelProps {
+  resolveFleet?: (open: ViewOpen) => FleetViewModel | null;
+  fleetClient?: Pick<DaemonClient, 'fetchJson'>;
+  onFleetCapsuleStopped?: (id: string) => void;
   /** Raw chronological OHLCV supplied by the selected market adapter. */
   resolveStock?: (open: ViewOpen) => unknown;
   /** Sequence of card `open` payloads applied to the center tab strip (same viewTabKey focuses the existing tab). */
@@ -274,7 +282,7 @@ function reduceRequests(requests: readonly unknown[]): { tabState: ViewTabState;
 }
 
 /** Center tab host for `view@1` graph-run tabs: deduplicates by `viewTabKey` and renders the active tab. */
-export function GraphRunTabPanel({ requests, resolveRun, resolveStock, onOpenLog, onSelectNode }: GraphRunTabPanelProps): ReactElement {
+export function GraphRunTabPanel({ requests, resolveRun, resolveStock, resolveFleet, fleetClient, onFleetCapsuleStopped, onOpenLog, onSelectNode }: GraphRunTabPanelProps): ReactElement {
   const { tabState, lastError } = reduceRequests(requests);
   const [selectedKey, setSelectedKey] = useState<string | null>(tabState.activeKey);
 
@@ -314,7 +322,10 @@ export function GraphRunTabPanel({ requests, resolveRun, resolveStock, onOpenLog
 
       {lastError && <ErrorLine message={lastError} />}
 
-      {activeTab && (activeTab.open.view === 'stock' ? (() => {
+      {activeTab && (activeTab.open.view === 'fleet' ? (() => {
+        const model = resolveFleet?.(activeTab.open);
+        return model ? <FleetView model={model} client={fleetClient} onStopped={onFleetCapsuleStopped} /> : <ErrorLine message={chatCardLabel('view.fleet.unavailable')} />;
+      })() : activeTab.open.view === 'stock' ? (() => {
         const result = stockView(resolveStock?.(activeTab.open));
         if (!result.ok) return <ErrorLine message={result.error} />;
         const { ma20, ma60, ma120, bb, rsi14, macd } = result.indicators;

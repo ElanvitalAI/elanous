@@ -15,6 +15,7 @@ import { submit } from '../../../kit/gate-desk/index.js';
 import { recordWorldEvents, resourceLedgerPath } from '../../../resource-ledger/resource-ledger.js';
 import { liveWriteRows } from '../../../kit/host-readiness/live.js';
 import { resourceFacts, resetResourceFactsCache } from '../../../kit/resource-facts/facts.js';
+import { opsNumber } from '../../../kit/ops-values/reader.js';
 import { MINUTE_MS as minute } from '../../../kit/kpi/index.js';
 
 test('a borrowed fixed pad serves judge evidence inside the stage-slots share; cell-less demand is counted, not dropped', () => {
@@ -78,15 +79,9 @@ test('a borrowed fixed pad serves judge evidence inside the stage-slots share; c
     submit(store, kinds, { by, kind: 'pr-facts', params: { pr: '101', head: 'a'.repeat(40), old: 'false', policy: 'sim' } }, now);
     expect(dispatch()).toEqual([host]);
 
-    // 3. Two fresh cells = one slot (one body per four cells below the wait target): the pad has room but the share is spent.
+    // Queued judge work keeps the YAML floor; facts no longer spend the evidence-body budget.
     const evidence = submit(store, kinds, { by, kind: 'e4-evidence', params: { cell: 'CELL', build: 'sim' } }, now).job.key;
-    expect(judgeEvidenceDemand(root, now)?.cap).toBe(1);
-    expect(dispatch()).toEqual([]);
-    expect(store.read(evidence)?.status).toBe('queued');
-
-    // 4. The same cells at the wait target: the share allows two, and the borrowed fixed pad takes the evidence.
-    fresh(['PR-FACTS', 'CELL'], iso(now - 10 * minute));
-    expect(judgeEvidenceDemand(root, now)?.cap).toBe(2);
+    expect(judgeEvidenceDemand(root, now)?.cap).toBe(opsNumber('stage-slots.yaml#judge_evidence.start', root));
     expect(tags()).toContain('role:judge-body');
     expect(dispatch()).toEqual([host]);
     expect(store.read(evidence)).toMatchObject({ status: 'running', host, judgeBody: true });

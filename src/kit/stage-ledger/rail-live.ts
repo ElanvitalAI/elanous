@@ -42,7 +42,7 @@ export function liveActor(policy: RailPolicy, env: RailEnv = process.env, termin
  *  installed before RAIL-ACTOR-LEDGER has no ELANOUS_ACTOR in its plist/unit — it must not be refused on every run). */
 export async function liveRailDoor<T>(input: Omit<RailRequestInput, 'actor' | 'why' | 'approval'> & { actor?: string | null; why?: string | null; fallbackActor?: string | null },
   work: (id: string) => Promise<{ value: T; rc: number | null; detail?: string | null; target?: string | null; outcome?: RailOutcome;
-    patchPaths?: readonly { host: string; patchPath: string }[]; isolatedHosts?: readonly import('./rail.js').RailIsolatedHost[]; failedHosts?: readonly import('./rail.js').RailFailedHost[] }>,
+    patchPaths?: readonly { host: string; patchPath: string }[]; isolatedHosts?: readonly import('./rail.js').RailIsolatedHost[]; failedHosts?: readonly import('./rail.js').RailFailedHost[]; oldScreens?: readonly import('./rail.js').RailOldScreen[] }>,
   opts: RailSeams & { env?: RailEnv } = {}): Promise<{ refused: true; reason: string; id: string | null; incidentKey: string | null } | { refused: false; id: string; value: T }> {
   const env = opts.env ?? process.env;
   const { io, errors } = liveRailIo(opts);

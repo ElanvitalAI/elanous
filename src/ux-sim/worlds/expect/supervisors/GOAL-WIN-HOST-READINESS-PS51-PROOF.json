@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-WIN-HOST-READINESS-PS51-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "PS5.1 probe at readiness sweep admits policy lanes; POSIX substitution is RED."
+    },
+    "supervisors/WIN-READINESS-HAZARDS": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Defender, long paths and stale checkout name failed checks; a healthy Windows control must pass."
+    },
+    "supervisors/WIN-READINESS-TAG-TRANSITION": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Untagged PS retry requires a platform tag; health revision voids earlier evidence until remeasurement."
+    },
+    "supervisors/WIN-READINESS-TRANSPORT-TIMEOUT": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Real liveSsh process deadline kills the Windows probe transport and writes no readiness verdict."
+    }
+  }
+}

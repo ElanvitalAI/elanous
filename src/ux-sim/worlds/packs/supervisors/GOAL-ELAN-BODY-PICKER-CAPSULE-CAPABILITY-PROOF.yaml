@@ -1,0 +1,10 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-ELAN-BODY-PICKER-CAPSULE-CAPABILITY-PROOF-verify, module: src/ux-sim/sim-world/supervisors/GOAL-ELAN-BODY-PICKER-CAPSULE-CAPABILITY-PROOF.ts }
+  - { id: GOAL-ELAN-BODY-PICKER-CAPSULE-CAPABILITY-PROOF-heavy, module: src/ux-sim/sim-world/supervisors/GOAL-ELAN-BODY-PICKER-CAPSULE-CAPABILITY-PROOF.ts }
+  - { id: GOAL-ELAN-BODY-PICKER-CAPSULE-CAPABILITY-PROOF-windows, module: src/ux-sim/sim-world/supervisors/GOAL-ELAN-BODY-PICKER-CAPSULE-CAPABILITY-PROOF.ts }
+  - { id: GOAL-ELAN-BODY-PICKER-CAPSULE-CAPABILITY-PROOF-landed, module: src/ux-sim/sim-world/supervisors/GOAL-ELAN-BODY-PICKER-CAPSULE-CAPABILITY-PROOF.ts }
+  - { id: GOAL-ELAN-BODY-PICKER-CAPSULE-CAPABILITY-PROOF-host-loss, module: src/ux-sim/sim-world/supervisors/GOAL-ELAN-BODY-PICKER-CAPSULE-CAPABILITY-PROOF.ts }
+  - { id: GOAL-ELAN-BODY-PICKER-CAPSULE-CAPABILITY-PROOF-timeout-promotion, module: src/ux-sim/sim-world/supervisors/GOAL-ELAN-BODY-PICKER-CAPSULE-CAPABILITY-PROOF.ts }
+  - { id: GOAL-ELAN-BODY-PICKER-CAPSULE-CAPABILITY-PROOF-missing-facts, module: src/ux-sim/sim-world/supervisors/GOAL-ELAN-BODY-PICKER-CAPSULE-CAPABILITY-PROOF.ts }

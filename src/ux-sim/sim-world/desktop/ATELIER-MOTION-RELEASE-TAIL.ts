@@ -6,6 +6,7 @@ import { sendShowcaseLink } from '../../../video-pipeline/telegram-video-sender.
 import { releaseShowcase } from '../../../../scripts/release-loop/release-showcase.js';
 import type { GraphContext } from '../../../../scripts/release-loop/node-verdict.js';
 import type { SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome } from '../types.js';
+import { cleanReview } from '../supervisors/GOAL-MOTION-RELEASE-FILM-AV-GATE-PROOF.js';
 import { stateDirSourceForChild } from '../../../instance/state-dir-source.js';
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
@@ -63,7 +64,7 @@ export async function runRelease(ctx: SimWorldScenarioContext, partial: boolean)
               return readFileSync(join(import.meta.dir, 'fixtures/higgsfield.mp4'));
             };
             ctx.recorder.event('showcase.encoder', { provider: encode ? 'fixture' : 'ffmpeg' });
-            const ports = { root, store, send, encode };
+            const ports = { root, store, send, encode, review: { measure: async () => [], perceiveAv: cleanReview } };
             const success = await releaseShowcase(event, ports);
             results.push(success);
             const empty = { ...event, outputs: { ...event.outputs, publish: { ...event.outputs.publish, showcaseFeatures: [] } } };
@@ -88,7 +89,7 @@ export async function runRelease(ctx: SimWorldScenarioContext, partial: boolean)
         state = await runGraph(graph, { quiet: true, deps: options.deps, resumeRunId: state.runId });
       }
       ctx.recorder.event('showcase.release', { status: state.status, uploads, messages, results });
-      const row = JSON.parse(String(state.nodes.at(-2)?.output ?? '{}'));
+      const row = JSON.parse(String(state.nodes.find(node => String(node.output).includes('"features"'))?.output ?? '{}'));
       if (state.status !== 'done' || results[0]?.path.join() !== 's1,s2,s3,s4,s5,s6,s7,s8,s9,s10,done'
         || results.map(r => r.videos).join() !== '1,0,0,0' || uploads.length !== 1 || messages.length !== 1
         || messages[0]?.chat_id !== '123' || messages[0].text !== link || !messages[0].protect_content

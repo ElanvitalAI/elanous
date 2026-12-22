@@ -232,7 +232,7 @@ export async function runPrOwnReview(stateDir: string, repo: PrOwnDiffRepo, pr: 
     info: () => {},
     error: () => {},
     print: () => {},
-    now: (() => { let clock = 1_796_800_000_000; return () => (clock += 25); })(), // a review takes time (a 0 ms review is not reusable)
+    now: (() => { let clock = Date.now(); return () => (clock += 25); })(), // a review takes time (a 0 ms review is not reusable)
     envModel: () => 'sim-review-model',
     lookupPrGoalAcceptance: () => ({ goalLoaded: false, acceptanceChars: 0 }),
     prHeadRetrySpent: () => null,

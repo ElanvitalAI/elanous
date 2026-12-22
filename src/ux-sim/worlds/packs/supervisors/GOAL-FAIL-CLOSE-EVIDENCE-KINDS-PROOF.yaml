@@ -1,0 +1,6 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-FAIL-CLOSE-EVIDENCE-KINDS-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-FAIL-CLOSE-EVIDENCE-KINDS-PROOF.ts }
+  - { id: GOAL-FAIL-CLOSE-EVIDENCE-KINDS-PROOF-fake-evidence, module: src/ux-sim/sim-world/supervisors/GOAL-FAIL-CLOSE-EVIDENCE-KINDS-PROOF.ts }
+  - { id: GOAL-FAIL-CLOSE-EVIDENCE-KINDS-PROOF-stale-and-bulk, module: src/ux-sim/sim-world/supervisors/GOAL-FAIL-CLOSE-EVIDENCE-KINDS-PROOF.ts }

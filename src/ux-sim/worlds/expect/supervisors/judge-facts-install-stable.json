@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-JUDGE-FACTS-TOKEN-INSTALL-STABLE-PROOF": {
+      "expect": "green",
+      "greenSince": "JUDGE-FACTS-TOKEN-INSTALL-STABLE",
+      "reason": "40 PRs and six unrelated scene installs keep one generation and publish a running result. Whole-registry token mutation must fail."
+    },
+    "supervisors/JUDGE-FACTS-DUE-EVIDENCE-EDGE": {
+      "expect": "green",
+      "greenSince": "JUDGE-FACTS-TOKEN-INSTALL-STABLE",
+      "reason": "Due rows re-read receipt, security and terra; every evidence change misses. Disabling validation must fail."
+    },
+    "supervisors/JUDGE-FACTS-SUPERSESSION-EDGE": {
+      "expect": "green",
+      "greenSince": "JUDGE-FACTS-TOKEN-INSTALL-STABLE",
+      "reason": "New generations cancel only queued jobs; stale writers, wrong attempts and late bodies cannot publish. Disabling supersession must fail."
+    },
+    "supervisors/JUDGE-FACTS-CONCURRENT-TICKS-EDGE": {
+      "expect": "green",
+      "greenSince": "JUDGE-FACTS-TOKEN-INSTALL-STABLE",
+      "reason": "Two real synthetic tick processes contend on sign-cache and facts-submit; one newer queued generation remains."
+    }
+  }
+}

@@ -8,7 +8,10 @@ import { auditSeatContracts, type ContractLadder, type SeatBindingRow, type Wake
 import { loadSeatRoles } from '../kit/seat-area/index.js';
 import { workNext, type BoardCell } from '../steward/space/work-next.js';
 
-const policy = loadSeatRoles();
+const shared = loadSeatRoles();
+// #40970 removed TC ownership from legacy tabs. Exercise the declared override separately.
+const policy = { ...shared, seats: shared.seats.map(row => row.key === 'TC-H-*'
+  ? { ...row, rule: { ...row.rule, scope: 'TC' } } : row) };
 const INSIDE_TC_WORKSPACE = new Set(['TC-H-01', 'TC-H-02', 'TC-H-03', 'TC-H-04', 'TC-H-05', 'TC-H-31', 'TC-H-32', 'TC-H-33', 'TC-H-21', 'TC-H-22']);
 const ladder: ContractLadder = {
   parentOf: (s) => (s === 'OP' ? 'CEO' : s === 'TC' ? 'OP' : INSIDE_TC_WORKSPACE.has(s) ? 'TC' : 'OP'),
@@ -25,6 +28,12 @@ const hands: SeatBindingRow[] = [
 const stray: SeatBindingRow = { address: 'NM-1', host: 'local', target: 'w5:p9', wake: 'herdr' };
 
 test('20 hands · 3 runtimes: registry row → declared wake path · work next claims a TC home cell', () => {
+  const pool = auditSeatContracts(hands, { policy: shared, ladder, defaultLeaseMin: 45, seatsRoot: '/sim/hq' });
+  expect(pool.contracts.map(c => [c.seat, c.scope, c.scopeSource, c.handRaise, c.registered])).toEqual(
+    hands.map(({ address }) => {
+      const parent = INSIDE_TC_WORKSPACE.has(address) ? 'TC' : 'OP';
+      return [address, parent, 'ladder', parent, true];
+    }));
   const { contracts, anomalies } = auditSeatContracts([...hands, stray], { policy, ladder, defaultLeaseMin: 45, seatsRoot: '/sim/hq' });
   const handContracts = contracts.slice(0, 20);
   expect(handContracts.length).toBe(20);

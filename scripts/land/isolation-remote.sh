@@ -36,13 +36,18 @@ if [[ -z "$repo" ]]; then reason="no-source-tree:${ELN_LAND_SRC_DIRS:-}"; exit 2
 # from the mirror's own upstream first, so the host judges on today's main (the bundle also carries main · belt and braces).
 mir=$(git -C "$repo" remote get-url origin 2>/dev/null); [ -d "$mir" ] && timeout 120 git -C "$mir" fetch -q origin "+refs/heads/main:refs/heads/main" >&2 || true
 git -C "$repo" fetch -q origin main >&2 || true
+# On a partial clone `git cat-file -e` of a commit that is not here walks every pack (12-22 msb1: 6+ min of a full core for each PR,
+# eight at once). This answers at once and never fetches.
+has_commit(){ [ "$(git -C "$repo" rev-list --missing=print --no-walk "$1" 2>/dev/null)" = "$(printf %s "$1" | tr A-F a-f)" ]; } # git answers in lower case
 # The bundle carries the PR head AND the land's main (a host's origin can be a lagging mirror) — import it before judging.
-if [[ -f "$bundle" ]]; then git -C "$repo" fetch -q "$bundle" "+refs/land-checks/*:refs/land-checks/*" >&2 || git -C "$repo" fetch -q "$bundle" >&2 || true; fi
-if ! git -C "$repo" cat-file -e "$main^{commit}" 2>/dev/null; then reason=main_missing; exit 2; fi
-if ! git -C "$repo" cat-file -e "$head^{commit}" 2>/dev/null; then
+# unbundle only adds the objects. A fetch then checks them against every pack of a partial clone (12-22 msb1: 5+ min each, 0 s here).
+if [[ -f "$bundle" ]]; then git -C "$repo" bundle unbundle "$bundle" >/dev/null 2>&1 || true; fi
+if [[ -f "$bundle" ]] && ! { has_commit "$main" && has_commit "$head"; }; then git -C "$repo" fetch -q "$bundle" "+refs/land-checks/*:refs/land-checks/*" >&2 || git -C "$repo" fetch -q "$bundle" >&2 || true; fi
+if ! has_commit "$main"; then reason=main_missing; exit 2; fi
+if ! has_commit "$head"; then
   if ! git -C "$repo" fetch origin "refs/pull/$pr/head" >&2; then reason=head_fetch_failed; exit 2; fi
 fi
-if ! git -C "$repo" cat-file -e "$head^{commit}" 2>/dev/null; then reason=head_missing; exit 2; fi
+if ! has_commit "$head"; then reason=head_missing; exit 2; fi
 mkdir -p "$root" || { reason=cache_unavailable; exit 2; }
 run_dir=$(mktemp -d "$root/run.XXXXXXXX") || { reason=cache_unavailable; exit 2; }
 if git -C "$repo" merge-tree --write-tree "$main" "$head" >"$run_dir/tree" 2>"$run_dir/merge-error"; then

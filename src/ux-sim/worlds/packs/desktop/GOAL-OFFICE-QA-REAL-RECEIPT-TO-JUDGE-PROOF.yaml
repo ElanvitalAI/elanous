@@ -1,0 +1,11 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: GOAL-OFFICE-QA-REAL-RECEIPT-TO-JUDGE-PROOF
+    module: src/ux-sim/sim-world/desktop/office-qa-real-receipt-to-judge.ts
+  - id: GOAL-OFFICE-QA-REAL-RECEIPT-TO-JUDGE-UNKNOWN-PR
+    module: src/ux-sim/sim-world/desktop/office-qa-real-receipt-to-judge.ts
+  - id: GOAL-OFFICE-QA-REAL-RECEIPT-TO-JUDGE-DUPLICATE
+    module: src/ux-sim/sim-world/desktop/office-qa-real-receipt-to-judge.ts
+  - id: GOAL-OFFICE-QA-REAL-RECEIPT-TO-JUDGE-STALE-HEAD
+    module: src/ux-sim/sim-world/desktop/office-qa-real-receipt-to-judge.ts

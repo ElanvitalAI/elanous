@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: PRL-CLONE-ADMIT-LOCK-SELF-HEAL
+    module: src/ux-sim/sim-world/ops/prl-clone-admit-lock-self-heal.ts

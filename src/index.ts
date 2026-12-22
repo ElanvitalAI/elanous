@@ -1871,6 +1871,10 @@ program.command('readiness').description('Resource readiness policy').command('c
   });
 // OPS-VALUES-LEDGER-DOORS — `eln ops-value set|unset|show|history|sync|export|import` (operating values in the ledger · never a PR).
 (await import('./cli/ops-value-cli.js')).registerOpsValueCommands(program);
+const capsuleWs = program.command('capsule').description('Capsule workspace lifecycle').command('ws');
+for (const action of ['ls', 'sweep']) capsuleWs.command(action).option('--json').action(async () => {
+  await writeStdoutJson(JSON.stringify((await import('./worker/capsule-workspace-store.js')).workspaceCommand(action)) + '\n');
+});
 (await import('./cli/fail-cli.js')).registerFailureCommands(program);
 (await import('./cli/risk-phase-cli.js')).registerRiskCommands(program); // RISK-PHASE-PROTOCOL — `eln risk tick · status · snapshot · report`
 (await import('./cli/recipe-cli.js')).registerRecipeCommands(program);
@@ -2041,6 +2045,9 @@ pythonCmd.command('setup').description('elanous venv(~/.local/share/elanous/pyth
   const { getElanousConfigDir } = require('./elanous-config-dir.js') as typeof import('./elanous-config-dir.js');
   registerRailParkServiceCommand(program, { stateRoot: getElanousConfigDir() });
 }
+
+// DESKTOP-UPDATE-COMMAND — `eln desktop update`: the desktop app itself (`eln update` is the CLI only).
+(require('./cli/desktop-update-cli.js') as typeof import('./cli/desktop-update-cli.js')).registerDesktopCommand(program);
 
 program.command('self-update')
   .alias('update')
@@ -7550,7 +7557,9 @@ codexMirrorCmd.command('push <host>')
       const { codexStoreKey } = await import('./oauth/codex-account.js');
       const isLeaseHolder = () => process.env.ELANOUS_REMOTE_CODEX_ACCESS_ONLY !== '1'
         && isCodexTokenOwnerHost() && hqFenceDecision('ledger-cli').run;
+      const { codexAccountRefusal } = await import('./kit/resource-facts/codex-account-refusal.js');
       const codex = await pushFreshCodexMirrors(accounts.map(account => account.name), {
+        refused: name => codexAccountRefusal(name),
         allowEmpty: providerMirrors.length > 0,
         minLeftH: gp('remote_cred_min_left_h'),
         isLeaseHolder,
@@ -9254,6 +9263,7 @@ if (!INDEX_FAST_ROOT) (require('./cli/autopilot-goal-cli.js') as typeof import('
 // ANNOUNCE-UPTAKE — `announce status`: per-seat uptake of one federation announce.
 if (!INDEX_FAST_ROOT || INDEX_FAST_ROOT === 'announce') (require('./cli/announce-cli.js') as typeof import('./cli/announce-cli.js')).registerAnnounceCommands(program);
 if (!INDEX_FAST_ROOT || INDEX_FAST_ROOT === 'chaos') (require('./cli/chaos-cli.js') as typeof import('./cli/chaos-cli.js')).registerChaosCommands(program);
+if (!INDEX_FAST_ROOT || INDEX_FAST_ROOT === 'immune') (require('./kit/immune/cli.js') as typeof import('./kit/immune/cli.js')).registerImmuneCommands(program);
 // COMMITMENT-CLOSE — `commitment list|done|blocked`: the CLI twin of the CommitmentClose seat tool.
 if (!INDEX_FAST_ROOT || INDEX_FAST_ROOT === 'commitment') (require('./cli/commitment-cli.js') as typeof import('./cli/commitment-cli.js')).registerCommitmentCommands(program);
 registerStatuslineCommands(program);

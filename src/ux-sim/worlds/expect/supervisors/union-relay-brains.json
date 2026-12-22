@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-UNION-RELAY-BRAINS-THREE-SUBSCRIPTIONS": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Hosts with no login finish one union with three subscriptions; the receipt names the model that answered."
+    },
+    "supervisors/GOAL-UNION-RELAY-BRAINS-REVIEW-SPILLS": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A review the relay moved to the makers' subscription does not count."
+    },
+    "supervisors/GOAL-UNION-RELAY-BRAINS-RELAY-SHUT": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "No reviewer and no relay key stops the union at its review, with the reason."
+    },
+    "supervisors/GOAL-UNION-RELAY-BRAINS-LAUNCH": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A named HQ session reaches the launch line, or the launch is refused before a body starts."
+    },
+    "supervisors/GOAL-UNION-RELAY-BRAINS-UNNAMED": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A member that does not say which model answered is not counted."
+    },
+    "supervisors/GOAL-UNION-RELAY-BRAINS-SAME-PAYER": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A reviewer paid by a maker's subscription is refused, also under another provider name."
+    }
+  }
+}

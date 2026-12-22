@@ -14,10 +14,10 @@ describe('syncLinearProgress team scope', () => {
     const ledgerRoot = mkdtempSync(join(tmpdir(), 'linear-progress-sync-'));
     roots.push(ledgerRoot);
     const calls: Array<{ url: string; init?: RequestInit }> = [];
-    const fetchFn: typeof fetch = async (input, init) => {
+    const fetchFn: typeof fetch = Object.assign(async (input: RequestInfo | URL, init?: RequestInit) => {
       calls.push({ url: String(input), init });
       return Response.json({ data: { issue: { id: 'issue-ela-53', team: { key: 'ELA' }, comments: { nodes: [] } } } });
-    };
+    }, { preconnect() { throw new Error('unexpected preconnect'); } });
 
     const result = await syncLinearProgress({
       version: '0.2.43',

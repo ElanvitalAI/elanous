@@ -7,7 +7,7 @@ manifest:
   version: 1.0.0
   description: Restore host capabilities and verify the return to service.
   requires: { executor: loop-agent@3, kits: [kpi], node_kinds: [loop-agent.finish, gate], facts: [] }
-  provides: { agent: heal, kpis: &metrics [cap_gap_resolve_ratio, cap_gap_age_p50_min, host_recovery_minutes, ready_return_ratio, hosts_capable_per_bundle], nodes: [] }
+  provides: { agent: heal, kpis: &metrics [immune_self_heal_rate, cap_gap_resolve_ratio, cap_gap_age_p50_min, host_recovery_minutes, ready_return_ratio, hosts_capable_per_bundle], nodes: [] }
 identity: { id: heal, address: HEAL, rank: supervisor, soul: soul.md }
 # GRD membership derives from liaison-map HEAL.up: GUARDIAN.
 rights: { profile: coordinator }
@@ -17,6 +17,7 @@ done_when: [Every repair has fresh capability evidence or an explicit handoff]
 never_auto: [Bypass a failed probe, Spend outside GUARDIAN policy]
 policies: policies.yaml
 kpis:
+  - { name: immune_self_heal_rate, at_least: $policies.gap_resolve_min, unit: ratio, from: { file: last-tick.json, path: immune_self_heal_rate } }
   - { name: cap_gap_resolve_ratio, tier: primary, at_least: $policies.gap_resolve_min, unit: ratio, from: { file: last-tick.json, path: cap_gap_resolve_ratio } }
   - { name: cap_gap_age_p50_min, at_most: $policies.gap_age_max_min, unit: min, from: { file: last-tick.json, path: cap_gap_age_p50_min } }
   - { name: host_recovery_minutes, at_most: $policies.recovery_max_min, unit: min, from: { file: last-tick.json, path: host_recovery_minutes } }

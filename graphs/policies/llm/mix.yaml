@@ -18,6 +18,7 @@ version: 1
 
 # How fast each subscription window burns. pace = (used ÷ cap) ÷ (elapsed ÷ window) — 1.0 = the window ends exactly at its cap.
 pacing:
+  unknown_pool_factor: 0   # Partial / failed usage must not reopen an unobserved pool.
   target: 1.0
   warm_above: 0.95         # pace above this → «warm» (× adjust.warm) — holds the pace just under 1.0: the window ends ≤ 5 % short of its cap, never early
   hot_above: 1.15          # pace above this → «hot» (the payer's weight × adjust.hot · the account demoted in its provider)
@@ -59,6 +60,13 @@ adjust:
   even: 1
   unknown: 1
 
+# These payers' usage rows are windows of ONE login, not accounts to choose from: a turn spends from every window named here, so the
+# tightest one is the payer's room (12-22: Claude read as open from its empty Fable window while «all models» ran to its cap).
+# A window left out pays only for its own model.
+plan_windows:
+  claude: [all models]
+  zai: [plan-5h, plan-week]
+
 # Who pays for each member name (hands.yaml models · roles.yaml aliases · DSP worker kinds · loop-voice routes) → the payer
 # (accounts.yaml provider · claude · agy). A provider with several accounts takes the factor of its best account.
 payers:
@@ -70,8 +78,9 @@ payers:
   claude-hand: claude
   claude-acp: claude
   agy: agy
-  agy-hand: agy
-  gemini-acp: agy
+  agy-hand: agy:Gemini Models
+  gemini-acp: agy:Gemini Models
+  agy-claude-acp: agy:Claude and GPT models
   glm: zai
   glm-flash: zai
   glm-plan: zai
@@ -156,17 +165,19 @@ mix:
 # (the spot share — HQ's own seats never pass through the relay). A payer at its cap (pace factor 0 above) is refused → the capsule
 # falls back to `fallback_provider` (the existing spot brain). Order = the capsule's brain first, then the next on refusal.
 hq_relay:
+  # autoscale: false = only a person changes that brain's seats (each agy seat is a process on HQ).
   # Consecutive minute samples with refusals and unslowed pace, or no activity.
   capacity: { window_min: 2, step: 2, min_factor: 1 }
-  # HQ-RELAY-SESSIONS-AGY-FIRST: reserve 11 spot sessions across agy, codex, and claude;
+  # HQ-RELAY-SESSIONS-AGY-FIRST: every host and spot shares these sessions (agy, codex, claude);
   # grok is an additional subscription. Payer pace gates still protect HQ's windows.
   order: [agy, codex, claude, grok]
   backends:
-    agy:    { route: relay.agy, payer: agy, max_sessions: 6 }              # agy acp · Ultra · first
+    agy:    { route: relay.agy, payer: agy, max_sessions: 6, autoscale: false }  # agy acp · Ultra · first · one number for every host and spot (the ops-value ledger says how many now)
     codex:  { route: terra, payer: openai-codex, max_sessions: 3 }         # HQ codex subscription · 3-account HQ rotation
     claude: { route: claude-acp, payer: claude, max_sessions: 2 }          # claude-agent-acp (ACP v2) · spared (account windows)
     grok:   { route: grok, payer: grok, max_sessions: 1 }                  # native grok subscription (subscription-only)
-  queue_wait_sec: 60
+  queue_wait_sec: 60               # how long a turn may wait for a seat in all
+  full_retry_sec: 10               # every brain full: the capsule is told so at once and asks again after this long
   turn_timeout_sec: 900
   tool_result_wait_sec: 300
   cooldown_sec: 300
@@ -174,6 +185,9 @@ hq_relay:
   listen_port: 7841
   max_request_mb: 8                # the whole conversation travels with each relayed turn
   fallback_provider: openrouter
+  # SPOT-AGY-RELAY (crown, 12-22 17:3x: agy only, 3 at once over all hosts): each spot gets its own key, good for turns on this backend
+  # and nothing else. It ends with the machine or its reclaim notice. Turn on with `eln ops-value set llm/mix.yaml#hq_relay.spot_key.enabled`.
+  spot_key: { enabled: false, backend: agy, ttl_min: 120 }
   # BRAIN-DOOR (대표 12-06 15:1x «원격이든 본부든 LLM 크레덴셜 문제가 한 번에»): per body kind, its brain is the relay — off · remote (a
   # body on a host that is not HQ) · all (HQ too: it reaches the relay at its own tailnet address). Readers: src/llm/brain-relay/
   # policy.ts relayBrainFor ⊕ each body's launcher (WORKER-UNIFY §20-7). A body whose relay is not serving keeps its own brain.

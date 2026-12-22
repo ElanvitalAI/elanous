@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SIGN-CACHE-SCENE-NAMES": {
+      "expect": "green",
+      "reason": "A registration re-reads only PRs whose own scene change names the new id; rows without stored names stay conservative.",
+      "greenSince": "2026-12-22 SIGN-CACHE-SCENE-NAMES"
+    }
+  }
+}

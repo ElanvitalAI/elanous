@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-RTCU-REMOTE-HELP-SESSION-RECORD-PROOF
+    module: src/ux-sim/sim-world/supervisors/goal-rtcu-remote-help-session-record-proof.ts

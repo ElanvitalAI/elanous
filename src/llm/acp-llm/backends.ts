@@ -116,10 +116,11 @@ export function zonedTimeToIso(year: number, month: number, day: number, hour: n
   } catch { return undefined; }
 }
 
-/** `claude -p /usage` (captured 12-03): «Current week (all models): 38% used · resets Dec 9 at 11am (Asia/Seoul)». */
+/** `claude -p /usage` (captured 12-03): «Current week (all models): 38% used · resets Dec 9 at 11am (Asia/Seoul)» · (12-22) «Current session:
+ *  19% used · 2h 34m of 5h · resets …» and «… 39% used · day 3 of 7 · resets …». The session names no pool: it closes every model. */
 export function parseClaudeUsage(text: string, now: Date): SubscriptionWindow[] {
   const out: SubscriptionWindow[] = [];
-  const re = /^Current (week|session|5-hour|five[- ]hour)[^(]*\(([^)]+)\):\s*(\d+(?:\.\d+)?)% used(?:\s*·\s*resets\s+([A-Za-z]{3})[a-z]*\s+(\d{1,2})(?:\s+at\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm))?\s*\(([^)]+)\))?/i;
+  const re = /^Current (week|session|5-hour|five[- ]hour)(?:[^(:]*\(([^)]+)\))?[^:]*:\s*(\d+(?:\.\d+)?)% used(?:(?:\s*·\s*(?!resets)[^·]+)?\s*·\s*resets\s+([A-Za-z]{3})[a-z]*\s+(\d{1,2})(?:\s+at\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm))?\s*\(([^)]+)\))?/i;
   for (const line of text.split('\n')) {
     const m = re.exec(line.trim());
     if (!m) continue;
@@ -136,7 +137,7 @@ export function parseClaudeUsage(text: string, now: Date): SubscriptionWindow[] 
       // «Jan 2» read in December is next year.
       if (resetAt && Date.parse(resetAt) < now.getTime() - 86_400_000) { year++; resetAt = zonedTimeToIso(year, mon, Number(m[5]), hour, minute, m[9]); }
     }
-    out.push({ pool: m[2]!.trim(), window, remainingPct: Math.max(0, 100 - Number(m[3])), ...(resetAt ? { resetAt } : {}) });
+    out.push({ pool: m[2]?.trim() ?? 'all models', window, remainingPct: Math.max(0, 100 - Number(m[3])), ...(resetAt ? { resetAt } : {}) });
   }
   return out;
 }

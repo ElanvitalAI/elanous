@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/GOAL-WORK-LIMITS-REAL-CHILD-PROOF": {
+      "expect": "green",
+      "reason": "12-22: `eln logs` on the other host shows the start record of the real batch. RED before: the batch had no log sink, so its rows stayed in a debug file.",
+      "greenSince": "2026-12-22 SUBAGENT-NO-LIMITS"
+    },
+    "fleet/GOAL-WORK-LIMITS-REAL-CHILD-PROOF-QUEUE": {
+      "expect": "green",
+      "reason": "12-22: the spot queue carries the value in the step. RED before: only the ssh launches sent it.",
+      "greenSince": "2026-12-22 SUBAGENT-NO-LIMITS"
+    },
+    "fleet/GOAL-WORK-LIMITS-REAL-CHILD-PROOF-ON-PURPOSE": {
+      "expect": "green",
+      "reason": "L2: the floor raises built-in numbers only.",
+      "greenSince": "2026-12-22 SUBAGENT-NO-LIMITS"
+    }
+  }
+}

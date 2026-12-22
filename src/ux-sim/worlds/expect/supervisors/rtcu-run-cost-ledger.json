@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-RTCU-RUN-COST-LEDGER-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "One durable time/token cost row per invocation; cumulative usage is not double-counted, missing/invalid usage stays unknown, failures and rejections remain visible. Process lifecycle edges are n/a."
+    }
+  }
+}

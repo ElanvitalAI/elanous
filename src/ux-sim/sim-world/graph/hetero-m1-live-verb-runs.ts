@@ -15,7 +15,7 @@ type View = ReturnType<typeof m1VerbBodyView>;
 // completed run each. Hand runtimes fold into one hand-tab cell. A dry run or a missing child stays MISSING.
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'GOAL-HETERO-M1-LIVE-VERB-RUNS-PROOF',
-  title: 'The M1 view lists 14 verb × body cells, folds hand runtimes and names every missing cell',
+  title: 'The M1 view lists 21 verb × body cells, folds hand runtimes and names every missing cell',
   async run(ctx) {
     const root = ctx.universeRoot;
     const { catalog } = shippedVerbCatalog();
@@ -57,6 +57,12 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       save(graphOf(verb), id, at(i), [{ result: { ok: true } }]);
       hands.push(tab(verb, runtimes[i % runtimes.length]!, id));
       if (i < verbs.length - 1) child(verb, `child-${verb}`);
+      const sub = `subagent-${verb}`;
+      save(graphOf(verb), sub, at(i), [{ result: { ok: true } }]);
+      const artifacts = join(root, dirs.runs, 'm1-' + sub, 'bodies', sub, dirs.artifacts);
+      mkdirSync(artifacts, { recursive: true });
+      writeFileSync(join(artifacts, `verb.${verb}.json`), JSON.stringify({ verb, graphId: graphOf(verb),
+        runId: sub, body: { kind: 'subagent', id: sub } }));
     });
     const last = verbs.at(-1)!;
     save(graphOf(last), 'preview', at(40), [{ result: { ok: true } }], true);
@@ -73,10 +79,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const later = await read();
     ctx.recorder.event('verb.m1', { partial: partial.missing, full: full.complete, cells: full.cells.length, later: later.cells[0] });
 
-    const ok = verbs.length === 7 && partial.cells.length === 14 && !partial.complete
+    const ok = verbs.length === 7 && partial.cells.length === 21 && !partial.complete
       && partial.missing.length === 1 && partial.missing[0] === `${last}/child-harness`
       && full.complete && full.distinct && !full.missing.length && full.cells.every(c => c.lastRunId && c.runs === 1)
-      && new Set(full.cells.map(c => c.lastRunId)).size === 14
+      && new Set(full.cells.map(c => c.lastRunId)).size === 21
       && later.complete && later.cells[0]?.body === 'hand-tab' && later.cells[0].runs === 2 && later.cells[0].lastRunId === again;
     return ok ? { ok: true } : { ok: false, diff: JSON.stringify({ partial, full, later }) };
   },

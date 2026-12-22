@@ -24,8 +24,9 @@ afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, f
 const universe = (): string => { const d = mkdtempSync(join(tmpdir(), 'pipeline-rnr-sim-')); dirs.push(d); return d; };
 const T0 = Date.parse('2026-12-02T10:00:00.000Z');
 const at = (min: number): string => new Date(T0 + min * 60_000).toISOString();
-const capacity = (root: string, actor: string, min: number, fields: Record<string, number>): void =>
+const capacity = (root: string, actor: string, min: number, fields: Record<string, number>): void => {
   appendRow(root, { v: 1, id: `capacity-sim-${actor}-${min}`, type: 'capacity', at: at(min), by: actor, why: 'sim', actor, phase: 'NORMAL', fields, knobs: {} });
+};
 // 출처: 내부 문서 `PIPELINE-RNR` §1 — 12-02 stage-slots.json review cap 8 · land 16 · test 4
 const REVIEW_SLOTS = 8; const LAND_SLOTS = 16; const TEST_SLOTS = 4;
 const slots = (root: string): void => {

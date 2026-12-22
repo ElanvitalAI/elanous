@@ -82,6 +82,7 @@ import { evaluateOverlayCondition } from '../self-implement/graph-overlay-condit
 import { createGraphUnitResolver, resolveGraphUnit } from '../self-implement/graph-unit-resolver.js';
 import { flattenGraphUnits } from '../self-implement/graph-unit-flatten.js';
 import { createGraphEventBus, createScopedGraphEventBus, publishNodeGraphEvent, type GraphEvent, type GraphEventBus } from './graph-events.js';
+import { gateGap } from './gate-guard.js';
 import { appendGraphRunEvent, graphRunEventLedgerPath, readGraphRunEvents } from './graph-run-event-ledger.js';
 import { createNodeProgressReporter, NODE_HEARTBEAT_EVENT, NODE_PROGRESS_EVENT, type GraphNodeProgress,
   type GraphNodeProgressData, type NodeProgressReporter } from './node-progress.js';
@@ -968,6 +969,8 @@ export async function runGraph(path: string, options: GraphRunOptions & { shellD
   if (document.apiVersion === 'elanous.dev/graph/v2') {
     const lowered = lowerGraphV2(source, { label: path });
     if (!lowered.template || lowered.errors.length) throw new Error(lowered.errors.map((e) => `${e.path}: ${e.message}`).join('\n'));
+    // v2 has no gates yet; ignoring the declaration would run a guarded graph without its guard.
+    if (document.gates !== undefined) throw new Error(`invalid graph: ${path}: gates is a v1 declaration`);
     graph = lowered.template;
     graphExtensionLedger = lowered.ledgerExtensions;
   } else {
@@ -2968,6 +2971,14 @@ export async function runGraph(path: string, options: GraphRunOptions & { shellD
     const resumingCompleted = options.resumeRunId !== undefined && !options.fromNodeId &&
       !(legacyGateResumeNeedsRefresh && current === 'gate') && completed?.nodeId === current &&
       state.path.at(-1) === current && !resumingPending && !resumingInterrupted;
+    const gap = state.dryRun || resumingCompleted ? undefined : gateGap(graph, node, state.nodes);
+    if (gap) {
+      state.status = 'failed';
+      state.reason = gap;
+      log('gate-guard-refused', { graphId, runId, nodeId: current, reason: gap });
+      persist();
+      break;
+    }
     const emitVisitLifecycle = async (phase: GraphNodeLifecyclePhase, nodeId: string, visit: number,
       extra: Pick<GraphNodeLifecycleEvent, 'outcome' | 'nextNodeId' | 'reason'> = {},
       details: Readonly<Record<string, unknown>> = {}): Promise<void> => {
@@ -3464,6 +3475,14 @@ export async function runGraph(path: string, options: GraphRunOptions & { shellD
           }
           let capabilityRegistry = requiredContract && options.deps?.capabilityProviders
             && 'contracts' in options.deps.capabilityProviders ? options.deps.capabilityProviders : undefined;
+          if (requiredContract === 'subagent.cell-fanout@1' && !capabilityRegistry?.contracts[requiredContract]) {
+            const { createSubagentFanOutRegistry } = await import('./capability-providers/subagent-fan-out.js');
+            capabilityRegistry = createSubagentFanOutRegistry();
+          }
+          if (requiredContract === 'web.browser@1' && !capabilityRegistry?.contracts[requiredContract]) {
+            const { createBrowserVerbRegistry } = await import('./capability-providers/browser-verb.js');
+            capabilityRegistry = createBrowserVerbRegistry();
+          }
           if (requiredContract === 'notify.room@1' && !capabilityRegistry?.contracts[requiredContract]) {
             // This built-in sends with the local operator credential. Only a
             // run bound by the condition registry may select it from graph input.
@@ -5463,16 +5482,21 @@ export function forkGraphRun(graphId: string, runId: string, forkRunId: string, 
   if (!options.isAncestor(sourceCommit, targetCommit)) throw new Error(`fork commit is outside source lineage: ${sourceCommit} -> ${targetCommit}`);
   const forkPath = graphRunPath(graphId, forkRunId, root);
   if (existsSync(forkPath)) throw new Error(`fork run already exists: ${graphId}/${forkRunId}`);
+  const forkLedgerPath = graphRunEventLedgerPath(root, graphId, forkRunId);
+  if (existsSync(forkLedgerPath)) throw new Error(`fork run event ledger already exists: ${graphId}/${forkRunId}`);
   const forkInput = { ...input, ...(input?.cutCommit === undefined ? { commit: targetCommit } : { cutCommit: targetCommit }), forkedFrom: runId };
   const forkNodes = source.nodes.map((node) => {
     if (graphId !== 'release-loop' || !RELEASE_RECEIPT_COMMIT_NODE_IDS.includes(node.nodeId)) return { ...node };
     const output = lastJsonObject(node.output);
     return output ? { ...node, output: { ...output, commit: targetCommit } } : { ...node };
   });
+  const pausedAt = new Date().toISOString();
   const fork: GraphRunState = { ...source, nodes: forkNodes, runId: forkRunId, statePath: forkPath,
     input: forkInput, forkedFromRunId: runId,
     forkedFromCommit: sourceCommit, forkedToCommit: targetCommit, status: 'paused',
-    pausedAt: new Date().toISOString(), reason: 'forked',
+    pausedAt, reason: 'forked',
+    graphEventSequence: 1,
+    resumePrecheckCursor: 1,
   };
   delete fork.pid;
   delete fork.pidStartedAt;
@@ -5480,6 +5504,9 @@ export function forkGraphRun(graphId: string, runId: string, forkRunId: string, 
   delete fork.finishedAt;
   delete fork.stoppedAt;
   delete fork.cancelledAt;
+  delete fork.pendingGraphEvents;
+  delete fork.resumePrechecks;
+  delete fork.resumeBlocked;
   mkdirSync(dirname(forkPath), { recursive: true });
   const sourceArtifacts = runArtifacts(source);
   for (const artifact of sourceArtifacts) {
@@ -5489,6 +5516,20 @@ export function forkGraphRun(graphId: string, runId: string, forkRunId: string, 
     if (lstatSync(artifact).isSymbolicLink()) throw new Error('graph run artifact is a symlink');
     cpSync(artifact, target, { recursive: true, errorOnExist: true, force: false });
   }
+  appendGraphRunEvent(forkLedgerPath, {
+    eventId: `${graphId}:${forkRunId}:1`,
+    sequence: 1,
+    emittedAt: pausedAt,
+    graphId,
+    runId: forkRunId,
+    type: 'graph-fork',
+    source: { kind: 'runner' },
+    data: {
+      forkedFromRunId: runId,
+      forkedFromCommit: sourceCommit,
+      forkedToCommit: targetCommit,
+    },
+  });
   persistGraphRun(fork);
   debug.log('graph.runs', 'fork', { graphId, runId, forkRunId, sourceCommit, targetCommit, status: fork.status });
   return fork;

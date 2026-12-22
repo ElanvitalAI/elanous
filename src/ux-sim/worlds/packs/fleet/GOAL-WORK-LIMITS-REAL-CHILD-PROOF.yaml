@@ -1,0 +1,9 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: GOAL-WORK-LIMITS-REAL-CHILD-PROOF
+    module: src/ux-sim/sim-world/fleet/GOAL-WORK-LIMITS-REAL-CHILD-PROOF.ts
+  - id: GOAL-WORK-LIMITS-REAL-CHILD-PROOF-QUEUE
+    module: src/ux-sim/sim-world/fleet/GOAL-WORK-LIMITS-REAL-CHILD-PROOF.ts
+  - id: GOAL-WORK-LIMITS-REAL-CHILD-PROOF-ON-PURPOSE
+    module: src/ux-sim/sim-world/fleet/GOAL-WORK-LIMITS-REAL-CHILD-PROOF.ts

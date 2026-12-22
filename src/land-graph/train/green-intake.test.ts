@@ -488,3 +488,39 @@ test('GREEN intake skips an open-must review FAIL head (facts · and a FAIL save
     }
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+test('GREEN intake reports a title refusal that retires the scanned GREEN and admits a corrected same-head receipt', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'green-intake-title-'));
+  try {
+    const dir = join(root, 'PREGATE-GREEN');
+    const queue = fileQueueStore(join(root, 'lane.queue'));
+    const head = 'a'.repeat(40);
+    const green = join(dir, '7-aaaaaaaaaaaa-worker');
+    const red = join(root, 'PREGATE-RED', `7-aaaaaaaaaaaa-customer-name.${head}`);
+    const receipt = { pr: 7, head, host: 'worker', status: 'GATES_PASS_REVIEW_REQUIRED' };
+    const current = { head, state: 'OPEN', draft: false, roundCap: false };
+    const skips: unknown[] = [];
+    let refuse = true;
+    writePregateReceipt(green, receipt, receipt);
+    const intake = createGreenIntake({
+      dir, queue, ledgerFile: join(root, 'train.jsonl'),
+      ledger: row => { if (row.event === 'train.green-intake-skip') skips.push(row.why); },
+      facts: async () => new Map([[7, current]]),
+      readCurrent: () => {
+        if (refuse) {
+          writePregateReceipt(red, { pr: 7, head, writtenBy: 'launcher', status: 'RED', failure: 'customer-name: title customer #1' });
+          rmSync(green, { recursive: true });
+        }
+        return current;
+      },
+    }, { cap: 2, tickMs: 1000, windowMs: 86_400_000 });
+    await intake.sweep();
+    expect(queue.snapshot()).toBe('');
+    expect(skips).toEqual(['customer-name']);
+    refuse = false;
+    rmSync(red, { recursive: true });
+    writePregateReceipt(green, receipt, receipt);
+    await intake.sweep();
+    expect(queue.snapshot()).toBe('7|p1 green-intake head=aaaaaaaaaaaa receipt=7-aaaaaaaaaaaa-worker\n');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

@@ -1,0 +1,9 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: LAND-TICK-COMPLETES
+    module: src/ux-sim/sim-world/supervisors/LAND-TICK-COMPLETES.ts
+  - id: LAND-TICK-COMPLETES-MERGE-DOWN
+    module: src/ux-sim/sim-world/supervisors/LAND-TICK-COMPLETES.ts
+  - id: LAND-TICK-COMPLETES-SLOT
+    module: src/ux-sim/sim-world/supervisors/LAND-TICK-COMPLETES.ts

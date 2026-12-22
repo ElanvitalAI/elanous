@@ -1,0 +1,9 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-CHILD-HARNESS-WINDOWS-NATIVE-PROOF
+    module: src/ux-sim/sim-world/supervisors/child-harness-windows-native.ts
+  - id: CHILD-HARNESS-WINDOWS-NATIVE-ABORT
+    module: src/ux-sim/sim-world/supervisors/child-harness-windows-native.ts
+  - id: CHILD-HARNESS-WINDOWS-NATIVE-NO-RUNTIME
+    module: src/ux-sim/sim-world/supervisors/child-harness-windows-native.ts

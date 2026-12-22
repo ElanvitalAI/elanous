@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-COEVO-CHAOS-PRACTICE-YARD-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Failure, timeout and flaky screen boundaries each recover from the failed step with zero inputs."
+    }
+  }
+}

@@ -24,7 +24,10 @@ async function run(dep: PrInfo) {
 test('declared predecessor blocks until merged', async () => {
   const r = await run(dependency);
   expect(r.landed).toEqual([]);
-  expect(r.result.decisions[0]).toMatchObject({ action: 'wait', why: 'ordered-after #12 not merged' });
+  // Two order gates word it differently (orderedAfter #40680: «not merged or unreadable» · checkDeclaredOrder: «not merged»); the rule is
+  // the same — a wait that names the unmerged predecessor.
+  expect(r.result.decisions[0]).toMatchObject({ pr: 11, action: 'wait' });
+  expect(r.result.decisions[0]?.why).toMatch(/^ordered-after #12 not merged\b/);
 });
 test('merged predecessor permits landing without OP HOLD', async () => {
   const r = await run({ ...dependency, state: 'MERGED' });

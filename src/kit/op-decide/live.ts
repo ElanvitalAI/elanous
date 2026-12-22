@@ -9,7 +9,9 @@ import { dirname, join } from 'node:path';
 import { readStatusTick } from '../../loop-agent/status-kpi-line.js';
 import { loopAgentIdOf } from '../../loops/msg-wake.js';
 import type { CoverRow } from '../elan-organ/super-cover.js';
+import { commandPaths } from '../reap/worktree-reclaim.js';
 import { resolveCardedRx } from '../elan-ledger/index.js';
+import { sendOrder } from '../../msg/order-routes.js';
 import { selfBreachLogPath } from '../elan-organ/lever-pulls.js';
 import {
   argvFor, cardArgv, classify, decisionsFromHeal, decisionsFromInbox, digestBody, digestDue, loadOpDecide, planWorktreeSweep,
@@ -38,6 +40,9 @@ const readJsonl = <T>(path: string): T[] => (existsSync(path) ? readFileSync(pat
 const append = (path: string, row: unknown) => { mkdirSync(dirname(path), { recursive: true }); appendFileSync(path, JSON.stringify(row) + '\n'); };
 
 /** the door super-cover (and any Elan) uses to hand OP a case — a row on the decide inbox (OP reads it on its next tick). */
+/** the sweep saw every folder and none may go (the CEO tick reads this to move on to the next cause) */
+export const NOTHING_TO_SWEEP = 'nothing safe to remove';
+
 export function postToDecideInbox(root: string, row: Omit<InboxRow, 'at'> & { at?: string }, p: OpDecidePolicy = loadOpDecide()): void {
   append(p0(root, p.paths.inbox), { at: row.at ?? new Date().toISOString(), ...row });
 }
@@ -203,7 +208,7 @@ function withTrigger(d: Decision, ports: OpDecidePorts): Decision {
 
 function run(r: DecisionRow, door: Door | null): DecisionRow {
   if (!door) return r;
-  const x = door(r.argv);
+  const x = r.kind === 'order' && r.tier === 'act' ? sendOrder(door, r.argv, r.key) : door(r.argv);
   return { ...r, rc: x.rc, out: x.out.slice(0, 240) };
 }
 
@@ -228,7 +233,7 @@ function sweep(d: Decision, p: OpDecidePolicy, o: { nowMs: number; door: Door | 
     rows.push(run({ ...d, key: `${d.key}:${t.path}`, at, tier: 'act', reason: `${reason} · clean · unused · no cwd · branch ${t.branch} kept`,
       argv: door.map(a => a.replace('{repo}', w.repo).replace('{path}', t.path)), undo: `git -C ${w.repo} worktree add ${t.path} ${t.branch}` }, o.door));
   }
-  if (!rows.length) rows.push({ ...d, at, tier: 'act', reason: `${reason} · nothing safe to remove · keep ${JSON.stringify(keep)}`, argv: [], undo, rc: 0 });
+  if (!rows.length && !plan.remove.length && !keep['read-budget']) rows.push({ ...d, at, tier: 'act', reason: `${reason} · ${NOTHING_TO_SWEEP} · keep ${JSON.stringify(keep)}`, argv: [], undo, rc: 0 });
   else if (keep['act-budget'] || keep['read-budget']) rows.push({ ...d, key: `${d.key}:budget`, at, tier: 'act', reason: `${reason} · budget spent — the rest waits for the next tick · keep ${JSON.stringify(keep)}`, argv: [], undo: 'nothing executed', rc: 0 });
   return rows;
 }
@@ -266,10 +271,12 @@ export function readSeatWorktrees(hqRoot: string, seats: string, sub: string, se
   };
   const PROBE_MS = 20_000; // not-policy: one probe bound
   const lsofMs = left(PROBE_MS);
-  if (lsofMs <= 0) return null;
+  if (lsofMs <= 0) return { repo, list: [], skipped: { 'read-budget': readdirSync(dir, { withFileTypes: true }).filter(e => e.isDirectory()).length } }; // out of time is not «unreadable»
   const cwds = o.cwds ? o.cwds(lsofMs) : (() => {
     const ls = spawnSync('lsof', ['-a', '-d', 'cwd', '-Fn'], { encoding: 'utf8', timeout: lsofMs });
-    return ls.status === null ? null : String(ls.stdout ?? '').split('\n').filter(l => l.startsWith('n')).map(l => l.slice(1));
+    const ps = spawnSync('ps', ['-axww', '-o', 'command='], { encoding: 'utf8', timeout: lsofMs, maxBuffer: 64 * 1024 * 1024 });
+    if (ls.status === null || ps.status !== 0 || !ps.stdout) return null;
+    return [...String(ls.stdout ?? '').split('\n').filter(l => l.startsWith('n')).map(l => l.slice(1)), ...commandPaths(ps.stdout)];
   })();
   if (cwds === null) return null;
   const run = o.git ?? ((cwd: string, args: readonly string[], timeout: number) => { const r = spawnSync('git', [...(args[0] === '--no-optional-locks' ? ['--no-optional-locks', '-C', cwd, ...args.slice(1)] : ['-C', cwd, ...args])], { encoding: 'utf8', timeout }); return r.status === 0 ? String(r.stdout) : null; });

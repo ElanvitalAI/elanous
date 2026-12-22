@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-M5-WORKER-ASSIGN-ALL-BODIES-PROOF": {
+      "expect": "green",
+      "reason": "Six body assignment rows: hand, subagent, mission, Elan and harness child via wake; TA via fleet spawn. Duplicate cells and exhausted idle workers are refused.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

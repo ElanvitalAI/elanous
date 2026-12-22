@@ -1,0 +1,27 @@
+graph_id: elan-canary-mission
+version: 1
+supervisors:
+  - { ref: 'loop:tc-super-agent@2', role: primary, scope: run, authority: [repair, hitl] }
+loop:
+  title: Daily hint-free Elan mission canary
+  root: TC
+  managed_by: trigger-registry
+  description: Persist one UTC-day sample and completion rates; failed or unmeasured samples need supervisor inspection.
+  owner: TC
+  trigger:
+    cron: '20 7 * * *'
+  goal:
+    kind: file-mtime
+    path: '{stateRoot}/elan-canary/daily.sqlite'
+  failure:
+    goal_deadline_min: 60
+    max_attempts: 1
+    backoff_sec: [60]
+entry_node: sample
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: sample, kind: agent, recipe: 'cmd:elan-canary-mission', max_visits: 1 }
+  - { node_id: done, kind: gate, max_visits: 1 }
+  - { node_id: failed, kind: gate, max_visits: 1 }
+edges:
+  - { from: sample, on: outcome, map: { ok: done, fail: failed, error: failed } }

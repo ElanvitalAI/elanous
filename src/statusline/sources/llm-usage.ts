@@ -15,6 +15,7 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { elanousStateRoot } from '../../autopilot/state-paths.js';
 import { grokUnmeasuredWeeklyReset } from '../../grok/usage.js';
+import type { LoginUsage } from '../../kit/brain-door/ledger.js';
 import type { AccountUsageRow, UnifiedUsageReport, AcpQuotaObservation } from '../../budget/types.js';
 
 export interface LlmUsageAccount {
@@ -34,6 +35,8 @@ export interface LlmUsageAccount {
   readonly resetsAt?: number;
   /** Start of an active Grok weekly window whose billing response omitted the usage percentage. */
   readonly unmeasuredWeeklyResetAt?: number;
+  /** measured full without a break since (epoch ms) — see brain-door paid suspicion */
+  readonly fullSinceMs?: number;
   readonly status: 'ok' | 'error' | 'unknown';
 }
 
@@ -41,6 +44,8 @@ export interface LlmUsageSnapshot {
   /** When the collector answered (epoch ms) — staleness is measured from here, not from the file time. */
   readonly ts: number;
   readonly accounts: readonly LlmUsageAccount[];
+  /** Vendor accounts measured through each login of this host (`accounts` rows go by name; two names can be one account). */
+  readonly logins?: readonly LoginUsage[];
   /** The collector itself failed before any row (the file then has no accounts). */
   readonly error?: string;
 }
@@ -74,7 +79,7 @@ function windowResetsIn(endMs: number, nowMs: number): string | undefined {
 }
 
 /** Fold the collector's report into the compact snapshot (no credentials, no notes — numbers and states only). */
-export function llmUsageSnapshotFromReport(report: UnifiedUsageReport, nowMs: number): LlmUsageSnapshot {
+export function llmUsageSnapshotFromReport(report: UnifiedUsageReport, nowMs: number, prior: LlmUsageSnapshot | null = null): LlmUsageSnapshot {
   const accounts = report.rows.map((row): LlmUsageAccount => {
     const base = { provider: row.provider, account: row.accountName.replace(/[\x00-\x1f\x7f]/g, ' '),
       ...(row.quotaObservations ? { quotaObservations: row.quotaObservations } : {}) };
@@ -95,7 +100,7 @@ export function llmUsageSnapshotFromReport(report: UnifiedUsageReport, nowMs: nu
         status: balance === null && used === null ? 'unknown' : 'ok',
       };
     }
-    const subscriptionEnd = row.subscription.status === 'available' ? row.subscription.resetsAt : Number.NaN;
+    const subscriptionEnd = credits.periodType !== 'session' && row.subscription.status === 'available' ? row.subscription.resetsAt : Number.NaN;
     const end = Number.isFinite(subscriptionEnd) ? subscriptionEnd : credits.periodEnd ? Date.parse(credits.periodEnd) : Number.NaN;
     const resetsIn = windowResetsIn(end, nowMs);
     const resetAt = row.provider === 'grok' ? grokUnmeasuredWeeklyReset(credits, nowMs) : undefined;
@@ -105,7 +110,10 @@ export function llmUsageSnapshotFromReport(report: UnifiedUsageReport, nowMs: nu
       status: used === null ? 'unknown' : 'ok',
     };
   });
-  return { ts: nowMs, accounts };
+  return { ts: nowMs, accounts: accounts.map(a => {
+    if (a.usedPercent === null || a.usedPercent < 100 || a.leftUsd !== undefined) return a;
+    return { ...a, fullSinceMs: prior?.accounts.find(p => p.provider === a.provider && p.account === a.account)?.fullSinceMs ?? nowMs };
+  }) };
 }
 
 /** Write the snapshot so a reader never sees half a file: a sibling temp file, then a rename. */
@@ -138,7 +146,9 @@ export function parseLlmUsageSnapshot(text: string): LlmUsageSnapshot | null {
   const rows = accounts.filter((row): row is LlmUsageAccount => !!row && typeof row === 'object'
     && PROVIDERS.has((row as LlmUsageAccount).provider) && typeof (row as LlmUsageAccount).account === 'string'
     && ['ok', 'error', 'unknown'].includes((row as LlmUsageAccount).status));
-  return { ts, accounts: rows, ...(typeof error === 'string' ? { error } : {}) };
+  const logins = (value as { logins?: unknown }).logins;
+  return { ts, accounts: rows, ...(Array.isArray(logins) ? { logins: logins.filter((l): l is LoginUsage => !!l && typeof l === 'object'
+    && typeof l.provider === 'string' && typeof l.login === 'string' && typeof l.observedAtMs === 'number' && Array.isArray(l.windows)) } : {}), ...(typeof error === 'string' ? { error } : {}) };
 }
 
 /** The snapshot file now (null = none / unreadable / not a snapshot). */

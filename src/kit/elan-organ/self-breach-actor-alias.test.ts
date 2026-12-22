@@ -1,6 +1,5 @@
 // JUDGE-SELF-BREACH-ALIAS: an address with its own lever-table row keeps it even when liaison-map aliases it to a merged lead.
 import { expect, test } from 'bun:test';
-import { liveSubRxTick } from './rx-levers-live.js';
 import { loadSelfBreachPolicy, liveSelfLevers, selfBreachActor } from './self-breach-act.js';
 import { organId } from '../../loop-agent/organ-id.js';
 import { liveSubRxTick } from './rx-levers-live.js';

@@ -1,3 +1,4 @@
+import { workerPolicy } from './worker-local.js';
 import { isolatedLimit, risks, type Risk } from './spot-risk.js';
 import { randomBytes } from 'node:crypto';
 import { sha256 } from './policy.js';
@@ -16,14 +17,14 @@ export function pullPolicy({ heartbeat: beat, misses }: { heartbeat: number; mis
     poll: Math.max(100, read('poll_ms', 5000)), limit: read('max_polls', 256), bytes: read('max_body_bytes', 16 << 20) };
 }
 
-const kinds = ['pregate', 'fleet-goal', 'land-repair', 'review', 'test-shard', 'mission', 'judge', 'rail-canary', 'heal-recipe'] as const;
+const kinds = ['pregate', 'fleet-goal', 'land-repair', 'review', 'test-shard', 'mission', 'judge', 'rail-canary', 'heal-recipe', 'browser'] as const;
 export type SpotKind = typeof kinds[number];
 export interface SpotJob {
-  risk?: Risk; id: string; kind: SpotKind; host: string; target?: string; ref: string; head: string; steps: unknown[];
+  capsule?: 'subagent'; requirements?: string[]; risk?: Risk; id: string; kind: SpotKind; host: string; target?: string; ref: string; head: string; steps: unknown[];
   budget: number; deadline: number; bundle_url: string; sha256: string;
   policyHash: string; version: string;
 }
-export interface Owner { pool?: string; seat: string; host: string; roles: readonly string[] }
+export interface Owner { browserReady?: boolean; capabilities?: string[]; pool?: string; seat: string; host: string; roles: readonly string[]; subagentSlots?: number; draining?: boolean }
 type Row = { envelope: string; seat: string | null; lease: string; expires: number; checkpoint: string | null;
   result: string | null; event: string | null; deadline: number; heartbeat: string | null };
 const digest = (v: unknown) => typeof v === 'string' && /^[a-f0-9]{64}$/.test(v);
@@ -42,33 +43,47 @@ export function spotJobs(db: Database, policy: ReturnType<typeof pullPolicy>, no
     BEGIN INSERT INTO isolated_claims VALUES(NEW.seat); END`);
   const row = (id: string) => db.query<Row, [string]>('SELECT * FROM spot_jobs WHERE id=?').get(id);
   function enqueue(job: SpotJob) {
+    if (job.capsule !== undefined && (job.capsule !== 'subagent' || job.kind !== 'fleet-goal' || job.risk)) throw Error('Invalid subagent capsule');
     if (job.risk !== undefined && !risks.includes(job.risk)) throw Error('Unknown spot risk');
     if (!/^[\w.-]+$/.test(job.id) || !kinds.includes(job.kind) || !job.host || !job.ref || !job.version ||
         !/^[a-f0-9]{40}$/.test(job.head) || !digest(job.policyHash) || !digest(job.sha256) ||
-        (!job.bundle_url.startsWith('https://') && !(job.bundle_url === '' && ['review', 'heal-recipe'].includes(job.kind))) || !Array.isArray(job.steps) || !job.steps.length ||
+        (!job.bundle_url.startsWith('https://') && !(job.bundle_url === '' && ['review', 'heal-recipe', 'browser'].includes(job.kind))) || !Array.isArray(job.steps) || !job.steps.length ||
         !Number.isSafeInteger(job.budget) || job.budget <= 0 || !Number.isSafeInteger(job.deadline) || job.deadline <= now())
       throw Error('Invalid spot envelope');
-    const json = JSON.stringify(job);
+    const p = workerPolicy();
+    if (job.requirements !== undefined && !Array.isArray(job.requirements)) throw Error('Invalid requirements');
+    const requirements = [...new Set([...(job.requirements ?? (job.kind === 'review' && !job.bundle_url ? ['review-relay'] : job.kind === 'browser' ? [] : p.default_requirements)),
+      ...(p.required_capabilities[job.kind] ?? [])])];
+    if (!requirements.length || requirements.length > p.max_capabilities || !requirements.every(c => typeof c === 'string' && c.length <= p.capability_chars && /^[\w:-]+$/.test(c))) throw Error('Invalid requirements');
+    const json = JSON.stringify({ ...job, requirements });
     db.run('INSERT OR IGNORE INTO spot_jobs(id,kind,host,deadline,envelope) VALUES(?,?,?,?,?)',
       [job.id, job.kind, job.target ?? job.host, job.deadline, json]);
     if (row(job.id)?.envelope !== json) throw Error('Spot job conflict');
     return { id: job.id };
   }
-  function lease(owner: Owner, requested: string[]) {
-    const allowed = kinds.filter(k => owner.roles.includes(k) && requested.includes(k));
-    if (!allowed.length) return null;
+  function lease(owner: Owner, requested: string[], reviewBackend?: string) {
+    // Only the enrolled Windows device can take its own desktop actions. Never replay on lease loss.
+    const allowed = kinds.filter(k => owner.roles.includes(k) && requested.includes(k) &&
+      (k !== 'browser' || (owner.browserReady && owner.pool === 'owned' && owner.host === owner.seat)));
+    if (!allowed.length || owner.draining) return null;
     const at = now();
     const isolated = owner.pool === 'high-risk';
     const r = db.query<Row, (number|string)[]>(`UPDATE spot_jobs SET seat=?,lease=?,expires=min(deadline,?),event=NULL
       WHERE id=(SELECT id FROM spot_jobs WHERE result IS NULL AND deadline>? AND expires<=?
+      AND (kind != 'browser' OR (lease IS NULL AND host=?))
+      AND (coalesce(json_extract(envelope,'$.capsule'),'') != 'subagent' OR ? > 0)
       AND kind IN (SELECT value FROM json_each(?))
+      AND NOT EXISTS (SELECT 1 FROM json_each(coalesce(json_extract(envelope,'$.requirements'),'["posix"]')) r
+        WHERE r.value NOT IN (SELECT value FROM json_each(?)))
+      AND (? = '' OR (kind='review' AND json_type(envelope,'$.risk') IS NULL
+        AND json_extract(envelope,'$.bundle_url')='' AND json_extract(envelope,'$.steps[0].backend')=?))
       AND (json_type(envelope,'$.risk') IS NOT NULL) = ?
       AND (((host=? OR ?) AND (lease IS NULL OR kind='heal-recipe')) OR (kind!='heal-recipe' AND lease IS NOT NULL AND seat IS NOT ?))
       AND NOT EXISTS (SELECT 1 FROM isolated_claims WHERE seat=?)
       AND (? = 0 OR (SELECT count(*) FROM spot_jobs WHERE result IS NULL AND expires>?
         AND json_type(envelope,'$.risk') IS NOT NULL) < ?)
       ORDER BY rowid LIMIT 1) RETURNING *`).get(owner.seat, crypto.randomUUID(), at + policy.ttl,
-        at, at, JSON.stringify(allowed), +isolated, owner.host, +isolated, owner.seat,
+        at, at, owner.host, owner.subagentSlots ?? 0, JSON.stringify(allowed), JSON.stringify(owner.capabilities ?? workerPolicy().legacy_capabilities), reviewBackend ?? '', reviewBackend ?? '', +isolated, owner.host, +isolated, owner.seat,
         owner.seat, +isolated, at, isolated ? isolatedLimit(at) : 0);
     if (!r) return null;
     const job = decode(r.envelope);
@@ -155,7 +170,7 @@ export function spotRoutes(jobs: ReturnType<typeof spotJobs>, authenticate: (req
         const owner = authenticate(req);
         if (!owner || req.signal.aborted) return reply(null, 401);
         if (action === 'lease') {
-          const job = jobs.lease(owner, query.get('roles')?.split(',') ?? [...owner.roles]);
+          const job = jobs.lease(owner, query.get('roles')?.split(',') ?? [...owner.roles], query.get('reviewBackend') ?? undefined);
           if (job) return reply(job);
         } else {
           const r = jobs.owned(owner, query.get('id') ?? '', query.get('lease') ?? '');

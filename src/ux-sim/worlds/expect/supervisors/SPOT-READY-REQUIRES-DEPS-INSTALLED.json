@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SPOT-READY-REQUIRES-DEPS-INSTALLED": {
+      "expect": "green",
+      "greenSince": "2026-12-21 SPOT-READY-REQUIRES-DEPS-INSTALLED",
+      "reason": "Real source-tree readiness entry rejects a missing node-pty despite a matching install stamp, refuses failed install, then re-probes after repair."
+    }
+  }
+}

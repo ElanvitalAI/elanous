@@ -1,0 +1,3 @@
+# Safety bounds only; requested concurrency comes from the bench trigger.
+maxConcurrent: 64
+minFreeRatio: 0.15

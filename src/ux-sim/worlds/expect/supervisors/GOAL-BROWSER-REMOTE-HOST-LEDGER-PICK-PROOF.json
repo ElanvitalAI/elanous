@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-BROWSER-REMOTE-HOST-LEDGER-PICK-PROOF": {
+      "expect": "green",
+      "reason": "Real browser CLI and fleet SSH follow ledger browser tags and health; explicit host, pinned handoff and local forwarding are checked.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

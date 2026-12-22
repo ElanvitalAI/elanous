@@ -62,10 +62,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const browser = harness.specs.find(spec => spec.name === 'browser');
       assert.ok(browser);
       const catalog = await harness.dispatch(browser.name, {}) as { tools: { name: string }[] };
-      const act = catalog.tools.find(tool => tool.name === 'browser_act');
+      const act = catalog.tools.find(tool => tool.name === 'desktop_browser_open');
       assert.ok(act);
       page.pathname = '/child';
-      const child = await harness.dispatch(browser.name, { tool: act.name, args: { action: 'open', body: 'desktop', url: page.href } });
+      const child = await harness.dispatch(browser.name, { tool: act.name, args: { url: page.href } });
       assert.equal((child as { ok: boolean }).ok, true, JSON.stringify(child));
       assert.ok(views.some(v => v.loads.includes(page.href)));
       return { ok: true };

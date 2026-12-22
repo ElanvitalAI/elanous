@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: OP-CEO-TICK-DEADLINE, module: src/ux-sim/sim-world/supervisors/OP-CEO-TICK-DEADLINE.ts }

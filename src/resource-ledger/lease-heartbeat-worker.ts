@@ -74,7 +74,7 @@ export async function startResourceLeaseHeartbeatWorker(leaseId: string, ledgerP
   let exited: number | undefined;
   let workerError: Error | undefined;
   worker.on('exit', code => { exited = code; });
-  worker.on('error', error => { workerError = error; });
+  worker.on('error', error => { workerError = error instanceof Error ? error : new Error(String(error)); });
   await new Promise<void>((resolve, reject) => {
     const timer = setTimeout(() => {
       void worker.terminate();

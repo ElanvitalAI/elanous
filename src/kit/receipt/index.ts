@@ -117,12 +117,25 @@ export function contractScenesOf(r: { readonly contractScenes?: unknown; readonl
   return undefined;
 }
 
-/** Validate a pregate A244 focusedBaseline object `{ mine, onMain, newFailures[] }`. */
-function parseFocusedBaseline(v: unknown): { focusedBaseline?: NonNullable<Receipt['focusedBaseline']> } {
-  if (!v || typeof v !== 'object') return {};
+/** The head-vs-main comparison of a receipt's focused stage, as `{ mine, onMain, newFailures[] }`.
+ *  JUDGE-READS-DESK-BASELINE (12-22 18:03 KST: 14 cells refused «focused exit 0 (N pass M fail)» on a passing receipt whose own
+ *  comparison said 0 new): the desk's light pregate wrote the same measurement as `{ newRed[], preexisting[] }` and no reader took it.
+ *  Those names are read here. An errored, partly unknown or malformed comparison stays unread, and so does «0 new» on a receipt that
+ *  did not pass — another stage failed there, and the failures counted in its log may be that stage's. */
+export function focusedBaselineOf(v: unknown, passed: boolean): NonNullable<Receipt['focusedBaseline']> | undefined {
+  if (!v || typeof v !== 'object') return undefined;
   const o = v as Record<string, unknown>;
-  if (typeof o.mine !== 'number' || typeof o.onMain !== 'number' || !Array.isArray(o.newFailures)) return {};
-  return { focusedBaseline: { mine: o.mine, onMain: o.onMain, newFailures: o.newFailures.map(String) } };
+  const names = (x: unknown): x is string[] => Array.isArray(x) && x.every(n => typeof n === 'string');
+  if (o.error !== undefined || (o.unknown !== undefined && !(Array.isArray(o.unknown) && !o.unknown.length))) return undefined;
+  if (typeof o.mine === 'number' && typeof o.onMain === 'number' && Array.isArray(o.newFailures)) {
+    const newFailures = o.newFailures.map(String);
+    // Since #50562 the desk writes both spellings of the one list. If they disagree, neither can be trusted.
+    if (o.newRed !== undefined && !(names(o.newRed) && JSON.stringify([...o.newRed].sort()) === JSON.stringify([...newFailures].sort()))) return undefined;
+    return { mine: o.mine, onMain: o.onMain, newFailures };
+  }
+  if ('mine' in o || 'newFailures' in o) return undefined;
+  if (!names(o.newRed) || !names(o.preexisting) || (!o.newRed.length && !passed)) return undefined;
+  return { mine: o.newRed.length + o.preexisting.length, onMain: o.preexisting.length, newFailures: [...o.newRed] };
 }
 
 /** Validate the retained GREEN chain before admitting its child. Both the
@@ -174,6 +187,7 @@ export function readPregateReceipt(
     let mtimeMs: number | undefined;
     try { mtimeMs = statSync(file).mtimeMs; } catch { mtimeMs = undefined; }
     const contractScenes = contractScenesOf(r);
+    const focusedBaseline = unmeasured ? undefined : focusedBaselineOf(r.focusedBaseline, r.status === 'LIGHT_PASS_NOT_FULL_GATE' && !r.failure && steps.length > 0 && steps.every(x => x?.exit === 0));
     return {
       dir,
       ...(deltaDepth !== undefined ? { deltaDepth } : {}),
@@ -191,7 +205,7 @@ export function readPregateReceipt(
       ...(mtimeMs !== undefined ? { mtimeMs } : {}),
       ...(typeof sha === 'string' ? { focusedSha: sha } : {}),
       ...(typeof r.grade === 'string' ? { grade: r.grade } : {}),
-      ...parseFocusedBaseline(unmeasured ? undefined : r.focusedBaseline),
+      ...(focusedBaseline ? { focusedBaseline } : {}),
       ...(typeof r.patchId === 'string' && sha40Pattern.test(r.patchId) ? { patchId: r.patchId } : {}),
       // LAND-NO-SPIN (a): the main the receipt merged and measured on (pregate `base`) — a carried receipt is dropped when main
       // since then touched its focused / own files (graphs/policies/land-no-spin.yaml pregate_carry).

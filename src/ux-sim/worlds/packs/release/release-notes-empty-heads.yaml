@@ -7,3 +7,5 @@ scenarios:
     module: src/ux-sim/sim-world/release/release-notes-empty-heads.ts
   - id: RELEASE-NOTES-EMPTY-HEADS-EVENT
     module: src/ux-sim/sim-world/release/release-notes-empty-heads.ts
+  - id: RELEASE-NOTES-NOT-YET
+    module: src/ux-sim/sim-world/release/release-notes-empty-heads.ts

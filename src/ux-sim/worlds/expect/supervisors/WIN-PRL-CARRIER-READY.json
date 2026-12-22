@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"supervisors/GOAL-WIN-PRL-CARRIER-READY-PROOF":{"expect":"green","greenSince":"WIN-PRL-CARRIER-READY","reason":"Stopped base boots, private runtime prepares a new base, HQ carrier measures merged PR and replaces its receipt."}}}

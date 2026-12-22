@@ -250,7 +250,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       const current = limitedModeFromHealth(await healthResponse(ctx.universeRoot).json());
       const currentCaps = winNativeCaps();
       assert.deepEqual(currentCaps.filter((cap) => cap.status === 'needs-wsl').map((cap) => cap.id), [...REMAINING_NEEDS_WSL]);
-      assert.deepEqual(current?.needsWslCapabilities, [...REMAINING_NEEDS_WSL]);
+      assert.equal(current, null); // A verified ledger with no blocked routes removes the limited-mode gate.
       assert.equal(wslBadgeText(current, 'en', '/agents'), undefined);
       assert.equal(wslBadgeText(current, 'en', '/chat', 'browser'), undefined);
       assert.equal(wslBadgeText(current, 'en', '/chat', 'remote-federation'), undefined);
@@ -260,8 +260,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         assert.equal(wslBadgeText(current, 'en', '/chat', row.id), undefined, row.id);
         assert.equal(wslBadgeText(current, 'ko', '/chat', row.id), undefined, row.id);
       }
-      assert.match(renderToStaticMarkup(LimitedModeBannerView({ mode: current, locale: 'en' })), /Limited mode — WSL required for full functionality/);
-      assert.match(renderToStaticMarkup(LimitedModeBannerView({ mode: current, locale: 'ko' })), /제한 모드 — WSL 을 켜면 전체 기능/);
+      assert.equal(renderToStaticMarkup(LimitedModeBannerView({ mode: current, locale: 'en' })), '');
+      assert.equal(renderToStaticMarkup(LimitedModeBannerView({ mode: current, locale: 'ko' })), '');
       assert.equal(wslBadgeText(limitedModeFromHealth({ ok: true }), 'en', '/term'), undefined);
       ctx.recorder.event('desktop.win-native.badges', { labels: english, setupCalls: calls.length });
       return { ok: true };

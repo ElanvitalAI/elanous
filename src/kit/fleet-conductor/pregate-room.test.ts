@@ -1,8 +1,8 @@
 import { describe, expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { loadFleetConductorPolicy, nodePregate, nodePass, type ConductorDeps, type ConductorPorts } from './graph-nodes.js';
+import { conductorTestDir } from './conductor-test-dir.js';
 import { nextPregateHost, pregateRoom, pregateFactsFromResource } from './index.js';
 import { loadFleetPoolPolicy } from '../../worker/fleet-pool.js';
 import { parse as parseYaml } from 'yaml';
@@ -29,7 +29,7 @@ describe('pregate pool room', () => {
     expect(pregateFactsFromResource({ ...host, memAvailGb: null }, now, 15)).toBeNull();
   });
   test('node admits one unknown host, rejects loaded host, and skips tried hosts', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'pregate-fallback-'));
+    const dir = conductorTestDir('pregate-fallback-');
     try {
       const rows = Object.fromEntries([1, 2, 3].map(pr => [String(pr), { pr, cell: null, world: null, version: null, state: 'queued', tried: pr === 1 ? ['unknown'] : [], requeues: 0, at: '2026-01-01T00:00:00Z' }]));
       writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ goals: {}, batches: {}, pregates: rows }));
@@ -44,7 +44,7 @@ describe('pregate pool room', () => {
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
   test('synthetic light receipt is accepted only at the same PR head', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'pregate-head-'));
+    const dir = conductorTestDir('pregate-head-');
     const head = '0123456789abcdef0123456789abcdef01234567';
     try {
       const rows = Object.fromEntries([1, 2].map(pr => [String(pr), { pr, cell: null, world: null, version: null, state: 'running', host: 'spot', tried: ['spot'], requeues: 0, at: '2026-01-01T00:00:00Z', startedAt: '2026-01-01T00:00:00Z' }]));
@@ -65,7 +65,7 @@ describe('pregate pool room', () => {
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
   test('every running gate is reserved — an older gate and all later starts, across cycles', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'pregate-snapshot-'));
+    const dir = conductorTestDir('pregate-snapshot-');
     try {
       const rows = Object.fromEntries(Array.from({ length: 8 }, (_, i) => [String(i + 1), { pr: i + 1, cell: null, world: null, version: null, state: i === 0 ? 'running' : 'queued', ...(i === 0 ? { host: 'h', startedAt: '2026-01-01T00:00:00Z' } : {}), tried: [], requeues: 0, at: '2026-01-01T00:00:00Z' }]));
       writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ goals: {}, batches: {}, pregates: rows }));
@@ -81,7 +81,7 @@ describe('pregate pool room', () => {
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
   test('external load rising then falling never releases a running gate — no double booking across ticks', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'pregate-reflection-'));
+    const dir = conductorTestDir('pregate-reflection-');
     try {
       const rows = Object.fromEntries(Array.from({ length: 6 }, (_, i) => [String(i + 1), { pr: i + 1, cell: null, world: null, version: null, state: 'queued', tried: [], requeues: 0, at: '2026-01-01T00:00:00Z' }]));
       writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ goals: {}, batches: {}, pregates: rows }));
@@ -115,7 +115,7 @@ describe('pregate pool room', () => {
   // PREGATE-INFRA-RED-NOT-REUSED: a RED without a receipt pointer (host fault — receipt-sync, dead launcher, plain rc-only
   // line) is never sealed: it requeues and the faulty host is avoided, so the same head runs as a new job elsewhere.
   test('infra red (no receipt pointer) requeues and the faulty host is avoided', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'pregate-infra-red-'));
+    const dir = conductorTestDir('pregate-infra-red-');
     try {
       const rows: Record<string, unknown> = {
         1: { pr: 1, cell: null, world: null, version: null, state: 'running', host: 'faulty', tried: ['faulty'], requeues: 0, at: '2026-01-01T00:00:00Z', startedAt: '2026-01-01T00:00:00Z', head: 'c'.repeat(40) },
@@ -147,7 +147,7 @@ describe('pregate pool room', () => {
     } finally { rmSync(dir, { recursive: true, force: true }) }
   });
   test('one cycle reserves all starts and records wait and placement reasons', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'pregate-room-'));
+    const dir = conductorTestDir('pregate-room-');
     try {
       const rows = Object.fromEntries(Array.from({ length: 10 }, (_, i) => [String(i + 1), { pr: i + 1, cell: null, world: null, version: null, state: 'queued', tried: [], requeues: 0, at: '2026-01-01T00:00:00Z' }]));
       writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ goals: {}, batches: {}, pregates: rows }));

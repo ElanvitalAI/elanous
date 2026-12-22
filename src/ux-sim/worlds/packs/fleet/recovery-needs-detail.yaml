@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: RECOVERY-NEEDS-DETAIL
+    module: src/ux-sim/sim-world/fleet/recovery-needs-detail.ts

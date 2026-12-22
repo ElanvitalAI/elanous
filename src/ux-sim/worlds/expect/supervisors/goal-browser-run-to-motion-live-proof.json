@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-BROWSER-RUN-TO-MOTION-LIVE-PROOF": {
+      "expect": "green",
+      "reason": "Synthetic tool adapters exercise production capture, masking, verification and publication without external executables. Visible canary rejects publication.",
+      "greenSince": "2026-12-21"
+    },
+    "supervisors/GOAL-BROWSER-RUN-TO-MOTION-LIVE-TIMEOUT": {
+      "expect": "green",
+      "reason": "Synthetic timeout at the real exporter blocks publication at the expected stage.",
+      "greenSince": "2026-12-21"
+    },
+    "supervisors/GOAL-BROWSER-RUN-TO-MOTION-LIVE-INCOMPLETE": {
+      "expect": "green",
+      "reason": "Synthetic incomplete at the real exporter blocks publication at the expected stage.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

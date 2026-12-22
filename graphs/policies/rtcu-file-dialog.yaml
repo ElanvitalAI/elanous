@@ -1,0 +1,22 @@
+# Native English Open dialogs. Unknown/localized controls require a person.
+file_dialog:
+  observation_attempts: 5 # Read-only settling; inputs are never replayed.
+  observation_interval_ms: 50
+  max_path_chars: 512 # Native Mac helper MAX_TYPE_CHARS contract.
+  macos:
+    dialog_roles: [AXSheet, AXDialog]
+    dialog_titles: []
+    button_roles: [AXButton]
+    field_roles: [AXTextField, AXComboBox]
+    open_titles: [Open]
+    path_titles: [] # The Go to Folder sheet must have exactly one editable field.
+    location_key: cmd+shift+g
+    select_all_key: cmd+a
+  windows:
+    dialog_roles: [window, dialog]
+    dialog_titles: [Open]
+    button_roles: [button]
+    field_roles: [edit]
+    open_titles: [Open, '&Open']
+    path_titles: ['File name:', 'File name']
+    select_all_key: ctrl+a

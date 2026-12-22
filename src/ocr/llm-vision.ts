@@ -1,3 +1,4 @@
+import { readLocalScreenText, type ScreenOcrReader } from '../rtcu/screen-ocr-local.js';
 // LLM Vision OCR provider — uses the active multimodal LLM (Anthropic
 // Claude · OpenAI gpt-4o/gpt-5 · Gemini · Grok · local Qwen-VL/Gemma)
 // as an OCR backend. Strengths over a dedicated OCR API:
@@ -75,6 +76,8 @@ export const LLM_VISION_CAPABILITIES: OcrCapabilities = {
 };
 
 interface LLMVisionProviderOpts {
+  /** Trusted local recognizer seam. Defaults to Tesseract. */
+  localOcr?: ScreenOcrReader;
   /** Override the prompt (default extracts faithfully). Tests use this
    *  to inject a deterministic prompt or to swap in domain-specific
    *  instructions ("preserve LaTeX", "highlight numbers", …). */
@@ -143,6 +146,15 @@ export class LLMVisionProvider extends OcrProvider {
       return ocrFailure(this.name, 'parse', `base64 encode failed: ${(e as Error).message}`);
     }
 
+    const local = await readLocalScreenText(
+      input.preferredOutput === 'text' && mime.toLowerCase() === 'image/png' && !this.opts.prompt,
+      base64, this.opts.localOcr, input.languageHint,
+    );
+    if (local.text) return {
+      ok: true, provider: 'tesseract', text: local.text, markdown: local.text, html: '', raw: { ocr: local.row },
+    };
+    local.row.visionCalls = 1;
+
     const prompt = this.opts.prompt ?? DEFAULT_PROMPT;
     const maxTokens = this.opts.maxTokens ?? DEFAULT_MAX_TOKENS;
     const llm = this.opts.llm ?? streamLLM;
@@ -180,7 +192,7 @@ export class LLMVisionProvider extends OcrProvider {
       text: markdown,
       markdown,
       html: '',
-      raw: { provider: 'llm-vision', maxTokens },
+      raw: { provider: 'llm-vision', maxTokens, ocr: local.row },
     };
   }
 }

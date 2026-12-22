@@ -280,7 +280,7 @@ test('si-task: two Pod attempts for one child run leave lifecycle identity and s
 test('si-task: Pod selection compares the actual normalized Kubernetes child-run label', () => {
   const runId = `run-${'a'.repeat(70)}`;
   const label = podRunLabels({ runId })['elanous.child-run']!;
-  expect(label).toBe(k8sLabelValue(runId));
+  expect<string | undefined>(label).toBe(k8sLabelValue(runId));
   expect(label).not.toBe(runId);
   const pod = { items: [{ metadata: { name: 'normalized', uid: 'uid-normalized', creationTimestamp: '2026-10-20T01:00:00Z', labels: { 'elanous.child-run': label, 'batch.kubernetes.io/job-name': 'si-job' }, ownerReferences: [{ kind: 'Job', name: 'si-job', uid: JOB_UID }] } }] };
   expect(siTaskPodK8sTiming(JSON.stringify(pod), label, 'si-job', JOB_UID)).toMatchObject({ podName: 'normalized', podUid: 'uid-normalized' });

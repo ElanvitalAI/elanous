@@ -558,3 +558,8 @@ export function lookupLlmTierSpec(
   if (!map) return ANTHROPIC.balanced;
   return map[tier];
 }
+
+/** The model a GLM session runs when none is set: env GLM_MODEL, else the ladder's balanced rung. One answer for user-config and the LLM door. */
+export function glmDefaultModel(): string {
+  return process.env.GLM_MODEL || lookupLlmTierSpec('glm', 'balanced').model;
+}

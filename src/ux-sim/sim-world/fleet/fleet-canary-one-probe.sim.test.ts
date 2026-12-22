@@ -96,15 +96,15 @@ test('1/1 implement S10 opens bulk even when both repair probes fail (observe in
   } finally { w.done(); }
 });
 
-test('0/1 implement holds bulk even when both repair probes pass', async () => {
+test('0/1 implement leaves the canary pending even when both repair probes pass', async () => {
   const w = world({ implement: false, repairs: [true, true] });
   try {
     const { verify, choice, fact } = await gate(w.root, w.ports);
     expect(verify.outcome).toBe('fail');
     expect(verify.result).toMatchObject({ passed: 0, required: 1, open: 0, observed: { passed: 2, total: 2 } });
     expect(choice).toBe('hold');
-    expect(fact.result.fact).toBe('fleet-bulk-hold');
-    expect(bulkHeld(w.root)).toBe(true);
+    expect(fact.result.fact).toBe('fleet-canary-pending');
+    expect(bulkHeld(w.root)).toBe(false);
     expect(() => applyCanaryFact(w.root, sha, true, w.ports)).toThrow(/every gating probe/);
   } finally { w.done(); }
 });
@@ -126,7 +126,7 @@ test('mutants are RED: the old all-three rule or the old passed == 3 rule hold a
   try {
     const { choice } = await gate(b.root, b.ports, stringify(rail));
     expect(choice).toBe('hold');
-    expect(bulkHeld(b.root)).toBe(true);
+    expect(bulkHeld(b.root, true)).toBe(true);
   } finally { b.done(); }
 });
 

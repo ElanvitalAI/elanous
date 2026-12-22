@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-BROWSER-RECIPE-MARKET-PUBLISH-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Internal CLI publishes, installs and replays one recipe across isolated roots."
+    },
+    "supervisors/BROWSER-RECIPE-MARKET-EMPTY-INPUT": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Empty input is refused without publication; a complete demonstration recovers."
+    },
+    "supervisors/BROWSER-RECIPE-MARKET-EXISTING-RECIPE": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Existing local recipes and published revisions are preserved on a conflicting write."
+    }
+  }
+}

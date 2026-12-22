@@ -36,7 +36,9 @@ const text = (v: unknown): string => (typeof v === 'string' ? v.trim() : '');
 /** Why one node record failed (its failure message · reason · error · output why/reason/error) — '' when it says nothing. */
 export function nodeFailureText(n: FailureNodeRecord): string {
   const j = lastJson(n.output);
-  return [n.failure?.message, n.reason, n.error, j?.why, j?.reason, j?.error].map(text).find(Boolean) ?? '';
+  // GRAPH-FAIL-DETAIL-LOST: els update-all says why in `detail`. Only a failure outcome may use it: an ok step describes its success there.
+  const detail = FAILURE_OUTCOMES.has(text(j?.outcome)) ? text(j?.detail).replace(/\s+/g, ' ') : undefined;
+  return [n.failure?.message, n.reason, n.error, j?.why, j?.reason, j?.error, detail].map(text).find(Boolean) ?? '';
 }
 
 /**

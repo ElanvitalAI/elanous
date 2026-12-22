@@ -1,0 +1,12 @@
+schema: 1
+world: elan-organ
+scenarios:
+  - id: GOAL-FLEET-DESKTOP-VIEW-PROOF
+    module: src/ux-sim/sim-world/elan-organ/fleet-desktop-view.ts
+    packages: [apps/pwa]
+  - id: GOAL-FLEET-DESKTOP-VIEW-EMPTY
+    module: src/ux-sim/sim-world/elan-organ/fleet-desktop-view.ts
+    packages: [apps/pwa]
+  - id: GOAL-FLEET-DESKTOP-VIEW-HOST-OFFLINE
+    module: src/ux-sim/sim-world/elan-organ/fleet-desktop-view.ts
+    packages: [apps/pwa]

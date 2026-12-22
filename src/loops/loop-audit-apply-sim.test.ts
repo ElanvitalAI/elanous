@@ -80,7 +80,12 @@ describe('absorbs: registering the absorber retires the absorbed trigger', () =>
 });
 
 describe('the audit verdict on the real declarations', () => {
-  const files = readdirSync(join(REPO, 'graphs', 'triggers')).filter(f => /\.ya?ml$/.test(f) && f !== 'recipes.yaml' && !f.endsWith('.rhythm.yaml')).sort();
+  // Caller-driven helper graphs under graphs/triggers/ (e.g. union-reconcile.yaml) carry no loop: block.
+  const files = readdirSync(join(REPO, 'graphs', 'triggers')).filter(f => {
+    if (!/\.ya?ml$/.test(f) || f === 'recipes.yaml' || f.endsWith('.rhythm.yaml')) return false;
+    const doc = parseYaml(readFileSync(join(REPO, 'graphs', 'triggers', f), 'utf8')) as { loop?: unknown } | null;
+    return doc?.loop !== undefined;
+  }).sort();
 
   test('declarations: retro/idle-triage/reservation/ready-pool yaml gone, absorbers declare them, owners per org (landing TC · REL/RES → OP)', () => {
     expect(files.filter(f => ['op-retro.yaml', 'op-idle-triage.yaml', 'res-reservation.yaml', 'res-ready-pool.yaml'].includes(f))).toEqual([]);
@@ -89,7 +94,7 @@ describe('the audit verdict on the real declarations', () => {
     expect(decls['board-steward']!.absorbs).toEqual(['op-idle-triage']);
     expect(decls['release-traffic']!.absorbs).toEqual(['res-reservation']);
     expect(decls['res-burst-lease']!.absorbs).toEqual(['res-ready-pool']);
-    expect(decls['land-graph']!.owner).toBe('TC');
+    expect(decls['land-graph']!.owner).toBe('TRAIN-MANAGER');
     expect(Object.values(decls).filter(d => d.owner === 'REL' || d.owner === 'RES').map(d => d.graphId)).toEqual([]);
   });
 
@@ -106,7 +111,8 @@ describe('the audit verdict on the real declarations', () => {
     const historic = new Set(LIVE_1126.map(([id]) => id));
     const historicAt = (owner: string) => (after.get(owner) ?? []).map(a => a.id).filter(id => historic.has(id)).sort();
     expect(historicAt('OP')).toEqual(['board-steward', 'op-bulletin', 'op-pulse', 'release-rocket', 'release-traffic']);
-    expect(historicAt('TC')).toEqual(['land-graph', 'space-advisor-tc']);
+    expect(historicAt('TC')).toEqual(['space-advisor-tc']);
+    expect(historicAt('TRAIN-MANAGER')).toEqual(['land-graph']);
     expect(after.has('RES')).toBe(false);
     expect(after.has('REL')).toBe(false);
     // LOOP-TABS-IN-SUP — the per-owner tabs close; the declared space gets the loop-agent tab and ONE trigger tab listing every live
@@ -178,8 +184,9 @@ describe.each(SEEDS)('SIM res-burst-lease absorbs res-ready-pool · seed %i', (s
   const recipes = parseYaml(readFileSync(join(REPO, 'graphs', 'triggers', 'recipes.yaml'), 'utf8')) as Record<string, { command: string }>;
   const nodeCmd = (recipe: string) => recipes[recipe.replace(/^cmd:/, '')]!.command.split('res-nodes.ts" ')[1]!;
   let calls: string[];
+  const hosts = ['aws1', 'aws2', 'gcp1', 'gcp2', 'gcp3'];
   const walk = (runId: string, failStep: string | null): string[] => {
-    const deps: NodeDeps = { now: () => clock, actuate: (step, host) => { calls.push(`${step}:${host}`); return step === failStep ? { status: 1, stdout: '', stderr: 'sim fail' } : { status: 0, stdout: '{"ok":true}\n', stderr: '' }; } };
+    const deps: NodeDeps = { now: () => clock, burstHosts: () => hosts, actuate: (step, host) => { calls.push(`${step}:${host}`); return step === failStep ? { status: 1, stdout: '', stderr: 'sim fail' } : { status: 0, stdout: '{"ok":true}\n', stderr: '' }; } };
     const path: string[] = []; let node = graph.entry_node;
     for (let i = 0; i < 30 && node !== 'done' && node !== 'failed'; i++) {
       const out = runNode(nodeCmd(graph.nodes.find(n => n.node_id === node)!.recipe!), { graphId: 'res-burst-lease', runId, input: { window: `w-${runId}`, stage: 'live', vars: { seatState: seat(), stateRoot: state() } }, nodeInput: {} }, deps);
@@ -190,7 +197,6 @@ describe.each(SEEDS)('SIM res-burst-lease absorbs res-ready-pool · seed %i', (s
   beforeEach(() => { calls = []; mkdirSync(resRoot(), { recursive: true }); });
 
   test('stale host → pool chain → ready → stopped; next run: nothing stale → mark only', () => {
-    const hosts = ['aws1', 'aws2', 'gcp1', 'gcp2', 'gcp3'];
     // seed decides which hosts are already fresh; the rest are never verified
     for (const h of hosts.slice(0, seed)) markReady(resRoot(), h, 'ready', 'sim', clock);
     const path = walk(`p${seed}`, null);

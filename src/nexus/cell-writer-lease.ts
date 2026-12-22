@@ -102,6 +102,16 @@ export function foldLeases(rows: readonly CellWriterLease[]): Map<string, CellWr
   return out;
 }
 
+/** The fold of one append-only row list, kept while the list has the same length (a pull asks once per candidate cell). */
+const foldOf = new WeakMap<object, { readonly length: number; readonly fold: Map<string, CellWriterLease> }>();
+function sharedFold(rows: readonly CellWriterLease[]): Map<string, CellWriterLease> {
+  const hit = foldOf.get(rows);
+  if (hit && hit.length === rows.length) return hit.fold;
+  const fold = foldLeases(rows);
+  foldOf.set(rows, { length: rows.length, fold });
+  return fold;
+}
+
 export function fileLeaseStore(path: string): LeaseStore {
   return {
     read: () => {
@@ -145,7 +155,7 @@ export function activeWipSeats(rows: readonly CellWriterLease[], nowMs: number, 
 
 export function activeLease(rows: readonly CellWriterLease[], version: string, cell: string, nowMs: number, silenceMin?: number): CellWriterLease | undefined {
   const windowMin = silenceMin ?? writerLeaseSilenceMin();
-  return activeRow(foldLeases(rows).get(keyOf(version, cell)), nowMs, windowMin);
+  return activeRow(sharedFold(rows).get(keyOf(version, cell)), nowMs, windowMin);
 }
 
 /** Fold once for callers that resolve many cells at the same instant. */

@@ -1,11 +1,12 @@
 period_min: 5
 disk_percent: 95
 readiness_failures: 3
-# MACHINE-LIFECYCLE-DISK-DEGRADED-REPLACE (대표 12-21): free disk below disk_grow_free_gb (before the readiness floor 20 · AWS allows one
-# volume change per 6 h) → in parallel a bridge grow of disk_grow_step_gb (root stays ≤ disk_grow_max_gb) and a fresh golden VM;
-# the fresh VM takes the work when its readiness is GREEN, then the old one drains, retires and returns its tailnet name.
+# DISK-LADDER-100-200-300 (대표 12-22): free disk below disk_grow_free_gb (before the readiness floor 20) → the root volume grows by
+# disk_grow_step_gb up to disk_grow_max_gb. A volume of disk_replace_from_gb or more also prepares a fresh machine beside it; the old
+# one keeps working until the fresh one is GREEN, finishes its work, then retires. At the cap: clean, else hold new work ⊕ one alarm.
 disk_grow_step_gb: 100
 disk_grow_max_gb: 300
+disk_replace_from_gb: 200
 disk_grow_free_gb: 35
 drain_seconds: 120
 poll_seconds: 5

@@ -55,5 +55,5 @@ it('fold preserves distinct functional blockers alongside security findings', ()
   const folded = foldReviewResults([security, functional]);
   expect(folded.verdict).toBe('fail');
   expect(folded.mustFix).toContain('broken feature');
-  expect(folded.securityFindings).toBeUndefined();
+  expect(folded.securityFindings).toEqual([]);
 });

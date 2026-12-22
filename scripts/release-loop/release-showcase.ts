@@ -1,4 +1,5 @@
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { effectiveInstanceRoot } from '../../src/instance/resolve.js';
+import { mkdirSync, renameSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ffmpeg } from '../../src/video-pipeline/recipes/ffmpeg.js';
@@ -8,10 +9,12 @@ import { runGraph } from '../../src/graph-runner/runner.js';
 import type { InProcessHandlerRegistry } from '../../src/graph-runner/in-process-registry.js';
 import { sendShowcaseLink } from '../../src/video-pipeline/telegram-video-sender.js';
 import { finishNode, readGraphContext, type GraphContext } from './node-verdict.js';
+import { reviewReleaseFilm, type FilmReview, type FilmReviewPorts } from '../../src/video-pipeline/release-film-gate.js';
 import { isStableVersion } from './release-version.js';
 
 const graphs = join(import.meta.dir, '../../graphs');
 interface Ports {
+  review?: FilmReviewPorts;
   root?: string;
   maxSeconds?: number;
   encode?: typeof encode;
@@ -20,7 +23,7 @@ interface Ports {
 }
 
 function encode(dir: string, seconds: number, duration: number, audio: string) {
-  const render = ffmpeg(['-framerate', '1/' + seconds, '-i', join(dir, '%d.png'),
+  const render = ffmpeg(['-framerate', String(1 / seconds), '-i', join(dir, '%d.png'),
     '-f', 'lavfi', '-i', audio, '-t', String(duration), '-r', '24', '-pix_fmt', 'yuv420p',
     '-c:v', 'libx264', '-c:a', 'aac', '-movflags', '+faststart', join(dir, 'master.mp4')]);
   if (!render.ok) throw new Error('Render failed');
@@ -38,10 +41,12 @@ async function store(master: Buffer, expiresIn: number) {
 export async function releaseShowcase(context: GraphContext, ports: Ports = {}) {
   const { version } = context.input;
   const published = context.outputs.publish;
+  let internalDraft: string | undefined;
   let link: string | undefined;
+  let review: FilmReview | undefined;
   let features: string[] = [];
   const receipt = (summary: string, videos = 0, path: string[] = []) =>
-    ({ outcome: 'ok', verdict: 'pass', summary: 'Showcase: ' + summary, videos, path, link, features } as const);
+    ({ outcome: review?.status === 'needs-human' ? 'fail' : 'ok', verdict: review?.status === 'needs-human' ? 'fail' : 'pass', review, summary: 'Showcase: ' + summary, videos, path, link, features, internalDraft } as const);
   const approval = context.outputs['approve-continue'];
   const recovered = published?.outcome === 'partial' && approval?.outcome === 'approved'
     && !!context.runId && approval.runId === context.runId
@@ -57,7 +62,8 @@ export async function releaseShowcase(context: GraphContext, ports: Ports = {}) 
       return Math.max(0, Math.min(max, Number(value)));
     }
     const count = limit(policy.max_features, 5);
-    const seconds = limit(policy.seconds_per_feature, 10);
+    const filmSeconds = limit(policy.film_seconds, 60);
+    let seconds = 0;
     const budget = limit(ports.maxSeconds ?? policy.max_seconds, 60);
     const ttl = limit(policy.link_seconds, 86400);
     let script: string[] = [], scenes: string[] = [], cards: string[] = [];
@@ -80,7 +86,8 @@ export async function releaseShowcase(context: GraphContext, ports: Ports = {}) 
         return { ...ok, result: { script } };
       },
       'showcase-scenes': () => {
-        duration = seconds * script.length;
+        duration = filmSeconds;
+        seconds = duration / script.length;
         scenes = script.map((text, i) => `<text x="92" y="360" fill="white" font-size="${Math.min(46, Math.floor(1096 / Array.from(features[i]!).length))}">${text}</text>
           <rect x="92" y="530" width="${1096 * (i + 1) / script.length}" height="6" fill="#64ebcc"/>`);
         return { ...ok, result: { duration } };
@@ -108,11 +115,34 @@ export async function releaseShowcase(context: GraphContext, ports: Ports = {}) 
         audio = `sine=frequency=440:duration=0.45,afade=t=out:d=0.45,volume=0.3,apad,atrim=duration=${duration}`;
         return ok;
       },
-      'showcase-render': () => {
+      'showcase-render': async () => {
         try { master = (ports.encode ?? encode)(dir, seconds, duration, audio); }
         catch { return skip('render failed'); }
         if (master.toString('ascii', 4, 8) !== 'ftyp' || !master.includes('mdat')) return skip('render failed');
-        return { ...ok, result: { bytes: master.length, source: features, version } };
+        // Review the decoded export, never the source cards or the renderer's claim.
+        writeFileSync(join(dir, 'master.mp4'), master);
+        review = await reviewReleaseFilm({ master: join(dir, 'master.mp4'), duration,
+          rights: 'owned', engines: ['sharp', 'ffmpeg'] }, ports.review);
+        // Keep one local review copy even when the AV adapter is offline.
+        // A rerun replaces the whole file atomically, never a partial encode.
+        if (review.qcPassed) {
+          const folder = join(ports.root ?? effectiveInstanceRoot(), 'release', version, 'review');
+          const target = join(folder, 'showcase.mp4');
+          const staging = join(folder, crypto.randomUUID() + '.tmp');
+          try {
+            mkdirSync(folder, { recursive: true, mode: 0o700 });
+            writeFileSync(staging, master, { mode: 0o600, flag: 'wx' });
+            renameSync(staging, target);
+            internalDraft = target;
+          } catch {
+            reason = 'internal draft write failed';
+            return skip(reason);
+          } finally {
+            rmSync(staging, { force: true });
+          }
+        }
+        if (review.status !== 'pass') return skip('AV review needs human attention');
+        return { ...ok, result: { bytes: master.length, source: features, version, review } };
       },
       'showcase-private-link': async () => {
         reason = 'private delivery unavailable';

@@ -363,8 +363,7 @@ export function sidetabRowsFromManifest(
   return expandedRows;
 }
 
-export function loadSidetabRows(all = false, currentSessionId?: string, scopeOverrides?: Partial<SidetabScope>): SidetabRow[] {
-  const manifestRows = listPtyManifestRows();
+export function loadSidetabRows(all = false, currentSessionId?: string, scopeOverrides?: Partial<SidetabScope>, manifestRows: readonly PtyManifestRow[] = listPtyManifestRows()): SidetabRow[] {
   const controlByPtyId = Object.fromEntries(manifestRows.flatMap((row) => {
     const control = ptyWriteControlState(row.id);
     if (!control) return [];

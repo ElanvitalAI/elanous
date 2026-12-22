@@ -1,0 +1,6 @@
+# OFFICE-QA-FARM-DAILY. Fleet identities and build handles come from org scope.
+clone_count: 3
+snapshot_max_age_ms: 86400000
+limits:
+  clone_count: 16
+  snapshot_max_age_ms: 604800000

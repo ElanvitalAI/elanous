@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { effectiveInstanceRoot } from '../instance/resolve.js';
+import { effectiveInstanceRoot, releaseLedgerRoot } from '../instance/resolve.js';
 import { DEFAULT_HQ_REPO_SEGMENTS, DEFAULT_SEAT_STATE_SEGMENTS } from '../kit/resource-facts/defaults.js';
 import { releaseGraphConfigPath } from '../release-loop/release-graph-knob.js';
 import { defaultConditionProbes } from '../loops/trigger-conditions.js';
@@ -57,6 +57,7 @@ export function defaultExecDeps(stateRoot: string, over: Partial<ExecDeps> = {})
     stateRoot,
     mode: (v, state) => configuredMode(v, readConfig(), state),
     graphConfigPath: releaseGraphConfigPath(),
+    ledgerRoot: releaseLedgerRoot(),
     probes: defaultConditionProbes(),
     detect: defaultDetect({ seatState: seatState(), repo }),
     start: defaultStart(repo),
@@ -68,6 +69,12 @@ export function defaultExecDeps(stateRoot: string, over: Partial<ExecDeps> = {})
       const { openMsgStore } = require('../msg/msg-store.js') as typeof import('../msg/msg-store.js');
       const store = openMsgStore();
       try { return `msg#${store.post({ from: 'release-graph', to, kind, body } as Parameters<typeof store.post>[0]).id}`; } finally { store.close(); }
+    },
+    incident: async (key, body) => {
+      const [{ routeOutbound }, { getUserConfig }] = await Promise.all([
+        import('../nexus/outbound/router.js'), import('../user-config.js'),
+      ]);
+      return (await routeOutbound(getUserConfig(), { text: body, kind: 'incident', markdown: false, dedupKey: key })).delivered;
     },
     planOptions,
     // CURRENT-RELEASE-ONE-SOURCE: the one current-board record (release ledger root) + one bus/fact announcement per flip.

@@ -1,0 +1,6 @@
+# Scene C delivery target and local rendering budget.
+duration_seconds: 30
+render_timeout_ms: 180000
+fps: 24
+width: 640
+height: 360

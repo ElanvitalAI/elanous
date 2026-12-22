@@ -43,6 +43,7 @@ export interface LlmStateEvent {
   maintenance?: boolean;
   /** Credit balances the levels were judged on (guardian 연료관): the day (operator day), its start, the latest sample, and
    *  the day's cumulative spend (sum of every drop between samples). */
+  creditSources?: Readonly<Record<string, readonly string[]>>;
   credits?: Record<string, { day: string; startBalance: number; balance: number; spent?: number }>;
 }
 export type LlmPolicyLedgerEvent = LlmOverrideEvent | LlmStateEvent;
@@ -73,6 +74,7 @@ export function validLlmPolicyEvent(row: Record<string, unknown>): boolean {
     if (!(row.revision === null || text(row.revision, 64))) return false;
     if (!(row.pendingPhase === undefined || row.pendingPhase === null || text(row.pendingPhase, 60))) return false;
     if (row.maintenance !== undefined && typeof row.maintenance !== 'boolean') return false;
+    if (row.creditSources !== undefined && !(isRec(row.creditSources) && Object.values(row.creditSources).every(v => Array.isArray(v) && v.every(s => typeof s === 'string')))) return false;
     if (row.credits !== undefined && !(isRec(row.credits) && Object.entries(row.credits).every(([k, v]) => isResourceId(k) && isRec(v)
       && typeof v.day === 'string' && /^\d{4}-\d{2}-\d{2}$/u.test(v.day) && Number.isFinite(v.startBalance) && Number.isFinite(v.balance)
       && (v.spent === undefined || (Number.isFinite(v.spent) && Number(v.spent) >= 0))))) return false;

@@ -11,9 +11,21 @@ import { installRemoteCodexCliMirror } from '../../../task-agent/parent-host.js'
 import { failures } from '../../../kit/failure-inbox/index.js';
 import { loadReadinessPolicy } from '../../../kit/host-readiness/index.js';
 import { sweepReadiness } from '../../../kit/host-readiness/live.js';
+import { resetLlmAccountPackCache } from '../../../kit/resource-facts/llm-accounts.js';
+import { resetLlmDecisionCache } from '../../../kit/resource-facts/llm-decide.js';
+import { llmAccountsViewYaml } from '../../../kit/resource-facts/llm-pack.js';
 
 test('the worker probe, mission process and fleet body require the same current access-only mirror', async () => {
   const root = mkdtempSync(join(tmpdir(), 'brain-login-'));
+  // Codex launches apply the account policy before any mirror: give this universe the shipped pack (no live ledger, so every
+  // account is at L0) — the mirror must still be the one verified home, and its expired/revoked/invalid states still refuse.
+  const POLICY_ENV = ['LLM_ACCOUNT_POLICY_PACK', 'LLM_ACCOUNT_POLICY_OVERLAY', 'RESOURCE_FACTS_LEDGER'] as const;
+  const savedPolicyEnv = Object.fromEntries(POLICY_ENV.map(k => [k, process.env[k]]));
+  writeFileSync(join(root, 'pack.yaml'), llmAccountsViewYaml());
+  process.env.LLM_ACCOUNT_POLICY_PACK = join(root, 'pack.yaml');
+  process.env.LLM_ACCOUNT_POLICY_OVERLAY = join(root, 'overlay.yaml');
+  process.env.RESOURCE_FACTS_LEDGER = join(root, 'events.jsonl');
+  resetLlmAccountPackCache(); resetLlmDecisionCache();
   try {
     const dir = join(root, CODEX_LEASE_REMOTE_DIR);
     const home = join(dir, 'codex-default');
@@ -67,7 +79,7 @@ esac`, { mode: 0o700 });
     expect(paired.brainCopyWatch).toBe(true);
     expect(paired.passed).toContain('brain_login');
     expect((await run(record, 'fixture')).code).toBe(0);
-    expect(failures(root).some(r => r.line.includes('WATCH'))).toBe(true);
+    expect(failures(root).find(r => r.line.includes('WATCH'))?.handoff).toBe('resource-lease');
     install({ ...marker, expiresAt: 0 });
     expect((await sweep()).passed).not.toContain('brain_login');
     expect(failures(root).some(r => r.line.includes('expired'))).toBe(true);
@@ -78,5 +90,9 @@ esac`, { mode: 0o700 });
     install();
     writeFileSync(join(home, 'auth.json'), JSON.stringify({ auth_mode: 'chatgpt', tokens: { access_token: 'other' } }));
     await expect(run(record, 'fixture')).rejects.toThrow('invalid');
-  } finally { rmSync(root, { recursive: true, force: true }); }
+  } finally {
+    for (const k of POLICY_ENV) { if (savedPolicyEnv[k] === undefined) delete process.env[k]; else process.env[k] = savedPolicyEnv[k]; }
+    resetLlmAccountPackCache(); resetLlmDecisionCache();
+    rmSync(root, { recursive: true, force: true });
+  }
 });

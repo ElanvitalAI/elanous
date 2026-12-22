@@ -1,0 +1,7 @@
+schema: 1
+world: worker
+scenarios:
+  - { id: GOAL-SUBAGENT-SEVEN-VERBS-LIVE-PROOF, module: src/ux-sim/sim-world/worker/GOAL-SUBAGENT-SEVEN-VERBS-LIVE-PROOF.ts }
+  - { id: SUBAGENT-SEVEN-VERBS-UNDECLARED, module: src/ux-sim/sim-world/worker/GOAL-SUBAGENT-SEVEN-VERBS-LIVE-PROOF.ts }
+  - { id: SUBAGENT-SEVEN-VERBS-NO-MEMBER, module: src/ux-sim/sim-world/worker/GOAL-SUBAGENT-SEVEN-VERBS-LIVE-PROOF.ts }
+  - { id: SUBAGENT-SEVEN-VERBS-BRAIN-FAILURE, module: src/ux-sim/sim-world/worker/GOAL-SUBAGENT-SEVEN-VERBS-LIVE-PROOF.ts }

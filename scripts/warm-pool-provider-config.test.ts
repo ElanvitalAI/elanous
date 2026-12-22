@@ -340,7 +340,9 @@ test('provider refuses a public ledger response that is not scoped to the reques
   writeFileSync(machineTokenPath, `${'e'.repeat(64)}\n`, { mode: 0o600 });
   const originalFetch = globalThis.fetch;
   try {
-    globalThis.fetch = (async () => Response.json({ pools: [declaration] })) as typeof fetch;
+    globalThis.fetch = Object.assign(async () => Response.json({ pools: [declaration] }), {
+      preconnect() { throw new Error('unexpected preconnect'); },
+    });
     await expect(runWarmPoolProviderConfig([
       '--config', configPath,
       '--control-url', 'https://control.example:8413',
@@ -607,7 +609,9 @@ test('provider refuses a separate ledger credential response scoped to another h
   writeFileSync(machineTokenPath, `${'a'.repeat(64)}\n`, { mode: 0o600 });
   const originalFetch = globalThis.fetch;
   try {
-    globalThis.fetch = (async () => Response.json({ pools: [declaration] })) as typeof fetch;
+    globalThis.fetch = Object.assign(async () => Response.json({ pools: [declaration] }), {
+      preconnect() { throw new Error('unexpected preconnect'); },
+    });
     await expect(runWarmPoolProviderConfig([
       '--config', configPath,
       '--control-url', 'https://control.example:8413',

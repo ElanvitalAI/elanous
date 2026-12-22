@@ -1,0 +1,86 @@
+default_locale: en
+locales:
+  en:
+    office.title: Office
+    rollout.title: Rollout
+    helpdesk.title: Helpdesk
+    office.pending: Waiting to start
+    office.running: In progress
+    office.complete: Complete
+    office.failed: Action required
+    office.needsHuman: Human assistance required
+    office.rollout.title: Rollout progress
+    office.rollout.progress: Computer progress
+    office.rollout.waiting: Waiting for the run ledger
+    office.rollout.live: Live progress
+    office.rollout.receipt: View final receipt
+    office.rollout.running: Running
+    office.rollout.failed: Failed
+    office.rollout.needs-human: Needs human
+    office.rollout.complete: Complete
+    office.rollout.seconds: s
+    office.rollout.elapsed: Elapsed time
+    office.rollout.stale: Updates delayed
+    office.rollout.capture: Last capture
+    office.rollout.retry: Retry from this stage
+    office.rollout.retryFailed: Retry could not be submitted. Try again.
+    office.rollout.needsHuman: Open assistance card
+    office.threePane.title: Three-pane live desktop
+    office.threePane.waiting: Waiting for three-PC live streams
+    office.threePane.live: Live
+    office.threePane.frameAlt: Live PC desktop frame
+    office.threePane.streamDropped: Stream disconnected
+    office.threePane.reconnect: Reconnect
+    office.threePane.reconnecting: Reconnecting
+    office.threePane.reconnectFailed: Reconnect failed. Try again.
+    office.threePane.stopped: Stopped
+    office.threePane.resultSheet: Consolidated result sheet
+    office.threePane.pass: Pass
+    office.threePane.fail: Fail
+    office.threePane.needsHuman: Needs human
+    office.threePane.complete: Complete
+    office.threePane.running: Running
+    office.threePane.receipt: View final receipt
+    office.threePane.slash: "/"
+  ko:
+    office.title: 사무실
+    rollout.title: 배포
+    helpdesk.title: 지원
+    office.pending: 시작 대기 중
+    office.running: 진행 중
+    office.complete: 완료
+    office.failed: 조치 필요
+    office.needsHuman: 사람의 도움 필요
+    office.rollout.title: 설치 진행 상황
+    office.rollout.progress: PC별 진행 상황
+    office.rollout.waiting: 실행 기록을 기다리는 중
+    office.rollout.live: 실시간 진행 상황
+    office.rollout.receipt: 최종 결과 보기
+    office.rollout.running: 진행 중
+    office.rollout.failed: 실패
+    office.rollout.needs-human: 사람의 도움 필요
+    office.rollout.complete: 완료
+    office.rollout.seconds: 초
+    office.rollout.elapsed: 걸린 시간
+    office.rollout.stale: 업데이트 지연
+    office.rollout.capture: 마지막 화면
+    office.rollout.retry: 이 단계부터 다시 시도
+    office.rollout.retryFailed: 다시 시도하지 못했습니다. 한 번 더 시도해 주세요.
+    office.rollout.needsHuman: 도움 요청 카드 열기
+    office.threePane.title: 3분할 실시간 데스크톱
+    office.threePane.waiting: 3대 PC 실시간 화면을 기다리는 중
+    office.threePane.live: 실시간
+    office.threePane.frameAlt: 실시간 PC 데스크톱 화면
+    office.threePane.streamDropped: 화면 연결 끊김
+    office.threePane.reconnect: 다시 연결
+    office.threePane.reconnecting: 다시 연결 중
+    office.threePane.reconnectFailed: 다시 연결하지 못했습니다. 한 번 더 시도해 주세요.
+    office.threePane.stopped: 중지됨
+    office.threePane.resultSheet: 통합 결과 시트
+    office.threePane.pass: 성공
+    office.threePane.fail: 실패
+    office.threePane.needsHuman: 사람의 도움 필요
+    office.threePane.complete: 완료
+    office.threePane.running: 실행 중
+    office.threePane.receipt: 최종 결과 보기
+    office.threePane.slash: "/"

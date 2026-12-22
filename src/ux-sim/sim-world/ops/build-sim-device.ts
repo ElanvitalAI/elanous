@@ -4,7 +4,7 @@ import { loadRights, type RightsPorts } from '../../../kit/agent-rights/index.js
 import { loadCard } from '../../../loop-agent/card.js';
 import { fileAgentMemory } from '../../../loop-agent/memory.js';
 import { tickAgent, type AgentPorts } from '../../../loop-agent/runtime.js';
-import { createRightsTurnBody, type RightsTurnDeps } from '../../../loop-agent/v3/rights-turn-kind.js';
+import { createRightsTurnBody, flowPolicyCard, type RightsTurnDeps } from '../../../loop-agent/v3/rights-turn-kind.js';
 import type { SimWorldScenario } from '../types.js';
 
 interface SimCell {
@@ -26,7 +26,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
     async run(ctx) {
       const stateRoot = join(ctx.universeRoot, 'brd-state');
       mkdirSync(stateRoot, { recursive: true });
-      const card = loadCard('brd');
+      const card = flowPolicyCard(loadCard('brd'));
       const boards: Record<string, SimCell[]> = {
         '0.4.10': [],
         '0.4.11': [...makeNextBoard(ctx.seed), { id: `NEXT-S${ctx.seed}-P2-STAY`, priority: 'P2' }],

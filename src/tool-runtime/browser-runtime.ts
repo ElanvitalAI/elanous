@@ -1,3 +1,4 @@
+import { dispatchWebFetch } from '../skills/tools/webfetch.js';
 import type { LLMToolSpec } from '../llm/tool-spec.js';
 // ── BrowserNavigate + BrowserRead ToolRuntime (BCO Phase D4) ──
 //
@@ -26,6 +27,7 @@ import type { LLMToolSpec } from '../llm/tool-spec.js';
 
 import type { CdpClient } from '../browser-cdp/client.js';
 import { createCdpClient, CdpUnavailable } from '../browser-cdp/client.js';
+import { idleCloseMs } from '../browser-cdp/abandoned-profiles.js';
 import { getBrowserCdpAvailability } from '../browser-cdp/availability.js';
 import { defaultControlSignalBus } from '../input/control-signal.js';
 
@@ -48,7 +50,10 @@ export interface BrowserRuntimeDeps {
   getClient: () => Promise<CdpClient | null>;
   /** Close the client held by the singleton (test cleanup). */
   closeClient?: () => Promise<void>;
+  /** How long an unused client is kept (default: policy `idle_close_minutes`). */
+  idleCloseMs?: number;
   observe?: BrowserActionObserver;
+  fetchImpl?: typeof fetch;
 }
 
 function observeBrowserAction(data: Record<string, unknown>, explicitRunId?: string): void {
@@ -96,6 +101,21 @@ async function defaultCloseClient(): Promise<void> {
   singletonPromise = null;
 }
 
+let idleTimer: ReturnType<typeof setTimeout> | null = null;
+
+/** CDP-IDLE-CLOSE — every browser call goes through here. The process that holds Chrome lives for days (a seat TUI), so an unused Chrome is
+ *  closed after a while and the next call starts a new one. 12-22 msb1: one left for 5 days held three cores. */
+async function clientForCall(): Promise<CdpClient | null> {
+  if (idleTimer) clearTimeout(idleTimer);
+  idleTimer = setTimeout(() => {
+    idleTimer = null;
+    debug.log('harness.browser-action', 'idle-close', {});
+    void deps.closeClient?.();
+  }, deps.idleCloseMs ?? idleCloseMs());
+  idleTimer.unref?.();
+  return deps.getClient();
+}
+
 const DEFAULT_DEPS: BrowserRuntimeDeps = {
   getClient: defaultGetClient,
   closeClient: defaultCloseClient,
@@ -125,6 +145,8 @@ export function setBrowserRuntimeDeps(next: Partial<BrowserRuntimeDeps>): void {
 export function _resetBrowserRuntimeDepsForTest(): void {
   detachBrowserControlSignalConsumer?.();
   detachBrowserControlSignalConsumer = null;
+  if (idleTimer) clearTimeout(idleTimer);
+  idleTimer = null;
   deps = DEFAULT_DEPS;
   attachedControlSignalBus = null;
 }
@@ -162,7 +184,7 @@ export function buildBrowserNavigateTool(): LLMToolSpec {
       'Navigate the Elanous Browser Context Organ (persistent headless Chrome) to a URL. ' +
       'Returns the final URL (after redirects), page title, and load time. Pair with ' +
       'BrowserRead to extract text/HTML/screenshot. Deferred: schema surfaces only via ' +
-      'ToolSearch — use when the user asks you to open a page, read a URL, or check a ' +
+      'ToolSearch. For read-only URL tasks, use BrowserRead with url directly (no browser). Use navigation to open a page or check a ' +
       'staging deployment. Idempotent-safe; retries are allowed on transient failures.',
     parameters: {
       type: 'object',
@@ -236,7 +258,7 @@ export async function dispatchBrowserNavigate(args: BrowserNavigateArgs, ctx?: T
 
   let client: CdpClient | null;
   try {
-    client = await deps.getClient();
+    client = await clientForCall();
   } catch (err) {
     const error = err instanceof Error ? err.message : String(err);
     observeBrowserAction({ action: 'navigate', url, target: url, ok: false, error }, runId);
@@ -363,6 +385,8 @@ export const browserNavigateRuntime: ToolRuntime<BrowserNavigateArgs, BrowserNav
 export type BrowserReadMode = 'text' | 'html' | 'screenshot';
 
 export interface BrowserReadArgs {
+  /** Fetch a URL as readable text without opening a browser. */
+  url?: string;
   /** What to extract. Default 'text'. */
   mode?: BrowserReadMode;
   /** CSS selector. When present, scope to the matching element (or
@@ -385,13 +409,19 @@ export function buildBrowserReadTool(): LLMToolSpec {
   return {
     name: 'BrowserRead',
     description:
-      'Read the currently loaded page in the Elanous Browser Context Organ. Modes: ' +
+      'For read-only URL tasks, pass url to fetch readable text without opening a browser. ' +
+      'URL reads do not execute JavaScript, use browser cookies or fall back to a browser on failure. ' +
+      'Without url, inspect the currently loaded browser page. Modes: ' +
       '"text" (document.body.innerText or selector innerText; default), "html" (outerHTML, ' +
-      'capped), "screenshot" (PNG base64). Pair with BrowserNavigate. Deferred: schema ' +
+      'capped), "screenshot" (PNG base64). Navigate first only for interactive page inspection. Deferred: schema ' +
       'surfaces only via ToolSearch.',
     parameters: {
       type: 'object',
       properties: {
+        url: {
+          type: 'string',
+          description: 'HTTP(S) URL for fetch-only reading. Supports text mode without selector. Never opens a browser.',
+        },
         mode: {
           type: 'string',
           enum: ['text', 'html', 'screenshot'],
@@ -428,9 +458,25 @@ export async function dispatchBrowserRead(args: BrowserReadArgs, ctx?: ToolRunti
     HARD_READ_MAX_CHARS,
   );
 
+  if (args.url !== undefined) {
+    const observed = { action: 'read', transport: 'fetch', mode, captureOutcome: 'not-requested', attachmentRef: null };
+    try {
+      if (mode !== 'text' || selector) throw new Error('URL reads support text mode without selector. For rendered page inspection, explicitly navigate first and omit url.');
+      const result = await dispatchWebFetch({ url: args.url }, { fetchImpl: deps.fetchImpl, signal: ctx?.signal });
+      const text = result.output.slice(0, maxChars);
+      const truncated = result.output.length > maxChars;
+      observeBrowserAction({ ...observed, ok: true, returnedChars: text.length, truncated }, runId);
+      return { output: text, mode, text, truncated: truncated || undefined, transport: 'fetch', ok: true };
+    } catch (err) {
+      const error = err instanceof Error ? err.message : String(err);
+      observeBrowserAction({ ...observed, ok: false, error }, runId);
+      return { output: `# BrowserRead: fetch failed\n${error}\nNo browser was opened.`, mode, transport: 'fetch', ok: false };
+    }
+  }
+
   let client: CdpClient | null;
   try {
-    client = await deps.getClient();
+    client = await clientForCall();
   } catch (err) {
     const error = err instanceof Error ? err.message : String(err);
     observeBrowserAction({ action: 'read', target: selector || 'document.body', mode, ok: false, error, attachmentRef: null, captureOutcome: mode === 'screenshot' ? 'error' : 'not-requested' }, runId);

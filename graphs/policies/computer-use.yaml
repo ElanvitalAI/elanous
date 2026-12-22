@@ -1,7 +1,7 @@
 # RTCU-NATIVE-SCREEN-LEDGER — the screen ledger every computer-use action writes before it acts
 # (apps/desktop/src/computer-use-ledger.ts). Every threshold, list and label it uses lives here.
 screen_ledger:
-  # Raw (masked, full-size) frames are deleted once a row is older than this; the row and thumbnail stay.
+  # On the next desktop ledger recipe, expire masked full-size frames at this age. Keep rows and thumbnails.
   retention_ms: 86400000
   # Longest edge of the local thumbnail kept with each row, in pixels.
   thumbnail_max_edge: 160
@@ -34,3 +34,8 @@ supervisor:
 recipe_shoot:
   login_re: '\b(log[ -]?in|sign[ -]?in)\b|로그인'
   sensitive_field_re: 'one[ -]?time|verification code|recovery code|\botp\b|\bpin\b|cvv|cvc|card[ -]?number'
+
+# Exact accessibility title + sole acknowledgement button. Unknown dialogs stop for human attention.
+error_dialog_autoclose:
+  - title: Connection lost. Please try again.
+    button: OK

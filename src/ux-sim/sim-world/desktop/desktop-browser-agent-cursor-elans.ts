@@ -352,3 +352,5 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
     } finally { zoomed.close(); }
   }),
 ];
+
+export { page as cursorPage };

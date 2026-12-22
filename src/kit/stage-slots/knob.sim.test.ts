@@ -1,6 +1,6 @@
 // KNOB-LEDGER live 2 sim — stage-slots up-steps through the one knob ledger, fake clock, shipped stage-slots.yaml.
-//   ROW       an up-step (test 1 → 3 with 6 waiting) is one knob row · verify_at = the stage cooldown · revert_if = the queue did not shrink
-//   KEPT      the queue shrank by verify_at → kept
+//   ROW       an up-step (test 1 → 3 with 6 waiting) is one knob row · verify_at = the stage cooldown · revert_if = no units finished
+//   KEPT      a unit finished by verify_at → kept
 //   FROZEN    two up-steps that left the queue as long → reverted ×2 → frozen ⊕ one Rx to OP · the next up-step is held (cap = prev)
 //   QUIET     no up-step (cap ≤ prev) or no queue read → no row · a manual run never reaches this gate (node.ts live only)
 import { describe, expect, test } from 'bun:test';
@@ -18,22 +18,22 @@ import { liveStageSlotsPolicy } from './live.js';
 const P0 = liveStageSlotsPolicy(); const P = { ...P0, stages: { ...P0.stages, test: { ...P0.stages.test!, floor: 1 } } }; const EP = loadElanLedgerPolicy();
 const T0 = new Date('2026-12-09T09:00:00.000Z');
 const at = (min: number) => new Date(T0.getTime() + min * 60_000);
-const snap = (prev: number, cap: number, queueDepth: number | undefined): StageSlotsSnapshot => ({
-  at: T0.toISOString(), line: 'test', stages: { test: { wired: true, prev, cap, delta: cap - prev, why: `대기 ${queueDepth} ÷ 슬롯 ${prev}`, ...(queueDepth === undefined ? {} : { queueDepth }), lastGoodCap: cap } } as never,
+const snap = (prev: number, cap: number, queueDepth: number | undefined, doneInWindow = 0): StageSlotsSnapshot => ({
+  at: T0.toISOString(), line: 'test', stages: { test: { wired: true, prev, cap, doneInWindow, delta: cap - prev, why: `대기 ${queueDepth} ÷ 슬롯 ${prev}`, ...(queueDepth === undefined ? {} : { queueDepth }), lastGoodCap: cap } } as never,
 });
 const gate = (s: StageSlotsSnapshot, ledger: KnobRow[], min: number) => gateStageSlots({ snapshot: s, policy: P, ledger, elan: 'GUARDIAN', parent: 'OP', now: at(min), elanPolicy: EP });
 const cap = (s: StageSlotsSnapshot) => (s.stages.test as { cap: number }).cap;
 
 describe('KNOB-LEDGER on stage-slots', () => {
-  test('ROW: one up-step = one row · verify_at one cooldown later · revert_if on the stage queue', () => {
+  test('ROW: one up-step = one row · verify_at one cooldown later · revert_if on stage completions', () => {
     const g = gate(snap(1, 3, 6), [], 0);
-    expect(g.rows.map(r => [r.knob, r.from, r.to, r.clamp, r.revert_if, r.verify_at])).toEqual([['stage-slots.test.cap', 1, 3, [1, 12], 'test.queue >= 6', at(P.stages.test!.cooldownMin).toISOString()]]);
+    expect(g.rows.map(r => [r.knob, r.from, r.to, r.clamp, r.revert_if, r.verify_at])).toEqual([['stage-slots.test.cap', 1, 3, [1, 12], 'test.done <= 0', at(P.stages.test!.cooldownMin).toISOString()]]);
     expect(cap(g.snapshot)).toBe(3);
   });
 
-  test('KEPT: the queue shrank by verify_at', () => {
+  test('KEPT: a unit finished by verify_at', () => {
     const ledger = [...gate(snap(1, 3, 6), [], 0).rows];
-    const g = gate(snap(3, 3, 2), ledger, 10);
+    const g = gate(snap(3, 3, 2, 1), ledger, 10);
     expect(g.rows.map(r => r.status)).toEqual(['kept']);
   });
 
@@ -44,7 +44,7 @@ describe('KNOB-LEDGER on stage-slots', () => {
     expect(tick(snap(3, 5, 6), 10).rows.map(r => r.status)).toEqual(['reverted', 'applied']);
     const g = tick(snap(5, 7, 7), 20);
     expect(g.rows.map(r => r.status)).toEqual(['reverted', 'frozen']);
-    expect(g.escalations.map(e => [e.actor, e.door, e.kpi])).toEqual([['OP', 'knob.unfreeze-or-restructure', 'test.queue']]);
+    expect(g.escalations.map(e => [e.actor, e.door, e.kpi])).toEqual([['OP', 'knob.unfreeze-or-restructure', 'test.done']]);
     // the same tick that froze it: its own up-step 5 → 7 is held
     expect([cap(g.snapshot), g.held, (g.snapshot.stages.test as { why: string }).why.includes('손잡이 동결')]).toEqual([5, ['test'], true]);
     const next = tick(snap(5, 7, 8), 30);
@@ -99,7 +99,7 @@ describe('KNOB-FREEZE-HOST-LOSS on stage-slots', () => {
   // Keep the two-host setup host-bound at verification so the fixture can still create a real freeze.
   const laneOf = (open: string[], closed: Array<[string, string]> = []) => ({ open: open.map(host => ({ host, room: 1 })), room: open.length, roomAll: open.length, closed: closed.map(([host, why]) => ({ host, why })), dropped: [] });
   const snapL = (prev: number, c: number, queueDepth: number, lane: ReturnType<typeof laneOf>): StageSlotsSnapshot => ({
-    at: T0.toISOString(), line: 'test', stages: { test: { wired: true, prev, cap: c, delta: c - prev, why: `대기 ${queueDepth} ÷ 슬롯 ${prev}`, queueDepth, lastGoodCap: c, lane } } as never,
+    at: T0.toISOString(), line: 'test', stages: { test: { wired: true, prev, cap: c, delta: c - prev, why: `대기 ${queueDepth} ÷ 슬롯 ${prev}`, queueDepth, doneInWindow: 0, lastGoodCap: c, lane } } as never,
   });
   const freezeOn = (lane: ReturnType<typeof laneOf>) => {
     const ledger: KnobRow[] = [];
@@ -265,8 +265,7 @@ test('two legacy outage raises wait for the newest cooldown before judging recov
     const snapshot = snap(prev, prev + 2, 6);
     Object.assign(snapshot.stages.test!, { doneInWindow: 0 });
     // Replay each historical writer without the pending guard seeing the other raise.
-    ledger.push(...gateStageSlots({ snapshot, policy: P, ledger: [], elan: 'GUARDIAN', parent: 'OP', now: at(min), elanPolicy: EP,
-      verifyStage: () => null }).rows);
+    ledger.push(...gateStageSlots({ snapshot, policy: P, ledger: [], elan: 'GUARDIAN', parent: 'OP', now: at(min), elanPolicy: EP }).rows);
   }
   expect(ledger.map(r => r.status)).toEqual(['applied', 'applied']);
   const early = gate(snap(5, 7, 6), ledger, 10);

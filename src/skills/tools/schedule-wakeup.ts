@@ -460,21 +460,23 @@ export function createWakeupScheduler(deps: WakeupSchedulerDeps): WakeupSchedule
     if (capped) return { ok: false, error: capped, capped: true };
     if (writeRefused) return { ok: false, error: writeRefused };
     const previous = [...entries.entries()];
-    // SQLite can roll back the entire batch, but the separate file cannot share its transaction.
-    // Keep the live timers and entries untouched until both writes have succeeded.
+    // The file is what a restart restores from, so its atomic replace is the one commit point: the registry rows are
+    // retired and committed first. A stop before the file save brings every wake back (restore re-registers the rows);
+    // a stop after it leaves nothing to bring back. The file is never emptied before the registry agreed.
     const db = deps.registryDb && deps.sessionId ? deps.registryDb : undefined;
     let savepoint = false;
-    let fileSaved = false;
+    let registryCommitted = false;
     try {
-      if (db) { db.exec('SAVEPOINT wakeup_cancel_all'); savepoint = true; }
-      if (persist) { persist.save([]); fileSaved = true; }
       if (db && deps.sessionId) {
+        db.exec('SAVEPOINT wakeup_cancel_all'); savepoint = true;
         for (const [id] of previous) {
           retireSessionTrigger(db, sessionTriggerGraphId('wakeup', deps.sessionId, id), 'wakeup-cancelled', new Date(now()));
         }
         db.exec('RELEASE SAVEPOINT wakeup_cancel_all');
         savepoint = false;
+        registryCommitted = true;
       }
+      if (persist) persist.save([]);
     } catch (error) {
       const rollbackErrors: string[] = [];
       if (db && savepoint) {
@@ -487,11 +489,17 @@ export function createWakeupScheduler(deps: WakeupSchedulerDeps): WakeupSchedule
           catch (rollbackError) { rollbackErrors.push(`registry release: ${String(rollbackError)}`); }
         }
       }
-      if (fileSaved && persist) {
-        try { persist.save(previous.map(([, entry]) => ({ ...entry }))); }
-        catch (rollbackError) { rollbackErrors.push(`file rollback: ${String(rollbackError)}`); }
+      if (registryCommitted) {
+        for (const [id, entry] of previous) {
+          try { registerRow(entry); }
+          catch (restoreError) {
+            rollbackErrors.push(`registry restore ${id}: ${String(restoreError)}`);
+            // Without its row the registry cannot fire this wake, and production armed no timer for it: this process fires it.
+            if (!timers.has(id)) timers.set(id, setTimer(() => fire(id), Math.max(0, entry.dueAt - now())));
+          }
+        }
       }
-      const detail = `cancel-all failed: ${String(error)}${rollbackErrors.length ? `; 복구 실패 (상태 불일치 가능): ${rollbackErrors.join('; ')}` : ''}`;
+      const detail = `cancel-all failed: ${String(error)}${rollbackErrors.length ? `; 복구 실패 (예약은 파일에 남아 있고 이 세션의 타이머가 울린다): ${rollbackErrors.join('; ')}` : ''}`;
       log('tui.wakeup', 'cancel-all-failed', { error: detail });
       return { ok: false, error: detail };
     }
@@ -506,23 +514,27 @@ export function createWakeupScheduler(deps: WakeupSchedulerDeps): WakeupSchedule
     return { ok: true, cancelled: previous.map(([id]) => id) };
   };
 
+  /** Write this wake's session row (a retired row comes back live). No registry = nothing to do. */
+  const registerRow = (entry: WakeupEntry): boolean => {
+    if (!deps.registryDb || !deps.sessionId) return false;
+    registerSessionTrigger(deps.registryDb, {
+      sessionId: deps.sessionId,
+      triggerId: entry.id,
+      kind: 'wakeup',
+      prompt: formatWakeupPrompt(entry),
+      dueAtMs: entry.dueAt,
+      ...(entry.repeatMs !== undefined ? { intervalMs: entry.repeatMs } : {}),
+      ...(entry.expiresAt !== undefined ? { expiresAtMs: entry.expiresAt } : {}),
+      idleRequired: true,
+      now: new Date(now()),
+    });
+    return true;
+  };
+
   const arm = (entry: WakeupEntry): void => {
     const prev = timers.get(entry.id);
     if (prev !== undefined) clearTimer(prev);
-    if (deps.registryDb && deps.sessionId) {
-      registerSessionTrigger(deps.registryDb, {
-        sessionId: deps.sessionId,
-        triggerId: entry.id,
-        kind: 'wakeup',
-        prompt: formatWakeupPrompt(entry),
-        dueAtMs: entry.dueAt,
-        ...(entry.repeatMs !== undefined ? { intervalMs: entry.repeatMs } : {}),
-        ...(entry.expiresAt !== undefined ? { expiresAtMs: entry.expiresAt } : {}),
-        idleRequired: true,
-        now: new Date(now()),
-      });
-      if (!deps.setTimer) return;
-    }
+    if (registerRow(entry) && !deps.setTimer) return;
     timers.set(entry.id, setTimer(() => fire(entry.id), Math.max(0, entry.dueAt - now())));
   };
 
@@ -553,7 +565,11 @@ export function createWakeupScheduler(deps: WakeupSchedulerDeps): WakeupSchedule
     entry.dueAt = next;
     entry.retried = false;
     if (coalesced > 0) log('tui.wakeup', 'skipped', { id: entry.id, reason: 'coalesced', ticks: coalesced });
-    arm(entry);
+    try { arm(entry); } catch (error) {
+      // The registry refused the next turn's row: this process carries it, and that turn tries the row again.
+      log('tui.wakeup', 'registry-refused', { id: entry.id, error: String(error) });
+      timers.set(entry.id, setTimer(() => fire(entry.id), Math.max(0, entry.dueAt - now())));
+    }
     if (save) persistBestEffort();
   };
 

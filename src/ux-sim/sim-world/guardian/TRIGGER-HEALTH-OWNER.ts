@@ -32,6 +32,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       let retryRecovered = false;
       const retryGoal = join(seat, 'retry-goal');
       const cards: Array<{ owner: string; body: string }> = [];
+      const filed: Array<{ graphId: string; owner: string; cause: string }> = [];
       const deps: TriggerTickDeps = { now: () => clock, vars: { seatState: seat, stateRoot: state },
         runGraph: async (decl, _input, runId) => {
           if (decl.graphId === retryGraphId) {
@@ -44,14 +45,18 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
           return { status: 'done', runId };
         },
         postCard: async (owner, body) => { cards.push({ owner, body }); return `card-${cards.length}`; },
+        fileFailure: episode => { filed.push(episode); },
         scheduleAction: async () => {},
       };
       await tickTriggers(db, deps);
       clock = new Date('2026-11-25T09:35:00Z'); await tickTriggers(db, deps);
       const open = triggerHealthKpi(db, clock);
+      const filedBeforeDeadline = filed.length;
       const healthCards = cards.filter(card => card.body.includes('[trigger-health]'));
       const fireStates = listFires(db, failingGraphId).map(row => row.status);
       clock = new Date('2026-11-25T11:36:00Z'); await tickTriggers(db, deps);
+      await tickTriggers(db, deps); // a second overdue tick files nothing more
+      const filedOverdue = [...filed];
       const overdue = cards.filter(card => card.owner === 'OP' && card.body.includes('overdue')).length;
       const escalatedAt = db.query<{ escalated_at: string | null }, [string]>(
         'SELECT escalated_at FROM graph_trigger_health WHERE graph_id = ? AND closed_at IS NULL').get(failingGraphId)?.escalated_at;
@@ -99,6 +104,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         evidence: healthCards[0]?.body.includes('synthetic failure') && healthCards[0]?.body.includes('deadline'),
         noTc: !cards.some(card => card.owner === 'TC'),
         overdue: overdue === 1,
+        filedOnce: filedBeforeDeadline === 0 && filedOverdue.length === 1 && filedOverdue[0]!.graphId === failingGraphId
+          && filedOverdue[0]!.owner === 'SCENE-OWNER' && filedOverdue[0]!.cause.includes('synthetic failure'),
+        neverFiledRecovered: !filed.some(e => e.graphId === retryGraphId || e.graphId === normalGraphId),
         escalated: typeof escalatedAt === 'string' && escalatedAt === '2026-11-25T11:36:00.000Z' && escalatedKpi === 1,
         sameWindowRetry: retryOpened && requeued && retryFires.length === 1 && retryFires[0]?.status === 'done'
           && retryKpi.byOwner['RETRY-OWNER'] === undefined && retryCards === 0,

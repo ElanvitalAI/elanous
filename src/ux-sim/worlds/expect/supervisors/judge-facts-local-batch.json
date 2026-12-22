@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/JUDGE-FACTS-LOCAL-BATCH-PROOF": {
+      "expect": "green",
+      "greenSince": "JUDGE-FACTS-LOCAL-BATCH",
+      "reason": "Merged PRs without a ledger row are read from the git mirror in one pass and signed by the next tick, across an install, with zero fleet jobs. A head GitHub's pull ref does not hold stays unread. Requiring a ledger head must fail."
+    }
+  }
+}

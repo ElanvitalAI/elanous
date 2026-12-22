@@ -7,7 +7,7 @@ import { vaultEvent, type VaultEventSink } from '../nexus/config/secrets/vault/e
 // judge = the result's `ok`/`code` (not-found · refused · bad-request · desktop-not-running) · repair/hand-off = a refused
 // password field or a closed app returns a sentence telling the agent to ask the person.
 
-import { pageResult } from '../browser-shared/page-trust.js';
+import { pageResult, webOrigin } from '../browser-shared/page-trust.js';
 import { randomUUID } from 'node:crypto';
 import { ENV_EVENT_PANE } from '../agent-events/protocol.js';
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
@@ -157,6 +157,7 @@ function readBridges(): Candidate[] {
 // Recipes can address the vault bridge before capture_secret is in the local tool catalog.
 // The catalog's own mapping takes precedence when installed.
 const ACTION = Object.assign({ desktop_browser_device_auth: 'deviceauth', desktop_browser_capture_secret: 'capture' }, {
+  desktop_browser_recipe: 'recipe',
   desktop_browser_open: 'open',
   desktop_browser_state: 'state',
   desktop_browser_snapshot: 'snapshot',
@@ -210,6 +211,26 @@ export function bindRecipeBridge(instance?: string) {
   return (name: DesktopBrowserToolName, args: Record<string, unknown>) => sendBrowserAction(selected.bridge, name, args);
 }
 
+// Resolve a live share, then let the hub check sharing and origin again before reading.
+// Keep the import receipt free of page content, titles, URL paths and other shared tabs.
+async function useSharedSession(origin: string): Promise<Record<string, unknown>> {
+  const { callCompanion } = await import('./companion-browser-runtimes.js');
+  const listed = await callCompanion('companion_browser_tabs', {});
+  if (!listed.ok) return listed;
+  const matches = Array.isArray(listed.tabs)
+    ? listed.tabs.filter(t => Number.isSafeInteger(t?.id) && webOrigin(t.url) === origin) : [];
+  if (matches.length !== 1) {
+    const error = matches.length
+      ? `Several tabs match ${origin}. Share only the intended tab and retry.`
+      : `Open ${origin} in your signed-in browser and choose “Share this tab” in the Elanous extension, then retry.`;
+    return { ok: false, code: matches.length ? 'ambiguous-share' : 'not-shared', error, output: error };
+  }
+  const tabId = matches[0].id;
+  const page = await callCompanion('companion_browser_snapshot', { tabId, recipeOrigin: origin });
+  if (!page.ok) return page;
+  return { ok: true, via: 'companion', tabId, origin, imported: 0 };
+}
+
 async function sendBrowserAction(bridge: BridgeFile, name: DesktopBrowserToolName, actionArgs: Record<string, unknown>): Promise<Record<string, unknown>> {
   // An import waits for the person (consent + the macOS keychain question): its own, longer wait.
   const policy = agentPolicy();
@@ -230,6 +251,9 @@ async function sendBrowserAction(bridge: BridgeFile, name: DesktopBrowserToolNam
       signal: controller.signal,
     });
     const body = await res.json().catch(() => ({ ok: false, code: 'bad-response', error: `HTTP ${res.status}` })) as Record<string, unknown>;
+    if (name === 'desktop_browser_import_session' && body.ok === true && typeof body.companionOrigin === 'string') {
+      return useSharedSession(body.companionOrigin);
+    }
     // Electron cannot load the Bun log store. Consume the receipt here before returning to any caller.
     if (name === 'desktop_browser_capture_secret' || name === 'desktop_browser_fill_credential') {
       const { fingerprint, site, secretRef, actorSession } = body;
@@ -240,6 +264,14 @@ async function sendBrowserAction(bridge: BridgeFile, name: DesktopBrowserToolNam
           itemId: secretRef, site, fingerprint, actor: typeof actorSession === 'string' ? actorSession : undefined,
         }, deps.now()));
       }
+    }
+    // TOTP audit carries identifiers only: never hash or log the low-entropy code or its seed.
+    if (name === 'desktop_browser_fill_otp' && body.ok === true && body.filled === true && body.source === 'TOTP' &&
+        typeof body.site === 'string' && typeof body.secretRef === 'string') {
+      deps.audit(vaultEvent('browser.totp', {
+        itemId: body.secretRef, site: body.site,
+        actor: typeof body.actorSession === 'string' ? body.actorSession : undefined,
+      }, deps.now()));
     }
     if (body.ok !== true && typeof body.output !== 'string') {
       body.output = `${name} failed (${String(body.code ?? res.status)}): ${String(body.error ?? 'unknown error')}`;
@@ -310,6 +342,8 @@ function summarize(name: CatalogToolName, body: Record<string, unknown>): string
       return `filled the saved ${fields} for ${String(body.host)}${body.submitted ? ' and submitted the form' : ''}${where}`;
     }
     case 'desktop_browser_import_session': {
+      if (body.sessionRoute === 'companion') return 'On Windows, open your signed-in tab and choose “Share this tab” in the Elanous extension. Retry with the site and omit source and profile.';
+      if (body.via === 'companion') return `Reached ${body.origin} in shared tab ${body.tabId}. Continue with companion_browser_snapshot using tabId ${body.tabId} to verify sign-in. No cookies were copied.`;
       if (Array.isArray(body.profiles)) {
         const list = (body.profiles as Array<{ label?: unknown; profile?: unknown; name?: unknown; source?: unknown }>).map((p) => `${String(p.source)} · ${String(p.profile)} («${String(p.name)}»)`);
         return list.length ? `everyday-browser profiles: ${list.join(' | ')}` : 'no supported everyday browser (Chrome, Brave, Edge, Arc) on this computer';
@@ -347,6 +381,7 @@ async function run(name: CatalogToolName, args: Record<string, unknown>): Promis
     return { ok: body.ok === true, kind, output: kind === 'callback' ? 'Approval received' : 'Check the Elanous browser' };
   }
   if (body.ok !== true || name === 'desktop_browser_snapshot' || name === 'desktop_browser_evaluate') return body;
+  if (name === 'desktop_browser_recipe') return { ...body, ok: body.outcome === 'done', output: JSON.stringify(body) };
   if (name === 'desktop_browser_print_pdf') {
     if (typeof body.dataB64 !== 'string') return { ok: false, code: 'bad-response', output: 'The browser returned no PDF.' };
     const bytes = Buffer.from(body.dataB64, 'base64');
@@ -373,11 +408,18 @@ async function run(name: CatalogToolName, args: Record<string, unknown>): Promis
 }
 
 const obj = (properties: Record<string, unknown>, required: string[] = []) => ({ type: 'object', properties: { ...properties,
+  spaceMember: { type: 'string', description: 'Named agent workspace. Reuses the same tab; a verified member takes precedence.' },
   runId: { type: 'string', description: 'Browser run ID, paired with actorId for step receipts.' },
   actorId: { type: 'string', description: 'Browser actor ID for the run.' },
   instance: { type: 'string', description: 'Desktop discovery file name. Required when multiple desktop instances are running; use the names returned by desktop-ambiguous.' } }, required });
 
 const SPECS: Record<CatalogToolName, LLMToolSpec> = {
+  desktop_browser_recipe: {
+    name: 'desktop_browser_recipe',
+    description: 'Replay an approved signed DOM recipe without planning. Returns revision and model calls. On a missing step, request a signed correction; never repeat completed steps or supply secrets.',
+    parameters: obj({ recipe: { type: 'string', description: 'Signed recipe@1 JSON; target_app is the approved page origin and DOM names are data-el handles.' },
+      runId: { type: 'string', description: 'Run identifier for replay evidence.' } }, ['recipe', 'runId']),
+  },
   desktop_browser_credential_recipe: {
     name: 'desktop_browser_credential_recipe',
     description: 'Run a user-approved recipe from recipes/credentials/<name>.yaml in the Elanous config directory. Uses desktop vault handles, waits for human handoffs and returns only captured handles. Never supply values.',
@@ -399,8 +441,8 @@ const SPECS: Record<CatalogToolName, LLMToolSpec> = {
   },
   desktop_browser_snapshot: {
     name: 'desktop_browser_snapshot',
-    description: 'Accessibility snapshot of the desktop browser page as indented «role "name"» lines (buttons, links, headings, text fields). Field values are never included. Use it before click/type to find elements. Read-only.',
-    parameters: obj({}),
+    description: 'Accessibility snapshot of the desktop browser page as indented «role "name"» lines (buttons, links, headings, text fields). Snapshot text omits field values. Use it before click/type to find elements. Pass selector for just the relevant region; omit it for the full page. Full-page reads with no useful named content include a guarded PNG for visual assistance. Scoped reads remain text-only. estimatedTokens is a text-only heuristic. Read-only.',
+    parameters: obj({ selector: { type: 'string', description: 'Optional CSS selector for a region in the top document (first match).' } }),
   },
   desktop_browser_screenshot: {
     name: 'desktop_browser_screenshot',
@@ -469,7 +511,7 @@ const SPECS: Record<CatalogToolName, LLMToolSpec> = {
   },
   desktop_browser_import_session: {
     name: 'desktop_browser_import_session',
-    description: "Sign the agent's browser tab in to a site with the person's existing sign-in from their everyday browser (Chrome, Brave, Edge or Arc). The desktop app asks the person first, then copies only that site's cookies into the Elanous browser — you never see them — and reloads the tab when it shows that site. Use it before desktop_browser_handoff when a site asks to sign in. list: true = which browsers/profiles exist (no cookies read).",
+    description: "Use the person's existing sign-in. On Windows, share one matching tab in the Elanous extension and omit source and profile. The tool checks that tab in place and returns its companion tabId. On supported macOS and Linux browsers, the desktop asks permission to copy only the site's cookies and reloads the matching agent tab. Use it before desktop_browser_handoff when a site asks to sign in. list: true = which browsers/profiles exist (no cookies read).",
     parameters: obj({
       site: { type: 'string', description: "Site to bring over, e.g. github.com (default: the agent tab's current site)" },
       source: { type: 'string', description: 'chrome · brave · edge · arc · chromium (default: the first installed)' },
@@ -522,6 +564,19 @@ export function validateBrowserSpecs(specs: Readonly<Record<string, LLMToolSpec>
 }
 validateBrowserSpecs(SPECS);
 
+/** JSON-serializable browser documentation for CLI, MCP-compatible clients and SDKs.
+ * Each caller owns its snapshot; editing it cannot alter runtime argument validation.
+ */
+export function exportBrowserSchema(verb?: string) {
+  const names = verb === undefined ? [...DESKTOP_BROWSER_TOOL_NAMES]
+    : DESKTOP_BROWSER_TOOL_NAMES.filter(name => name === `desktop_browser_${verb}`);
+  if (!names.length) throw new Error('Unknown browser verb. Use browser schema to list supported verbs.');
+  return names.map(name => {
+    const spec = SPECS[name];
+    return { name, description: spec.description, inputSchema: structuredClone(spec.parameters) };
+  });
+}
+
 export const DESKTOP_BROWSER_RUNTIMES: ToolRuntime[] = DESKTOP_BROWSER_TOOL_NAMES.map((name) => ({
   id: name,
   spec: SPECS[name],
@@ -532,6 +587,6 @@ export const DESKTOP_BROWSER_RUNTIMES: ToolRuntime[] = DESKTOP_BROWSER_TOOL_NAME
     // VIEW-BROWSER-AGENT-TAB A4 — the chat names this call by its tool-call id: when the step starts a session the desktop
     // tells the chat page «call → session» at once (before a consent wait), so the widget follows from the first event.
     const callId = typeof context?.toolCallId === 'string' ? context.toolCallId : undefined;
-    return run(name, { ...req, cursorMember: member, spaceMember: member, ...(callId ? { callId } : {}) });
+    return run(name, { ...req, cursorMember: member, spaceMember: member ?? req.spaceMember, ...(callId ? { callId } : {}) });
   },
 }));

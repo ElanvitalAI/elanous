@@ -100,6 +100,23 @@ function expectNoSecrets(): void {
 }
 
 describe('codex 갱신 관측 — 일곱 갈래를 «실제로 태워» 문다', () => {
+  test('a host with no token owner set uses the pushed mirror, not its own login that ran out (CODEX-STALE-LOGIN-USES-MIRROR)', async () => {
+    setUserConfigOverlay(null);
+    setStore({ ...state(-3_600_000), authMode: 'chatgpt' });
+    const mirror = codexOwnerMirrorAuthPath();
+    mkdirSync(join(mirror, '..'), { recursive: true });
+    const pushed = (expiresInMs: number) => writeFileSync(mirror, JSON.stringify({ version: 1, providers: { 'openai-codex': {
+      ...state(expiresInMs), source: 'mirror', authMode: 'chatgpt', tokens: { accessToken: 'MIRROR-ACCESS', refreshToken: '', refresh_token: '', expiresAt: Date.now() + expiresInMs } } } }));
+    pushed(3_600_000);
+    const used = await loadFreshCodexAuthState({ fetchImpl: failingFetch });
+    expect(used?.tokens.accessToken).toBe('MIRROR-ACCESS');
+    expect(events()).not.toContain('refresh-start');
+    // a mirror that ran out too leaves the old road: refresh the local login
+    pushed(-3_600_000);
+    const own = await loadFreshCodexAuthState({ fetchImpl: okFetch });
+    expect(own?.tokens.accessToken).toBe('NEW-ACCESS');
+  });
+
   test('Responses 401 marks the account selected for the request even when account env changes before the error', async () => {
     const saved = { account: process.env.ELANOUS_CODEX_ACCOUNT, accountHome: process.env.ELANOUS_CODEX_ACCOUNT_HOME,
       mode: process.env.ELANOUS_LLM_MODE, node: process.env.NODE_ENV };

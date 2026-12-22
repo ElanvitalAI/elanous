@@ -88,7 +88,7 @@ export class StageSlotsWorld {
     const lane = { open: open.map((h) => ({ host: h, room: 4 })), room: open.length * 4, roomAll: open.length * 4, closed: [], dropped: [] };
     const off = { wired: false, waitP50Min: null } as const;
     this.snapshot = { at: iso(this.now), line: '', stages: { review: off, release: off, impl: off, test: off, author: off,
-      judge: off, repair: off, 'cheap-check': off, cleanup: off, gate: off, rail: off,
+      'fleet-impl': off, judge: off, repair: off, 'cheap-check': off, cleanup: off, gate: off, rail: off,
       land: { waitP50Min: null, cap, prev: cap, delta: 0, blocked: null, why: 'seed', changedAt: null, lastGoodCap: cap, silence: { min: 0, incident: false, owner: 'TRAIN-MANAGER', severity: 'P2' },
         kpi: { waitP50: null, waitPerSlot: null, conflictRate: null }, lane, ratchetHosts: [] } } };
   }
@@ -254,7 +254,7 @@ async function stageSlots(ctx: SimWorldScenarioContext): Promise<SimWorldScenari
       mkRevRow(atD, 3, 2, 2),
       mkRelRow(atD, 3 + (extra % 4), 1, 1),
     );
-    allSnap = stageSlotsTick({ now: atMs, policy, signalRows: allRows, prev: allSnap, hosts: gateHosts, testHosts: gateHosts, implHosts: handHosts, ghShareLeft: 0.8, review: { unblocked: ['terra', 'claude-acp'] } }).snapshot;
+    allSnap = stageSlotsTick({ now: atMs, policy, signalRows: allRows, prev: allSnap, hosts: gateHosts, testHosts: gateHosts.map(h => ({ ...h, ncpu: 16 })), implHosts: handHosts, ghShareLeft: 0.8, review: { unblocked: ['terra', 'claude-acp'] } }).snapshot;
   }
   const stTest = allSnap!.stages.test as StageSlotsSnapshotStage;
   const stImpl = allSnap!.stages.impl as StageSlotsSnapshotStage;
@@ -274,7 +274,7 @@ async function stageSlots(ctx: SimWorldScenarioContext): Promise<SimWorldScenari
       mkRelRow(atD, 3, 2, 1, { 'rehearsal-red': 1 }),
     );
   }
-  const downAll = stageSlotsTick({ now: T0 + 30 * MIN, policy, signalRows: failRows, prev: allSnap, hosts: gateHosts, testHosts: gateHosts, implHosts: handHosts, ghShareLeft: 0.8, review: { unblocked: ['terra', 'claude-acp'] } }).snapshot;
+  const downAll = stageSlotsTick({ now: T0 + 30 * MIN, policy, signalRows: failRows, prev: allSnap, hosts: gateHosts, testHosts: gateHosts.map(h => ({ ...h, ncpu: 16 })), implHosts: handHosts, ghShareLeft: 0.8, review: { unblocked: ['terra', 'claude-acp'] } }).snapshot;
   // test steps down 8 → 6 and stops at its floor 6 (#44766) · impl 6 → 4 · release 2 → 1
   if ((downAll.stages.test as StageSlotsSnapshotStage).cap !== 6 || (downAll.stages.impl as StageSlotsSnapshotStage).cap !== 4 || (downAll.stages.release as StageSlotsSnapshotStage).cap !== 1) return fail('ALL5-down', downAll);
   // Release stage respects gh_min_share_left (0.1)

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MISSION-WAVE-AUTO-LAUNCH-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21 MISSION-WAVE-AUTO-LAUNCH",
+      "reason": "Five ranked cells launch across three pads after contract restoration; receipts require running/done status, and unreadable status retains reservations without duplicate launches."
+    }
+  }
+}

@@ -14,11 +14,11 @@ export function registerProbeCommand(loop: Command): void {
         const r = await runHomeostasisCycle({ stateRoot });
         if (o.json) {
           console.log(JSON.stringify({ at: r.diagnosis.at, line: r.line, page: r.page, federation: r.diagnosis.federation, new: r.diagnosis.newFindings.map(f => f.key),
-            cleared: r.diagnosis.cleared, prescriptions: r.diagnosis.prescriptions, mail: r.mail, drills: r.drills, read: r.read, ms: r.ms }));
+            cleared: r.diagnosis.cleared, prescriptions: r.diagnosis.prescriptions, ...r.view, mail: r.mail, drills: r.drills, read: r.read, ms: r.ms }));
           return;
         }
         console.log(r.page);
-        console.log(`${r.line} · 새 징후 ${r.diagnosis.newFindings.length} · 처방 행 ${r.diagnosis.prescriptions.length} · 카드 ${r.mail.cards} · ${r.ms}ms · 읽음 ${r.read.bytes}B`);
+        console.log(`${r.line} · 새 징후 ${r.diagnosis.newFindings.length} · Prescription rows ${r.view.prescriptionRows.length} · 카드 ${r.mail.cards} · ${r.ms}ms · 읽음 ${r.read.bytes}B`);
       } catch (e) { console.error(`loop probe: ${e instanceof Error ? e.message : String(e)}`); process.exitCode = 1; }
     });
 }

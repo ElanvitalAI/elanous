@@ -1,5 +1,6 @@
 // `eln world host …` — HOSTS-FROM-REGISTRY-TAGS: the host / cloud VM registry's one CLI door (src/resource-ledger/host-registry.ts).
 //   ls [--tag <selector>] [--all] [--json]          read: active hosts (or every row) with effective tags · state · health
+//   ls --bodies                                     how many of each body every host can still start, and what stops the rest
 //   show <host> [--json]                            read: one row ⊕ its world-actor audit lines
 //   add <host> --tag t… --reason r [--kind vm|host] create (idempotent upsert · writers only)
 //   tag <host> [--add t…] [--remove t…] --reason r  update tags
@@ -68,7 +69,8 @@ export function registerHostSubcommands(world: Command): void {
     .option('--tag <selector>', 'tag selector: space = AND · | = OR · state:/health: terms override the active·ready default')
     .option('--all', 'every row (active ⊕ retired ⊕ removed), no selector default').option('--json')
     .option('--capability <id>', 'Require a fresh passing capability').option('--bundle <id>', 'Require a complete capability bundle')
-    .action(async (o: { tag?: string; all?: boolean; json?: boolean; capability?: string; bundle?: string }) => {
+    .option('--bodies', 'How many of each body every host can still start, and why not')
+    .action(async (o: { tag?: string; all?: boolean; json?: boolean; capability?: string; bundle?: string; bodies?: boolean }) => {
       const { capabilityView, describeCapabilities } = await import('../kit/host-readiness/capability.js');
       const rf = await import('../kit/resource-facts/index.js');
       const f = rf.resourceFacts({ fresh: true });
@@ -78,6 +80,7 @@ export function registerHostSubcommands(world: Command): void {
       const picked = selected.map(h => ({ ...h, ...capabilityView(h, now) }))
         .filter(h => (!o.capability || h.capabilities.includes(o.capability)) && (!o.bundle || h.bundles.includes(o.bundle)));
       if (o.json) { console.log(JSON.stringify(picked)); return; }
+      if (o.bodies) { const b = await import('../kit/fleet-conductor/body-room.js'); console.log(b.bodyRoomTable(o.tag || o.capability || o.bundle ? f.hosts.filter(x => picked.some(p => p.host === x.host)) : f.hosts, now, b.bodyRoomMaxAgeMin())); return; }
       if (!picked.length) { console.log(`no host matches ${o.tag ?? '(active · ready)'}`); return; }
       for (const h of picked) console.log(`${h.host.padEnd(26)} ${(h.state ?? 'active').padEnd(8)} ${(h.registryHealth ?? '-').padEnd(11)} ${(h.tags ?? []).join(' ')} · ${describeCapabilities(h)}`);
     });
@@ -98,6 +101,12 @@ export function registerHostSubcommands(world: Command): void {
       if (o.json) { console.log(JSON.stringify({ row: { ...row, ...view }, audit, proposals: props })); return; }
       console.log(`${row.host} · ${row.kind} · state ${row.state} · health ${row.health ?? '-'} · tags ${row.tags.join(' ') || '-'}`);
       console.log(describeCapabilities(view));
+      for (const [id, b] of Object.entries(view.bundleStatus)) {
+        if (b.satisfied) continue;
+        const gaps = [b.missing, b.alternativeMissing].filter(a => a.length).map(a => a.join('+')).join(' or ');
+        const reason = [b.repoLagExceeded && 'repository lag', gaps && 'missing ' + gaps].filter(Boolean).join(', ');
+        console.log(`  ${id} — ${b.enforced ? reason : 'pending enforcement'}`);
+      }
       const cap = (row.guardian.capacity ?? {}) as Record<string, unknown>;
       if (Object.keys(cap).length) console.log(`  capacity ${Object.entries(cap).map(([k, v]) => `${k}=${String(v)}`).join(' ')}`);
       for (const e of audit) if (e.event === 'world-actor') console.log(`  ${e.at} ${e.by} ${String(e.actor.meta?.registryOp ?? '-')} — ${String(e.actor.meta?.registryReason ?? e.actor.purpose ?? '')}`.slice(0, 220));

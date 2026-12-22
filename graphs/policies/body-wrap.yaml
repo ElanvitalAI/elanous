@@ -1,0 +1,30 @@
+# BODY-WRAP — why a step around a body refused, and the one repair ARG may append for it (내부 문서 `WEAVE-DYNAMIC-ELAN` §12).
+# Not repairs, whatever the reason: skipping a check (tests, types, review, security), wider rights, more budget or money, a merge.
+schema: 1
+live: 0                 # 1 = a refused push walks this graph · 0 = the loop in fleet-child-harness.ts (ops-value)
+only_goal: none         # with live 1: the one goal id that walks it · all = every goal (ops-value)
+max_same: 2             # the same repair for the same reason; the second one is told what the first one changed
+max_repairs: 4          # all repairs of one goal
+repair_wall_min: 15     # one repair by a body
+repairs_wall_min: 30    # from the first refusal, pushes and checks included: a seat is not held longer for repairs
+repairs_turns: 4        # body turns all repairs of one goal may use; the turns of the work itself are counted elsewhere
+# act: body = the same session repairs the same folder · retry = ask the step once more, nothing else · seat = another host or a
+# lighter body · prepare = repair the folder or the host set-up · continue = go on in the same session · evidence = one node that
+# collects the missing facts · collect = HQ fetches the branch the host kept · up = a person.
+# First match wins, so what a body must not touch comes first. `step` limits a row to those steps.
+reasons:
+  - { code: security, act: up, match: '^(security-result-refused|code-push-refused|workspace-requires-child-harness)' }
+  - { code: peer-unknown, act: collect, step: [push, pr], match: 'shipment-peer-mismatch' }
+  - { code: no-base, act: retry, step: [push], match: '^main-base-unresolved' }
+  - { code: outside-scope, act: body, step: [push], match: '^repair-diff-refused' }
+  - { code: public-export, act: body, step: [push], match: '^pre-push-PUBLIC-EXPORT-red' }
+  - { code: type-error, act: body, step: [push], match: 'error TS\d+' }
+  - { code: test-red, act: body, step: [push], match: '^\(fail\)|timed out after \d+' }
+  - { code: base-not-on-origin, act: prepare, step: [pr], match: 'draft PR .*base ' }
+  - { code: no-evidence, act: evidence, step: [pick, work], match: '(details|record|evidence)[^\n]{0,120}(missing|not present|absent)' }
+  - { code: no-seat, act: seat, step: [place], match: 'no room|no (remote )?slot|saturated' }
+  - { code: brain-unfit, act: seat, step: [place, start], match: 'incompatible-provider|fake-llm|no brain' }
+  - { code: folder, act: prepare, step: [prepare], match: 'File exists|must be run in a work tree|could not move to origin/main|unrelated histories|could not lock' }
+  - { code: wrong-universe, act: prepare, step: [start], match: 'exit 87' }
+  - { code: turn-cut, act: continue, step: [work], match: 'turn timeout|wallclock|budget exhausted' }
+  - { code: push-other, act: body, step: [push], match: '.' }

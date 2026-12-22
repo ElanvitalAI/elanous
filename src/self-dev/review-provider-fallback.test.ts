@@ -1,3 +1,4 @@
+import { resolveAcpBinPath } from '../acp/client.js';
 import { resolveModelAlias } from '../intelligence-map/model-alias.js';
 import { describe, expect, spyOn, test, afterAll } from 'bun:test';
 import { spawnSync } from 'node:child_process';
@@ -1011,7 +1012,12 @@ describe('ACP-BIN-RESOLVE — blocked binary classification, safe reviewer fallb
         ? { status: 0, stdout: proxyEnv }
         : { status: 0, stdout: JSON.stringify({ currentAccount: 'a', accounts: [{ name: 'a', type: 'oauth', status: 'active', disabled: false, quota: { unified5h: 0.2, unified7d: 0.1 } }] }) };
 
-      const avail = subscriptionReviewerAvailability(cct, 60, baseEnv, { runStatus, cwd: root });
+      // 215dfae339: the installed package wins over cwd; isolate both roots.
+      const deps = { runStatus, cwd: root,
+        resolveBin: (spec: Parameters<typeof resolveAcpBinPath>[0], env: Readonly<Record<string, string | undefined>>) =>
+          resolveAcpBinPath(spec, { env, cwd: root, packageRoot: root, configuredPath: null }),
+      };
+      const avail = subscriptionReviewerAvailability(cct, 60, baseEnv, deps);
       expect(avail.blocked).toBeUndefined();
       expect(avail.spawn?.resolvedCommand).toBe(binPath);
       expect(avail.spawn?.binResolution).toMatchObject({ ok: true, status: 'installed-node-modules', path: binPath });
@@ -1023,7 +1029,7 @@ describe('ACP-BIN-RESOLVE — blocked binary classification, safe reviewer fallb
         async () => { usedDefault = true; return 'VERDICT: PASS'; },
         async () => { usedAcp = true; return 'VERDICT: PASS\nMUST-FIX:\n'; },
         baseEnv,
-        { runStatus, cwd: root },
+        deps,
       );
       expect(usedAcp).toBe(true);
       expect(usedDefault).toBe(false);

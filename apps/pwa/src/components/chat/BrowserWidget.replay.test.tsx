@@ -95,3 +95,8 @@ test('«not yet» is not a dead end: the step\'s result naming the session makes
   await act(async () => root.render(createElement(BrowserWidget, { data: done, streaming: true })));
   expect(lines).toEqual(['elanous-browser-widget {"kind":"watch","call":"call-open"}', `elanous-browser-widget {"kind":"watch","session":"${session}","after":0}`]);
 });
+
+test('a completed recipe shows its measured revision and model-call badge', async () => {
+  await act(async () => root.render(createElement(BrowserWidget, { data: { ...data, chips: ['r2 · LLM 0'] }, streaming: false })));
+  expect(host.querySelector('[data-elanous-recipe-badge]')?.textContent).toBe('r2 · LLM 0');
+});

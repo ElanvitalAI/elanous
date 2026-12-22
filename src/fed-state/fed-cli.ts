@@ -1,8 +1,12 @@
+import { jointKpi, formatJointKpi } from '../kit/fleet-spot-kpi/index.js';
 import { readJudgeStage, judgeStageLine } from '../kit/judge-queue/stage-owner.js';
 // `eln fed record|kpi|show|backfill` — the one CLI over the fed-state ledger.
 import { readMainLandings } from './main-landings.js';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
+import { readFleetLandingKpi, formatFleetLandingKpi } from './fleet-landing-kpi.js';
 import { harvestKpiLine } from './harvest-kpi.js';
+import { policiesDir } from '../kit/ops-values/reader.js';
+import { formatOutputPerGbh, loadOutputPerGbhPolicy, outputPerGbhFromRoot } from './output-per-gbh.js';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -23,12 +27,20 @@ export function runFedRecordCli(type: string, opts: { seat?: string; cell?: stri
 }
 
 /** The optional advanced result cache covers ledger fields. The two live KPIs are read fresh. */
-export async function runFedKpiCli(opts: { window?: string; json?: boolean; advanced?: boolean }, deps?: {
+export async function runFedKpiCli(opts: { window?: string; json?: boolean; advanced?: boolean; section?: string }, deps?: {
   now?: () => Date;
+  readFleet?: () => import('./fleet-kpi.js').FleetEvidence;
   observeIdle: (now: Date) => Promise<import('./idle-live.js').IdleLiveResult | null>;
   readHands?: (now: Date) => Promise<readonly KpiHand[] | null>;
 }): Promise<number> {
   const now = deps?.now?.() ?? new Date();
+  if (opts.section) {
+    if (opts.section !== 'fleet') { console.error('Unknown KPI section. Available: fleet'); return 2; }
+    const { readFleetEvidence, fleetKpi, formatFleetKpi } = await import('./fleet-kpi.js');
+    const k = fleetKpi(deps?.readFleet?.() ?? readFleetEvidence(effectiveInstanceRoot()), now.getTime());
+    console.log(opts.json ? JSON.stringify(k) : formatFleetKpi(k));
+    return 0;
+  }
   const window = opts.window ?? '1h';
   const rc = await import('../fed-observe/run-control.js');
   const policy = rc.readRunControl();
@@ -55,7 +67,16 @@ export async function runFedKpiCli(opts: { window?: string; json?: boolean; adva
     k = fedKpi({ window, now, gitLands: false });
   }
   k = withSimulationKpi(k);
+  const fleetLandings = readFleetLandingKpi(effectiveInstanceRoot(), now.getTime());
+  const fleetSpot = jointKpi(effectiveInstanceRoot(), now.getTime());
+  // Guardian measured snapshots only; hosts without a fresh density producer remain unmeasured.
+  const { densityKpi } = await import('../worker/subagent-density.js');
+  const { resourceFacts } = await import('../kit/resource-facts/facts.js');
+  const subagentDensity = densityKpi(resourceFacts().hosts, now.getTime());
   const start = new Date(now.getTime() - parseWindow(window)), end = now;
+  const { capabilityKpi, capabilityLines } = await import('./capability-kpi.js');
+  const { defaultSeatStateRoot } = await import('../knowledge/docs-roots.js');
+  const capability = capabilityKpi(effectiveInstanceRoot(), defaultSeatStateRoot(), +start, +end);
   const reading = readMainLandings(effectiveInstanceRoot(), start, end);
   const landed = reading?.landed ?? null;
   const landedByLane = reading?.landedByLane ?? null;
@@ -94,6 +115,8 @@ export async function runFedKpiCli(opts: { window?: string; json?: boolean; adva
   const noPaneLine = `no-pane hands: ${idleFields.noPaneHands ?? 'unknown'} (RUN-DOCTOR)`;
   const stalledLine = idle ? `stalled holders: ${idle.stalledHolders.length}${idle.stalledHolders.length ? ` (${idle.stalledHolders.map(h => h.seat).join(',')})` : ''}` : 'stalled holders: UNMEASURED';
   // TRAIN-BUNDLE-FIRST (대표 12-07 11:0x): cars per landing train ⊕ one-car share of the land train run ledger (green checks · window).
+  const smartMerge = (await import('../land-graph/smart-merge/head-move.js')).headMoveKpi(effectiveInstanceRoot(), now.getTime(), k.hours);
+  const smartLine = smartMerge ? `Smart merge per hour · attempts ${smartMerge.attemptsPerHour} · success ${smartMerge.successPerHour} · clashes ${smartMerge.clashesPerHour} · carry rate ${smartMerge.carryRate ?? '?'} · median minutes ${smartMerge.medianMinutes ?? '?'}` : 'Smart merge UNMEASURED';
   const bundle = trainBundleLine(now, k.hours);
   const { savedSupplyWatermark } = await import('../kit/supply-watermark/kpi.js');
   const supplyWatermark = savedSupplyWatermark(effectiveInstanceRoot());
@@ -103,6 +126,7 @@ export async function runFedKpiCli(opts: { window?: string; json?: boolean; adva
   const { readTriggerHealthKpi, formatTriggerHealthKpi } = await import('../ops/overview-owner.js');
   const triggerHealth = readTriggerHealthKpi(effectiveInstanceRoot(), now);
   // PR-INVENTORY-KPI: the «PR 재고» stage (A = TC) as the situation reads it (pr-triage.json inventory · wants from the KPI tree)
+  const repairReady = (await import('../kit/immune/repair-ready.js')).repairReadyKpi(effectiveInstanceRoot(), now.getTime());
   const prInv = await (async () => {
     try {
       const inv = await import('../kit/pr-aging/inventory.js');
@@ -115,6 +139,15 @@ export async function runFedKpiCli(opts: { window?: string; json?: boolean; adva
       return { measures, line: inv.prInventoryLine(measures, wants) };
     } catch { return { measures: null, line: 'PR 재고 (PR-LEAD): UNMEASURED' }; }
   })();
+  const gbhPolicy = (() => {
+    try {
+      const { parse } = require('yaml') as typeof import('yaml');
+      const raw = parse(readFileSync(join(policiesDir(), 'capsule-output-per-gbh.yaml'), 'utf8')) as { output_per_gbh?: unknown };
+      return loadOutputPerGbhPolicy(raw.output_per_gbh);
+    } catch { return loadOutputPerGbhPolicy(null); }
+  })();
+  const outputPerGbh = outputPerGbhFromRoot(effectiveInstanceRoot(), +start, +end, gbhPolicy);
+  const outputPerGbhLine = formatOutputPerGbh(outputPerGbh);
   const judgeStage = readJudgeStage(join(effectiveInstanceRoot(), 'loop-agents/judge-butler'), now.getTime());
   const pipeline = (await import('../kit/stage-capacity/live.js')).pipelineBoard(effectiveInstanceRoot(), now.getTime());
   const stageSlots = (() => {
@@ -125,11 +158,15 @@ export async function runFedKpiCli(opts: { window?: string; json?: boolean; adva
           waitP50Min: wait === '-' ? null : Number(wait), change }));
     } catch { return null; }
   })();
+  const elsewhere = pipeline ? null : (await import('../hq/ledger-read-view.js')).ledgerNotHere('fed kpi');
   const board = pipeline ? [`Pipeline ${pipeline.at} | queue running room | wait p50/p90 min | per hour/target | owner door`,
-    ...pipeline.stages.map(s => `${s.id} ${s.red === null ? '?' : s.red ? 'RED' : 'OK'} | ${s.queue ?? '?'} ${s.running ?? '?'} ${s.room ?? '?'} | ${s.waitP50Min ?? '?'}/${s.waitP90Min ?? '?'} | ${s.throughputPerHour ?? '?'}/${s.targetPerHour} | ${s.owner} ${s.lever}`)] : ['Pipeline UNMEASURED'];
+    ...pipeline.stages.map(s => `${s.id} ${s.red === null ? '?' : s.red ? 'RED' : 'OK'} | ${s.queue ?? '?'} ${s.running ?? '?'} ${s.room ?? '?'} | ${s.waitP50Min ?? '?'}/${s.waitP90Min ?? '?'} | ${s.throughputPerHour ?? '?'}/${s.targetPerHour} | ${s.owner} ${s.lever}`)] : ['Pipeline UNMEASURED', ...(elsewhere ? [elsewhere.say] : [])];
+  let bodyRoom: string;
+  try { bodyRoom = (await import('../kit/fleet-conductor/body-room.js')).liveBodyRoomLine(now.getTime()); } catch (e) { bodyRoom = `body room: unknown (${String(e).slice(0, 80)})`; }
+  board.push(bodyRoom);
   if (stageSlots) board.push('Stage slots | queue | wait p50 min | latest change',
     ...stageSlots.map(s => `${s.stage} | ${s.queue ?? '-'} | ${s.waitP50Min ?? '-'} | ${s.change}`));
-  console.log(opts.json ? JSON.stringify({ ...k, pipeline, stageSlots, judgeStage, landed, landedPerHour, landedSource, landedByLane, ...idleFields, closedWithoutOp, supplyWatermark, supplyPickable: supplyPickable.line, pickablePerIdle: supplyPickable.value, triggerHealth, prInventory: prInv.measures, ...(bundle ? { landTrain: bundle.kpi, upgradeGap: bundle.upgradeGap ?? null } : { upgradeGap: null }), mode: opts.advanced ? 'advanced' : 'light', ...(note ? { note } : {}) }) : [...top, ...board, judgeStageLine(judgeStage), formatFedKpi(k).replace(/^idle-with-work hands: .*$/m, idleLine).replace(/^landed\/h: .*$/m, landedLine), contributionTable, noPaneLine, stalledLine, harvestKpiLine(effectiveInstanceRoot(), now.getTime(), k.hours), supplyWatermark, supplyPickable.line, formatTriggerHealthKpi(triggerHealth), prInv.line, ...(bundle ? [bundle.line] : []), bundle?.upgradeGapLine ?? 'upgrade gap: UNMEASURED', ...(note ? [note] : [])].join('\n'));
+  console.log(opts.json ? JSON.stringify({ ...k, ...(elsewhere ? { hqLedger: elsewhere } : {}), fleetLandings, fleetSpot, subagentDensity, smartMerge, capability, pipeline, bodyRoom, stageSlots, judgeStage, landed, landedPerHour, landedSource, landedByLane, ...idleFields, closedWithoutOp, supplyWatermark, supplyPickable: supplyPickable.line, pickablePerIdle: supplyPickable.value, triggerHealth, prInventory: prInv.measures, outputPerGbh, repair_to_ready_ratio: repairReady.repair_to_ready_ratio, ...(bundle ? { landTrain: bundle.kpi, upgradeGap: bundle.upgradeGap ?? null } : { upgradeGap: null }), mode: opts.advanced ? 'advanced' : 'light', ...(note ? { note } : {}) }) : [...top, ...board, smartLine, judgeStageLine(judgeStage), formatJointKpi(fleetSpot), subagentDensity.line, formatFedKpi(k).replace(/^idle-with-work hands: .*$/m, idleLine).replace(/^landed\/h: .*$/m, landedLine), ...capabilityLines(capability), contributionTable, noPaneLine, stalledLine, formatFleetLandingKpi(fleetLandings), harvestKpiLine(effectiveInstanceRoot(), now.getTime(), k.hours), outputPerGbhLine, supplyWatermark, supplyPickable.line, formatTriggerHealthKpi(triggerHealth), prInv.line, repairReady.line, ...(bundle ? [bundle.line] : []), bundle?.upgradeGapLine ?? 'upgrade gap: UNMEASURED', ...(note ? [note] : [])].join('\n'));
 
   return 0;
 }

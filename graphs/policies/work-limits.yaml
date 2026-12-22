@@ -1,0 +1,11 @@
+# WORK-LIMITS (SUBAGENT-NO-LIMITS, 0.4.24): how long one body and one command may run, for every kind of body.
+# The clocks used to live in eight files, so raising one let another cut the same work first. A value here is a FLOOR for
+# all of them: each reader uses max(its own number, this value). null = the reader keeps its own number.
+# Change them with `eln ops-value set work-limits.yaml#<key> <value>` on HQ. HQ sends the values in force with every body it starts
+# (ELANOUS_WORK_LIMITS), because a worker host has its own, usually empty, ledger. The body logs what it received
+# (`eln logs --category worker.limits`). Reader: src/worker/work-limits.ts.
+version: 1
+body_wall_min: null        # one goal in a subagent, a child harness or a mission
+command_default_sec: null  # a command that asks for no time of its own
+command_max_sec: null      # the most a command may ask for
+command_silent_sec: null   # a command that prints nothing this long is stopped

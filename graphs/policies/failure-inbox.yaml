@@ -1,14 +1,43 @@
 kinds: [test, main-red, pr, host, disk, vm, spot, brain-login, loop, other]
 heal_kinds: [host, disk, vm, spot, brain-login]
+# Conservative intake signals, using the existing HEAL kinds and the caller's target.
+# Multiple matching kinds remain other; explicit non-other kinds always win.
+kind_rules:
+  - { kind: disk, match: '\bENOSPC\b|no space left on device|\bEDQUOT\b|disk quota exceeded' }
+  - { kind: brain-login, match: '\b(invalid_grant|refresh_token_expired|refresh_token_reused)\b' }
+  - { kind: host, match: '\b(EHOSTUNREACH|ENETUNREACH)\b|no route to host' }
+# Evidence made only of these fields says which one failed, not what went wrong. Such a record opens no repair (detail.ts).
+instance_fields: [host, at, lostAt, goals, state, body, heartbeatAt, parent, cell]
 helpers: 4
+# Reserve the majority of the train-manager run timeout for supervision and finish.
+sweep_budget_sec: 30
+sweep_max_rows: 20
 failure_route_p50_min: 5
 failure_quick_min: 15
 failure_structural_min: 30
 failure_close_p50_min: 60
 failure_open_over_4h: 0
+# A failure seen this many times gets one STRUCTURAL P0 cell (promoteRepeatFailures).
+repeat_structural_min: 3
 failure_duplicate_merge_rate: 1
 doors:
   queue-drop: { match: 'direct land.*refus|recheck.*(spin|loop)', verdict: BOTH, ladder: surgery }
   retry-host: { match: 'gate host.*(down|lost|unavailable)', verdict: QUICK, ladder: quick-win }
   single-lane: { match: 'batch.*requeue', verdict: BOTH, ladder: medium }
   rollback: { match: 'train size.*regression', verdict: BOTH, ladder: quick-win }
+# Field owner gets the first window. Each unresolved rung gets the same bounded window.
+escalation_after_min: 15
+escalation:
+  coordinator: COS
+  infrastructure: GUARDIAN
+  operations: OP
+  irreversible: CEO
+# Handoffs are routing metadata, never additional failure kinds.
+handoffs:
+  cell-supply: { to: BRD, refs: [supply-refill] }
+  hand-assignment: { to: DSP, refs: [hand-assignment] }
+  resource-lease: { to: GUARDIAN, refs: [resource-lease] }
+
+close:
+  backfill_age_days: 14
+  bulk_max: 100

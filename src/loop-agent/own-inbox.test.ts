@@ -5,13 +5,19 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MsgStore } from '../msg/msg-store.js';
 import { busPost, readBus } from '../op-context-bus/bus.js';
-import { answerOwnInbox, busItemFor, oneLineReply, pendingOwnMail } from './own-inbox.js';
+import { answerOwnInbox, busItemFor, mailDigestItemIds, oneLineReply, pendingOwnMail } from './own-inbox.js';
 
 const root = mkdtempSync(join(tmpdir(), 'own-inbox-'));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 let n = 0;
 const fresh = () => { const dir = join(root, `u${++n}`); return { dir, store: new MsgStore(join(dir, 'msg', 'messages.db')) }; };
 const states = (s: MsgStore, id: number) => s.listReceipts({ messageId: id }).filter(r => r.recipient === 'COS').map(r => `${r.state}:${r.source}`);
+
+test('mail digest counts normal and urgent rows, never body mentions or refs', () => {
+  const text = '- b-first decision OP: see b-other [bus:b-hidden]\n- P0 b-next handoff TC: ready';
+  expect([...mailDigestItemIds(text)]).toEqual(['b-first', 'b-next']);
+  expect(mailDigestItemIds(null).size).toBe(0);
+});
 
 test('oneLineReply: the voice tail is dropped, lines join with « · », the mail id is cited once', () => {
   expect(oneLineReply('OP 대기열 3통.\n가장 오래된 #12\n— 근거: mail:7 · OP 비서실장(COS · L0 OP)', 7)).toBe('OP 대기열 3통. · 가장 오래된 #12 · 근거 msg:7');

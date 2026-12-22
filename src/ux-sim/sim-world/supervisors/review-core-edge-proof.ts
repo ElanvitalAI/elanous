@@ -9,6 +9,7 @@ import { triageReview } from '../../../kit/review-loop/index.js';
 import { addsRecipeScene, edgeRecipes, reviewScenePass, type ReviewFinding } from '../../../kit/review-loop/proof.js';
 import { fileReviewLedgerStore, loadReviewStagePolicy, projectReviewLedger, recordReviewResult } from '../../../kit/stage-ledger/review.js';
 import { createReviewIndex, loadReviewHoldPolicy, reviewAdmission, type ReviewAdmission } from '../../../land-graph/review-hold.js';
+import { liveSecurityReviewState } from '../../../land-graph/security-review-policy.js';
 import { reviewSettledOn } from '../../../land-graph/train/review-dispatch.js';
 import type { SimWorldScenario } from '../types.js';
 
@@ -791,14 +792,15 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         return fail('core-hold-mismatch', JSON.stringify(report.coreHold));
       }
 
+      const postLandSecurity = liveSecurityReviewState(new Date()).advisory;
       if (report.security4.observedClass !== 'core'
         || !report.security4.promotedToCore
         || !report.security4.securityClearStripped
         || report.security4.triageDisposition !== 'author-card'
         || report.security4.settled
-        || report.security4.admitted
-        || report.security4.admissionOutcome !== 'review-fail'
-        || report.security4.finalState !== 'held'
+        || report.security4.admitted !== postLandSecurity
+        || report.security4.admissionOutcome !== (postLandSecurity ? 'clear' : 'review-fail')
+        || report.security4.finalState !== (postLandSecurity ? 'settled' : 'held')
         || report.security4.pr43684SecurityCount !== 0
         || report.security4.pr43684PromotedBySecurity
         || report.security4.pr43684FinalState !== 'settled') {

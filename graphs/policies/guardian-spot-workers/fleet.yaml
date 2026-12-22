@@ -24,6 +24,10 @@ fleet:
   # retire → «zombie» → terminated mid-capsule). A ready spot absent from the world registry is retired only when it is ALSO quiet:
   # load/cpu below this (desk jobs and work processes already lift load to ≥ 1) and no fleet-conductor batch placed on it.
   # A busy zombie is a guard-deny row (observable) · max_life_h still ends it.
+  # SPOT-FIRST-WORK (대표 12-22 13:5x: do not buy spots that sit): a spot ready for warn_min without its first work names why
+  # (first-work-late event) · at ttl_min it is returned, even inside join_grace or while demand waits, and launches rest for
+  # failure_backoff_min. An unread work ledger restarts neither clock into a kill: it falls back to unused_ttl_min.
+  first_work: { warn_min: 20, ttl_min: 30 }
   zombie:
     unused_ttl_min: 120             # failed enrolment or continuously observed zero work, even at the floor (#46258)
     busy_load_per_cpu: 0.10
@@ -31,4 +35,5 @@ fleet:
 
 scale_up:
   step_max: 7                       # 12-07 demand jump from 5 to 12 in one tick within budget and quota
-  failure_backoff_min: 20           # failed launch, join or verification only
+  failure_backoff_min: 20           # failed launch, join or verification: that provider only · out of stock: that machine type and zone only
+  provider_stop: { failures: 3, hold_h: 6 }  # this many failures in a row for one reason stop that provider and raise one incident; one try after hold_h

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-BROWSER-FETCH-FIRST-READONLY-PROOF": {
+      "expect": "green",
+      "reason": "Read-only URL requests use HTTP without acquiring a browser, even on failure.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "entries": {
+    "worker/GOAL-CAPSULE-SNAPSHOT-POOL-V2-PROOF": {
+      "expect": "green",
+      "reason": "Eight concurrent acquires build once with eight ledger refs; per-capsule checkout mutation is RED.",
+      "greenSince": "2026-12-21"
+    },
+    "worker/GOAL-CAPSULE-SNAPSHOT-POOL-V2-PROOF-PREEMPT": {
+      "expect": "green",
+      "reason": "SIGKILL during export leaves no READY and no references; next acquire rebuilds.",
+      "greenSince": "2026-12-21"
+    },
+    "worker/GOAL-CAPSULE-SNAPSHOT-POOL-V2-PROOF-STALE": {
+      "expect": "green",
+      "reason": "Moving head retains held snapshot, warms head/cut/top-N, evicts only after releases.",
+      "greenSince": "2026-12-21"
+    },
+    "worker/GOAL-CAPSULE-SNAPSHOT-POOL-V2-PROOF-BUDGET": {
+      "expect": "green",
+      "reason": "Zero disk budget emits skipped rows and never invokes the builder.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

@@ -137,5 +137,5 @@ edges:
     on: outcome
     map: { recover: lesson, re-author: lesson, split: lesson, land-repair: lesson, needs-human: lesson, no-action: lesson }
   - { from: lesson, on: outcome, map: { ok: handoff, fail: handoff } }
-  - { from: handoff, on: outcome, map: { ok: aside, security: card } }
+  - { from: handoff, on: outcome, map: { ok: aside, security: card, rework: card } }
   - { from: card, on: outcome, map: { ok: needs-human, fail: needs-human } }

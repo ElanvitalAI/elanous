@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MISSION-WAVE-VERIFY-COLLECT-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21 MISSION-WAVE-VERIFY-COLLECT",
+      "reason": "Registered launches persist running verification; RESULT rows queue verified PR heads, preserve blocked work as cards, and check already-done against branch facts. Cross-pad HEAL and automatic V2 are not covered by this slice."
+    }
+  }
+}

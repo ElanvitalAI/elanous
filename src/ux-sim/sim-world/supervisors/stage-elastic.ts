@@ -20,8 +20,10 @@ export const caps = (snapshot: StageSlotsSnapshot): Record<Stage, number> => Obj
 ) as Record<Stage, number>;
 
 export function tick(world: StageSlotsWorld, rows: readonly unknown[], prev: StageSlotsSnapshot | null): StageSlotsSnapshot {
-  return stageSlotsTick({ now: world.now, policy, signalRows: rows, prev, hosts: world.hosts, testHosts: world.hosts,
-    implHosts: world.hosts, ghShareLeft: 0.8, review: { unblocked: ['terra', 'claude-acp'] } }).snapshot;
+  return stageSlotsTick({ now: world.now, policy, signalRows: rows, prev, hosts: world.hosts,
+    // Resource-aware pregate now needs 16 cores to supply four slots; land keeps its original 10-core fixture.
+    testHosts: world.hosts.map(h => ({ ...h, ncpu: 16 })),
+    implHosts: world.hosts, fleetRoom: world.hosts.length, ghShareLeft: 0.8, review: { unblocked: ['terra', 'claude-acp'] } }).snapshot;
 }
 
 export function row(stage: string, at: number, cap: number, waiting: number): Record<string, unknown> {

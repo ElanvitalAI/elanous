@@ -9,9 +9,9 @@ import { loadHostTagSchema } from '../kit/resource-facts/host-tags.js';
 import { resourceFacts, type HostFact } from '../kit/resource-facts/index.js';
 import { liveRoleCtx, liveWriteRows, originTipEpoch, sweepReadiness } from '../kit/host-readiness/live.js';
 import { liveReadinessGate, loadReadinessPolicy, readinessCurrent } from '../kit/host-readiness/index.js';
-import { loadVmRosterPolicy } from './vm-roster.js';
+import { loadVmRosterPolicy, parseWorkSignal } from './vm-roster.js';
 import { catchupStep, activeLease, liveDeps, loadFleet, parkBeforeRelease, withdrawMachine, nodeFacts, nodeLaunch, nodeJoin, nodeOnboard, nodeRetire, type SpotDeps, type SpotOffer } from './spot-workers.js';
-import { machineLifecycle, policy, type MachineEvent, type MachineDoors } from './machine-lifecycle.js';
+import { lifecycleHost, machineLifecycle, policy, type DiskGrowth, type MachineEvent, type MachineDoors } from './machine-lifecycle.js';
 import { tailnet, type Device } from './tailnet.js';
 export { tailnet } from './tailnet.js';
 // Legacy fixed workers have no spot owner mark. Bind the inventory to a single running ID before any effect.
@@ -25,10 +25,41 @@ const livePorts = {
   },
   hosts: (d: SpotDeps) => resourceFacts({ ledgerPath: d.worldLedgerPath, policyFile: d.readiness?.policyFile, fresh: true }).hosts,
 };
-/** Bridge grow: provider resize of the root volume, then growpart on the guest. Injected `run` is the only side effect. */
-export async function growRootVolume(run: typeof livePorts.run, id: string, targetGb: number, region?: string) {
-  if (!Number.isInteger(targetGb) || targetGb < 1 || targetGb > 4000) throw Error('Invalid grow target');
-  const regionArgs = region ? ['--region', region] : [];
+/** Guest half of a ladder step: idempotent, only ever enlarges. growpart rc 1 = nothing to grow. Scratch on tmpfs — the root may be full. */
+const GUEST_GROW = `R=$(findmnt -no SOURCE /); [ "$R" = /dev/root ] && R=$(readlink -f /dev/root)
+D=/dev/$(lsblk -no PKNAME "$R" | head -1); P=$(cat "/sys/class/block/$(basename "$R")/partition") || exit 3
+S=; [ "$(id -u)" = 0 ] || S="sudo -n"
+kb() { df -Pk / | awk 'NR==2 {print $2}'; }
+B=$(kb); $S env TMPDIR=/dev/shm growpart "$D" "$P"; [ $? -le 1 ] || exit 4
+if [ "$(findmnt -no FSTYPE /)" = xfs ]; then $S xfs_growfs /; else $S resize2fs "$R"; fi || exit 5
+echo "guest_kb=$B:$(kb)"`;
+type GuestSsh = (script: string) => Promise<{ status: number | null; stdout: string; stderr: string }>;
+/** Expand partition ⊕ filesystem to the volume · true = it gained space. SSM first; a VM without the agent is reached over ssh. */
+async function growGuest(run: typeof livePorts.run, id: string, regionArgs: string[], ssh?: GuestSsh): Promise<boolean> {
+  const gained = (out: string) => {
+    const m = /guest_kb=(\d+):(\d+)/.exec(out);
+    if (!m) throw Error('no size report');
+    return Number(m[2]) > Number(m[1]);
+  };
+  try {
+    const sent = JSON.parse(await run('aws', 'ssm', 'send-command', '--instance-ids', id, '--document-name', 'AWS-RunShellScript',
+      '--parameters', JSON.stringify({ commands: [GUEST_GROW] }), '--output', 'json', ...regionArgs))?.Command?.CommandId;
+    if (typeof sent !== 'string' || !sent) throw Error('not accepted');
+    const args = ['--command-id', sent, '--instance-id', id, ...regionArgs];
+    await run('aws', 'ssm', 'wait', 'command-executed', ...args);
+    return gained(String(JSON.parse(await run('aws', 'ssm', 'get-command-invocation', ...args, '--output', 'json')).StandardOutputContent ?? ''));
+  } catch (cause) {
+    if (!ssh) throw Error('Guest grow failed: ssm', { cause });
+    const r = await ssh(GUEST_GROW);
+    if (r.status !== 0) throw Error('Guest grow failed: ssm · ssh rc=' + r.status + ' ' + r.stderr.trim().slice(-80), { cause });
+    return gained(r.stdout);
+  }
+}
+/** One ladder step. The guest is finished first, so a volume that already grew is never resized again for the space it holds.
+ *  The provider's own modification state decides the cooldown — a refused resize is «later», not a failure. */
+export async function growRootVolume(run: typeof livePorts.run, id: string, next: (volumeGb: number) => number | null,
+  o: { region?: string; ssh?: GuestSsh; wait?: (ms: number) => Promise<void> } = {}): Promise<DiskGrowth> {
+  const regionArgs = o.region ? ['--region', o.region] : [];
   const described = JSON.parse(await run('aws', 'ec2', 'describe-instances', '--instance-ids', id, '--output', 'json', ...regionArgs));
   const instance = described.Reservations?.[0]?.Instances?.[0];
   const rootName = instance?.RootDeviceName;
@@ -37,19 +68,32 @@ export async function growRootVolume(run: typeof livePorts.run, id: string, targ
   if (instance?.InstanceId !== id || typeof volumeId !== 'string' || !volumeId.startsWith('vol-')) throw Error('Root volume unverified');
   const volume = JSON.parse(await run('aws', 'ec2', 'describe-volumes', '--volume-ids', volumeId, '--output', 'json', ...regionArgs)).Volumes?.[0];
   if (volume?.VolumeId !== volumeId || volume.State !== 'in-use') throw Error('Volume not in use');
-  const current = Number(volume.Size);
-  if (!Number.isInteger(current) || current < 1) throw Error('Volume size unverified');
-  if (current > targetGb) throw Error('Volume already larger');
-  if (current < targetGb) {
-    const modified = JSON.parse(await run('aws', 'ec2', 'modify-volume', '--volume-id', volumeId, '--size', String(targetGb), '--output', 'json', ...regionArgs));
-    const target = modified?.VolumeModification?.TargetSize;
-    if (target !== undefined && Number(target) !== targetGb) throw Error('Volume modify rejected');
+  const volumeGb = Number(volume.Size);
+  if (!Number.isInteger(volumeGb) || volumeGb < 1) throw Error('Volume size unverified');
+  const change = async (): Promise<string> => JSON.parse(await run('aws', 'ec2', 'describe-volumes-modifications', '--filters', 'Name=volume-id,Values=' + volumeId,
+    '--output', 'json', ...regionArgs)).VolumesModifications?.[0]?.ModificationState ?? '';
+  let targetGb: number | undefined;
+  try {
+    if (await growGuest(run, id, regionArgs, o.ssh)) return { outcome: 'expanded', volumeGb };
+    const target = next(volumeGb);
+    if (target === null) return { outcome: 'capped', volumeGb };
+    if (!Number.isInteger(target) || target <= volumeGb) throw Error('Invalid grow target');
+    targetGb = target;
+    if (['modifying', 'optimizing'].includes(await change())) return { outcome: 'cooldown', volumeGb, targetGb };
+    try {
+      await run('aws', 'ec2', 'modify-volume', '--volume-id', volumeId, '--size', String(target), '--output', 'json', ...regionArgs);
+    } catch (cause) {
+      const text = String((cause as { stderr?: string }).stderr ?? '') + String((cause as Error).message);
+      if (/VolumeModificationRateExceeded|IncorrectModificationState|maximum modification rate/i.test(text)) return { outcome: 'cooldown', volumeGb, targetGb };
+      throw cause;
+    }
+    // The guest sees the new size once the change leaves «modifying».
+    for (let i = 0; i < 24 && await change() === 'modifying'; i++) await (o.wait ?? Bun.sleep)(policy.poll_seconds * 1000);
+    if (!await growGuest(run, id, regionArgs, o.ssh)) throw Error('Volume resized, guest not expanded');
+    return { outcome: 'grown', volumeGb, targetGb };
+  } catch (cause) {
+    return { outcome: 'error', volumeGb, targetGb, error: cause instanceof Error ? cause.message : String(cause) };
   }
-  const guest = await run('aws', 'ssm', 'send-command', '--instance-ids', id, '--document-name', 'AWS-RunShellScript',
-    '--parameters', JSON.stringify({ commands: ['growpart /dev/nvme0n1 1 || growpart /dev/xvda 1', 'resize2fs /dev/nvme0n1p1 || resize2fs /dev/xvda1 || xfs_growfs /'] }),
-    '--output', 'json', ...regionArgs);
-  const commandId = JSON.parse(guest)?.Command?.CommandId;
-  if (typeof commandId !== 'string' || !commandId) throw Error('Guest grow not accepted');
 }
 async function checkDisks(run: typeof livePorts.run, id: string, region?: string) {
   const response = await run('aws', 'ec2', 'describe-instances', '--instance-ids', id, '--output', 'json',
@@ -98,12 +142,18 @@ export async function observeMachine(root: string, h: HostFact, event: MachineEv
     await (await import('./spot-workers.js')).nodeWatch(d);
     return;
   }
-  let net: Awaited<ReturnType<typeof tailnet>>, device: Device, terminate: () => Promise<void>;
-  const prepare = async () => {
+  let net: Awaited<ReturnType<typeof tailnet>> | undefined, device: Device, terminate: () => Promise<void>;
+  const prepare = async (retiring = false) => {
     if (loadVmRosterPolicy().protect.includes(old) || h.hq || !h.paidApproved) throw Error('Protected worker');
     if (worker) {
-      if (worker.state !== 'ready' || !worker.instanceId || !worker.tailnetIp) throw Error('Unverified worker');
-      if (worker.provider === 'aws') await checkDisks(ports.run, worker.instanceId, worker.region);
+      // A drain cut short leaves the row «draining» (12-22 aws9: every later attempt was refused without a name).
+      const interrupted = worker.state === 'draining' && worker.why === 'Machine lifecycle';
+      const missing = [worker.state !== 'ready' && !interrupted ? 'state=' + worker.state : '', worker.instanceId ? '' : 'instanceId',
+        worker.tailnetIp ? '' : 'tailnetIp'].filter(Boolean);
+      // Its replacement may already serve (aws9): a second one would raise the count, and nobody recorded which one it was.
+      if (interrupted && !retiring) throw Error('Interrupted drain without a recorded replacement');
+      if (missing.length) throw Error('Unverified worker: ' + missing.join(', '));
+      if (worker.provider === 'aws') await checkDisks(ports.run, worker.instanceId!, worker.region);
     } else if (h.preemptible) throw Error('Missing fleet identity');
     net = await ports.network();
     device = await net.lookup(old);
@@ -117,14 +167,24 @@ export async function observeMachine(root: string, h: HostFact, event: MachineEv
     const plan = writeHost({ host, op, kind: 'vm', by: 'loop:guardian', reason: 'Machine lifecycle ' + old, health, addTags }, { ledgerPath: d.worldLedgerPath });
     if (!['applied', 'noop'].includes(plan.result)) throw Error(plan.why);
   };
-  const tags = (h.tags ?? []).filter(t => !t.startsWith('cloud-name:'));
+  // The replacement's billing follows the offer it launched on, never the old row's tag.
+  const tags = (h.tags ?? []).filter(t => !t.startsWith('cloud-name:') && !t.startsWith('billing:'));
   const offers = [...d.policy.offers, ...d.policy.replaceOffers, d.policy.drillOffer];
   const offer = offers.find(o => worker ? o.id === worker.offerId : o.market === 'on-demand' && tags.includes('cloud:' + o.provider));
-  return machineLifecycle(root, worker ? { ...h, preemptible: worker.market === 'spot' } : h, event, {
+  // Fixed VMs are being reduced: the same machine type on spot first, the old offer only when spot has none.
+  const spotFirst = offer?.market === 'on-demand' ? [...offers.filter(o => o.market === 'spot' && o.provider === offer.provider && o.type === offer.type), offer]
+    : offer ? [offer] : [];
+  const ssh = d.readiness && ((script: string, ms = 120_000) => d.readiness!.ssh(old, script, ms));
+  /** Work the ledgers cannot see (an agent started over ssh). An unread signal is work: a retirement deletes the disk. */
+  const guestBusy = async () => {
+    const r = d.resAsync ? await d.resAsync('signal', old, 'machine-lifecycle') : d.res('signal', old, 'machine-lifecycle');
+    return r.status !== 0 || (parseWorkSignal(r.stdout, loadVmRosterPolicy())?.jobBusy ?? true);
+  };
+  return machineLifecycle(root, lifecycleHost(h, worker), event, {
     // FIXED-REPLACEMENT-STAYS-FIXED (12-21: aws6's replacement launched as a disposable spot row and the spot guard retired it
     // 5 min after live): a fixed VM (no spot fleet row, or a fixed one) is replaced by a fixed row — only the spot guard's own
     // disposable workers come back disposable.
-    ...enrollment(!worker || worker.fixed ? { ...d, fixed: true } : d, offer, h.roles, tags, () => ports.hosts(d), worker?.stage ?? 'replacement', prepare),
+    ...enrollment(!worker || worker.fixed ? { ...d, fixed: true } : d, spotFirst, h.roles, tags, () => ports.hosts(d), worker?.stage ?? 'replacement', prepare),
     async repair() {
       if (worker && worker.state !== 'ready' || h.registryHealth && !['ready', 'degraded'].includes(h.registryHealth))
         throw Error('Worker unavailable for repair');
@@ -133,7 +193,8 @@ export async function observeMachine(root: string, h: HostFact, event: MachineEv
     },
     async live(host) {
       if (loadFleet(d.root).workers.some(w => w.host === host && w.transport === 'gateway' && w.state === 'ready')) return;
-      if (host !== old) return write(host, 'add', 'ready', tags);
+      if (host !== old) return write(host, 'add', 'ready', [...tags,
+        loadFleet(d.root).workers.find(w => w.host === host)?.market === 'spot' ? 'billing:spot' : 'billing:ondemand']);
       if (worker && worker.state !== 'ready' || !d.readiness || !d.worldLedgerPath) throw Error('Worker unavailable');
       const plan = writeHost({ host, op: 'set', by: 'loop:guardian', reason: 'Readiness recovered', health: 'ready' }, {
         ledgerPath: d.worldLedgerPath, guard: row => row?.state === 'active' && row.health === h.registryHealth
@@ -159,31 +220,42 @@ export async function observeMachine(root: string, h: HostFact, event: MachineEv
       }
     },
     async withdraw() {
-      if (event.outcome === 'idle') await prepare();
+      if (!net) await prepare(true);
       write(old, 'set', 'degraded');
       if (worker) {
         withdrawMachine(d, worker);
         if (!worker.fixed && d.stateRoot) await parkBeforeRelease(d.stateRoot, old, +d.now);
       }
     },
-    busy: () => machineBusy(d, old),
+    busy: async () => machineBusy(d, old) || !!worker?.fixed && event.outcome !== 'unreachable' && await guestBusy(),
+    serving(fresh) {
+      const f = ports.hosts(d).find(x => x.host === fresh);
+      return f?.registryHealth === 'ready' && readinessCurrent(f)?.verdict === 'ready';
+    },
+    hold: () => write(old, 'set', 'degraded'),
+    ...(ssh ? { async reclaim() {
+      const r = await ssh(`PATH="${loadReadinessPolicy().sweep.pathPrefix}:$PATH"; export PATH
+eln capsule ws sweep --json >/dev/null 2>&1; echo "free_kb=$(df -Pk / | awk 'NR==2 {print $4}')"`, 300_000);
+      const kb = /free_kb=(\d+)/.exec(r.stdout)?.[1];
+      return kb ? Number(kb) / 1024 / 1024 : null;
+    } } : {}),
     retire() {
       write(old, 'retire');
       recordWorldEvents([{ event: 'world-actor', at: new Date().toISOString(), by: 'loop:guardian',
         actor: { id: 'vm:' + old, kind: 'vm', host: old, mode: 'owner', declaredState: 'off', meta: { registryState: 'retired', registryHealth: 'retired' } } }], d.worldLedgerPath);
     },
-    deleteDevice: () => net.remove(device),
+    deleteDevice: () => net!.remove(device),
     terminate: () => terminate(),
-    reuse: host => net.rename(host, device.name.split('.')[0]!),
+    reuse: host => net!.rename(host, device.name.split('.')[0]!),
     escalate: step => d.askOp?.('machine:' + old, 'Machine lifecycle stopped at ' + step + ' for ' + old + '. Check the ledger before retrying.'),
-    async growDisk(targetGb: number) {
-      if (!worker || worker.provider !== 'aws' || !worker.instanceId) throw Error('No AWS volume to grow');
-      await growRootVolume(ports.run, worker.instanceId, targetGb, worker.region);
+    async growDisk(next) {
+      if (worker?.provider !== 'aws' || !worker.instanceId) return { outcome: 'no-door', volumeGb: null };
+      return growRootVolume(ports.run, worker.instanceId, next, { region: worker.region, ssh });
     },
   });
 }
 
-function enrollment(d: SpotDeps, offer: SpotOffer | undefined, roles: HostFact['roles'], tags: string[],
+function enrollment(d: SpotDeps, offers: readonly SpotOffer[], roles: HostFact['roles'], tags: string[],
   hosts: () => readonly HostFact[], replacementStage: string, prepare?: () => Promise<void>):
   Pick<MachineDoors, 'provision' | 'join' | 'verify'> {
   const launch = { ...d, replacementStage, policy: { ...d.policy, onboard: {
@@ -192,11 +264,15 @@ function enrollment(d: SpotDeps, offer: SpotOffer | undefined, roles: HostFact['
   return {
     async provision() {
       await prepare?.();
-      if (!offer?.imageFamily) throw Error('Missing golden offer');
+      if (!offers.length || offers.some(o => !o.imageFamily)) throw Error('Missing golden offer');
       if (prepare) await nodeFacts(launch);
-      const out = await nodeLaunch(launch, offer);
-      if (out.outcome !== 'ok' || typeof out.host !== 'string') throw Error('Launch failed');
-      return out.host;
+      let why = '';
+      for (const offer of offers) {
+        const out = await nodeLaunch(launch, offer);
+        if (out.outcome === 'ok' && typeof out.host === 'string') return out.host;
+        why = String(out.why ?? out.outcome);
+      }
+      throw Error('Launch failed: ' + why);
     },
     async join(host) { if ((await nodeJoin(launch, host)).outcome !== 'ok') throw Error('Join failed'); },
     async verify(host) {
@@ -213,7 +289,7 @@ export function expansionDoors(d: SpotDeps, offer: SpotOffer | undefined, name: 
   tags: string[], hosts: () => readonly HostFact[]): MachineDoors {
   const forbidden = (): never => { throw Error('Scale-out has no old worker'); };
   return {
-    ...enrollment({ ...d, fixed: true, newHost: () => name }, offer, roles, tags, hosts, 'scale-out'),
+    ...enrollment({ ...d, fixed: true, newHost: () => name }, offer ? [offer] : [], roles, tags, hosts, 'scale-out'),
     live(host) {
       const plan = writeHost({ host, op: 'add', kind: 'vm', by: 'loop:guardian', reason: 'Scale-out', health: 'ready',
         addTags: tags }, { ledgerPath: d.worldLedgerPath });

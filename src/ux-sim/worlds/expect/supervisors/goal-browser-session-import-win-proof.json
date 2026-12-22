@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-BROWSER-SESSION-IMPORT-WIN-PROOF": {
+      "expect": "green",
+      "reason": "The extension reads exactly the shared tab without copying cookies.",
+      "greenSince": "2026-12-22"
+    },
+    "supervisors/BROWSER-SESSION-IMPORT-WIN-MOVED": {
+      "expect": "green",
+      "reason": "A different origin is refused before any page read.",
+      "greenSince": "2026-12-22"
+    },
+    "supervisors/BROWSER-SESSION-IMPORT-WIN-MULTIPLE": {
+      "expect": "green",
+      "reason": "Multiple matching shares require the person to choose one.",
+      "greenSince": "2026-12-22"
+    }
+  }
+}

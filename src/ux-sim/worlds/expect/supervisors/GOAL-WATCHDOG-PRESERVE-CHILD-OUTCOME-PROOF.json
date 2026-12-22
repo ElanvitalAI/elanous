@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-WATCHDOG-PRESERVE-CHILD-OUTCOME-PROOF": {
+      "expect": "green",
+      "reason": "Real body door preserves child result; watchdog diagnostics cannot satisfy the deliverable contract.",
+      "greenSince": "2026-12-21"
+    },
+    "supervisors/WATCHDOG-CHILD-DENIED": {
+      "expect": "green",
+      "reason": "Real body door preserves child result; watchdog diagnostics cannot satisfy the deliverable contract.",
+      "greenSince": "2026-12-21"
+    },
+    "supervisors/WATCHDOG-CHILD-DONE": {
+      "expect": "green",
+      "reason": "Real body door preserves child result; watchdog diagnostics cannot satisfy the deliverable contract.",
+      "greenSince": "2026-12-21"
+    },
+    "supervisors/WATCHDOG-RESTART-CHILD-DONE": {
+      "expect": "green",
+      "reason": "Real body door preserves child result; watchdog diagnostics cannot satisfy the deliverable contract.",
+      "greenSince": "2026-12-21"
+    },
+    "supervisors/WATCHDOG-RESTART-CHILD-FAILED": {
+      "expect": "green",
+      "reason": "Real body door preserves child result; watchdog diagnostics cannot satisfy the deliverable contract.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

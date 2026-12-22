@@ -1,3 +1,5 @@
+import { subagentTimeoutBudget, watchSubagentTimeout, type SubagentTimeoutReason, type TimeoutClock } from '../agent/subagent-timeout.js';
+import { debug } from '../debug/log.js';
 // HETERO-M2-BODY-HANDLER — `handler:body`: ONE in-process handler through which a graph node picks the body that does its work
 // (hetero-body@1 · graphs/contracts/hetero-body.yaml doors · graphs/policies/copilot-goal.yaml bodies).
 // S: every body had its own path — copilot drove codex/claude/agy through `eln mission run`, the native body through `eln agent --json`,
@@ -13,6 +15,7 @@
 //    Output past the policy's inline line → written to a file and the receipt names its path (the #42575 rule: never truncated).
 // 세 얼굴: 관측 = the receipt (part · body · door · ok · artifacts · handoff · runId ⊕ tried) / 판단 근거 = the contract ⊕ the body rows /
 //          수복과 인계 = a refused handoff names its file · an unavailable body hands the node to the next body by fit.
+import { superviseSubagent } from './subagent-watchdog.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { accessSync, closeSync, constants as fsConstants, existsSync, fstatSync, openSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -37,6 +40,8 @@ export interface BodyHandlerPolicy {
 }
 
 export interface BodyDoorRequest {
+  readonly verb?: string;
+  readonly size?: string;
   readonly body: string;
   readonly door: HeteroDoor;
   readonly goal: string;
@@ -52,8 +57,14 @@ export interface BodyDoorRequest {
   readonly node: string;
   readonly signal?: AbortSignal;
   readonly focusedTest?: string;
+  /** Trusted, pinned verb capability. No general tool inheritance for this request. */
+  readonly verbTools?: {
+    specs: import('../llm/tool-spec.js').LLMToolSpec[];
+    dispatch: (name: string, args: Record<string, unknown>) => Promise<unknown>;
+  };
 }
 export interface BodyDoorResult {
+  readonly abortReason?: SubagentTimeoutReason;
   /** unavailable / rate-limit → the next body by fit · error / timeout → the node fails. */
   readonly ended: 'ok' | 'error' | 'timeout' | 'unavailable' | 'rate-limit';
   readonly text: string;
@@ -61,6 +72,8 @@ export interface BodyDoorResult {
   readonly handoff?: HandoffReference | null;
   /** The BODY's own sign-in failed (set by the door only from the body's own start/protocol error — never from the work's text). */
   readonly signedOut?: boolean;
+  /** Supervisor receipts are observations, never child deliverables. */
+  readonly diagnostics?: readonly string[];
 }
 export type BodyDoor = (req: BodyDoorRequest) => Promise<BodyDoorResult>;
 
@@ -207,7 +220,7 @@ export function liveFallbackWeights(): Record<string, number> | null {
 }
 
 type Snap = Map<string, string>;
-function snapshot(dir: string, { ignore, rootIgnore }: BodyHandlerPolicy, skip: string): Snap {
+function snapshot(dir: string, { ignore, rootIgnore }: BodyHandlerPolicy, skip: readonly string[]): Snap {
   // the copilot folder snapshot (bytes · sha256 · the policy's ignore list) — the same receipt rule copilot writes
   const out: Snap = new Map();
   const walk = (at: string, rel: string) => {
@@ -216,7 +229,7 @@ function snapshot(dir: string, { ignore, rootIgnore }: BodyHandlerPolicy, skip: 
     for (const n of names) {
       const r = rel ? `${rel}/${n}` : n;
       const p = join(at, n);
-      if (p === skip) continue;
+      if (skip.includes(p)) continue;
       let st;
       try { st = statSync(p); } catch { continue; }
       if (st.isDirectory()) {
@@ -330,7 +343,7 @@ export function createBodyHandler(deps: BodyHandlerDeps = {}): InProcessHandler 
       if (row.bin && !installed(row.bin)) { tried.push({ body, ended: 'unavailable', why: tryReason(`${row.bin} is not on PATH`, c) }); continue; }
       // the body's output folder is part of its work (ELANOUS_ELAN_ARTIFACTS) — only the handoff tree itself is never re-collected
       const handoffTree = join(input.artifactsDir, c.handoff.dir.split('/')[0]!);
-      const before = snapshot(input.workdir, policy, handoffTree);
+      const before = snapshot(input.workdir, policy, [handoffTree]);
       const snapshotDir = incoming ? mkdtempSync(join(tmpdir(), 'body-handoff-')) : null;
       let r: BodyDoorResult;
       try {
@@ -350,14 +363,14 @@ export function createBodyHandler(deps: BodyHandlerDeps = {}): InProcessHandler 
         const handoffIn = handoffRef?.manifestPath ?? null;
         const env = { ...(handoffIn ? { [c.handoff.envIn]: handoffIn } : {}), [c.handoff.envOut]: input.artifactsDir };
         r = await doors[door]({ body, door, goal, ...(testPath ? { focusedTest: testPath } : {}), workdir: input.workdir, artifactsDir: input.artifactsDir, env, handoffIn, handoffRef,
-          timeoutMs: policy.timeoutMs, runId: ctx.runId, node: ctx.nodeId, ...(ctx.signal ? { signal: ctx.signal } : {}) });
+          verb: str(node.verb) ?? undefined, size: str(node.size) ?? undefined, timeoutMs: policy.timeoutMs, runId: ctx.runId, node: ctx.nodeId, ...(ctx.signal ? { signal: ctx.signal } : {}) });
       } finally {
         if (snapshotDir) rmSync(snapshotDir, { recursive: true, force: true });
       }
       const ended = r.ended !== 'error' ? r.ended : probeReasonOf(c, r.text)?.class === 'rate-limit' ? 'rate-limit' : r.signedOut === true ? 'unavailable' : r.ended;
       tried.push(ended === 'ok' ? { body, ended } : { body, ended, why: tryReason(r.text, c) });
       if (ended === 'unavailable' || ended === 'rate-limit') continue;
-      const after = snapshot(input.workdir, policy, handoffTree);
+      const after = snapshot(input.workdir, policy, [handoffTree, ...(r.diagnostics ?? [])]);
       const decision = verdict || focusedTest ? r.text.trim() : null;
       if (ended === 'ok' && decision !== null) {
         if (decision !== 'PASS' && decision !== 'FAIL') {
@@ -413,9 +426,9 @@ export function createBodyHandler(deps: BodyHandlerDeps = {}): InProcessHandler 
       }
       const ok = ended === 'ok' && handoffLines.length === 0;
       return { ok: true, outcome: ok ? 'done' : 'failed',
-        result: { part: ctx.nodeId, body, door, ok, artifacts, handoff: handoff?.manifestPath ?? null, handoff_ref: handoff, runId: ctx.runId,
+        result: { ...(r.abortReason ? { abort_reason: r.abortReason } : {}), part: ctx.nodeId, body, door, ok, artifacts, handoff: handoff?.manifestPath ?? null, handoff_ref: handoff, runId: ctx.runId,
           ...(outputPath ? { output_path: outputPath } : { text: r.text }) },
-        evidence: { handler: 'body', tried, ...(envelopesBy.length ? { envelopes_by_handler: envelopesBy } : {}), ...(handoffLines.length ? { refusals: handoffLines } : {}), ...(input.handoffIn ? { handoff_in: input.handoffIn } : {}) } };
+        evidence: { handler: 'body', tried, ...(r.diagnostics ? { diagnostics: r.diagnostics } : {}), ...(envelopesBy.length ? { envelopes_by_handler: envelopesBy } : {}), ...(handoffLines.length ? { refusals: handoffLines } : {}), ...(input.handoffIn ? { handoff_in: input.handoffIn } : {}) } };
     }
     return { ok: false, outcome: 'failed', error: `no body could run the node: ${tried.map((t) => `${t.body} ${t.ended}`).join(' · ')}`, evidence: { handler: 'body', tried } };
   };
@@ -508,13 +521,39 @@ type AgentDispatch = (args: Record<string, unknown>, opts: import('../skills/too
 
 /** Only graph workers participate in the hand draw. Keep the inherited brain on other draws or a missing login. */
 export function graphSubagentDoor(dispatch: AgentDispatch, grok: import('../llm/types.js').LLMProvider,
-  weights: Readonly<Record<string, number>>, payerCurve: (payer: string) => number): BodyDoor {
+  weights: Readonly<Record<string, number>>, payerCurve: (payer: string) => number, clock?: TimeoutClock): BodyDoor {
   return async req => {
+    const controller = new AbortController();
+    const parentAbort = () => controller.abort(req.signal?.reason);
+    if (req.signal?.aborted) parentAbort();
+    else req.signal?.addEventListener('abort', parentAbort, { once: true });
+    let monitor: ReturnType<typeof watchSubagentTimeout> | undefined;
+    let reason: SubagentTimeoutReason | undefined;
+    let removeAbort = () => {};
+    const diagnostics = [join(req.artifactsDir, `watchdog-${randomUUID()}`)];
     try {
+      controller.signal.throwIfAborted();
+      const budget = subagentTimeoutBudget(req.verb ?? (req.focusedTest ? 'verify' : undefined), req.size);
+      const stopped = new Promise<never>((_, reject) => {
+        const onAbort = () => reject(controller.signal.reason);
+        controller.signal.addEventListener('abort', onAbort, { once: true });
+        removeAbort = () => controller.signal.removeEventListener('abort', onAbort);
+      });
+      // Attach immediately: cancellation can arrive during dynamic imports below.
+      void stopped.catch(() => {});
+      monitor = watchSubagentTimeout(budget, req.workdir, r => {
+        reason = r;
+        debug.log('agent.timeout', 'aborted', { ...r, runId: req.runId, node: req.node }, { level: 'warn' });
+        controller.abort(r);
+      }, clock);
       const { weightedPick } = await import('../kit/resource-facts/llm-mix.js');
       const picked = weightedPick(weights, Object.keys(weights), `${req.runId}:${req.node}`);
       const useGrok = picked === 'grok' && payerCurve('grok') > 0 && grok.available();
-      // Without a tool dispatchAgent is text-only. The verifier can only run the
+      // Verification keeps its immutable-handoff capability; ordinary work inherits
+      // the CLI coding catalog, bound to this node's assigned worktree (never process.cwd()).
+      const { buildCliAgentTools } = await import('../cli/agent-cli.js');
+      const { getUserConfig } = await import('../user-config.js');
+      // The verifier can only run the
       // fixed focused-test graph on the immutable handoff, never a supplied shell command.
       const focused = req.focusedTest && req.handoffRef;
       let execution: Promise<string> | undefined;
@@ -526,29 +565,62 @@ export function graphSubagentDoor(dispatch: AgentDispatch, grok: import('../llm/
           mkdirSync(workdir);
           const result = await runGraph(join(import.meta.dir, '../../graphs/work/focused-test.yaml'), {
             quiet: true, input: { ask: req.focusedTest, context: { workdir, artifacts: req.artifactsDir, handoff_ref: req.handoffRef } },
-            deps: { root }, signal: req.signal,
+            deps: { root }, signal: controller.signal,
           });
           return result.status === 'done' ? 'PASS' : 'FAIL';
         } finally { rmSync(root, { recursive: true, force: true }); }
       };
-      const r = await dispatch({ description: `${req.node} (${req.runId})`, prompt: handoffBrief(req), run_in_background: false,
-        ...(req.focusedTest ? { isolation: 'cwd' } : {}) },
-        { awaitResult: true, ...(req.focusedTest ? { cwd: req.workdir } : {}),
-          ...(focused ? {
+      controller.signal.throwIfAborted();
+      // SUBAGENT-TIMEOUT-POLICY-LONGRUN: the policy budget (not part_timeout_ms) bounds the supervised child.
+      const supervised: AgentDispatch = focused ? dispatch : (args, opts) => superviseSubagent(dispatch, args, { ...opts,
+        signal: AbortSignal.any([...(opts.signal ? [opts.signal] : []), AbortSignal.timeout(budget.wallMs)]) },
+        diagnostics[0]!);
+      let refused: string | undefined;
+      const r = await Promise.race([stopped, supervised({ description: `${req.node} (${req.runId})`, prompt: handoffBrief(req), run_in_background: false,
+        isolation: 'cwd' },
+        { awaitResult: true, cwd: req.workdir, onChildProgress: () => monitor?.progress(),
+          ...(req.verbTools ? {
+            exactToolCatalog: true,
+            onChildToolCall: ({ name }: { name: string }) => {
+              if (!req.verbTools!.specs.some(t => t.name === name))
+                refused = 'Undeclared verb tool refused: ' + name.replace(/[\r\n]/g, ' ');
+            },
+            inheritGeneralPurposeToolCatalog: true,
+            buildChildToolCatalog: (cwd: string) => ({
+              workingDirectory: cwd, specs: req.verbTools!.specs,
+              dispatch: async (name: string, args: Record<string, unknown>) => {
+                if (!req.verbTools!.specs.some(t => t.name === name)) {
+                  refused = 'Undeclared verb tool refused: ' + name.replace(/[\r\n]/g, ' ');
+                  throw new Error(refused);
+                }
+                return req.verbTools!.dispatch(name, args);
+              },
+            }),
+          } : focused ? {
             hostTools: [{ name: 'Bash', description: 'Run only the requested bun test on the handoff',
               parameters: { type: 'object', properties: { command: { type: 'string', enum: [`bun test ./${req.focusedTest}`] } }, required: ['command'] } }],
             dispatchTool: async (name: string, args: Record<string, unknown>) => {
               if (name !== 'Bash' || args.command !== `bun test ./${req.focusedTest}`) throw new Error('Only the focused test is allowed');
               return execution ??= verify();
             },
-          } : {}),
-          ...(useGrok ? { provider: grok } : {}), ...(req.signal ? { signal: req.signal } : {}) });
+          } : {
+            inheritGeneralPurposeToolCatalog: true,
+            buildChildToolCatalog: (cwd: string) => buildCliAgentTools(getUserConfig(), undefined, cwd),
+          }),
+          ...(useGrok ? { provider: grok } : {}), signal: controller.signal })]);
+      controller.signal.throwIfAborted();
+      if (refused) return { ended: 'error', text: refused, diagnostics };
       if (focused && (!execution || await execution !== String(r.output).trim())) {
-        return { ended: 'error', text: 'The verification reply lacks a matching focused test result' };
+        return { ended: 'error', text: 'The verification reply lacks a matching focused test result', diagnostics };
       }
-      return { ended: 'ok', text: String(r.output ?? '') };
+      return { ended: 'ok', text: String(r.output ?? ''), diagnostics };
     } catch (e) {
-      return { ended: 'error', text: e instanceof Error ? e.message : String(e) };
+      if (reason) return { ended: 'timeout', text: `Subagent ${reason.clock} timeout; workspace retained for resume`, abortReason: reason, diagnostics };
+      return { ended: 'error', text: e instanceof Error ? e.message : String(e), diagnostics };
+    } finally {
+      monitor?.dispose();
+      removeAbort();
+      req.signal?.removeEventListener('abort', parentAbort);
     }
   };
 }

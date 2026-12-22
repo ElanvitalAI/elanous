@@ -281,9 +281,10 @@ describe('coding surface — shell 실행 tool 노출', () => {
       })) as { taskId: string };
 
       const spawnOpts = spawn.mock.calls[0]?.[0];
-      expect(agentSpawnEvents()).toEqual([expect.objectContaining({ data: expect.objectContaining({ tools: ['ChildRead'], noTools: false }) })]);
+      // Mandatory discovery tools may be appended; inherited tools and their dispatcher must survive.
+      expect(agentSpawnEvents()).toEqual([expect.objectContaining({ data: expect.objectContaining({ tools: expect.arrayContaining(['ChildRead']), noTools: false }) })]);
       expect(buildChildToolCatalog).toHaveBeenCalledTimes(1);
-      expect(spawnOpts?.tools).toEqual(childTools);
+      expect(spawnOpts?.tools).toEqual(expect.arrayContaining(childTools));
       // #36673 wraps the catalog dispatcher so nested Agent calls route back through
       // dispatchAgent with parent linkage — the spawn sees the wrapper, not the raw
       // catalog dispatch. Dispatcher preservation is proven by the forwarding below.
@@ -300,7 +301,7 @@ describe('coding surface — shell 실행 tool 노출', () => {
         agentDispatchTool: dispatchTool,
       }));
       expect(buildChildToolCatalog).toHaveBeenCalledTimes(1);
-      expect(spawn.mock.calls[1]?.[0]?.tools).toEqual(hostTools);
+      expect(spawn.mock.calls[1]?.[0]?.tools).toEqual(expect.arrayContaining(hostTools));
       // Same #36673 wrapper on the no-catalog fallback — non-Agent calls forward
       // to the parent dispatcher (the catalog dispatch is never built here).
       await spawn.mock.calls[1]?.[0]?.dispatchTool?.('Read', { file_path: 'parent.ts' });

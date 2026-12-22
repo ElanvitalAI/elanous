@@ -67,6 +67,9 @@ async function intake(repairWorks: boolean) {
     assert.equal(probes, 2);
     assert.deepEqual(actions, ['fixed-kit']);
     assert.equal(tick.processed, 1);
+    assert('immune_self_heal_rate' in tick);
+    assert.equal(tick.immune_self_heal_rate, repairWorks ? 1 : null);
+    assert.equal(tick.immune_self_healed_incidents, repairWorks ? 1 : 0);
     assert.equal(tick.resolved, repairWorks ? 1 : 0, readFileSync(join(root, 'loop-agents/heal/heal-actions.jsonl'), 'utf8'));
     assert.equal(failures(root).find(r => r.id === id)?.status, repairWorks ? 'closed' : 'routed');
     assert.equal((facts()[0]?.capability as Record<string, { ok: boolean }>)?.gate_runtime?.ok, repairWorks);

@@ -1,12 +1,19 @@
 // bun src/rtcu/reversible-run.ts config-change < change.ps1
+// Apply on the target Windows PC: bun src/rtcu/reversible-run.ts --apply config-change change.ps1
+// Observation: VM card + apply outcome. Basis: receipt digest + explicit confirmation.
+// Recovery: unverified PC execution consumes approval and asks for inspection; it is never retried.
 // The ledger supplies the carrier, VM and base name. Only a verified outcome and script digest leave the guest.
+import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { createInterface } from 'node:readline/promises';
 import { createHash, randomUUID } from 'node:crypto';
+import { importVmResult } from './vm-result-import.js';
 import { prlTransportOptions, runnerPolicy } from '../land-graph/win-receipt-runner-policy.js';
 import {
   baseSnapshot, carrierSh, guest, prlRun, prlTarget, prlVmLock, type CarrierSh, type PrlRun,
 } from '../land-graph/win-scenario-prlctl-transport.js';
 import type { SelectedVmHost } from './cross-os-one-mac.js';
-import { runReversibly } from './reversible-computer.js';
+import { applyToRealPc, runReversibly, type ReversibleCard } from './reversible-computer.js';
 
 export async function runReversibleScript(kind: string, script: string, options: {
   ledgerPath?: string;
@@ -68,7 +75,64 @@ export async function runReversibleScript(kind: string, script: string, options:
   }
 }
 
-if (import.meta.main) {
+/** Local bindings are read separately from the VM card; the guest never chooses PC paths.
+ * bun src/rtcu/reversible-run.ts import-result bindings.json diff-id --confirm < card.json
+ */
+export async function importReversibleResult(input: string, bindingsPath: string, diffId: string, confirmed: boolean) {
+  try {
+    return await importVmResult(JSON.parse(input), { confirmed, diffId }, JSON.parse(readFileSync(bindingsPath, 'utf8')));
+  } catch {
+    return { applied: false, why: 'Provide a valid result card and local target bindings' };
+  }
+}
+
+/** One in-memory approval session: retain the original script, export only the VM card/receipt. */
+export async function confirmReversibleScript(card: ReversibleCard, script: string, ports: {
+  confirm: (card: ReversibleCard) => Promise<boolean>;
+  execute: (script: string) => Promise<void>;
+}) {
+  if (card.status !== 'done' || !card.restore?.withinTarget || !card.receipt?.sha256
+    || card.receipt.sha256 !== createHash('sha256').update(script).digest('hex')) {
+    return { applied: false, why: 'no verified VM receipt for this script' };
+  }
+  // The UI receives a copy, never the authority-bearing card or executable content.
+  const confirmed = await ports.confirm(structuredClone(card));
+  return applyToRealPc(card, { confirmed }, async () => ports.execute(script));
+}
+
+if (import.meta.main && process.argv[2] === '--apply') {
+  // File input leaves stdin available for an explicit local-PC confirmation.
+  // This door executes on this Windows PC only; no remote target can be substituted after approval.
+  if (process.platform !== 'win32' || !process.stdin.isTTY || !process.argv[4]) {
+    throw Error('Use --apply <kind> <script.ps1> in an interactive terminal on the target Windows PC');
+  }
+  const script = readFileSync(process.argv[4], 'utf8');
+  const card = await runReversibleScript(process.argv[3] ?? '', script);
+  console.log(JSON.stringify(card));
+  const outcome = await confirmReversibleScript(card, script, {
+    async confirm() {
+      const terminal = createInterface({ input: process.stdin, output: process.stdout });
+      try { return await terminal.question('VM verified. Apply this script once to this PC? Type APPLY: ') === 'APPLY'; }
+      finally { terminal.close(); }
+    },
+    async execute(body) {
+      const policy = runnerPolicy();
+      const command = `$ErrorActionPreference='Stop'; & { ${body}\n }; if (!$? -or $LASTEXITCODE) { exit 1 }`;
+      const result = spawnSync(policy.prl.pwsh, ['-NoProfile', '-NonInteractive', '-EncodedCommand',
+        Buffer.from(command, 'utf16le').toString('base64')], {
+        env: process.env, timeout: policy.timeout_sec * 1000, stdio: 'ignore', windowsHide: true,
+      });
+      if (result.error || result.status !== 0) throw Error('PC execution unverified');
+    },
+  });
+  console.log(JSON.stringify(outcome));
+  process.exitCode = outcome.applied ? 0 : 1;
+} else if (import.meta.main && process.argv[2] === 'import-result') {
+  const result = await importReversibleResult(await Bun.stdin.text(), process.argv[3] ?? '', process.argv[4] ?? '',
+    process.argv.length === 6 && process.argv[5] === '--confirm');
+  console.log(JSON.stringify(result));
+  process.exitCode = result.applied ? 0 : 1;
+} else if (import.meta.main) {
   const card = await runReversibleScript(process.argv[2] ?? '', await Bun.stdin.text());
   console.log(JSON.stringify(card));
   process.exitCode = card.status === 'done' ? 0 : 1;

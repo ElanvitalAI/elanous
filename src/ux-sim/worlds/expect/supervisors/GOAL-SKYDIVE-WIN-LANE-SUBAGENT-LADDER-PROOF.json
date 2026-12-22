@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SKYDIVE-WIN-LANE-SUBAGENT-LADDER-PROOF": {
+      "expect": "green",
+      "reason": "L0 plans, OS-matched L3 pulls and L1 verifies join one run receipt; subagents receive no device port.",
+      "greenSince": "2026-12-21"
+    },
+    "supervisors/GOAL-SKYDIVE-WIN-LANE-SUBAGENT-LADDER-PROOF-OFFLINE": {
+      "expect": "green",
+      "reason": "An offline worker preserves the exact plan; reconnect resumes without replanning.",
+      "greenSince": "2026-12-21"
+    },
+    "supervisors/GOAL-SKYDIVE-WIN-LANE-SUBAGENT-LADDER-PROOF-FAILED": {
+      "expect": "green",
+      "reason": "Confirmed non-application retries once, then latches one needs-human card.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

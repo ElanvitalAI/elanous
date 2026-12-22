@@ -26,6 +26,8 @@ export interface SimWorldPackRow {
   /** E4-SCENE-DESKTOP-DEPS: repo-relative workspace packages whose own deps the scene loads (e.g. apps/desktop) — a remote
    *  isolated run (e4-evidence · sim-scene) installs exactly these. Absent = root deps only. */
   readonly packages?: readonly string[];
+  /** SCENE-TOOL-MISSING: executables the scene runs (e.g. typst). A host without one measured nothing (scene-tools.ts). */
+  readonly tools?: readonly string[];
 }
 export interface SimWorldPack {
   readonly schema: 1;

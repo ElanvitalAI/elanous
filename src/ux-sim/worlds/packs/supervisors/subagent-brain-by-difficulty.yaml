@@ -1,0 +1,17 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-SUBAGENT-BRAIN-BY-DIFFICULTY-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-SUBAGENT-BRAIN-BY-DIFFICULTY-PROOF.ts
+  - id: SUBAGENT-BRAIN-HEAVY
+    module: src/ux-sim/sim-world/supervisors/GOAL-SUBAGENT-BRAIN-BY-DIFFICULTY-PROOF.ts
+  - id: SUBAGENT-BRAIN-QUOTA
+    module: src/ux-sim/sim-world/supervisors/GOAL-SUBAGENT-BRAIN-BY-DIFFICULTY-PROOF.ts
+  - id: SUBAGENT-BRAIN-REPEATED-FAILURE
+    module: src/ux-sim/sim-world/supervisors/GOAL-SUBAGENT-BRAIN-BY-DIFFICULTY-PROOF.ts
+  - id: SUBAGENT-BRAIN-ALL-OUT
+    module: src/ux-sim/sim-world/supervisors/GOAL-SUBAGENT-BRAIN-BY-DIFFICULTY-PROOF.ts
+  - id: SUBAGENT-BRAIN-EXPLICIT-ABORT
+    module: src/ux-sim/sim-world/supervisors/GOAL-SUBAGENT-BRAIN-BY-DIFFICULTY-PROOF.ts
+  - id: SUBAGENT-BRAIN-INHERITED-ABORT
+    module: src/ux-sim/sim-world/supervisors/GOAL-SUBAGENT-BRAIN-BY-DIFFICULTY-PROOF.ts

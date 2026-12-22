@@ -1,0 +1,7 @@
+# Shared meter belongs to WEAVE-PERCEIVE-AV-ADAPTER (ops-value monthly cap).
+meter: perceive.av
+allowed_engines: [sharp, ffmpeg, Manim, Three.js, Chatterbox]
+denied_engines: [Remotion, Fish Speech, AudioCraft, AudioCraft weights]
+duration_tolerance_seconds: 0.1
+black_seconds: 0.3
+max_peak_db: -1

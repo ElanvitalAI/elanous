@@ -1,0 +1,50 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FLEET-ROOM-BY-BODY-COST-PROOF": {
+      "expect": "green",
+      "reason": "12-22: eight missions running, RAM and cores left. The host still takes more. RED before: a count of five closed it and the running RAM was charged twice.",
+      "greenSince": "2026-12-22 FLEET-ROOM-BY-BODY-COST"
+    },
+    "supervisors/FLEET-ROOM-BY-BODY-COST-JUST-PLACED": {
+      "expect": "green",
+      "reason": "L2: a mission placed after the measurement is still charged in full.",
+      "greenSince": "2026-12-22 FLEET-ROOM-BY-BODY-COST"
+    },
+    "supervisors/FLEET-ROOM-BY-BODY-COST-ROOT-DISK": {
+      "expect": "green",
+      "reason": "A fixed server without a data disk takes subagents and child harnesses on its root disk, as many as the space holds. RED before.",
+      "greenSince": "2026-12-22 FLEET-ROOM-BY-BODY-COST"
+    },
+    "supervisors/FLEET-ROOM-BY-BODY-COST-ROOT-DISK-LOW": {
+      "expect": "green",
+      "reason": "L2: the same server with its root disk near the floor takes nothing and says so.",
+      "greenSince": "2026-12-22 FLEET-ROOM-BY-BODY-COST"
+    },
+    "supervisors/FLEET-ROOM-BY-BODY-COST-LITTLE-RAM": {
+      "expect": "green",
+      "reason": "L2: a full server names what is short (free RAM, not a batch count).",
+      "greenSince": "2026-12-22 FLEET-ROOM-BY-BODY-COST"
+    },
+    "supervisors/FLEET-ROOM-BY-BODY-COST-MSB1-17-46": {
+      "expect": "green",
+      "reason": "12-22 replay: 32 cores, 327 GiB free, eight bodies. Four more in admission and in the stage cap (0 on the old code).",
+      "greenSince": "2026-12-22 FLEET-ROOM-BY-BODY-COST"
+    },
+    "supervisors/FLEET-ROOM-BY-BODY-COST-CLOSED-HOST": {
+      "expect": "green",
+      "reason": "L2: goals on a closed host, and several goals in one batch, do not use up the room of an open host.",
+      "greenSince": "2026-12-22 FLEET-ROOM-BY-BODY-COST"
+    },
+    "supervisors/FLEET-ROOM-BY-BODY-COST-MANY-SETTLED": {
+      "expect": "green",
+      "reason": "L2: as many settled missions as cores, RAM and cores left. Admission and the stage cap still take more.",
+      "greenSince": "2026-12-22 FLEET-ROOM-BY-BODY-COST"
+    },
+    "supervisors/FLEET-ROOM-BY-BODY-COST-ROOT-DISK-UNKNOWN": {
+      "expect": "green",
+      "reason": "L2: nobody measured the free disk. The host takes no body and says so.",
+      "greenSince": "2026-12-22 FLEET-ROOM-BY-BODY-COST"
+    }
+  }
+}

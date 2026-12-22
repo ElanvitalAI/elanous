@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/GOAL-SUBAGENT-CAPSULE-CLEANUP-RECEIPT-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A failed body keeps one folder; the receipt names it with its reason and expiry, and the collector removes it only when it expires."
+    },
+    "fleet/SUBAGENT-CAPSULE-CLEANUP-RECEIPT-LIGHT": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A finished body without a writable folder reports nothing left."
+    }
+  }
+}

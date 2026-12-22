@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-M5-BODY-ROTATE-LADDER-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21 M5-BODY-ROTATE-LADDER",
+      "reason": "Real body handler rotates native → child harness → subagent → mission on synthetic unavailability and rate limits; each success stops rotation with a verified handoff; exhaustion fails with reasons. Process lifecycle cases are n/a: no child processes are spawned."
+    }
+  }
+}

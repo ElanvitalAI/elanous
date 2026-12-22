@@ -42,7 +42,7 @@ export async function reapHands(root: string, views: readonly HandView[], now: n
   const remember = (e: Episode) => episodes.set(JSON.stringify([e.seat, e.address, e.since]), e);
   if (existsSync(checkpoint)) {
     const previous = JSON.parse(readFileSync(checkpoint, 'utf8'));
-    if (previous.window === window) return { kpi: previous.kpi as Record<string, number>, breach: Boolean(previous.breach),
+    if (previous.window === window) return { kpi: previous.kpi as Record<string, number | null>, breach: Boolean(previous.breach),
       detail: String(previous.detail), managed: new Set<string>(previous.managed) };
   }
   if (existsSync(log)) for (const line of readFileSync(log, 'utf8').split('\n')) if (line) remember(JSON.parse(line));
@@ -142,7 +142,8 @@ export async function reapHands(root: string, views: readonly HandView[], now: n
             if (e.released) { row.action = 'resume-close'; return result('resume'); }
             if (kind === 'session-dead' && detected && !e.probe && !/working/i.test(v.activity ?? v.status?.state ?? '')) { row.action = 'harvest-stop-spawn'; return result('reap'); }
             if (!e.probe) { row.action = 'recover'; return result('probe'); }
-            if (progress > e.probe || d.committed?.(v, e.probe) || (v.heartbeat ?? 0) > e.probe || since > now && !e.request || JSON.stringify(cells) !== JSON.stringify(e.cells)) {
+            // A live heartbeat is not work progress; it must not reset the recovery deadline.
+            if (progress > e.probe || d.committed?.(v, e.probe) || JSON.stringify(cells) !== JSON.stringify(e.cells)) {
               finish('recovered'); return result('wait');
             }
             if (now < Math.min(e.probe + grace, e.since + limit * minute)) return result('wait');
@@ -191,16 +192,17 @@ export async function reapHands(root: string, views: readonly HandView[], now: n
   const durations = rows.filter(e => e.reaped).map(e => (e.ended! - e.since) / minute).sort((a,b) => a-b);
   const attempts = rows.filter(e => e.attempted);
   // Count settled episodes, failed actions and overdue waits. Sending a request alone is not a heal.
+  // An empty outcome window is unmeasured, not a successful recovery.
   const outcomes = rows.filter(e => e.healed || e.reaped || e.error || !e.ended && now - e.since > limit * minute);
   const kpi = {
-    heal_success_ratio: outcomes.length ? outcomes.filter(e => e.healed || e.reaped).length / outcomes.length : 1,
+    heal_success_ratio: outcomes.length ? outcomes.filter(e => e.healed || e.reaped).length / outcomes.length : null,
     stuck_hand_reap_minutes: durations[Math.ceil(durations.length * 0.9) - 1] ?? 0,
     stuck_hands_open: new Set(rows.filter(e => !e.ended).map(e => e.seat)).size,
     harvested_commit_ratio: attempts.length ? attempts.filter(e => e.saved?.length).length / attempts.length : 1,
   };
   mkdirSync(home, { recursive: true });
   writeFileSync(join(home, 'hand-reap-kpi.json'), JSON.stringify(kpi));
-  const kpis = [kpi.heal_success_ratio < policy.heal_success_ratio_min! && 'heal_success_ratio',
+  const kpis = [kpi.heal_success_ratio !== null && kpi.heal_success_ratio < policy.heal_success_ratio_min! && 'heal_success_ratio',
     kpi.stuck_hand_reap_minutes > limit && 'stuck_hand_reap_minutes',
     kpi.stuck_hands_open > policy.stuck_hands_open_max! && 'stuck_hands_open',
     kpi.harvested_commit_ratio < Math.min(1, Math.max(0, pn('harvested_commit_ratio_min'))) && 'harvested_commit_ratio'].filter(Boolean);

@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-OFFICE-FANOUT-JOB-PROOF": {
+      "expect": "green",
+      "reason": "Four installs and verification, one failure, policy concurrency and one summary with screenshots.",
+      "greenSince": "2026-12-21 OFFICE-FANOUT-JOB"
+    },
+    "supervisors/OFFICE-FANOUT-HOST-LOSS": {
+      "expect": "green",
+      "reason": "Disconnected PC stops before screen execution; peer results survive.",
+      "greenSince": "2026-12-21 OFFICE-FANOUT-JOB"
+    },
+    "supervisors/OFFICE-FANOUT-STOP-AND-UAC": {
+      "expect": "green",
+      "reason": "UAC and stop latch at admission prevent all screen effects and hand off to a person.",
+      "greenSince": "2026-12-21 OFFICE-FANOUT-JOB"
+    },
+    "supervisors/OFFICE-FANOUT-INVALID-INPUT": {
+      "expect": "green",
+      "reason": "Invalid selectors and API-after-screen plans are refused before effects; API-only plan never opens screen.",
+      "greenSince": "2026-12-21 OFFICE-FANOUT-JOB"
+    }
+  }
+}

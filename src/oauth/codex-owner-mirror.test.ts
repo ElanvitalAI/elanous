@@ -548,6 +548,15 @@ describe('collectCodexMirrorCredentials (REMOTE-MIRROR-SKIP-UNUSABLE 11-05)', ()
   });
 });
 
+/** HQ's answer for this fixture host: the default account may bill credits (without an answer it is refused · CODEX-PAID-REFUSE-UNREAD). */
+function hqAllowsDefault(root: string): string {
+  const file = join(root, 'hq-allows-default.jsonl');
+  const at = new Date();
+  writeFileSync(file, `${JSON.stringify({ event: 'llm-override', op: 'set', id: 'ovr-fixture', by: 'OP', at: at.toISOString(),
+    scope: 'openai-codex:default', action: 'credits_allow', why: 'fixture', until: new Date(at.getTime() + 3_600_000).toISOString() })}\n`);
+  return file;
+}
+
 for (const [kind, title] of [
   ['access-only', 'an access-only derived child without real mode reads the host mirror'],
   ['test-state', 'an unmarked derived child with a test-state root reads the host mirror'],
@@ -588,7 +597,8 @@ for (const [kind, title] of [
       assert.equal(codexOwnerMirrorAuthPath(), ${JSON.stringify(expected)});
       assert.equal(readCodexOwnerMirrorForRun().storePath, ${JSON.stringify(expected)});
       assert.equal(codexOAuthAvailable(), true);
-      assert.deepEqual(readdirSync(${JSON.stringify(capsule)}), before);
+      // the account policy loader notes its revision; the login store itself stays untouched
+      assert.deepEqual(readdirSync(${JSON.stringify(capsule)}).filter(f => !['context-bus', 'resource-facts'].includes(f)), before);
     `;
     const probe = spawnSync(process.execPath, ['-e', script, '--', '--config-dir', capsule], {
       cwd: home,
@@ -599,7 +609,7 @@ for (const [kind, title] of [
           ELANOUS_REMOTE_CODEX_MIRROR_PATH: explicitMirror, ELANOUS_LLM_MODE: 'real',
           ELANOUS_TEST_HOME: capsule, ELANOUS_HARNESS_ENTRANCE: 'fleet-child-harness',
         } : {}),
-        ELANOUS_CODEX_ACCOUNT: 'default',
+        ELANOUS_CODEX_ACCOUNT: 'default', RESOURCE_FACTS_LEDGER: hqAllowsDefault(home),
       },
       encoding: 'utf8',
     });

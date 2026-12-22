@@ -1,0 +1,6 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-RTCU-VOICE-WAKE-WORD-PROOF, module: src/ux-sim/sim-world/supervisors/rtcu-voice-wake-word.ts }
+  - { id: RTCU-VOICE-WAKE-WORD-NONFINAL, module: src/ux-sim/sim-world/supervisors/rtcu-voice-wake-word.ts }
+  - { id: RTCU-VOICE-WAKE-WORD-CLOSED, module: src/ux-sim/sim-world/supervisors/rtcu-voice-wake-word.ts }

@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-BROWSER-SAFETY-KPI-TABLE-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-BROWSER-SAFETY-KPI-TABLE-PROOF.ts }

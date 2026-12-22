@@ -17,6 +17,7 @@ export interface LaneHost {
   /** The guardian's last 1-min load and core count for the host (world registry host facts) · absent / null = unmeasured. */
   readonly load1?: number | null;
   readonly ncpu?: number | null;
+  readonly ramGb?: number | null;
 }
 export interface LanePlan {
   /** Open hosts, the least busy first, with the land slots each gives. */
@@ -44,14 +45,19 @@ export const measuredRoom = (h: LaneHost, headroom: number | null, unmeasuredSha
 };
 
 /** The land slots one host gives: min(slots_per_host — or the measured room when the policy has none —, free host-slot leases). */
-type LaneRoomPolicy = Pick<RemoteLanePolicy, 'slotsPerHost'> & Partial<Pick<RemoteLanePolicy, 'headroom' | 'unmeasuredCpuShare' | 'unmeasuredSlotsPerHost' | 'roomBasis' | 'overloadLine'>> & { testReserve?: boolean };
+type LaneRoomPolicy = Pick<RemoteLanePolicy, 'slotsPerHost'> & Partial<Pick<RemoteLanePolicy, 'ramGbPerSlot' | 'coresPerSlot' | 'headroom' | 'unmeasuredCpuShare' | 'unmeasuredSlotsPerHost' | 'roomBasis' | 'overloadLine'>> & { testReserve?: boolean };
 export const hostRoom = (h: LaneHost, p: LaneRoomPolicy): number => {
   if (!h.ok) return 0;
   const capacity = p.roomBasis === 'capacity' && typeof p.overloadLine === 'number' ? { overloadLine: p.overloadLine } : null;
   const measured = measuredRoom(h, p.headroom ?? null, p.unmeasuredCpuShare ?? null, capacity);
   const unmeasured = p.headroom == null || typeof h.ncpu !== 'number' || !Number.isFinite(h.ncpu) || h.ncpu <= 0
     || typeof h.load1 !== 'number' || !Number.isFinite(h.load1);
-  const per = p.slotsPerHost ?? (unmeasured ? p.unmeasuredSlotsPerHost ?? measured : measured);
+  const defaultPer = p.slotsPerHost ?? (unmeasured ? p.unmeasuredSlotsPerHost ?? measured : measured);
+  // Resource measurements only lower the registered per-host default; missing facts preserve it.
+  const resourceBound = (value: number | null | undefined, perSlot: number | undefined) =>
+    typeof value === 'number' && Number.isFinite(value) && value >= 0 && perSlot !== undefined
+      ? Math.floor(value / perSlot) : defaultPer;
+  const per = Math.min(defaultPer, resourceBound(h.ramGb, p.ramGbPerSlot), resourceBound(h.ncpu, p.coresPerSlot));
   const overloadBound = capacity && typeof h.load1 === 'number' && typeof h.ncpu === 'number' && h.ncpu > 0 && h.load1 / h.ncpu > capacity.overloadLine ? 0 : per;
   const free = h.capacity === null ? per : h.capacity - h.active;
   // Existing hand leases may predate the reserve. Only their share is reclaimed, never other consumers' slots.

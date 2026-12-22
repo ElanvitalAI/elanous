@@ -9,7 +9,7 @@ import { loadRelayPolicy, parseHqRelayRef, relayBrainFor, type RelayPolicy } fro
 const ROOT = join(import.meta.dir, '../../..');
 const live = loadRelayPolicy(join(ROOT, 'graphs/policies/llm/mix.yaml'));
 
-/** One capsule's turn as server.ts admits it: asked backend first, then the rest of order · first grant wins. */
+/** One capsule's turn as server.ts admits it: the asked backend first, then the ones the brain door names (here: policy order). */
 async function ask(adm: RelayAdmission, policy: RelayPolicy, capsule: string): Promise<{ backend: string | null; result: AdmitResult }> {
   const asked = parseHqRelayRef(relayBrainFor(policy, 'spot-capsule', false).model ?? '')!.backend;
   const order = [asked, ...policy.order.filter(id => id !== asked)];

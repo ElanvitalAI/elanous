@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MOTION-EDITABLE-SOURCE-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21 MOTION-EDITABLE-SOURCE",
+      "reason": "Token edits render one of five scenes; other frame bytes remain identical; incomplete delivery, denied engines and unconsented content are rejected."
+    }
+  }
+}

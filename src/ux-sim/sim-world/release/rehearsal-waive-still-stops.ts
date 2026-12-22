@@ -4,7 +4,7 @@ import type { SimWorldScenario } from '../types.js';
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'RELEASE-REHEARSAL-WAIVE-STILL-STOPS',
-  title: 'An unsuccessful rehearsal receipt and empty release notes remain advisory at cut in both profiles',
+  title: 'An unsuccessful rehearsal receipt remains advisory at cut in both profiles',
   async run(ctx) {
     const version = '0.4.3';
     const clock = {
@@ -27,7 +27,6 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         start: step => started.push(step.id),
         alive: () => true,
         post: () => 'synthetic-card',
-        readNextNotes: () => '## What you get\n<!-- pending -->\n',
         probes: {
           now: () => now, watch: async () => null, mtimeMs: () => null,
           readJson: () => ({ ok: false }), readLines: () => [],
@@ -47,9 +46,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       };
       ctx.recorder.event('release.cut-advisories', evidence);
       if (evidence.profile !== profile || evidence.hardStop !== null || evidence.ledgerStop || evidence.cutStarts !== 1
-        || !evidence.cutWarnings.some(warning => typeof warning === 'string' && warning.startsWith('rehearsal-receipt:') && warning.includes('ok=false'))
-        || !evidence.cutWarnings.includes('release/next.md: What you get is empty or missing')) {
-        return { ok: false, reason: 'Cut did not start with both advisories recorded', diff: JSON.stringify(evidence) };
+        || !evidence.cutWarnings.some(warning => typeof warning === 'string' && warning.startsWith('rehearsal-receipt:') && warning.includes('ok=false'))) {
+        // The empty «What you get» advisory moved from the cut to the notes step (#46315, needs: cut) — not checked here.
+        return { ok: false, reason: 'Cut did not start with the rehearsal advisory recorded', diff: JSON.stringify(evidence) };
       }
     }
     return { ok: true };

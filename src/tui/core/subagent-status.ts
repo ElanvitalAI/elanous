@@ -85,13 +85,24 @@ export function resolveTuiSubagentStatus(
   };
 }
 
-/** Read current Worker Registry projection from the active AgentWorkerBridge (if wired). */
+const recent = new WeakMap<AgentWorkerBridge, { readonly at: number; readonly projection: SubagentUxProjection }>();
+
+/** The ledger projection, reread when the last one is `maxAgeMs` old. Each read walks every worker row, and a turn asks on every frame (TUI-BUSY-CPU). */
+function projectionOf(bridge: AgentWorkerBridge, maxAgeMs: number, now: number): SubagentUxProjection {
+  const last = recent.get(bridge);
+  if (last && now >= last.at && now - last.at < maxAgeMs) return last.projection;
+  const projection = bridge.uxProjection();
+  recent.set(bridge, { at: now, projection });
+  return projection;
+}
+
+/** Read current Worker Registry projection from the active AgentWorkerBridge (if wired). `maxAgeMs` 0 (default) always rereads. */
 export function readTuiSubagentStatusFromBridge(
   bridge: AgentWorkerBridge | null | undefined,
   parentOrSessionIds: readonly (string | null | undefined)[],
   localActiveChildren: number,
-  options?: { readonly painted?: boolean; readonly maxLines?: number },
+  options?: { readonly painted?: boolean; readonly maxLines?: number; readonly maxAgeMs?: number },
 ): TuiSubagentStatusView {
   if (!bridge) return { wipCount: localActiveChildren, runningChildrenCount: localActiveChildren, footerLines: [] };
-  return resolveTuiSubagentStatus(bridge.uxProjection(), parentOrSessionIds, localActiveChildren, options);
+  return resolveTuiSubagentStatus(projectionOf(bridge, options?.maxAgeMs ?? 0, performance.now()), parentOrSessionIds, localActiveChildren, options);
 }

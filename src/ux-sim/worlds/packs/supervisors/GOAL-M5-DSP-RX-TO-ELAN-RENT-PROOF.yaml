@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-M5-DSP-RX-TO-ELAN-RENT-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-M5-DSP-RX-TO-ELAN-RENT-PROOF.ts }

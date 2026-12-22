@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-M5-SPOT-PREEMPT-REHIRE-PROOF": {
+      "expect": "green",
+      "reason": "Synthetic preemption enters the real watch and supply graphs: drain, retire, and exactly one distinct ready replacement; repeated delivery does not duplicate supply.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

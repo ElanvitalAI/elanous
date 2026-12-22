@@ -439,7 +439,7 @@ export function runDoor(d: DoorAction, vars: Readonly<Record<string, string>>, f
 }
 
 // ── measure: every act is judged after outcome_after_min ─────────────────────────────────────────────────────────────────
-export interface ActRow { readonly at: string; readonly action: string; readonly target: string; readonly ok: boolean; readonly line: string; readonly via: 'brain' | 'auto' }
+export interface ActRow { readonly at: string; readonly action: string; readonly target: string; readonly ok: boolean; readonly line: string; readonly via: 'brain' | 'auto'; readonly hypotheses?: readonly HypothesisEvidence[] }
 export interface OutcomeRow { readonly at: string; readonly action: string; readonly target: string; readonly actAt: string; readonly outcome: 'healed' | 'no-effect' | 'failed' }
 /** Acts past `afterMin` with no outcome yet → healed (its choice left the table) · no-effect (still offered) · failed (the act failed). Pure. */
 export function dueOutcomes(acts: readonly ActRow[], judged: ReadonlySet<string>, stillOffered: (action: string, target: string) => boolean, nowMs: number, afterMin: number,
@@ -451,35 +451,51 @@ export function dueOutcomes(acts: readonly ActRow[], judged: ReadonlySet<string>
 }
 
 // ── suspect: verify each hypothesis (read-only check · a substring confirms it) → act on the confirmed ones ───────────────────
-export interface SuspectResult { readonly confirmed: readonly string[]; readonly refuted: readonly string[]; readonly acted: readonly string[]; readonly line: string }
+export interface HypothesisEvidence {
+  readonly id: string;
+  readonly hypothesis: string;
+  readonly owner: string;
+  readonly verify: readonly string[];
+  readonly status: number | null;
+  readonly verdict: 'confirmed' | 'refuted' | 'unobserved';
+  readonly remediation?: readonly string[];
+  readonly actionStatus?: number | null;
+}
+export interface SuspectResult { readonly hypotheses: readonly HypothesisEvidence[]; readonly unobserved: readonly string[]; readonly confirmed: readonly string[]; readonly refuted: readonly string[]; readonly acted: readonly string[]; readonly line: string }
 export function hypothesesFor(p: WorldRowsPolicy, target: string): { owner: string; hypotheses: readonly Hypothesis[] } | null {
   const [kind, id] = [target.slice(0, target.indexOf(':')), target.slice(target.indexOf(':') + 1)];
   const e = kind === 'pipeline' ? p.pipeline.expect.find(x => x.measure === id) : kind === 'tick' ? p.pipeline.ticks.find(x => x.graph === id) : undefined;
   return e ? { owner: e.owner, hypotheses: e.hypotheses } : null;
 }
 export function runSuspect(hs: readonly Hypothesis[], vars: Readonly<Record<string, string>>, forbid: readonly string[], exec: DoorExec, timeoutSec: number, unconfirmed: readonly string[] = []): SuspectResult {
+  const hypotheses: HypothesisEvidence[] = [];
+  const unobserved: string[] = [];
   const confirmed: string[] = []; const refuted: string[] = []; const acted: string[] = [];
   for (const h of hs) {
     const v = doorArgv({ argv: h.verify, timeoutSec, detach: false }, vars, forbid);
-    if ('refused' in v) { refuted.push(`${h.id}(검증 거절 ${v.refused})`); continue; }
+    if ('refused' in v) { hypotheses.push({ id: h.id, hypothesis: h.text, owner: vars.owner ?? '', verify: h.verify, status: null, verdict: 'unobserved' }); unobserved.push(h.id); continue; }
     let r: { status: number | null; out: string };
     try { r = exec(v.argv, { timeoutSec, detach: false }); } catch (e) { r = { status: null, out: String(e) }; }
     const confirm = h.confirm.replace(/\{(\w+)\}/gu, (_, k: string) => vars[k] ?? `{${k}}`);
-    if (!r.out.includes(confirm)) { refuted.push(h.id); continue; }
+    const verdict = r.status !== 0 ? 'unobserved' : r.out.includes(confirm) ? 'confirmed' : 'refuted';
+    const evidence: HypothesisEvidence = { id: h.id, hypothesis: h.text, owner: vars.owner ?? '', verify: v.argv, status: r.status, verdict };
+    hypotheses.push(evidence);
+    if (verdict !== 'confirmed') { (verdict === 'unobserved' ? unobserved : refuted).push(h.id); continue; }
     confirmed.push(h.id);
     const a = doorArgv({ argv: h.act, timeoutSec, detach: false }, { ...vars, hypothesis: `${h.id}: ${h.text}` }, forbid);
     if ('refused' in a) { acted.push(`${h.id} 집행 거절(${a.refused})`); continue; }
     let x: { status: number | null; out: string };
     try { x = exec(a.argv, { timeoutSec, detach: false }); } catch (e) { x = { status: null, out: String(e) }; }
+    hypotheses[hypotheses.length - 1] = { ...evidence, remediation: a.argv, actionStatus: x.status };
     acted.push(`${h.id} ${x.status === 0 ? '집행' : `집행 실패 rc=${x.status ?? '?'}`}`);
   }
   // every hypothesis refuted = the cause is unknown — never silence: the owner gets the suspicion with what was ruled out
   if (!confirmed.length && unconfirmed.length) {
-    const a = doorArgv({ argv: unconfirmed, timeoutSec, detach: false }, { ...vars, hypothesis: `가설 ${refuted.join('·')} 모두 기각` }, forbid);
+    const a = doorArgv({ argv: unconfirmed, timeoutSec, detach: false }, { ...vars, hypothesis: unobserved.length ? `Unobserved: ${unobserved.join(', ')}; refuted: ${refuted.join(', ')}` : `가설 ${refuted.join('·')} 모두 기각` }, forbid);
     if ('refused' in a) acted.push(`미확인 인계 거절(${a.refused})`);
     else { let x: { status: number | null; out: string }; try { x = exec(a.argv, { timeoutSec, detach: false }); } catch (e) { x = { status: null, out: String(e) }; } acted.push(`미확인 인계 ${x.status === 0 ? 'ok' : `실패 rc=${x.status ?? '?'}`}`); }
   }
-  return { confirmed, refuted, acted, line: `확인 ${confirmed.join('·') || '0'} · 기각 ${refuted.join('·') || '0'} · ${acted.join(' · ') || '집행 0'}` };
+  return { hypotheses, unobserved, confirmed, refuted, acted, line: `확인 ${confirmed.join('·') || '0'} · 기각 ${refuted.join('·') || '0'} · unobserved ${unobserved.join('·') || '0'} · ${acted.join(' · ') || '집행 0'}` };
 }
 
 // ── memory → reflex ─────────────────────────────────────────────────────────────────────────────────────────────────────

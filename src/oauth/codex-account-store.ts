@@ -6,6 +6,7 @@
 // ⛔ 토큰 «값»은 어디에도 출력하지 않는다 — accountId 앞 8자만(R-LLM2).
 
 import { decidedAccountOrder, decidedCodexQuotaPolicy, decidedFallbackModel, decidedRotationThresholds } from '../kit/resource-facts/llm-decide.js';
+import { CodexAccountRefusedError, assertCodexAccountAllowed } from '../kit/resource-facts/codex-account-refusal.js';
 import { currentCodexAccountOverride } from './codex-account-override.js';
 import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
@@ -43,7 +44,7 @@ import type { UsageOutcomesDeps } from '../budget/usage-outcomes.js';
 import { resolveGrokCredential } from '../grok/credential.js';
 import { codexAccountReadStorePath, codexOwnerMirrorAuthPath, readCodexOwnerAccessMirror } from './codex-owner-mirror.js';
 import { getOpenRouterApiKey } from '../config.js';
-import { zaiCodingPlanAvailable } from '../llm/zai-coding-plan.js';
+import { zaiStandsBy } from '../llm/zai-coding-plan.js';
 import { lookupOpenRouterModelSpec } from '../model-tier/llm-tier-map.js';
 import { sendOutbound } from '../domains/outbound-alert.js';
 
@@ -186,7 +187,7 @@ export function activeCodexAccountView(
   //   종전엔 회전 «전» 값을 찍어, 리밋으로 넘어간 뒤에도 표면이 옛 계정을 말했다.
   //   ⛔ 그리고 여기에 「주입 가능한 resolver」를 두지 «않는다» — 아무도 안 쓰는 확장은
   //     계약만 넓히고 두 자가 갈릴 자리를 새로 만든다(리뷰 must-fix).
-  const account = resolveCodexAccountForRun(env, storePath ? { storePath } : {});
+  const account = decideCodexAccountForRun(env, storePath ? { storePath } : {});
   const stored = loadTokens(account.storeKey, storePath ?? codexAccountReadStorePath(authStorePath()));
   const eff = effectiveCodexHome(account, stored, env);
   return {
@@ -825,7 +826,20 @@ export function inspectCodexRotation(
   };
 }
 
+/**
+ * The account this run uses. CODEX-PAID-REFUSE-UNREAD: a ban outranks a named account, a pin and the «stay on default» exits —
+ * a refused account throws here, so no road runs on it (views read decideCodexAccountForRun and never throw).
+ */
 export function resolveCodexAccountForRun(
+  env: NodeJS.ProcessEnv = process.env,
+  deps: { readonly storePath?: string; readonly counterPath?: string } = {},
+): CodexAccountResolution {
+  const account = decideCodexAccountForRun(env, deps);
+  if (!isSimUniverseAccountRotationBlocked(env)) assertCodexAccountAllowed(account.name);
+  return account;
+}
+
+function decideCodexAccountForRun(
   env: NodeJS.ProcessEnv = process.env,
   /** ⛔ 「설정을 우회하는 노브」를 두지 않는다(리뷰 must-fix) — 종전 `rotationEnabled` 는
    *  아무도 안 주면서 «config 를 덮을 수 있는» 인자였다. 그런 인자는 수용 기준을 스스로 깬다.
@@ -1128,21 +1142,30 @@ export async function autoConsumeCodexResetCredit(deps: CodexResetAutoConsumeDep
  *   ⚠️ 다만 «조용히» 삼키지 않는다: 왜 못 냈는지를 관측에 남긴다(안 그러면 빈 덧칠과
  *   「회전 안 함」이 사후에 «안 갈린다» — 오늘 이 트랙이 두 번 만난 형태다).
  */
-export function rotatedCodexChildEnv(
+export function rotatedCodexChild(
   env: NodeJS.ProcessEnv = process.env,
   /** ⛔ 테스트 격리 심 — `resolveCodexAccountForRun` 과 «같은 형태»로 받는다(재발명 0). */
   deps: { readonly storePath?: string } = {},
-): Record<string, string> {
+): { readonly env: Record<string, string>; /** the account the child runs on · null = unknown */ readonly account: string | null } {
   try {
     const account = resolveCodexAccountForRun(env, deps);
     const home = effectiveCodexHome(account, loadTokens(account.storeKey, deps.storePath ?? codexAccountReadStorePath(authStorePath())), env).home;
-    return rotatedChildEnv(account.source, home);
+    const patch = rotatedChildEnv(account.source, home);
+    // No home here = the child runs on the CLI's own ~/.codex, whichever account was chosen.
+    if (!patch.CODEX_HOME && !env.CODEX_HOME?.trim() && account.name !== 'default') assertCodexAccountAllowed('default');
+    return { env: patch, account: account.name };
   } catch (error) {
+    if (error instanceof CodexAccountRefusedError) throw error;
     debug.log('oauth.codex-account', 'child-env-failed', {
       reason: error instanceof Error ? error.message.slice(0, 120) : String(error).slice(0, 120),
     }, { level: 'warn' });
-    return {};
+    if (!env.CODEX_HOME?.trim() && !isSimUniverseAccountRotationBlocked(env)) assertCodexAccountAllowed('default');
+    return { env: {}, account: null };
   }
+}
+
+export function rotatedCodexChildEnv(env: NodeJS.ProcessEnv = process.env, deps: { readonly storePath?: string } = {}): Record<string, string> {
+  return rotatedCodexChild(env, deps).env;
 }
 
 export interface StoredCodexAccount { name: string; storeKey: string; authMode?: string; source?: 'mirror' }
@@ -1359,7 +1382,7 @@ export function resolveRunFallback(
       : reserveReroute ? CREDIT_RESERVE_OPENROUTER_MODEL : undefined;
     const openrouterAvailable = effectiveChain.includes('openrouter')
       && (deps.openrouterAvailable ?? Boolean(getOpenRouterApiKey()?.trim()));
-    const zaiAvailable = effectiveChain.includes('zai') && (deps.zaiAvailable ?? zaiCodingPlanAvailable());
+    const zaiAvailable = effectiveChain.includes('zai') && (deps.zaiAvailable ?? zaiStandsBy());
     // CODEX-CREDITS-STEP — 체인에 그 칸이 있을 때만 잰다(없으면 판정이 안 읽는다). 잔액을 «모르면» 없다고 본다(돈 · fail-closed).
     //   ⛔ 사람이 계정을 «명시»했으면 그 계정의 잔액만 본다 — 다른 계정 잔액으로 칸을 열고 명시 계정으로 쏘면 fail-closed 가 깨진다.
     const explicitAccount = snapshot.reason === 'explicit';

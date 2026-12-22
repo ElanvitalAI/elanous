@@ -18,6 +18,7 @@ import { simWorldScenarios as spotGoalContract } from '../../ux-sim/sim-world/wo
 import { simWorldScenarios as skipContractlessCells } from '../../ux-sim/sim-world/fleet/conductor-skip-contractless-cells.js';
 import type { SimWorldScenarioContext } from '../../ux-sim/sim-world/types.js';
 import { simWorldScenarios as mergedDoneScene } from '../../ux-sim/sim-world/fleet/fleet-pregate-merged-is-done.js';
+import { conductorTestDir } from './conductor-test-dir.js';
 import { pregateVerdict } from './index.js';
 
 test('a conductor pin carries the brain but cannot stamp the remote capsule root', () => {
@@ -26,7 +27,7 @@ test('a conductor pin carries the brain but cannot stamp the remote capsule root
     ELANOUS_BRAIN_RELAY_URL: 'https://relay.invalid', ELANOUS_BRAIN_RELAY_FALLBACK_MODEL: 'fixture:fallback' };
   const pin = { account: null, why: 'fixture', env: { ...brain, ELANOUS_HARNESS_ENTRANCE: 'fleet-child-harness',
     ELANOUS_STATE_DIR: '/fixture/.elanous-test', ELANOUS_STATE_DIR_SOURCE: 'derived' } };
-  expect(capsuleLaunchEnv(policy, pin, true)).toEqual({ ...brain, ...policy.ship.env });
+  expect(capsuleLaunchEnv(policy, pin, true)).toEqual({ ...brain, ...policy.ship.env, ELANOUS_CAPSULE_PROD_DISPATCH: '1' });
 });
 
 test('FLEET-GOAL-TIMEOUT-90-YIELD: the dominant phase of a 90-minute capsule is cut and boundary timings are not', () => {
@@ -59,7 +60,7 @@ test('FLEET-GOAL-TIMEOUT-90-YIELD: the dominant phase of a 90-minute capsule is 
 });
 
 test('manual ship batch is registered once and harvested through the HQ ship port', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'fleet-manual-'));
+  const dir = conductorTestDir('fleet-manual-');
   try {
     const now = new Date('2026-12-11T09:00:00Z');
     const policy = loadFleetConductorPolicy();
@@ -294,8 +295,8 @@ test('places two implementation goals on idle spots and three repairs locally in
     });
     expect(launched1).toEqual([
       { host: 'spot-1', goals: ['OP-IMPL-1'] },
-      { host: 'spot-2', goals: ['OP-IMPL-2'] },
       { host: 'local-1', goals: ['LAND-REPAIR-101', 'LAND-REPAIR-102', 'LAND-REPAIR-103'] },
+      { host: 'spot-2', goals: ['OP-IMPL-2'] },
     ]);
 
     // Case 2: no idle spot (all held / busy / hot) → cell goals go to local hosts in route order
@@ -514,7 +515,7 @@ const harvestPolicy = parseHarvestRoutePolicy(Bun.YAML.parse(
 ));
 
 test('harvest route counts only landings of picks in the same window', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'harvest-window-'));
+  const dir = conductorTestDir('harvest-window-');
   try {
     const paths = harvestPaths(dir, harvestPolicy);
     const now = Date.now();
@@ -527,7 +528,7 @@ test('harvest route counts only landings of picks in the same window', () => {
 });
 
 test('harvest route does not credit an old ready to a newer envelope', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'harvest-loss-'));
+  const dir = conductorTestDir('harvest-loss-');
   try {
     const paths = harvestPaths(dir, harvestPolicy);
     const now = Date.now();
@@ -543,7 +544,7 @@ test('harvest route protects successor ownership and head attribution', async ()
 });
 
 test('harvest route shell lease excludes fleet and duplicate landings count once', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'harvest-door-'));
+  const dir = conductorTestDir('harvest-door-');
   try {
     const args = ['--state', dir, '--pr', '1', '--head', 'a'.repeat(40)];
     const shell = [...args, '--by', 'shell'];

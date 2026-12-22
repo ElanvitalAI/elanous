@@ -1,0 +1,21 @@
+graph_id: auth-capability-restore
+version: 1
+# Keep browser waits out of the readiness reflex. One login per tick; daily cap shared with AUTH-DEVICE-CODE.
+supervisors:
+  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [repair, hitl] }
+loop:
+  title: Restore CLI sign-in through the Elanous browser
+  root: 수호자
+  managed_by: trigger-registry
+  owner: GUARDIAN
+  trigger: { cron: '*/5 * * * *' }
+  goal: { kind: file-mtime, path: '{stateRoot}/host-readiness/auth-last.json' }
+  failure: { goal_deadline_min: 20, max_attempts: 1, backoff_sec: [60] }
+entry_node: restore
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: restore, kind: agent, recipe: 'cmd:auth-capability-restore', max_visits: 1 }
+  - { node_id: done, kind: gate, max_visits: 1 }
+  - { node_id: failed, kind: gate, max_visits: 1 }
+edges:
+  - { from: restore, on: outcome, map: { ok: done, fail: failed, error: failed } }

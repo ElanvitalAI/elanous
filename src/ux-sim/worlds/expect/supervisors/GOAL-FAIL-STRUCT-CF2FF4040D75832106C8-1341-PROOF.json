@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FAIL-STRUCT-CF2FF4040D75832106C8-1341-PROOF": {
+      "expect": "green",
+      "reason": "One owned incident per down worker survives repeated timeouts without promoting a structural failure. Service and retired hosts stay out.",
+      "greenSince": "2026-12-22"
+    }
+  }
+}

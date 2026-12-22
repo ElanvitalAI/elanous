@@ -70,14 +70,18 @@ export interface StaticLeaseRecord {
   revokePending?: boolean;
   /** Keep revocation aimed at the guest that received the copy even after a policy edit. */
   wslGuest?: WslGuest;
+  /** SPOT-AGY-RELAY: this lease is the spot's own relay key, not a copy of ours. The relay matches the hash. */
+  spotKey?: { sha256: string; backend: string };
   /** sha256(값) 앞 8자 — 회전 대조용(설계 §3.5). 값 자체는 없다. */
   fingerprint8: string;
   targetIdentity?: { tailnetName: string; nodeKeyFingerprint8?: string };
 }
 
+export const SPOT_NO_KEY = 'a spot host receives no shared HQ key';
+
 export type StaticLeaseRefusalReason =
   | 'unknown-item' | 'not-static' | 'ambiguous-item' | 'invalid-target'
-  | 'not-allowlisted' | 'not-tailnet' | 'tailnet-unmeasured'
+  | 'not-allowlisted' | 'spot-host' | 'not-tailnet' | 'tailnet-unmeasured'
   | 'config-dir-outside-roots' | 'config-dir-missing'
   | 'source-missing' | 'source-is-lease' | 'invalid-ttl' | 'transport-failed' | 'write-failed' | 'not-found'
   | 'revoked' | 'expired';
@@ -95,7 +99,9 @@ export interface TailnetPeerIdentity { hostName: string; dnsName: string; ips: r
 export interface TransportResult { status: number | null; stderr?: string }
 
 /** 원격 쓰기 이음매 — 값은 `stdin` 으로만 간다. `script` 는 고정 문자열(값 0). 시험은 가짜를 넣는다. */
-export type StaticLeaseSshRunner = (dest: string, script: string, stdin: string, timeoutMs: number) => TransportResult;
+/** Where a host lease goes: the name the ledger knows · the address the tailnet peer itself holds. */
+export interface StaticLeaseSshPeer { host: string; address: string; dnsName: string }
+export type StaticLeaseSshRunner = (dest: string, script: string, stdin: string, timeoutMs: number, peer?: StaticLeaseSshPeer) => TransportResult;
 
 export interface StaticLeaseDeps {
   /** 금고 호스트의 config 뿌리(원장·정책 파일). 기본 = 현재 config-dir. */
@@ -106,6 +112,12 @@ export interface StaticLeaseDeps {
   readSourceValue?: (item: StaticLeaseItem) => Promise<string | undefined | { refused: 'source-is-lease' }>;
   /** 항목별 허용 호스트. 기본 = `<config>/secret-lease-policy.json` (V1 메타 `allowHosts` 가 오면 그쪽으로 바꾼다). */
   policy?: (itemId: string) => StaticLeasePolicy;
+  /** Is this host rented as a spot? Default = the spot fleet ledger. Such a host gets no key even when it is allow-listed. */
+  spotHost?: (host: string) => boolean;
+  /** The target machine no longer exists: there is no copy to remove. */
+  gone?: boolean;
+  /** The backend and lifetime of a spot's own relay key · null = spots get none (default: mix.yaml hq_relay.spot_key) */
+  spotKey?: () => { backend: string; ttlMs: number } | null;
   /** `tailscale status --json` 의 산출(JSON 파싱 전 문자열 또는 객체) · 못 물었으면 null. */
   tailnetStatus?: () => unknown;
   ssh?: StaticLeaseSshRunner;
@@ -216,7 +228,9 @@ export function parseTailnetIdentities(status: unknown): TailnetPeerIdentity[] |
 /** 이름이 같은 tailnet 피어 — HostName 또는 MagicDNS 첫 마디. ⛔ IP·ssh 별칭만으로는 신원이 아니다(check-same-origin.ts:33). */
 export function findTailnetPeer(host: string, peers: readonly TailnetPeerIdentity[]): TailnetPeerIdentity | undefined {
   const want = host.toLowerCase();
-  return peers.find((p) => p.hostName.toLowerCase() === want || p.dnsName.toLowerCase().split('.')[0] === want);
+  const same = peers.filter((p) => p.hostName.toLowerCase() === want || p.dnsName.toLowerCase().split('.')[0] === want);
+  // A replaced machine leaves its old node behind under the same name (aws3 · aws3-1): the one that is up is the host.
+  return same.find((p) => p.online === true) ?? same[0];
 }
 
 // ── 기본 의존 ───────────────────────────────────────────────────────────────
@@ -243,6 +257,19 @@ function defaultPolicy(configDir: string): (itemId: string) => StaticLeasePolicy
       return { allowedHosts: Array.isArray(hosts) ? hosts.filter((h): h is string => typeof h === 'string').map((h) => h.toLowerCase()) : [] };
     } catch { return { allowedHosts: [] }; }   // 정책 없음 = 기본 거부
   };
+}
+
+export function defaultSpotHost(host: string): boolean {
+  const { seatStateRoot } = require('../seat/seat-identity.js') as typeof import('../seat/seat-identity.js');
+  const { resRoot } = require('../res-graphs/burst.js') as typeof import('../res-graphs/burst.js');
+  const seat = process.env.ELANOUS_SEAT_STATE ?? seatStateRoot();
+  // A machine with no HQ state at all (a customer's own computers) rents nothing, so there is no ledger to miss. With HQ state, a
+  // missing or unreadable ledger throws and the caller refuses.
+  try { statSync(seat); } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false; throw error; }
+  const { workers } = JSON.parse(readFileSync(join(resRoot(seat), 'spot-workers', 'fleet.json'), 'utf8')) as { workers: { host: string; market?: string; tailnetIp?: string | null; publicIp?: string | null }[] };
+  // A machine answers to its name, its tailnet name and its addresses. All of them are the same machine.
+  const row = workers.filter((w) => [w.host.toLowerCase(), w.tailnetIp, w.publicIp].some((n) => !!n && (n === host || host.startsWith(`${n}.`)))).at(-1);
+  return !!row && row.market !== 'on-demand';
 }
 
 function isWslGuest(value: unknown): value is WslGuest {
@@ -278,10 +305,29 @@ function defaultTailnetStatus(): unknown {
   return r.status === 0 ? r.stdout : null;
 }
 
-export const defaultStaticLeaseSsh: StaticLeaseSshRunner = (dest, script, stdin, timeoutMs) => {
-  const r = spawnSync('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', '-o', 'ControlPath=none', dest, script], {
-    encoding: 'utf8', timeout: timeoutMs, input: stdin, maxBuffer: 1024 * 1024,
-  });
+/** The first of `names` this machine already holds a host key for, with the file that holds it. */
+export function pinnedHostKey(names: readonly string[], files: readonly string[]): { name: string; file: string } | undefined {
+  for (const name of names) for (const file of files) {
+    if (name && existsSync(file) && spawnSync('ssh-keygen', ['-F', name, '-f', file], { stdio: 'ignore' }).status === 0) return { name, file };
+  }
+  return undefined;
+}
+
+/**
+ * ssh to the address the tailnet peer holds, against a host key already pinned here. The peer's MagicDNS name can differ from the
+ * host's name (12-22: 03350428 is `aws5` on the tailnet), and ~/.ssh/config may send that name to another machine. Only the login
+ * user and key still come from the host's own config block. No pinned key → no connection; a new key is never accepted.
+ */
+export function staticLeaseSshArgs(peer: StaticLeaseSshPeer, script: string, pinned = pinnedHostKey([peer.address, peer.host, peer.dnsName], ['known_hosts', 'spot-known_hosts'].map((f) => join(homedir(), '.ssh', f)))): string[] | undefined {
+  if (!pinned) return undefined;
+  return ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', '-o', 'ControlPath=none', '-o', `HostName=${peer.address}`,
+    '-o', `HostKeyAlias=${pinned.name}`, '-o', `UserKnownHostsFile=${pinned.file}`, '-o', 'StrictHostKeyChecking=yes', peer.host, script];
+}
+
+export const defaultStaticLeaseSsh: StaticLeaseSshRunner = (dest, script, stdin, timeoutMs, peer) => {
+  const args = peer ? staticLeaseSshArgs(peer, script) : ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', '-o', 'ControlPath=none', dest, script];
+  if (!args) return { status: null, stderr: `no pinned host key for ${peer!.host}` };
+  const r = spawnSync('ssh', args, { encoding: 'utf8', timeout: timeoutMs, input: stdin, maxBuffer: 1024 * 1024 });
   return { status: r.status, stderr: (r.stderr ?? '').slice(-300) };
 };
 
@@ -315,6 +361,8 @@ function resolveDeps(deps: StaticLeaseDeps) {
     newLeaseId: deps.newLeaseId ?? (() => `sl_${randomBytes(8).toString('hex')}`),
     readSourceValue: deps.readSourceValue ?? defaultReadSourceValue,
     policy: deps.policy ?? defaultPolicy(configDir),
+    spotHost: deps.spotHost ?? defaultSpotHost,
+    spotKey: deps.spotKey ?? (() => (require('../llm/brain-relay/policy.js') as typeof import('../llm/brain-relay/policy.js')).liveRelayPolicy().policy.spotKey ?? null),
     tailnetStatus: deps.tailnetStatus ?? defaultTailnetStatus,
     ssh: deps.ssh ?? defaultStaticLeaseSsh,
     knownConfigRoots: deps.knownConfigRoots ?? (() => {
@@ -466,7 +514,7 @@ function eventFields(record: StaticLeaseRecord): Record<string, unknown> {
 
 export interface StaticLeaseRequest { id: string; to: string; ttlMs?: number }
 
-interface CheckedTarget { type: StaticLeaseTargetType; target: string; root?: string; sshDest?: string; identity?: StaticLeaseRecord['targetIdentity']; wslGuest?: WslGuest }
+interface CheckedTarget { type: StaticLeaseTargetType; target: string; root?: string; sshDest?: string; sshPeer?: StaticLeaseSshPeer; identity?: StaticLeaseRecord['targetIdentity']; wslGuest?: WslGuest; spotBackend?: string }
 
 /** 쓰기 전 확인 — 매 발급·갱신마다 다시 한다(그 사이 허용 목록·tailnet 이 바뀌었을 수 있다). */
 async function checkBeforeWrite(r: Resolved, req: StaticLeaseRequest): Promise<{ item: StaticLeaseItem; target: CheckedTarget; ttlMs: number } | StaticLeaseResult> {
@@ -475,7 +523,7 @@ async function checkBeforeWrite(r: Resolved, req: StaticLeaseRequest): Promise<{
   const targetLabel = parsed?.value ?? req.to;
   if ('refused' in item) return refuse(r, req.id, targetLabel, item.refused, item.detail);
   if (!parsed) return refuse(r, item.id, req.to, 'invalid-target', '대상은 tailnet 호스트 이름 또는 config-dir 절대 경로');
-  const ttlMs = req.ttlMs ?? STATIC_LEASE_DEFAULT_TTL_MS;
+  let ttlMs = req.ttlMs ?? STATIC_LEASE_DEFAULT_TTL_MS;
   if (!Number.isSafeInteger(ttlMs) || ttlMs < STATIC_LEASE_MIN_TTL_MS || ttlMs > STATIC_LEASE_MAX_TTL_MS) {
     return refuse(r, item.id, targetLabel, 'invalid-ttl', '수명은 1분 이상 7일 이하');
   }
@@ -484,14 +532,24 @@ async function checkBeforeWrite(r: Resolved, req: StaticLeaseRequest): Promise<{
     if (!checked.ok) return refuse(r, item.id, parsed.value, checked.reason, checked.reason === 'config-dir-missing' ? 'config-dir 이 없다(오타로 새 디렉터리를 만들지 않는다)' : 'config-dir 이 알려진 뿌리 밖이다');
     return { item, ttlMs, target: { type: 'config-dir', target: checked.path, root: checked.path } };
   }
-  const allowed = r.policy(item.id).allowedHosts.map((h) => h.toLowerCase());
-  if (!allowed.includes(parsed.value)) return refuse(r, item.id, parsed.value, 'not-allowlisted', `${item.id} 의 allowedHosts 에 ${parsed.value} 가 없다(기본 거부)`);
+  // SPOT-NO-SHARED-HQ-KEY: every issue and renewal passes here, whichever command or loop asked.
+  let spot: boolean;
+  // An unread ledger tells neither kind of host apart: no shared key and no key of its own.
+  try { spot = r.spotHost(parsed.value); } catch { return refuse(r, item.id, parsed.value, 'spot-host', SPOT_NO_KEY); }
+  // SPOT-AGY-RELAY: the switch admits a spot to one thing, a relay key of its own. The fleet ledger is its allow list.
+  const own = spot && item.id === 'brain-relay' ? r.spotKey() : null;
+  if (spot && !own) return refuse(r, item.id, parsed.value, 'spot-host', SPOT_NO_KEY);
+  if (own) ttlMs = own.ttlMs;
+  else if (!r.policy(item.id).allowedHosts.some((h) => h.toLowerCase() === parsed.value)) {
+    return refuse(r, item.id, parsed.value, 'not-allowlisted', `${item.id} 의 allowedHosts 에 ${parsed.value} 가 없다(기본 거부)`);
+  }
   const peers = parseTailnetIdentities(r.tailnetStatus());
   if (peers === null) return refuse(r, item.id, parsed.value, 'tailnet-unmeasured', 'tailscale status 를 못 물었다 — 신원 미확인이면 쓰지 않는다');
   const peer = findTailnetPeer(parsed.value, peers);
   if (!peer) return refuse(r, item.id, parsed.value, 'not-tailnet', `${parsed.value} 는 tailnet 피어가 아니다`);
   const sshDest = peer.dnsName || peer.ips[0];
   if (!sshDest) return refuse(r, item.id, parsed.value, 'not-tailnet', 'tailnet 피어의 MagicDNS 이름·주소가 비었다');
+  const address = peer.ips[0];
   let wslGuest: WslGuest | undefined;
   try { wslGuest = readWslGuest(r.configDir, parsed.value); } catch {
     return refuse(r, item.id, parsed.value, 'invalid-target', 'invalid owner-only WSL target policy');
@@ -499,7 +557,7 @@ async function checkBeforeWrite(r: Resolved, req: StaticLeaseRequest): Promise<{
   return {
     item, ttlMs,
     target: {
-      type: 'host', target: parsed.value, sshDest, wslGuest,
+      type: 'host', target: parsed.value, sshDest, wslGuest, ...(own ? { spotBackend: own.backend } : {}), ...(address ? { sshPeer: { host: parsed.value, address, dnsName: peer.dnsName } } : {}),
       identity: { tailnetName: peer.dnsName || peer.hostName, ...(peer.nodeKey ? { nodeKeyFingerprint8: sha8(peer.nodeKey) } : {}) },
     },
   };
@@ -507,7 +565,7 @@ async function checkBeforeWrite(r: Resolved, req: StaticLeaseRequest): Promise<{
 
 async function writeLease(r: Resolved, checked: { item: StaticLeaseItem; target: CheckedTarget; ttlMs: number }, leaseId: string, issuedAtMs: number, prior?: StaticLeaseRecord): Promise<StaticLeaseResult> {
   const { item, target, ttlMs } = checked;
-  const source = await r.readSourceValue(item);
+  const source = target.spotBackend ? `esk_${randomBytes(32).toString('hex')}` : await r.readSourceValue(item);
   if (source && typeof source === 'object') return refuse(r, item.id, target.target, 'source-is-lease', '이 호스트의 키 캐시는 임대 사본이다 — 임대의 임대 금지');
   if (!source || /[\r\n\0]/.test(source)) return refuse(r, item.id, target.target, 'source-missing', '금고 호스트에 원천 값이 없다');
   const nowMs = r.now();
@@ -517,6 +575,7 @@ async function writeLease(r: Resolved, checked: { item: StaticLeaseItem; target:
     issuedAt: new Date(issuedAtMs).toISOString(), expiresAt: new Date(nowMs + ttlMs).toISOString(), ttlMs,
     ...(prior ? { renewedAt: new Date(nowMs).toISOString() } : {}),
     fingerprint8: sha8(source),
+    ...(target.spotBackend ? { spotKey: { sha256: createHash('sha256').update(source).digest('hex'), backend: target.spotBackend } } : {}),
     ...(target.identity ? { targetIdentity: target.identity } : {}),
     ...(target.wslGuest ? { wslGuest: target.wslGuest } : {}),
   };
@@ -527,8 +586,8 @@ async function writeLease(r: Resolved, checked: { item: StaticLeaseItem; target:
     } catch { return refuse(r, item.id, target.target, 'write-failed', 'config-dir 임대 사본을 못 썼다'); }
   } else {
     const payload = JSON.stringify({ op: 'install', cacheName: record.cacheName, leaseId, value: source, meta: copyMeta(record, '') });
-    const res = r.ssh(target.sshDest!, remoteStaticLeaseCommand(target.wslGuest), payload, 20_000);
-    if (res.status !== 0) return refuse(r, item.id, target.target, 'transport-failed', `원격 임대 쓰기 실패(ssh rc=${res.status ?? 'unknown'})`);
+    const res = r.ssh(target.sshDest!, remoteStaticLeaseCommand(target.wslGuest), payload, 20_000, target.sshPeer);
+    if (res.status !== 0) return refuse(r, item.id, target.target, 'transport-failed', `원격 임대 쓰기 실패(ssh rc=${res.status ?? 'unknown'}${res.status === null && res.stderr ? ` · ${res.stderr}` : ''})`);
   }
   writeStaticLeaseRecord(r.configDir, record);
   r.log('secret', prior ? 'secret.lease.renewed' : 'secret.lease.issued', eventFields(record), 'info');
@@ -539,7 +598,14 @@ export async function issueStaticLease(req: StaticLeaseRequest, deps: StaticLeas
   const r = resolveDeps(deps);
   const checked = await checkBeforeWrite(r, req);
   if ('ok' in checked) return checked;
-  return writeLease(r, checked, r.newLeaseId(), r.now());
+  const done = await writeLease(r, checked, r.newLeaseId(), r.now());
+  // Each of a spot's keys is a different value, and the copy on the spot was just replaced: the lease before it would leave a second key alive.
+  if (done.ok && checked.target.spotBackend) for (const old of readStaticLeaseRecords(r.configDir)) {
+    if (old.leaseId === done.record.leaseId || old.revokedAt || old.id !== done.record.id || old.envName !== done.record.envName || old.target !== done.record.target) continue;
+    const { revokePending: _, ...rest } = old;
+    writeStaticLeaseRecord(r.configDir, { ...rest, revokedAt: new Date(r.now()).toISOString() });
+  }
+  return done;
 }
 
 /** (서비스, env 슬롯, 대상) 의 가장 최근 원장 줄 — 회수된 줄도 건너뛰지 않는다. */
@@ -578,10 +644,30 @@ export async function renewStaticLease(req: StaticLeaseRequest & { leaseId?: str
        current.targetIdentity?.nodeKeyFingerprint8 !== checked.target.identity?.nodeKeyFingerprint8)) {
     return refuse(r, checked.item.id, target, 'invalid-target', 'WSL lease destination changed; revoke and issue explicitly');
   }
-  const ttlMs = req.ttlMs ?? current.ttlMs;
+  // A spot's own lease runs for its policy time. A lease from before (the shared key, or another brain's) is replaced now, not at its half life.
+  const own = checked.target.spotBackend;
+  const ttlMs = own ? checked.ttlMs : req.ttlMs ?? current.ttlMs;
   const renewAt = Date.parse(current.expiresAt) - ttlMs * (1 - STATIC_LEASE_RENEW_FRACTION);
-  if (r.now() < renewAt) return { ok: true, action: 'fresh', record: current };
+  if (r.now() < renewAt && (!own || current.spotKey?.backend === own)) return { ok: true, action: 'fresh', record: current };
   return writeLease(r, { ...checked, ttlMs }, current.leaseId, Date.parse(current.issuedAt), current);
+}
+
+/**
+ * `--renew --allowed` (BRAIN-RELAY-LEASE-RENEW): renew this item's lease on every allow-listed host that already holds one.
+ * The allow list is the only host list. A host off the list keeps its lease until it ends; a host with no lease, or with a revoked one,
+ * gets nothing here (first issue stays an explicit act). A lease that ran out is reported, never quietly issued again.
+ */
+export async function renewAllowedStaticLeases(req: { id: string }, deps: StaticLeaseDeps = {}): Promise<StaticLeaseResult[]> {
+  const r = resolveDeps(deps);
+  const item = resolveStaticLeaseItem(req.id);
+  if ('refused' in item) return [refuse(r, req.id, '*', item.refused, item.detail)];
+  const out: StaticLeaseResult[] = [];
+  for (const host of new Set(r.policy(item.id).allowedHosts)) {
+    const current = latestFor(r, item, host);
+    if (!current || current.revokedAt || current.revokePending) continue;
+    out.push(await renewStaticLease({ id: item.id, to: host, leaseId: current.leaseId }, deps));
+  }
+  return out;
 }
 
 /**
@@ -635,7 +721,8 @@ export async function revokeStaticLeases(sel: { leaseId?: string; to?: string; i
   for (const record of picked) {
     const revokedAt = new Date(r.now()).toISOString();
     let result: StaticLeaseRevokeResult['result'];
-    if (record.targetType === 'config-dir') {
+    if (deps.gone) result = 'absent';
+    else if (record.targetType === 'config-dir') {
       try { result = revokeLocalStaticLeaseCopy(record.target, record, revokedAt); } catch { result = 'pending'; }
     } else {
       const peers = parseTailnetIdentities(r.tailnetStatus());
@@ -644,7 +731,7 @@ export async function revokeStaticLeases(sel: { leaseId?: string; to?: string; i
       const guest = record.wslGuest;
       const issuedKey = record.targetIdentity?.nodeKeyFingerprint8;
       const validGuest = !guest || (isWslGuest(guest) && (!issuedKey || (peer?.nodeKey && sha8(peer.nodeKey) === issuedKey)));
-      const res = dest && validGuest ? r.ssh(dest, remoteStaticLeaseCommand(guest), JSON.stringify({ op: 'revoke', cacheName: record.cacheName, leaseId: record.leaseId, revokedAt }), 20_000) : { status: null };
+      const res = dest && validGuest ? r.ssh(dest, remoteStaticLeaseCommand(guest), JSON.stringify({ op: 'revoke', cacheName: record.cacheName, leaseId: record.leaseId, revokedAt }), 20_000, peer?.ips[0] ? { host: record.target, address: peer.ips[0], dnsName: peer.dnsName } : undefined) : { status: null };
       result = res.status === 0 ? 'removed' : res.status === 4 ? 'stale' : 'pending';
     }
     const next: StaticLeaseRecord = { ...record };

@@ -1,4 +1,5 @@
 #!/usr/bin/env bun
+import { unionWeeklyRow } from './union-weekly.js';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync, appendFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -14,7 +15,7 @@ import { collectLandings, collectDecisions, type Landing, type Release, type Pen
 type Issue = { id: string; title: string; owner: string; due: string; status: 'open' | 'done'; at: string; by: string };
 type WeeklyParts = { landings: Section<Landing[]>; release: Section<Release>; issues: Section<Issue[]>;
   followThrough: Section<{ issue: Issue; outcome: 'done' | '기한 뒤 완료' | '기한 넘김' | '진행'; doneAt?: string }[]>;
-  decisions: Section<Pending[]>; news: Section<{ title: string; url: string }[]> };
+  decisions: Section<Pending[]>; news: Section<{ title: string; url: string }[]>; union: Section<string> };
 export type WeeklyDeps = { now?: () => Date; root?: string; vaultRoot?: string | null; sendEnabled?: boolean; repoRoot?: string; repoName?: string;
   landings?: (now: Date, window: { from: Date; to: Date }) => Promise<Landing[]>; release?: () => Promise<Release>;
   decisions?: () => Promise<Pending[]>; send?: (text: string, kind: string) => boolean;
@@ -105,7 +106,7 @@ function readDailyNews(root: string, from: Date, to: Date): Section<{ title: str
 }
 const labels: Record<keyof WeeklyParts, string> = {
   landings: '① 지난주 성과', release: '② 이번 주 판 계획', issues: '③ 주간 현안',
-  followThrough: '④ 지난주 현안 이행 대조', decisions: '⑤ 결정 필요', news: '⑥ 주간 외부 동향',
+  union: 'Union weekly KPI', followThrough: '④ 지난주 현안 이행 대조', decisions: '⑤ 결정 필요', news: '⑥ 주간 외부 동향',
 };
 function publishedVersions(root: string, from: Date, to: Date): string[] {
   const directory = join(root, 'release');
@@ -142,6 +143,7 @@ function compose(parts: WeeklyParts, key: string, now: Date, versions: Section<s
     section('issues', parts.issues, list => list.map(i => `- ${i.id} ${i.title} · ${i.owner} · 기한 ${i.due}`).join('\n') || '열린 현안 없음'),
     section('followThrough', parts.followThrough, list => list.map(({ issue, outcome, doneAt }) => `- ${issue.id} ${issue.title} · ${issue.owner} · 기한 ${issue.due} — ${outcome}${doneAt ? ` (완료 ${doneAt})` : ''}`).join('\n') || '지난주 열린 현안 없음'),
     section('decisions', parts.decisions, list => list.filter(d => now.getTime() - Date.parse(d.openedAt) > 3 * DAY).map(d => `- ${d.name} (${d.openedAt})`).join('\n') || '3일 넘은 결정 없음'),
+    `## ${labels.union}\n${parts.union.status === 'ok' ? parts.union.value : `Unavailable · ${parts.union.reason}. Repair graph-run evidence and collect again.`}`,
     section('news', parts.news, list => list.map(n => `- ${n.title} — ${n.url}`).join('\n') || '수집된 기사 0건'),
   ].join('\n\n') + '\n';
   const sections = Object.fromEntries(Object.keys(labels).map(k => [k, parts[k as keyof WeeklyParts].status])) as Record<keyof WeeklyParts, 'ok' | 'unreadable'>;
@@ -214,7 +216,7 @@ export async function runWeekly(options: { dryRun?: boolean; stage?: 'collect' |
     markdown = readFileSync(file, 'utf8');
     header = markdown.split('\n').slice(2, 6).join('\n');
     if (!header.startsWith('S: ') || Object.values(labels).some(label => !markdown.includes(`## ${label}\n`))) throw new Error(`리뷰 파일 형식 오류: ${file}`);
-    sections = Object.fromEntries(Object.entries(labels).map(([k, label]) => [k, markdown.split(`## ${label}\n`)[1]?.startsWith('못 읽음 ·') ? 'unreadable' : 'ok'])) as typeof sections;
+    sections = Object.fromEntries(Object.entries(labels).map(([k, label]) => [k, markdown.split(`## ${label}\n`)[1]?.match(/^(못 읽음 ·|Unavailable ·)/) ? 'unreadable' : 'ok'])) as typeof sections;
     if (sections.issues === 'unreadable') { issuesOpen = 0; issuesOverdue = 0; }
     else {
       const open = [...latest(issueHistory(root)).values()].filter(i => i.status === 'open');
@@ -242,11 +244,13 @@ export async function runWeekly(options: { dryRun?: boolean; stage?: 'collect' |
       }) } : issues,
       decisions: await safe(deps.decisions ?? collectDecisions),
       news: readDailyNews(root, newsFrom, newsTo),
+      union: { status: 'unreadable', reason: 'Not collected' },
     };
     const versions = await safe(async () => publishedVersions(root, from, to));
     if (versions.status === 'unreadable') {
       parts.landings = { status: 'unreadable', reason: `${parts.landings.status === 'unreadable' ? `${parts.landings.reason}; ` : ''}발행된 판 목록 못 읽음 · ${versions.reason}` };
     }
+    parts.union = await safe(async () => unionWeeklyRow(root, from, to, parts.landings));
     const review = compose(parts, key, now, versions);
     ({ markdown, header, sections, issuesOpen, issuesOverdue } = review);
     mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, markdown);

@@ -13,6 +13,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const homeDir = realpathSync(ctx.universeRoot);
     const store = join(homeDir, '.elanous', 'agent-missions');
     mkdirSync(store, { recursive: true });
+    const origin = join(homeDir, 'origin.git');
+    execFileSync('git', ['init', '--bare', origin], { stdio: 'pipe' });
     const trees = ['running', 'pending'].map(name => {
       const batch = join(homeDir, 'fleet-work', 'fc-' + name);
       const tree = join(batch, 'tree');
@@ -22,7 +24,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       writeFileSync(join(tree, 'work'), name);
       git('add', 'work');
       git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-m', name);
-      if (name === 'running') git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+      git('remote', 'add', 'origin', origin);
+      if (name === 'running') git('push', 'origin', 'HEAD:refs/heads/main');
       writeFileSync(join(batch, 'launch.pid'), '99999999');
       writeFileSync(join(store, name + '.json'), JSON.stringify({
         cwd: tree, status: name === 'running' ? 'running' : 'done', updatedAt: new Date(Date.now() + 1000).toISOString(),

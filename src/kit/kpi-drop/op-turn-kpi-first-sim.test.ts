@@ -105,7 +105,7 @@ describe('SIM «질문 20통 폭주 + KPI 하락» — OP 첫 턴이 KPI 사건�
         nodeInput: { from: 'OP' } }, { now: () => now, facts: async () => ({ phase: 'build', landedTotal: 41000, idleSeats: [], handsUp: 21 }), recipients: () => ['TC'] });
       const bulletin = readFileSync(join(dir, 'seat', 'OPS', 'BULLETIN-NOW.md'), 'utf8').split('\n');
       expect(bulletin[0]).toBe(`KPI 착지 ${lands}/50h (▼2) · 초록 1/10h (→) · 가장 큰 하락 원인 hot-file-churn — churn 32 in 2h · 주인 authors · land graph · ⚠ KPI 하락 사건 열림(주인 OP)`);
-      expect(liveKpiHeadLine(dir)).toBe(bulletin[0]);
+      expect(liveKpiHeadLine(dir, now.getTime())).toBe(bulletin[0]);
 
       // ④ the pulse: the incident fires it (event-driven, before the 120-min quiet cadence) and its first line is the verdict
       const lastPulse = new Date(now.getTime() - 10 * 60_000).toISOString();

@@ -6,6 +6,8 @@ export interface SettlementEvidence {
   readonly passedCoreRows?: ReadonlySet<string>;
   readonly passedProofs: ReadonlySet<string>;
   readonly passedUniverseRows?: ReadonlySet<string>;
+  /** The world the contract names as its sim device is on main. */
+  readonly deviceRegistered?: boolean;
   readonly reviewCoreClear?: boolean;
   readonly securityClear?: boolean;
   readonly docsOnly?: boolean;
@@ -18,9 +20,8 @@ const checks = {
     evidence.passedCoreRows?.has(row.id) || evidence.passedProofs.has(proofKey(row.proof))),
   sim: (contract: GoalContract, evidence: SettlementEvidence) => {
     if (!contract.sim) return false;
-    const prefix = `${contract.sim.device}/`;
-    return contract.core.some(row => evidence.passedCoreRows?.has(row.id) && sceneRef(row.proof)?.startsWith(prefix)) ||
-      proofRows(contract).some(row => sceneRef(row.proof)?.startsWith(prefix) && evidence.passedProofs.has(proofKey(row.proof)));
+    return contract.core.some(row => evidence.passedCoreRows?.has(row.id) && onDevice(contract, evidence, row.proof)) ||
+      proofRows(contract).some(row => onDevice(contract, evidence, row.proof) && evidence.passedProofs.has(proofKey(row.proof)));
   },
   edges: (contract: GoalContract, evidence: SettlementEvidence) => !contract.edges_none_reason && allPassed(contract.edges, evidence),
   universe: (contract: GoalContract, evidence: SettlementEvidence) => !!contract.universe?.length && contract.universe.every(row =>
@@ -42,6 +43,12 @@ const order = (() => {
     new Set(settled).size !== settled.length || settled.some(slot => typeof slot !== 'string' || !Object.hasOwn(checks, slot))) return null;
   return settled as Slot[];
 })();
+
+/** A proof on the contract's device. A scene planned there that shipped in another world counts while the device's world is on main. */
+function onDevice(contract: GoalContract, evidence: SettlementEvidence, proof: GoalProof): boolean {
+  const prefix = `${contract.sim?.device}/`;
+  return !!sceneRef(proof)?.startsWith(prefix) || (evidence.deviceRegistered === true && !!proof.planned?.startsWith(prefix));
+}
 
 function allPassed(rows: readonly { proof: GoalProof }[], evidence: SettlementEvidence): boolean {
   return rows.length > 0 && rows.every(row => evidence.passedProofs.has(proofKey(row.proof)));
@@ -69,7 +76,7 @@ export function settlementGaps(contract: GoalContract, evidence: SettlementEvide
     case 'sim': {
       if (!contract.sim) return ['no sim device'];
       const prefix = `${contract.sim.device}/`;
-      const rows = proofRows(contract).filter(row => sceneRef(row.proof)?.startsWith(prefix));
+      const rows = proofRows(contract).filter(row => onDevice(contract, evidence, row.proof));
       return rows.length ? rows.map(row => `${item(row)} scene receipt`) : [`no proof row names a ${prefix} scene`];
     }
     case 'edges':

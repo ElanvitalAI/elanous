@@ -92,8 +92,9 @@ test('chains: each use expanded in order (payer · credits)', () => {
   expect(line('author')).toBe('acp:claude/opus@claude > acp:agy/gemini-4-carbon-high@agy:gemini');
   expect(line('judge')).toBe('codex@openai-codex > codex-credits@openai-codex$ > openrouter@openrouter$');
   expect(line('loop-voice')).toBe('route:terra-default@openai-codex > route:terra-team@openai-codex > route:terra-third@openai-codex > route:grok@grok > route:glm-openrouter@openrouter$ > route:claude-acp@claude');
-  // op-seat reads the apex chain (uses.yaml loop-voice.grades.apex) — BRAIN-APEX-DROP-SOL (대표 12-19): the three codex terra accounts first, no sol
-  expect(line('op-seat')).toBe('route:terra-default@openai-codex > route:terra-team@openai-codex > route:terra-third@openai-codex > route:gemini-acp@agy > route:grok@grok > route:claude-acp@claude');
+  // ROLE-MODEL-TIERS-MIX (#41450): op-seat uses the roles table, not the loop-voice apex chain.
+  expect(uses(p)['op-seat']!.primary).toBe('roles');
+  expect(line('op-seat')).toBe('claude-acp@claude > agy-neon@agy:gemini > sol@openai-codex > sol-credits@openai-codex$');
 });
 
 test('lint refusals: mix ≠ 100 · GLM reviewer / author · a chain step that does not resolve · no on_exhausted · credits without a floor · agy group without windows', () => {

@@ -1,3 +1,4 @@
+import { codexMissionModel } from './mission-model.js';
 import { contractDocumentBlock } from '../kit/goal-contract/index.js';
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { writeSyntheticMissionLease } from '../ux-sim/sim-world/worker/mission-env-lease.js';
@@ -471,7 +472,7 @@ test('run usage is available before required run options are provided', async ()
   cli.exitOverride();
   registerMissionOutCommand(cli, { stateRoot: makeRoot, write: (line) => output.push(line) });
   await cli.parseAsync(['node', 'eln', 'mission', 'run', '--usage']);
-  expect(JSON.parse(output[0])).toMatchObject({ args: [], flags: expect.arrayContaining(['--agent codex|claude|agy|grok|acp-hq-relay', '--out <path>']) });
+  expect(JSON.parse(output[0])).toMatchObject({ args: [], flags: expect.arrayContaining(['--agent codex|claude|agy|grok|subagent|acp-hq-relay', '--out <path>']) });
 });
 
 test('run accepts the agy ACP hand and still rejects unknown agents', async () => {
@@ -487,7 +488,7 @@ test('run accepts the agy ACP hand and still rejects unknown agents', async () =
   expect(JSON.parse(output.at(-1)!)).toMatchObject({ agent: 'grok', resolved: true });
   process.exitCode = 0;
   await cli.parseAsync(['node', 'eln', 'mission', 'run', '--agent', 'gemini', '--prompt', 'x', '--out', '/tmp/agy-dry.md', '--dry-run']);
-  expect(output.at(-1)).toBe('REFUSED: --agent: codex · claude · agy · grok · acp-hq-relay\n');
+  expect(output.at(-1)).toBe('REFUSED: --agent: codex · claude · agy · grok · subagent · acp-hq-relay\n');
   expect(process.exitCode).toBe(2);
   process.exitCode = 0;
 });
@@ -641,12 +642,16 @@ test('real run CLI exposes progress/final and fails closed when the agent omits 
     PATH: `${fakeBin}:${process.env.PATH ?? ''}`,
     ELANOUS_FAST_ROUTER: '0',
     ELANOUS_NEXUS_URL: 'file:///mission-test-no-nexus',
+    // CODEX-MISSION-NAMED: the run names its account — an unnamed codex home is refused before the start
+    ELANOUS_CODEX_ACCOUNT: 'team', ELANOUS_CODEX_ACCOUNT_HOME: join(root, 'codex-team'), CODEX_HOME: undefined, LLM_ACCOUNT_POLICY_PACK: undefined,
   };
+  mkdirSync(join(root, 'codex-team'), { recursive: true });
+  writeFileSync(join(root, 'codex-team', 'auth.json'), '{}');
   // Pin the fixture to a non-HTTP URL: no host-wide NEXUS discovery and the
   // local-ledger fallback is deterministic in parallel HQ sessions.
 
   const launched = await runProcess(['mission', 'run', '--agent', 'codex', '--prompt', 'normal\n' + missionContract, '--out', target, '--json'], env);
-  expect(launched.code, launched.stderr).toBe(0);
+  expect(launched.code, launched.stderr + launched.stdout).toBe(0);
   const missionId = (JSON.parse(launched.stdout) as { missionId: string }).missionId;
   const running = await readStatus(missionId);
   expect(running.status).toBe('running');
@@ -654,6 +659,7 @@ test('real run CLI exposes progress/final and fails closed when the agent omits 
   expect(withProgress.status).toBe('running');
   const completed = await waitForStatus(missionId, env, 'done');
   expect(completed).toMatchObject({ id: missionId, missionId, status: 'done', body: 'final answer', artifacts: [target], result: 'final answer' });
+  expect(store.read(missionId)?.codexAccount).toEqual({ requested: 'team', used: 'team' });
   expect((completed.replies as Array<{ text: string; done: boolean }>).map((event) => [event.text, event.done]))
     .toEqual([['working', false], ['final answer', true]]);
   const logs = LogStore.openReadOnly(join(root, 'logs', 'logs.db'));
@@ -685,12 +691,39 @@ test('agy handshake timeout -> codex completes same mission with two tried rows 
     if (r.agent === 'agy') return { code: 1, stderr: 'agy acp timeout-at-handshake: ACP handshake timeout', failureClass: 'timeout-at-handshake', turns: 0 };
     writeFileSync(r.outputPath, 'done');
     return { code: 0 };
-  });
+  }, { bodyOrder: first => [first, 'codex'] });
   expect(store.read(record.missionId)).toMatchObject({ status: 'completed', tried: [{ body: 'agy', class: 'timeout-at-handshake' }, { body: 'codex', class: 'completed' }] });
   expect(calls.map(c => c.agent)).toEqual(['agy', 'codex']);
   expect(calls[1]).toMatchObject({ prompt: calls[0]!.prompt, cwd: root, missionId: record.missionId });
   const rows = readFileSync(join(root, 'agent-missions', `${record.missionId}.worker-events.jsonl`), 'utf8');
   expect(rows.split('\n').filter(line => line.includes('body.swapped'))).toHaveLength(1);
+});
+
+test('an asked body that cannot start is never replaced, and the door is not asked', async () => {
+  const root = makeRoot();
+  const store = createMissionOutStore(root);
+  const record = store.create({ agent: 'agy', prompt: 'work', cwd: root, outputPath: join(root, 'out.tmp'), targetOutputPath: join(root, 'out.md') });
+  const calls: string[] = [];
+  let asked = 0;
+  await runMissionOutWorker(root, record.missionId, async r => { calls.push(r.agent); return { code: 1, stderr: 'agy acp auth: Authentication required', failureClass: 'auth', turns: 0 }; },
+    { nextBody: async () => { asked++; return { ok: true, body: { agent: 'codex' } }; } });
+  expect({ calls, asked }).toEqual({ calls: ['agy'], asked: 0 });
+  expect(store.read(record.missionId)).toMatchObject({ status: 'failed', agent: 'agy', error: expect.stringContaining('Authentication required'), tried: [{ body: 'agy', class: 'auth' }] });
+});
+
+test('an allowed replacement comes from the door and the record carries its real name and account', async () => {
+  const root = makeRoot();
+  const store = createMissionOutStore(root);
+  const record = store.create({ agent: 'agy', allowFallback: true, prompt: 'work', cwd: root, outputPath: join(root, 'out.tmp'), targetOutputPath: join(root, 'out.md') });
+  const seen: unknown[] = [];
+  await runMissionOutWorker(root, record.missionId, async r => {
+    seen.push([r.agent, r.account, r.doorChosen]);
+    if (r.agent === 'agy') return { code: 1, stderr: 'Authentication required', failureClass: 'auth', turns: 0 };
+    writeFileSync(r.outputPath, 'done');
+    return { code: 0 };
+  }, { nextBody: async (_root, tried) => tried.length === 1 && tried[0]!.agent === 'agy' ? { ok: true, body: { agent: 'codex', account: 'team', doorChosen: true } } : { ok: false, refused: 'none' } });
+  expect(seen).toEqual([['agy', undefined, undefined], ['codex', 'team', true]]);
+  expect(store.read(record.missionId)).toMatchObject({ status: 'completed', agent: 'codex', requestedAgent: 'agy', account: 'team' });
 });
 
 test('a failure after a turn never swaps bodies', async () => {
@@ -767,7 +800,7 @@ test('exhausted start failures retain the last reason and attempt every body onl
   await runMissionOutWorker(root, record.missionId, async r => {
     calls.push(r.agent);
     return { code: 1, stderr: `${r.agent} unavailable`, turns: 0 };
-  });
+  }, { bodyOrder: () => ['agy', 'codex', 'claude'] });
   expect(calls).toEqual(['agy', 'codex', 'claude']);
   expect(store.read(record.missionId)).toMatchObject({ status: 'failed', error: expect.stringContaining('claude unavailable'), tried: [
     { body: 'agy', class: 'unavailable' }, { body: 'codex', class: 'unavailable' }, { body: 'claude', class: 'unavailable' },
@@ -894,7 +927,7 @@ for (const winnerWrites of [false, true]) {
         }
         if (winnerWrites) writeFileSync(attempt.outputPath, 'winner output');
         return { code: 0 };
-      });
+      }, { bodyOrder: first => [first, 'codex'] });
       expect(calls).toEqual(['agy', 'codex']);
       expect(store.read(record.missionId)?.status).toBe(winnerWrites ? 'completed' : 'failed');
       expect(sent).toEqual(winnerWrites ? ['winner output'] : []);
@@ -1136,4 +1169,40 @@ test('MISSION-AGENT-GROK: --agent accepts grok and scrubGrokBillingEnv shuts the
   scrubGrokBillingEnv(env);
   expect(env).toEqual({ PATH: '/bin', GROK_DISABLE_API_KEY_AUTH: '1' });
   expect([...GROK_MISSION_ARGS]).toEqual(['-p', '--output-format', 'stream-json', '--always-approve']);
+});
+
+test('CODEX-MISSION-RUNS-ITS-MODEL: a codex mission nobody named a model for is started on the policy model, also when it goes on', async () => {
+  const root = makeLeasedRoot(), store = createMissionOutStore(root), home = join(root, 'codex-home');
+  mkdirSync(home, { recursive: true }); writeFileSync(join(home, 'auth.json'), '{}');
+  const seen: string[][] = [];
+  const fakeSpawn = ((_command: string, given: readonly string[]) => {
+    seen.push([...given]);
+    const child = Object.assign(new EventEmitter(), { pid: 1234, stdout: new PassThrough(), stderr: new PassThrough(), stdin: { end: () => undefined }, kill: () => true });
+    setTimeout(() => child.emit('close', 0), 5);
+    return child;
+  }) as unknown as typeof spawn;
+  const ports = { accounts: () => [{ account: 'team', homes: [home] }], pace: () => ({}), hasLogin: () => true, home: () => root };
+  const session = { id: 'thread-1', home, account: null };
+  for (const continues of [undefined, { missionId: 'prior', session }]) {
+    const record = store.create({ agent: 'codex', prompt: 'do work', cwd: root, outputPath: join(root, 'result.tmp'), targetOutputPath: join(root, 'result.md'), ...(continues ? { continues } : {}) });
+    await createProcessAgentRunner(root, fakeSpawn, { HOME: root, PATH: '/bin', CODEX_HOME: home }, ports)(record, 'prompt');
+  }
+  const started = ['exec', '-m', codexMissionModel('team')!, '-c', 'model_reasoning_effort="high"'];
+  expect(seen.map(a => a.slice(0, 5))).toEqual([started, started]);
+  expect(seen[1]!.slice(-3)).toEqual(['resume', 'thread-1', '-']);
+});
+
+test('a mission asked for one model stops when another answers, and records the one that did', async () => {
+  const root = makeLeasedRoot(), store = createMissionOutStore(root);
+  const record = store.create({ agent: 'claude', model: 'claude-opus-5-5', prompt: 'do work', cwd: root, outputPath: join(root, 'result.tmp'), targetOutputPath: join(root, 'result.md') });
+  let args: readonly string[] = [], killed = 0;
+  const fakeSpawn = ((_command: string, given: readonly string[]) => {
+    args = given;
+    const child = Object.assign(new EventEmitter(), { pid: 1234, stdout: new PassThrough(), stderr: new PassThrough(), stdin: { end: () => undefined }, kill: () => { killed++; child.emit('close', null); return true; } });
+    setTimeout(() => child.stdout.write(`${JSON.stringify({ type: 'assistant', message: { model: 'claude-sonnet-5' } })}\n`), 20);
+    return child;
+  }) as unknown as typeof spawn;
+  await expect(createProcessAgentRunner(root, fakeSpawn)(record, 'prompt')).rejects.toThrow('mission-model-mismatch: claude-opus-5-5 was asked for and claude-sonnet-5 answered');
+  expect(args.slice(0, 2)).toEqual(['--model', 'claude-opus-5-5']); expect(killed).toBe(1);
+  expect(store.read(record.missionId)?.answeredModel).toBe('claude-sonnet-5');
 });

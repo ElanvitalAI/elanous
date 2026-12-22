@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-IMMUNE-APOPTOSIS-BODY-RESET-PROOF": {
+      "expect": "green",
+      "cell": "IMMUNE-APOPTOSIS-BODY-RESET",
+      "reason": "Real stem supervisor: cleanup precedes delivery; pending or failed cleanup blocks reuse. Reverting live.ts makes this scene RED.",
+      "greenSince": "2026-12-22 IMMUNE-APOPTOSIS-BODY-RESET"
+    },
+    "supervisors/IMMUNE-APOPTOSIS-BODY-RESET-concurrent": {
+      "expect": "green",
+      "cell": "IMMUNE-APOPTOSIS-BODY-RESET",
+      "reason": "Real stem supervisor: cleanup precedes delivery; pending or failed cleanup blocks reuse. Reverting live.ts makes this scene RED.",
+      "greenSince": "2026-12-22 IMMUNE-APOPTOSIS-BODY-RESET"
+    },
+    "supervisors/IMMUNE-APOPTOSIS-BODY-RESET-failure": {
+      "expect": "green",
+      "cell": "IMMUNE-APOPTOSIS-BODY-RESET",
+      "reason": "Real stem supervisor: cleanup precedes delivery; pending or failed cleanup blocks reuse. Reverting live.ts makes this scene RED.",
+      "greenSince": "2026-12-22 IMMUNE-APOPTOSIS-BODY-RESET"
+    }
+  }
+}

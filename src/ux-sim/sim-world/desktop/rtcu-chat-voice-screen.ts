@@ -35,7 +35,7 @@ function fileConsent(path: string): ScreenConsentStore {
   };
 }
 
-function harness(root: string, seed: number, opts: { allow?: boolean; confirm?: boolean; stall?: boolean } = {}) {
+export function harness(root: string, seed: number, opts: { allow?: boolean; confirm?: boolean; stall?: boolean } = {}) {
   mkdirSync(root, { recursive: true });
   const events: ScreenChatEvent[] = [];
   const instructions: ScreenInstruction[] = [];

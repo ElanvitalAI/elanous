@@ -1,0 +1,5 @@
+schema: 1
+world: judge
+scenarios:
+  - id: OFFICE-QA-REAL-RECEIPT-TO-JUDGE
+    module: src/ux-sim/sim-world/judge/office-qa-real-receipt-to-judge.ts

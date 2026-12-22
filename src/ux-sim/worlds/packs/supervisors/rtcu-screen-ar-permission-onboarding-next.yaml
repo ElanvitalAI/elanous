@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-RTCU-SCREEN-AR-PERMISSION-ONBOARDING-NEXT-PROOF
+    module: src/ux-sim/sim-world/desktop/rtcu-screen-ar-permission-onboarding-next.ts

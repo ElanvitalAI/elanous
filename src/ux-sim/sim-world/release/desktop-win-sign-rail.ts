@@ -172,7 +172,7 @@ export const simWorldScenarios = [{
       assert.equal(next('desktop-win-feed-stage', 'fail'), hitlStep);
       assert.equal(next('desktop-feed-publish', 'ok'), hitlStep);
       assert.equal(next(signStep, 'partial'), uploadStep);
-      assert.equal(next(signStep, 'fail'), uploadStep);
+      assert.equal(next(signStep, 'fail'), uploadStep, 'a refused or timed-out lease skips Windows only');
       assert.equal(next(hitlStep, 'ok'), uploadStep);
       assert.equal(next(hitlStep, 'fail'), uploadStep);
       const nodesByName = new Map(graph.nodes.map((n) => [n.node_id, n]));
@@ -185,7 +185,7 @@ export const simWorldScenarios = [{
 
       const policy = windowsSignPolicy();
       assert.equal(policy.secret_names.length, 7);
-      assert.equal(policy.on_failure, 'unsigned_fallback');
+      assert.equal(policy.on_failure, 'skip_windows');
       assert.equal(policy.preflight_script, 'apps/desktop/build/win-sign-logon-preflight.ps1');
       assert.equal(policy.logon_child_requires_disposable, true);
       assert.equal(clampWindowsSignPolicy({ ...policy, build_timeout_ms: 1 }).build_timeout_ms, 60_000);
@@ -288,6 +288,7 @@ export const simWorldScenarios = [{
                   signature: opts.validSignature ? 'valid' : 'HashMismatch',
                   timestamped: opts.validSignature,
                   sha256: opts.validSignature ? sha256(opts.signedBytes) : 'f'.repeat(64),
+                  ...(opts.validSignature ? { publisherCn: FAKE_SECRETS.ELANOUS_WINDOWS_SIGNING_PUBLISHER } : {}),
                 }),
                 ...(opts.logonChildCleanupError
                   ? [JSON.stringify({
@@ -372,50 +373,43 @@ export const simWorldScenarios = [{
       ctx.recorder.step('case1-signed-approved');
       ctx.recorder.step('upload-approved-signed-sha256');
 
-      // Case 2: Crown approval rejected (and timeout/error) -> upload plan & upload node publish unsigned desktop-build assets
-      const unsignedSha1 = sha256(case1.unsignedExeBytes);
+      // Case 2: Crown approval rejected (and timeout/error) -> upload plan & upload node leave the Windows installer out
       for (const hitlOutcome of ['rejected', 'fail', 'error'] as const) {
         const rejectedUploadCtx = uploadContext(case1.context, {
           [signStep]: res1 as unknown as Record<string, unknown>,
           [hitlStep]: { outcome: hitlOutcome },
         });
         const planRejected = await resolveDesktopUploadPlan(rejectedUploadCtx);
-        assert.equal(planRejected.signed, false, `HITL ${hitlOutcome} must fall back to unsigned installer`);
+        assert.equal(planRejected.signed, false, `HITL ${hitlOutcome} must not publish a Windows installer`);
         assert.equal(planRejected.assetsDir, case1.assetsDir);
-        assert.equal(planRejected.assets.find((a) => a.name === case1.exeName)?.sha256, unsignedSha1);
+        assert.equal(planRejected.assets.some((a) => a.name.endsWith('.exe')), false);
         const ghRejected = makeFakeGhUploadRunner();
         const uploadRejected = await runDesktopAssetsUpload(rejectedUploadCtx, ghRejected.run);
         assert.equal(uploadRejected.outcome, 'ok');
         assert.equal(uploadRejected.signed, false);
         assert.equal(uploadRejected.assetsDir, case1.assetsDir);
-        assert.equal(ghRejected.remoteAssets.find((a) => a.name === case1.exeName)?.digest, `sha256:${unsignedSha1}`);
+        assert.equal(ghRejected.remoteAssets.some((a) => a.name.endsWith('.exe')), false);
       }
       ledgerRows.push({
         case: 'approval-rejected',
-        row: '거부 → desktop-build 자산',
+        row: '거부 → Mac 자산만 · Windows 업로드 0',
         uploadSigned: false,
-        uploadedExeSha256: unsignedSha1,
       });
       ctx.recorder.step('case2-approval-rejected');
       ctx.recorder.step('upload-rejected-desktop-build-assets');
 
-      // Case 3: No healthy signing host -> unsigned_fallback with ledger reason
+      // Case 3: No healthy signing host and the lease door refuses -> named failure, no unsigned plan
       const case3 = setupCase(fixtureRoot, 'case3-no-host', version, graph.graph_id, signStep);
-      const res3 = await runDesktopWinSign(case3.context, {
+      await assert.rejects(runDesktopWinSign(case3.context, {
         facts: makeFacts([
           { host: 'sim-win-sign-down', roles: [], tags: [policy.host_role, 'os:windows'], health: 'unhealthy', state: 'active', registryHealth: 'down', source: 'sim' } as never,
         ]),
-        run: () => { throw new Error('must not invoke external tools when no signing host is available'); },
-      });
-      assert.equal(res3.outcome, 'partial');
-      assert.equal(res3.signed, false);
-      assert.equal(res3.fallback, 'unsigned_fallback');
-      assert.equal(res3.fallbackReason, 'no-healthy-signing-host');
-      const plan3 = await resolveDesktopUploadPlan(uploadContext(case3.context, {
-        [signStep]: res3 as unknown as Record<string, unknown>,
-      }));
-      assert.equal(plan3.signed, false);
-      ledgerRows.push({ case: 'no-host', outcome: res3.outcome, fallbackReason: res3.fallbackReason, summary: res3.summary });
+        run: (_program, args) => {
+          assert.deepEqual(args.slice(0, 3), ['res', 'lease', 'request'], 'nothing runs after a refused lease request');
+          return { status: 2, stdout: JSON.stringify({ ok: false, code: 'cap', message: 'live leases at the cap' }), stderr: '' };
+        },
+      }), { causeKind: 'win-sign-lease-refused' });
+      ledgerRows.push({ case: 'no-host', outcome: 'fail', causeKind: 'win-sign-lease-refused' });
       ctx.recorder.step('case3-no-host');
 
       // Case 4a: dpapi:false on NON-disposable host -> refuses password reset (0 logon-child/Set-LocalUser cmds, fallbackReason: logon-child-not-allowed)
@@ -434,7 +428,7 @@ export const simWorldScenarios = [{
       });
       assert.equal(res4NoDisp.outcome, 'partial');
       assert.equal(res4NoDisp.signed, false);
-      assert.equal(res4NoDisp.fallback, 'unsigned_fallback');
+      assert.equal(res4NoDisp.fallback, 'skip_windows');
       assert.equal(res4NoDisp.fallbackReason, 'logon-child-not-allowed');
       assert.equal(nonDispBuildInvoked, false, 'non-disposable host must never invoke logon-child or reset password');
       assert.equal(res4NoDisp.preflight?.logonType, 'network:inline-probe');
@@ -468,7 +462,7 @@ export const simWorldScenarios = [{
       ledgerRows.push({ case: 'dpapi-logon-child', outcome: res4.outcome, dpapiMode: res4.dpapiMode, summary: res4.summary });
       ctx.recorder.step('case4-dpapi-logon-child');
 
-      // Case 4c: dpapi:false on disposable host WITHOUT local account creation privilege -> exit 77 logon-child-not-allowed -> unsigned_fallback
+      // Case 4c: dpapi:false on disposable host WITHOUT local account creation privilege -> exit 77 logon-child-not-allowed -> skip_windows
       const case4NoPriv = setupCase(fixtureRoot, 'case4c-dpapi-exit77-no-priv', version, graph.graph_id, signStep);
       const res4NoPriv = await runDesktopWinSign(case4NoPriv.context, {
         facts: disposableFacts,
@@ -482,7 +476,7 @@ export const simWorldScenarios = [{
       });
       assert.equal(res4NoPriv.outcome, 'partial');
       assert.equal(res4NoPriv.signed, false);
-      assert.equal(res4NoPriv.fallback, 'unsigned_fallback');
+      assert.equal(res4NoPriv.fallback, 'skip_windows');
       assert.equal(res4NoPriv.fallbackReason, 'logon-child-not-allowed');
       assert.equal(res4NoPriv.remoteCleaned, true);
       ledgerRows.push({ case: 'dpapi-exit77-no-priv', outcome: res4NoPriv.outcome, fallbackReason: res4NoPriv.fallbackReason });
@@ -517,7 +511,7 @@ export const simWorldScenarios = [{
       });
       ctx.recorder.step('case4d-dpapi-cleanup-failed-warning');
 
-      // Case 5: Verification failure (signature != valid) -> discards signed exe, cleans remote, falls back to unsigned
+      // Case 5: Verification failure (signature != valid) -> discards signed exe, cleans remote, skips Windows
       const case5 = setupCase(fixtureRoot, 'case5-verify-fail', version, graph.graph_id, signStep);
       let case5Cleaned = false;
       const res5 = await runDesktopWinSign(case5.context, {
@@ -538,7 +532,7 @@ export const simWorldScenarios = [{
       ledgerRows.push({ case: 'verify-fail', outcome: res5.outcome, fallbackReason: res5.fallbackReason, summary: res5.summary });
       ctx.recorder.step('case5-verify-fail');
 
-      // Case 5b: Signing child timeout -> process tree killed, bounded output/pipe drain, unsigned_fallback + single GUID cleanup preserves sibling run
+      // Case 5b: Signing child timeout -> process tree killed, bounded output/pipe drain, skip_windows + single GUID cleanup preserves sibling run
       const caseTimeout = setupCase(fixtureRoot, 'case5b-sign-timeout', version, graph.graph_id, signStep);
       let timeoutCleanedPath = '';
       const resTimeout = await runDesktopWinSign(caseTimeout.context, {
@@ -557,7 +551,7 @@ export const simWorldScenarios = [{
       });
       assert.equal(resTimeout.outcome, 'partial');
       assert.equal(resTimeout.signed, false);
-      assert.equal(resTimeout.fallback, 'unsigned_fallback');
+      assert.equal(resTimeout.fallback, 'skip_windows');
       assert.equal(resTimeout.fallbackReason, 'build-timeout');
       assert.equal(resTimeout.remoteCleaned, true);
       assert.ok(timeoutCleanedPath.length > 0 && !timeoutCleanedPath.includes('*'));
@@ -585,7 +579,6 @@ export const simWorldScenarios = [{
       // Case 6: Zero secret values (raw, base64, and endpoint hostname) in ALL outputs, ledger rows, argv, and files
       const auditCorpus = [
         JSON.stringify(res1),
-        JSON.stringify(res3),
         JSON.stringify(res4NoDisp),
         JSON.stringify(res4),
         JSON.stringify(res4NoPriv),
@@ -596,7 +589,8 @@ export const simWorldScenarios = [{
         JSON.stringify(capturedArgv),
         collectDiskText(ctx.universeRoot),
         collectDiskText(fixtureRoot),
-      ].join('\n');
+        // The verified evidence names the public certificate subject. Anywhere else the value is still a leak.
+      ].join('\n').replaceAll(`"publisherCn":${JSON.stringify(FAKE_SECRETS.ELANOUS_WINDOWS_SIGNING_PUBLISHER)}`, '');
       for (const [name, value] of Object.entries(FAKE_SECRETS)) {
         assert.equal(auditCorpus.includes(value), false, `Secret value leaked for ${name}`);
         assert.equal(auditCorpus.includes(Buffer.from(value, 'utf8').toString('base64')), false, `Base64 secret leaked for ${name}`);

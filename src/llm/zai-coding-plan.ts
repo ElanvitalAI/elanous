@@ -18,6 +18,7 @@ import { appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } fr
 import { dirname, join } from 'node:path';
 import { debug } from '../debug/log.js';
 import { keyFromCacheOrEnv } from '../config.js';
+import { StaticLeaseExpiredError } from '../secret/static-lease-consumer.js';
 import { quotaSignalDir } from '../budget/codex-reset-credit-state.js';
 
 /** 코딩 엔드포인트(OpenAI 호환). FAQ: "API endpoint for other tools is `https://api.z.ai/api/coding/paas/v4`". */
@@ -75,6 +76,21 @@ export const ZAI_CREDENTIAL_MISSING_REASON = 'GLM 자격 없음: ZAI Coding Plan
 /** ⭐ 직결 경로가 «서나» — 키가 없으면 false 이고 `glm` 은 종전 동작(OpenRouter 안내 오류) 그대로다. */
 export function zaiCodingPlanAvailable(deps: ZaiKeyDeps = {}): boolean {
   return getZaiApiKey(deps) !== undefined;
+}
+
+const toldExpired = new Set<string>();
+/** Whether GLM can stand by for a turn another brain runs. A lease that ended is «no» with one warning: the brain in use must not stop
+ *  for a key it never asked for (12-22: child harnesses on the HQ relay died before their first tool call). The turn that does run on GLM
+ *  asks `zaiCodingPlanAvailable` and still stops with the reason. */
+export function zaiStandsBy(deps: ZaiKeyDeps = {}): boolean {
+  try { return zaiCodingPlanAvailable(deps); } catch (error) {
+    if (!(error instanceof StaticLeaseExpiredError)) throw error;
+    if (!toldExpired.has(error.message)) {
+      toldExpired.add(error.message);
+      debug.log('zai.coding-plan', 'standby-key-expired', { reason: error.message }, { level: 'warn' });
+    }
+    return false;
+  }
 }
 
 // ── 크레딧 ──────────────────────────────────────────────

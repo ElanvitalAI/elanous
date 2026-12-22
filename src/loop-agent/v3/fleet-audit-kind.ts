@@ -1,3 +1,4 @@
+import { assessOutcome, outcomePolicy, readOutcomes, reportOutcomeFindings, type Evidence } from '../../kit/fleet-audit/outcomes.js';
 // LOOP-AGENT v3 executor kind `fleet-audit.observe` — audit a fleet of loop agents (SUPERVISOR-AUDITOR-LOOP · 0.3.39 ·
 // 대표 11-28 16:5x «스스로 돌아가도록» · 08:4x «신규 감독 = 플러그인»).
 //
@@ -43,6 +44,8 @@ export { cardLabel };
 export const FLEET_AUDIT_KIND = 'fleet-audit.observe';
 
 export interface FleetAuditDeps {
+  independent?(now: Date): ReadonlyMap<string, Evidence>;
+  answered?(marker: string, owner: string): boolean;
   /** The fleet to audit (self excluded) · null = the definitions / registry could not be read. */
   members(): FleetMember[] | null;
   reading(m: FleetMember, now: Date, windowMin: number): FleetReading | null;
@@ -96,6 +99,7 @@ const HEAL_DESCRIBE: Readonly<Record<HealStep['action'], string>> = {
 
 export function createFleetAuditBody(env: BodyEnv, deps: FleetAuditDeps = liveFleetAuditDeps(env)): AgentBody {
   const home = agentHome(env.stateRoot, env.card.id);
+  const outcomeP = outcomePolicy();
   let verdicts: FleetVerdict[] = []; let steps: HealStep[] = []; let red = { red: false, due: false, sinceMin: null as number | null };
   let mem: AuditMemory = readAuditMemory(home); let policy: FleetPolicy | null = null;
 
@@ -110,11 +114,12 @@ export function createFleetAuditBody(env: BodyEnv, deps: FleetAuditDeps = liveFl
     if (ap.policy && deps.accountability) { try { acct = deps.accountability(members, ctx.now, ap.policy, p.windowMin); } catch (e) { acctErr = e instanceof Error ? e.message.slice(0, 120) : String(e); } }
     const readings: FleetReading[] = []; const unread: string[] = [];
     for (const m of members) { const r = deps.reading(m, ctx.now, p.windowMin); if (r) readings.push(acct?.has(m.id) ? { ...r, acct: acct.get(m.id)! } : r); else unread.push(m.id); }
-    verdicts = judgeFleet(readings, p, ctx.now);
+    const independent = deps.independent?.(ctx.now);
+    verdicts = judgeFleet(readings.map(r => ({ ...r, auditOutcome: assessOutcome(r, independent?.get(r.id), outcomeP) })), p, ctx.now);
     rollScores(mem, verdicts, ctx.now);
     steps = healPlan(verdicts, mem, p, ctx.now);
     // the KPI counts the sick (watch-only ⊂ sick): with the acct policy on, a busy agent with a long red KPI is not «healthy»
-    const watchOnly = ap.policy ? verdicts.filter(v => v.health === 'sick').length : verdicts.filter(v => v.flags.includes('watch-only')).length;
+    const watchOnly = verdicts.filter(v => v.health === 'sick').length;
     red = redStep(mem, watchOnly, p, ctx.now);
     let rf = '';
     if (ap.policy && deps.raiseFailures) { const x = (() => { try { return deps.raiseFailures!(ctx.now, ap.policy!, p.windowMin); } catch { return null; } })(); rf = x === null ? ' · 사건 올리기 실패 모름' : x.n ? ` · 사건 올리기 실패 ${x.n} (최근 ${x.last?.slice(0, 80)})` : ''; }
@@ -204,6 +209,7 @@ export function createFleetAuditBody(env: BodyEnv, deps: FleetAuditDeps = liveFl
       async run(target, ctx): Promise<ActionResult> {
         const p = policy ?? fleetPolicy(pn); const hour = hourKey(ctx.now);
         mem = readAuditMemory(home);
+        reportOutcomeFindings(verdicts, mem.findings ??= {}, ctx.now, outcomeP, deps);
         const prevAuditAt = mem.lastAuditAt;
         const at = ctx.now.toISOString();
         const dir = join(home, 'audit'); const file = join(dir, `${hour.slice(11, 13)}.md`); // 24 rolling hour files (overwritten daily) ⊕ latest.md
@@ -222,7 +228,9 @@ export function createFleetAuditBody(env: BodyEnv, deps: FleetAuditDeps = liveFl
             const c = (a: string) => rows.filter(r => r.action === a).length;
             acts = `재기동 요청 ${c('refire')} · 주인 카드 ${c('owner-card')} · ✋ ${c('l0-hand')} · 빨강 알림 ${c('notify-red')}`;
           } catch { /* journal unreadable → «?» */ }
-          const lines = summaryLines(verdicts, mem.baseScores, { hour, red: red.red, redSinceMin: red.sinceMin, ledger, actsLastHour: acts }, p);
+          let bodyRoom: string | undefined;
+          try { bodyRoom = (await import('../../kit/fleet-conductor/body-room.js')).liveBodyRoomLine(ctx.now.getTime()); } catch { /* no ledger in this world */ }
+          const lines = summaryLines(verdicts, mem.baseScores, { hour, ...(bodyRoom ? { bodyRoom } : {}), red: red.red, redSinceMin: red.sinceMin, ledger, actsLastHour: acts }, p);
           lines[0] = `[${env.card.address} · summary] ${lines[0]!.replace(/^\[([^\]]*)\]\s*/u, '$1 · ')}`;
           const id = deps.post(`fleet-audit:summary:${hour}`, env.card.supervisor, lines.join('\n'), 'info');
           if (id !== false) { mem.lastSummaryHour = hour; mailed = id === null ? 'dup' : cardLabel(id); } else mailed = 'failed';
@@ -412,6 +420,16 @@ export function liveFleetAuditDeps(env: BodyEnv): FleetAuditDeps {
       const store = new MsgStore(join(stateRoot, 'msg', 'messages.db'), { now: () => now });
       try { return answerAuditOwnerInbox({ store, address: env.card.address, now, verdicts }); }
       finally { store.close(); }
+    },
+    independent: now => readOutcomes(stateRoot, now, outcomePolicy(), () =>
+      (require('../../kit/resource-facts/index.js') as typeof import('../../kit/resource-facts/index.js')).resourceFacts().hosts),
+    answered(marker, owner) {
+      try {
+        const { MsgStore } = require('../../msg/msg-store.js') as typeof import('../../msg/msg-store.js');
+        const store = new MsgStore(join(stateRoot, 'msg', 'messages.db'), { readOnly: true });
+        try { return !!store.db.query('SELECT 1 FROM msg_messages r JOIN msg_messages q ON r.reply_to=q.id WHERE r.sender=? AND instr(q.body,?)>0 LIMIT 1').get(owner, marker); }
+        finally { store.close(); }
+      } catch { return false; }
     },
     post: (key, to, body, kind) => (require('../live.js') as typeof import('../live.js')).livePostResult(stateRoot, env.card, env.card.id)(key, to, body, kind),
     bus(key, body, now) {

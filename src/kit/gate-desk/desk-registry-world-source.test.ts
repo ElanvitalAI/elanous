@@ -3,12 +3,15 @@ import { ChildProcess } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import * as runner from '../../instance/spawn-elanous.js';
+import * as runner from './runner.js';
 import { readHostLedgerStrict, recordHeartbeat } from '../../nexus/host-registry/store.js';
 import { getTestStateRoot, setTestStateRoot } from '../../nexus/paths.js';
 import { writeHost, type HostWrite } from '../../resource-ledger/host-registry.js';
 import { resourceLedgerPath } from '../../resource-ledger/resource-ledger.js';
 import * as slots from '../stage-slots/live.js';
+import * as placement from './placement.js';
+import { resetResourceFactsCache } from '../resource-facts/index.js';
+import { liveWriteRows } from '../host-readiness/live.js';
 import { submit } from './index.js';
 import { capacityLedgerPath, deskRoot, liveDeskStore, liveDispatch, loadJobKinds } from './live.js';
 
@@ -19,8 +22,10 @@ test('live dispatch narrows host_registry jobs using the world registry', () => 
   const previousLedger = process.env.RESOURCE_FACTS_LEDGER;
   const ledgerPath = resourceLedgerPath(root);
   const now = new Date();
+  // This test proves registry narrowing; host load/readiness placement has its own fixtures.
+  const place = spyOn(placement, 'gatePlacement').mockImplementation(() => ({ candidates }) => candidates.map(h => h.host));
   const room = spyOn(slots, 'liveLaneHosts').mockReturnValue([]);
-  const launch = spyOn(runner, 'spawnElanous').mockImplementation(() =>
+  const launch = spyOn(runner, 'spawnDeskRunner').mockImplementation(() =>
     Object.assign(new ChildProcess(), { pid: process.pid }));
   try {
     setTestStateRoot(root);
@@ -36,6 +41,13 @@ test('live dispatch narrows host_registry jobs using the world registry', () => 
     write('add', 'world-down', 'down');
     write('retire', 'world-retired');
     write('rm', 'world-removed');
+
+    // Current e4 policy requires measured userns capability; keep the registry assertions unchanged.
+    now.setTime(now.getTime() + 1);
+    liveWriteRows(['world-ready', 'world-degraded'].map(host => ({ host, row: {
+      verdict: 'ready' as const, at: now.toISOString(), failed: [], passed: ['userns'],
+    } })), ledgerPath, now);
+    resetResourceFactsCache();
 
     const excluded = ['world-down', 'world-removed', 'world-retired'];
     for (const host of excluded) recordHeartbeat(host, 'abc', now.getTime());
@@ -71,6 +83,7 @@ test('live dispatch narrows host_registry jobs using the world registry', () => 
   } finally {
     launch.mockRestore();
     room.mockRestore();
+    place.mockRestore();
     setTestStateRoot(previousRoot ?? null);
     if (previousState === undefined) delete process.env.ELANOUS_STATE_DIR;
     else process.env.ELANOUS_STATE_DIR = previousState;

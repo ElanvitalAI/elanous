@@ -1,0 +1,8 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-WATCHDOG-PRESERVE-CHILD-OUTCOME-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-WATCHDOG-PRESERVE-CHILD-OUTCOME-PROOF.ts }
+  - { id: WATCHDOG-CHILD-DENIED, module: src/ux-sim/sim-world/supervisors/GOAL-WATCHDOG-PRESERVE-CHILD-OUTCOME-PROOF.ts }
+  - { id: WATCHDOG-CHILD-DONE, module: src/ux-sim/sim-world/supervisors/GOAL-WATCHDOG-PRESERVE-CHILD-OUTCOME-PROOF.ts }
+  - { id: WATCHDOG-RESTART-CHILD-DONE, module: src/ux-sim/sim-world/supervisors/GOAL-WATCHDOG-PRESERVE-CHILD-OUTCOME-PROOF.ts }
+  - { id: WATCHDOG-RESTART-CHILD-FAILED, module: src/ux-sim/sim-world/supervisors/GOAL-WATCHDOG-PRESERVE-CHILD-OUTCOME-PROOF.ts }

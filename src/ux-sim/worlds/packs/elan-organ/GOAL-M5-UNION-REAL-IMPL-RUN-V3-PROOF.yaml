@@ -1,0 +1,5 @@
+schema: 1
+world: elan-organ
+scenarios:
+  - id: GOAL-M5-UNION-REAL-IMPL-RUN-V3-PROOF
+    module: src/ux-sim/sim-world/elan-organ/union-real-impl.ts

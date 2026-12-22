@@ -19,14 +19,15 @@ field_types:
   result: any
   evidence: object
   undo: object
+# subagent_tools names host-pinned unit capabilities; callers cannot replace their graph or input.
 verbs:
-  - { verb: watch, call: verb-watch@1, aliases: [collect] }
-  - { verb: research, call: verb-research@1 }
-  - { verb: decide, call: verb-decide@1 }
-  - { verb: make, call: verb-make@1, variants: [make-code@1, verb-make-doc@1] }
-  - { verb: execute, call: verb-execute@1 }
-  - { verb: verify, call: verb-verify@1 }
-  - { verb: remember, call: verb-remember@1 }
+  - { verb: watch, subagent_tools: [RunWatchUnit], call: verb-watch@1, aliases: [collect] }
+  - { verb: research, subagent_tools: [RunResearchUnit], call: verb-research@1 }
+  - { verb: decide, subagent_tools: [RunDecideUnit], call: verb-decide@1 }
+  - { verb: make, subagent_tools: [RunMakeUnit], call: verb-make@1, variants: [make-code@1, verb-make-doc@1] }
+  - { verb: execute, subagent_tools: [RunExecuteUnit], call: verb-execute@1 }
+  - { verb: verify, subagent_tools: [RunVerifyUnit], call: verb-verify@1 }
+  - { verb: remember, subagent_tools: [RunRememberUnit], call: verb-remember@1 }
 
 # Direct cataloged verb calls in each completion kind's selected work graph.
 # Variants count under their canonical verb. The graph owns execution order.

@@ -339,6 +339,8 @@ const AGENT_TOP_KEYS: ReadonlySet<string> = new Set([
   'v2',
   // CANVAS-HIRE-ELAN: `ports` (body role · brain · browser session — absent = Auto) ⊕ `allow` (skills) · src/loop-agent/v3/agent-ports.ts
   'ports', 'allow',
+  // HQ-CPU-BUDGET (src/kit/hq-cpu-budget/index.ts) ⊕ COS-LOOP-V4 stall_watch (src/kit/loop-threads/index.ts)
+  'hq_cpu_budget', 'stall_watch',
 ]);
 
 /** Parse + validate one agent.yaml text. `dir` resolves local refs. Never throws. */
@@ -1021,6 +1023,9 @@ export function lintAgentYaml(text: string, dir: string, env: LintEnv = {}): Lin
     const def = nodeKind(node.kind);
     for (const policy of def?.needsPolicies ?? []) used.add(policy);
     for (const policy of def?.optionalPolicies ?? []) used.add(policy);
+    // delegate-recovery.ts reads target_selection.recovery.stale_policy by policy name
+    const stalePolicy = isObj(node.targetSelection) && isObj(node.targetSelection.recovery) ? str(node.targetSelection.recovery.stale_policy) : '';
+    if (stalePolicy) used.add(stalePolicy);
   }
   for (const p of Object.keys(policies)) if (!used.has(p)) warnings.push(`policies.${p} is never referenced`);
 

@@ -29,5 +29,13 @@ test('applyToRealPc: only a finished card with a receipt and an explicit confirm
   expect((await applyToRealPc({ ...done, restore: undefined }, { confirmed: true }, apply)).applied).toBe(false);
   expect(calls).toEqual([]);
   expect((await applyToRealPc(done, { confirmed: true }, apply)).applied).toBe(true);
+  expect((await applyToRealPc(done, { confirmed: true }, apply)).applied).toBe(false);
+  expect((await applyToRealPc({ ...done, restore: { ...done.restore!, withinTarget: false } }, { confirmed: true }, apply)).applied).toBe(false);
+  const failed = { ...done };
+  const failedCalls: string[] = [];
+  const fail = async () => { failedCalls.push('execute'); throw Error('private transport details'); };
+  expect((await applyToRealPc(failed, { confirmed: true }, fail)).why).not.toContain('private');
+  expect((await applyToRealPc(failed, { confirmed: true }, fail)).applied).toBe(false);
+  expect(failedCalls).toEqual(['execute']);
   expect(calls).toEqual(['x']);
 });

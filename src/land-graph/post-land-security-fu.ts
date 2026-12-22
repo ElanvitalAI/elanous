@@ -13,6 +13,9 @@ export const DEFAULT_SECURITY_FU_POLICY = {
   windowsKst: ['02:00', '14:00'] as readonly string[],
   windowMin: 120,
   fuOwner: 'TC',
+  mainLookbackH: 72,
+  mainLostRecordH: 720,
+  scenePaths: [] as readonly string[],
 };
 
 export interface SecurityFuRow {
@@ -37,7 +40,7 @@ const unit = (value: unknown): value is number =>
 
 /** Read the FU settings alongside the existing post-land policy reader. */
 export function loadSecurityFuPolicy(path = SECURITY_REVIEW_POLICY_FILE) {
-  let raw: { score_threshold?: unknown; score_weights?: Record<string, unknown>; fu_ledger?: unknown; windows_kst?: unknown; window_min?: unknown; fu_owner?: unknown } = {};
+  let raw: { score_threshold?: unknown; score_weights?: Record<string, unknown>; fu_ledger?: unknown; windows_kst?: unknown; window_min?: unknown; fu_owner?: unknown; main_lookback_h?: unknown; main_lost_record_h?: unknown; scene_paths?: unknown } = {};
   try { raw = parse(readFileSync(path, 'utf8'))?.post_land_review ?? {}; } catch { /* use defaults */ }
   const weights = { ...DEFAULT_WEIGHTS };
   for (const cls of Object.keys(weights) as Array<keyof typeof weights>) {
@@ -53,6 +56,9 @@ export function loadSecurityFuPolicy(path = SECURITY_REVIEW_POLICY_FILE) {
       ? raw.windows_kst as string[] : DEFAULT_SECURITY_FU_POLICY.windowsKst,
     windowMin: typeof raw.window_min === 'number' && raw.window_min > 0 && raw.window_min <= 720 ? raw.window_min : DEFAULT_SECURITY_FU_POLICY.windowMin,
     fuOwner: typeof raw.fu_owner === 'string' && /^[A-Z][A-Z0-9-]{0,31}$/u.test(raw.fu_owner) ? raw.fu_owner : DEFAULT_SECURITY_FU_POLICY.fuOwner,
+    mainLookbackH: typeof raw.main_lookback_h === 'number' && raw.main_lookback_h >= 12 && raw.main_lookback_h <= 720 ? raw.main_lookback_h : DEFAULT_SECURITY_FU_POLICY.mainLookbackH,
+    mainLostRecordH: typeof raw.main_lost_record_h === 'number' && raw.main_lost_record_h >= 72 && raw.main_lost_record_h <= 2160 ? raw.main_lost_record_h : DEFAULT_SECURITY_FU_POLICY.mainLostRecordH,
+    scenePaths: Array.isArray(raw.scene_paths) && raw.scene_paths.every(p => typeof p === 'string' && p.length > 0) ? raw.scene_paths as string[] : DEFAULT_SECURITY_FU_POLICY.scenePaths,
   };
 }
 

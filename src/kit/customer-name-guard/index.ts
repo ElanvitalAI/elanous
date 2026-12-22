@@ -41,6 +41,11 @@ export function scanForNames(text: { title: string; added: readonly string[] }, 
   return hits;
 }
 
+/** The text with every listed name replaced by its label (`customer #k`): for text that leaves HQ. */
+export function maskNames(text: string, names: readonly string[]): string {
+  return names.reduce((out, name, i) => out.replace(new RegExp(matcher(name), 'giu'), `[customer #${i + 1}]`), text);
+}
+
 type Car = { number: number; head: string; title: string };
 /** The land veto port: null = clean (or no list) · else the hold reason. `read` = the car's squash message and added diff lines. */
 export function cachedNameGuard(o: { listPath: string; cacheDir: string; read: (pr: Car) => { added: readonly string[] } | null }) {

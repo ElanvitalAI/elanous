@@ -143,7 +143,8 @@ export function liveIncidentIo(
     },
     fanout(e) { liaisonBusFanout(stateRoot, e); },
     // INCIDENT-CASE-RESOLVE-VERB: every live tick sweeps closed causes before it climbs (policy.auto_resolve · absent = off)
-    ...(policy.autoResolve ? { facts: liveAutoResolveFacts(stateRoot) } : {}) };
+    ...(policy.crownNeeds ? { crownDecides: i => policy.crownNeeds!.test(`${i.key} ${i.meta.detail}`) } : {}),
+    ...(policy.autoResolve ? { facts: liveAutoResolveFacts(stateRoot, { now: opts.now }) } : {}) };
 }
 
 /** Who gets an incident notice: the intake row may reroute it to its owner, except a federation health incident (joint ledger row
@@ -191,7 +192,15 @@ export function liaisonBusFanout(stateRoot: string, e: import('./index.js').Inci
 
 /** INCIDENT-CASE-RESOLVE-VERB — the live fact readers of the auto-resolve sweep (kit/incident/auto-resolve). Each reader is read
  *  once per io (memo) and every failure is «unknown» (null), never «gone»: an unreadable registry must not close incidents. */
-export function liveAutoResolveFacts(stateRoot: string): import('./auto-resolve.js').AutoResolveFacts {
+export function liveAutoResolveFacts(stateRoot: string, io: { now?: () => Date } = {}): import('./auto-resolve.js').AutoResolveFacts {
+  const now = (): number => (io.now?.() ?? new Date()).getTime();
+  const agentFile = (agent: string, file: string): unknown => {
+    const { agentHome } = require('../../loop-agent/memory.js') as typeof import('../../loop-agent/memory.js');
+    const { readFileSync } = require('node:fs') as typeof import('node:fs');
+    const { join } = require('node:path') as typeof import('node:path');
+    return JSON.parse(readFileSync(join(agentHome(stateRoot, agent), file), 'utf8'));
+  };
+  let open: { at: number; prs: ReadonlySet<number> } | null | undefined;
   let retired: ReadonlySet<string> | undefined;
   const retiredHosts = (): ReadonlySet<string> => {
     if (retired !== undefined) return retired;
@@ -208,17 +217,51 @@ export function liveAutoResolveFacts(stateRoot: string): import('./auto-resolve.
     return rbs;
   };
   return {
+    // only a list fetched inside the last hour and after the fault was last seen, and never one that skipped this PR
+    prClosed(pr, seenAt) {
+      try {
+        if (open === undefined) {
+          const { readOpenPrSnapshotFile } = require('../gh-governor/open-pr-snapshot.js') as typeof import('../gh-governor/open-pr-snapshot.js');
+          const { liveGhTargetDeps, resolveGhTarget } = require('../../steward/space/sources.js') as typeof import('../../steward/space/sources.js');
+          const slug = resolveGhTarget(undefined, liveGhTargetDeps()).args[1] ?? null;
+          const f = readOpenPrSnapshotFile(stateRoot, { slug });
+          open = f ? { at: f.fetchedAt, prs: new Set([...f.prs.map(p => p.number), ...(f.skipped ?? []).map(p => p.number)]) } : null;
+        }
+        return !open || !open.prs.size || open.at <= seenAt || now() - open.at > 3_600_000 ? null : !open.prs.has(pr);
+      } catch { return null; }
+    },
+    loopTicked(agent, seenAt) {
+      try {
+        const at = Date.parse((agentFile(agent, 'last-tick.json') as { at?: string }).at ?? '');
+        return Number.isFinite(at) ? at > seenAt : null;
+      } catch { return null; }
+    },
+    // Silence is evidence only from a detector that looked: a ledgered tick is one that finished and measured (kpiHistory · v not null).
+    quietFor({ seenAt, by }, hours, minTicks, maxGapHours) {
+      const from = now() - hours * 3_600_000;
+      if (seenAt > from) return false;
+      if (!by.length) return null;
+      try {
+        for (const detector of by) {
+          const ticks = ((agentFile(detector.toLowerCase().replace(/^loop:/u, ''), 'state.json') as { kpiHistory?: { at: string; v: number | null }[] }).kpiHistory ?? [])
+            .filter(t => t.v !== null).map(t => Date.parse(t.at)).filter(t => t > seenAt).sort((a, b) => a - b);
+          if (ticks.length < minTicks || now() - ticks.at(-1)! > 3_600_000) return null;
+          // It must have looked all through the window: the silence of a detector that was away for most of it says nothing.
+          const seen = [from, ...ticks.filter(t => t > from), now()];
+          if (seen.some((t, i) => i > 0 && t - seen[i - 1]! > maxGapHours * 3_600_000)) return null;
+        }
+        return true;
+      } catch { return null; }
+    },
     // explicit retirement only (world ledger registryState retired · declared off): an absent or unreadable row is not «gone»
     hostGone(host) { return retiredHosts().has(host.toLowerCase()) ? true : null; },
-    kpiOk(agent) {
+    // `kpiOk` keeps its last value while the KPI cannot be read, and a stopped loop keeps it forever: only a measurement made since counts.
+    kpiOk(agent, seenAt) {
       try {
-        const { agentHome } = require('../../loop-agent/memory.js') as typeof import('../../loop-agent/memory.js');
-        const { existsSync, readFileSync } = require('node:fs') as typeof import('node:fs');
-        const { join } = require('node:path') as typeof import('node:path');
-        const p = join(agentHome(stateRoot, agent), 'state.json');
-        if (!existsSync(p)) return null;
-        const st = JSON.parse(readFileSync(p, 'utf8')) as { kpiOk?: unknown };
-        return st.kpiOk === true ? true : st.kpiOk === false ? false : null;
+        const st = agentFile(agent, 'state.json') as { kpiOk?: unknown; kpiHistory?: { at: string; v: number | null }[] };
+        const last = st.kpiHistory?.at(-1);
+        if (!last || last.v === null || !(Date.parse(last.at) > seenAt)) return null;
+        return typeof st.kpiOk === 'boolean' ? st.kpiOk : null;
       } catch { return null; }
     },
     readbackMet(id) {

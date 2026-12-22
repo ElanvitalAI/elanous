@@ -1,22 +1,21 @@
-import { readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { publishMacFeed } from './desktop-mac-feed.js';
+import { checkPlatformFeed } from './release-feed-check.js';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { desktopReleaseManifest, desktopReleasePolicy, runDesktopBuild } from './desktop-build-node.js';
 import { macSignSecretNames } from './desktop-mac-sign.js';
-import { maskSensitiveOutput, runDesktopWinSign, windowsSignPolicy } from './desktop-win-sign-node.js';
+import { LoginJobBusy, runInLoginSession, type LoginSessionDeps } from './login-session.js';
+import { SigningLeaseError } from './desktop-sign-lease.js';
+import { hasVerifiedWindowsSignature, isSignedWindowsBuilder, maskSensitiveOutput, runDesktopWinSign, windowsSignPolicy } from './desktop-win-sign-node.js';
 import { runWindowsFeedNode } from './desktop-win-feed-stage.js';
 import type { GraphContext } from './node-verdict.js';
 import { verifyPassedForDesktop } from '../../src/kit/release-desktop-gate/index.js';
 
 const visits = ['desktop-build', 'desktop-win-sign', 'desktop-win-feed-stage', 'desktop-feed-publish'];
-const SIGNED_WINDOWS_BUILDER_RE = /(?:^|\/)windows-signed$/;
 const SENSITIVE_ENV_KEY_RE = /secret|password|passwd|token|private_key|signing_key|csc_link|keychain/i;
 const PEM_PRIVATE_KEY_RE = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g;
 const URL_CREDENTIALS_RE = /(https?:\/\/)[^/\s:@]+:[^/\s@]+@/gi;
 const INLINE_ASSIGN_SECRET_RE = /\b((?:CSC_KEY_PASSWORD|WIN_CSC_KEY_PASSWORD|AZURE_CLIENT_SECRET|APPLE_SIGN_KEYCHAIN_PASSWORD|ELANOUS_DESKTOP_FEED_SIGNING_KEY|keychain[-_ ]?password|password|secret|token)\s*[:=]\s*)(\S+)/gi;
-
-export function isSignedWindowsBuilder(signing: unknown): signing is string {
-  return typeof signing === 'string' && SIGNED_WINDOWS_BUILDER_RE.test(signing.trim());
-}
 
 class WindowsPathError extends Error {
   constructor(message: string, readonly windowsSigned: 'unsigned' | 'missing' | 'signed') {
@@ -54,7 +53,7 @@ export function sanitizeDailyError(
   env: NodeJS.ProcessEnv = process.env,
 ): { causeKind: string; cause: string } {
   const raw = error instanceof Error ? error.message : String(error);
-  const causeKind = classifyDailyDesktopError(nodeId, raw);
+  const causeKind = error instanceof SigningLeaseError ? error.causeKind : classifyDailyDesktopError(nodeId, raw);
   const secrets: Record<string, string> = {};
   const addSecret = (key: string, val: string | undefined) => {
     if (typeof val === 'string' && val.trim().length >= 3) secrets[key] = val;
@@ -85,9 +84,13 @@ export function sanitizeDailyError(
 }
 
 // The daily executor runs separate processes. Only the public receipt goes to the ledger.
+/** The last check of the Windows publish. Scenes bind it to their in-memory CDN. */
+type CheckWindowsFeed = (version: string) => Promise<unknown>;
+
 // Private node outputs (including the publisher identity) stay in the run's logs directory.
 export async function runDailyDesktop([nodeId, version, out, cut]: string[], receipt: string | undefined,
-  deps = { build: runDesktopBuild, sign: runDesktopWinSign, feed: runWindowsFeedNode }) {
+  deps: { build: typeof runDesktopBuild; sign: typeof runDesktopWinSign; feed: typeof runWindowsFeedNode; checkWindowsFeed?: CheckWindowsFeed }
+    = { build: runDesktopBuild, sign: runDesktopWinSign, feed: runWindowsFeedNode }, macFeed = publishMacFeed) {
   if (!nodeId || !visits.includes(nodeId) || !version || !out || !cut || !receipt ||
       receipt !== join(dirname(receipt), nodeId + '.receipt.json')) throw new Error('Invalid desktop visit');
   const logs = dirname(receipt);
@@ -121,6 +124,7 @@ export async function runDailyDesktop([nodeId, version, out, cut]: string[], rec
   if (nodeId === 'desktop-build') {
     const build = await deps.build(context);
     result = { outcome: build.outcome, version, commit, assetsDir: build.assetsDir, assets: build.assets, signing: build.signing };
+    Object.assign(evidence, await macFeed(context, build));
     if (build.signing) evidence.signing = build.signing;
     evidence.windowsSigned = build.signing ? 'unsigned' : 'missing';
   } else if (nodeId === 'desktop-win-sign') {
@@ -133,11 +137,16 @@ export async function runDailyDesktop([nodeId, version, out, cut]: string[], rec
     if (path !== 'signed') {
       throw new WindowsPathError(`Unsigned Windows builder path: ${String(signing ?? 'missing')}`, path);
     }
+    if (!verification || !hasVerifiedWindowsSignature({ signed, signing, verification, assets })) throw new WindowsPathError('Windows signing proof does not match the installer', 'missing');
     evidence.windowsSigned = path;
     result = { outcome, verdict, signed, signing, verification, assetsDir, assets, version, commit };
     Object.assign(evidence, { signed, signing, assetsDir, signature: verification.signature, timestamped: true, sha256: verification.sha256 });
   } else {
     await deps.feed(context, { finish(_node, _version, value) { result = value; return 0; } });
+    if (nodeId === 'desktop-feed-publish' && result.outcome === 'ok') {
+      // The Mac feed is judged by the Mac step (publishMacFeed). A missing Mac row never reddens a published Windows feed.
+      await (deps.checkWindowsFeed ?? (v => checkPlatformFeed('win32', v)))(version);
+    }
     if (nodeId === 'desktop-win-feed-stage') evidence.stagedDir = result.stagedDir;
     else Object.assign(evidence, { feedRunId: result.feedRunId, feedStatus: result.feedStatus });
   }
@@ -153,6 +162,8 @@ export async function runDailyDesktopCli(
     build?: typeof runDesktopBuild;
     sign?: typeof runDesktopWinSign;
     feed?: typeof runWindowsFeedNode;
+    checkWindowsFeed?: CheckWindowsFeed;
+    macFeed?: typeof publishMacFeed;
     logError?: (line: string) => void;
     secrets?: Readonly<Record<string, string>>;
     env?: NodeJS.ProcessEnv;
@@ -164,13 +175,14 @@ export async function runDailyDesktopCli(
       build: deps?.build ?? runDesktopBuild,
       sign: deps?.sign ?? runDesktopWinSign,
       feed: deps?.feed ?? runWindowsFeedNode,
-    });
+      checkWindowsFeed: deps?.checkWindowsFeed,
+    }, deps?.macFeed);
     return 0;
   } catch (error) {
     const { causeKind, cause } = sanitizeDailyError(error, nodeId, deps?.secrets, deps?.env);
     const logError = deps?.logError ?? console.error;
     logError(`[${nodeId || 'desktop'}] causeKind=${causeKind} cause=${cause}`);
-    logError('Windows desktop release incomplete. Check the preceding receipt and signing or feed configuration.');
+    logError(`${nodeId === 'desktop-build' ? 'Mac' : 'Windows'} desktop release incomplete. Check the preceding receipt and signing or feed configuration.`);
     if (nodeId && visits.includes(nodeId) && receipt && receipt === join(dirname(receipt), nodeId + '.receipt.json')) {
       let commit: string | undefined;
       if (cut) {
@@ -192,4 +204,25 @@ export async function runDailyDesktopCli(
     }
     return 1;
   }
+}
+
+/**
+ * One desktop visit as the release graph starts it. The Mac visit signs, so it runs in the login session (the graph ticks from
+ * cron). A refusal, or a job that ends without its own receipt, leaves the same failed receipt as any other Mac failure; an
+ * earlier attempt's receipt is gone before the job starts. The Windows visits stay where they are.
+ */
+export async function runDailyDesktopVisit(script: string, args: string[], receipt: string | undefined, session: LoginSessionDeps = {},
+  deps: Parameters<typeof runDailyDesktopCli>[2] = {}): Promise<number> {
+  if (args[0] !== 'desktop-build') return runDailyDesktopCli(args, receipt, deps);
+  let build = deps.build;
+  try {
+    const code = await runInLoginSession({ name: `desktop-build-${args[1]}`, script, args: ['--daily', ...args],
+      timeoutMs: desktopReleasePolicy().login_session_timeout_ms, beforeStart: () => { if (receipt) rmSync(receipt, { force: true }); } }, session);
+    if (code !== null && receipt && !existsSync(receipt)) throw new Error(`Mac signing job exited ${code} without a receipt`);
+    if (code !== null) return code;
+  } catch (error) {
+    if (error instanceof LoginJobBusy) { (deps.logError ?? console.error)(`[desktop-build] ${error.message}`); return 1; }
+    build = async () => { throw error; };
+  }
+  return runDailyDesktopCli(args, receipt, { ...deps, build });
 }

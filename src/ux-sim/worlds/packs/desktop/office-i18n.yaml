@@ -1,0 +1,9 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: GOAL-OFFICE-I18N-KO-EN-PROOF
+    module: src/ux-sim/sim-world/desktop/office-i18n-ko-en.ts
+  - id: OFFICE-I18N-MISSING-KEY
+    module: src/ux-sim/sim-world/desktop/office-i18n-ko-en.ts
+  - id: OFFICE-I18N-CUSTOMER-LITERAL
+    module: src/ux-sim/sim-world/desktop/office-i18n-ko-en.ts

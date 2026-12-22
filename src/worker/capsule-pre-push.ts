@@ -4,6 +4,7 @@ import { opsNumber } from '../kit/ops-values/reader.js';
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { GIT_LOCATION_ENV_KEYS } from '../git-fs/location-env.js';
 import { enableWorktreeConfigShellLines } from '../git-fs/worktree-config-shell.js';
 import { parse } from 'yaml';
 import { loadRepairTargetPolicy } from './capsule-repair-target.js';
@@ -43,13 +44,15 @@ export function capsulePushSetup(): string {
     '  for f in "$old"/*; do',
     '    [ -f "$f" ] && [ -x "$f" ] || continue',
     '    name=$(basename "$f")',
-    '    case "$name" in pre-push) name=previous ;; check.ts|settings.json|feedback|events.jsonl|previous) continue ;; esac',
+    '    case "$name" in pre-push) name=previous ;; check.ts|settings.json|passed|feedback|events.jsonl|previous) continue ;; esac',
     '    ln -sf "$f" "$dir/$name" || exit 1',
     '  done',
     'fi',
     `printf '%s' ${quote(source)} > "$dir/check.ts" || exit 1`,
     `printf '%s' ${quote(JSON.stringify(settings))} > "$dir/settings.json" || exit 1`,
-    `printf '%s\\n' '#!/bin/sh' 'exec bun "$(dirname "$0")/check.ts" "$@"' > "$dir/pre-push" || exit 1`,
+    // Git hands a hook GIT_DIR. The tests this hook runs would inherit it, and their fixture «git init» and «git config» would write
+    // into the repository being pushed (12-22: two hosts lost their commit identity and every worktree read as bare).
+    `printf '%s\\n' '#!/bin/sh' 'unset ${GIT_LOCATION_ENV_KEYS.join(' ')}' 'exec bun "$(dirname "$0")/check.ts" "$@"' > "$dir/pre-push" || exit 1`,
     'chmod +x "$dir/pre-push" || exit 1',
     ...enableWorktreeConfigShellLines(''),
     'git config --worktree core.hooksPath "$dir" || exit 1',
@@ -63,9 +66,20 @@ export function installCapsulePush(cwd: string, state?: string): string | undefi
   return dir;
 }
 
+/** SUBAGENT-RESULT-SECURITY: the hook of a subagent's checkout judges what it pushes. The code is this process's, never the checkout's. */
+export function guardSubagentResult(dir: string, base: string, policyPath?: string, mainUrl?: string): void {
+  writeFileSync(join(dir, 'security-result'), JSON.stringify({ module: join(import.meta.dir, 'capsule-security-result.ts'), base, policyPath, mainUrl }));
+}
+
 export function pushFeedback(dir?: string): { message: string; retry: boolean; checkout: string } | null {
   if (!dir || !existsSync(join(dir, 'feedback'))) return null;
   return JSON.parse(readFileSync(join(dir, 'feedback'), 'utf8'));
+}
+
+/** Did the push hook let this commit through? The hook writes the line itself, so a push with the hook switched off leaves none. */
+export function pushCheckPassed(dir: string, head: string): boolean {
+  const file = join(dir, 'passed');
+  return existsSync(file) && readFileSync(file, 'utf8').split('\n').includes(head);
 }
 
 // A preemptible capsule hands HQ a ref instead of pushing. Measure that ref here, before advertising it.

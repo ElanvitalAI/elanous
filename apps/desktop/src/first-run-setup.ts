@@ -9,6 +9,7 @@
 // No Electron import: every side effect is a dependency, so the state machine runs under `bun test`.
 // Values (URLs, arguments, timeouts) live in graphs/policies/desktop-first-run.yaml.
 import { readFileSync, writeFileSync } from 'node:fs';
+import { recoveryReceiver } from '../../../src/cli/backup-handoff.js';
 import { createHash } from 'node:crypto';
 import wslPrompts from '../../../graphs/policies/desktop-win-add-wsl.yaml';
 import windowsPolicy from '../../../graphs/policies/desktop-win-native-fallback.yaml';
@@ -398,6 +399,7 @@ export interface SetupView {
   /** `signup-soon` (DESKTOP-SIGNUP-SOON-IN-APP): the person pressed a sign-up link while sign-up is not open — the app says so
    *  and offers «Continue without an account» (codes · keys work now) or «Back to sign in». */
   account?: { phase: 'ask' | 'signing-in' | 'signup-soon'; later?: boolean };
+  vaultDeferred?: boolean;
   /** The recovery-key card (a member backup exists for this account). `error` = why the last key did not open it. */
   restore?: { error?: string; busy?: boolean };
   /** No account (or «Later»): one line about the vault this computer keeps, then [Continue]. */
@@ -550,6 +552,8 @@ export interface SetupDeps {
   /** DESKTOP-FIRSTRUN-CODE-NO-FEEDBACK C1 — what a code would give, before anything is taken (code-default-relay firstRunCodePreview ·
    *  the same preview as Connections & codes). Present → the hub shows the preview card and redeems only after [Apply code]. */
   previewCode?: (input: string) => Promise<{ ok: true; from: string; until: string; perSeat?: string; practice: boolean } | { ok: false; message: string }>;
+  /** The class code already set up in Codex on this PC (codex-practice.ts heldPracticeCode) · null = none. */
+  heldCode?: () => { from: string; until: string } | null;
   /** File URL of the approval-guide illustrations (src/onboarding/setup-guide · packaged as a resource). */
   approvalAssets?: string;
   /** DESKTOP-CLI-SAME-RELEASE: install (or raise an older installed CLI to) the app's own release; absent = latest release. */
@@ -566,6 +570,8 @@ export interface AiListView {
   /** The last row: a special code (class · company · event). */
   code: { connected: boolean; where: string };
   found: number;
+  /** CLASS-CODE-CODEX-ONLY-NOTICE — a class code already set up in Codex on this PC (never the code itself). */
+  held?: { from: string; until: string };
   /** what `eln ai` calls this computer («Mac» on macOS · «PC» elsewhere) — 12-12 run: «2 found on this PC» on a Mac */
   device?: 'Mac' | 'PC';
   continueTo: 'ready' | 'no-ai';
@@ -1175,9 +1181,16 @@ export class FirstRunSetup {
       case 'health': return this.waitHealthy();
       case 'brain': return this.brain();
       case 'account': return this.accountSide ?? this.account();
-      case 'restore': return this.restore();
-      case 'vault': return this.vault();
-      case 'backup': return this.backup();
+      case 'restore': case 'vault': case 'backup':
+        try { return await this[id](); }
+        catch {
+          this.memberSession = this.remoteBackup = null;
+          delete this.view.restore;
+          delete this.view.backup;
+          delete this.view.vault;
+          this.view.vaultDeferred = true;
+          return { skipped: true, detail: 'Vault setup deferred' };
+        }
       case 'open': {
         if (!this.baseUrl) await this.waitHealthy();
         this.deps.openApp(this.baseUrl!);
@@ -1774,7 +1787,12 @@ export class FirstRunSetup {
     const bin = this.requireBin();
     // No onLine: these answers (a recovery key above all) never enter the setup log.
     return this.cli(bin, ['secret', 'backup', ...args, '--json'], { timeoutMs: this.policy.member.cliTimeoutMs, ...(input !== undefined ? { input } : {}) })
-      .then((r) => FirstRunSetup.jsonAnswer(r));
+      .then((r) => {
+        const answer = FirstRunSetup.jsonAnswer(r);
+        if (!answer.ok) this.view.vaultDeferred = true;
+        else if (args[0] === 'restore' || args[0] === 'recovery-key') delete this.view.vaultDeferred;
+        return answer;
+      });
   }
 
   /** A backup code → the plain sentence for a deferred remote backup or restore. */
@@ -1803,10 +1821,11 @@ export class FirstRunSetup {
       return { skipped: true, detail: 'Not signed in — you can sign in later from File › Sign in to Elanous' };
     }
     const saved = await this.backupCli(['session', 'save'], session).catch(() => null);
-    if (!saved?.ok) throw new BlockedOutside('Could not save your Elanous sign-in. Try again.');
+    if (!saved?.ok) throw new Error('BACKUP_SESSION_UNSAVED');
     if (this.memberSession) this.rememberConsent({ account: 'signed-in' });
     this.memberSession = null;
     const status = await this.backupCli(['status']);
+    if (status.ok && (typeof status.remote !== 'string' || !['absent', 'present', 'unknown'].includes(status.remote))) throw new Error('BACKUP_INVALID_STATUS');
     this.addLog(`[setup] restore: status ${status.ok ? String(status.remote) : status.code ?? 'unknown'}`);
     if (!status.ok) { this.remoteBackup = null; return { skipped: true, detail: FirstRunSetup.unavailable(status.code, 'restore') }; }
     if (status.remote === 'absent') { this.remoteBackup = 'absent'; return { skipped: true, detail: 'No backup on your account yet' }; }
@@ -1850,6 +1869,7 @@ export class FirstRunSetup {
     if (!vault) return { skipped: true };
     const listed = await this.cli(this.requireBin(), vault.statusArgs, { timeoutMs: vault.timeoutMs }).catch(() => null);
     if (!listed || listed.code !== 0) {
+      this.view.vaultDeferred = true;
       this.addLog(`[setup] vault: not readable (exit ${listed?.code ?? 'error'})`);
       return { skipped: true, detail: 'Could not open the vault now — keys can be added later in Settings' };
     }
@@ -1900,8 +1920,10 @@ export class FirstRunSetup {
   /** The local recovery key (two tries: it is a local file read, a retry covers a busy lock). */
   private async recoveryKey(): Promise<string | null> {
     for (let attempt = 0; attempt < 2; attempt += 1) {
-      const r = await this.backupCli(['recovery-key']);
-      if (r.ok && typeof r.recoveryKey === 'string') return r.recoveryKey;
+      const receiver = recoveryReceiver();
+      const r = await this.backupCli(['recovery-key'], receiver.input);
+      if (r.ok && typeof r.wrapped === 'string') return receiver.open(r.wrapped);
+      this.view.vaultDeferred = true;
     }
     return null;
   }
@@ -1978,7 +2000,9 @@ export class FirstRunSetup {
   private async readAiList(): Promise<AiListView | null> {
     try {
       const r = await this.cli(this.requireBin(), ['ai', '--json'], { timeoutMs: this.policy.signIn.timeoutMs });
-      return r.code === 0 ? aiListFromJson(r.stdout) : null;
+      const list = r.code === 0 ? aiListFromJson(r.stdout) : null;
+      const held = list && this.deps.heldCode?.();
+      return list && held ? { ...list, held: { from: sanitizeLine(held.from), until: held.until } } : list;
     } catch { return null; }
   }
 
@@ -2313,10 +2337,25 @@ function shownEnvCheck(check: KitEnvCheck): KitEnvCheck {
   };
 }
 
+/**
+ * DESKTOP-UPDATE-CHECK-BEFORE-SETUP: a step is really working (installing, copying, uploading …), so an app restart would
+ * cut it off. A step that only waits for the person's answer, a failed one or «Checking this computer…» does not count.
+ */
+export function setupStepRunning(v: SetupView): boolean {
+  const asking: Partial<Record<StepId, boolean>> = {
+    account: !!v.account, keys: !!v.keysDialog, restore: !!v.restore && !v.restore.busy, vault: !!v.vault,
+    backup: !!v.backup && v.backup.phase !== 'working', wsl: !!v.wsl && !v.wsl.busy,
+    // the list or a sign-in question is up; reading `eln ai`, a sign-in check or the restart after Continue is work
+    brain: !!v.aiList || !!v.signIn?.question,
+  };
+  return !!v.aiList?.busy || !!v.code?.busy || v.steps.some((s) => s.status === 'running' && !asking[s.id]);
+}
+
 // ── page → shell actions (setup.html sends window.open('elanous-setup://<action>?…')) ─
 
 export type SetupAction =
   | { action: 'ready' }
+  | { action: 'update-install' }
   | { action: 'account-back' }
   | { action: 'continue-native' }
   | { action: 'retry'; step: StepId }
@@ -2344,7 +2383,7 @@ export function parseSetupAction(target: string): SetupAction | null {
   const action = url.hostname || url.pathname.replace(/^\/+/, '');
   const q = url.searchParams;
   switch (action) {
-    case 'ready': case 'continue-native': case 'log': case 'restart': return { action };
+    case 'ready': case 'update-install': case 'continue-native': case 'log': case 'restart': return { action };
     case 'vault': return q.get('answer') === 'continue' ? { action } : null;
     case 'repair-kit': {
       // DOCTOR-REMEDY-CATALOG: pick a repair kit file (.elanous-kit), verify it, then run the failed step again

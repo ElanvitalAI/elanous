@@ -2,19 +2,19 @@ import { expect, test } from 'bun:test';
 import { fakeBrain } from '../../ux-sim/sim-world/graph/rtcu-capability-adapter.js';
 import {
   createNativeComputerUseHost, NativeHostUnavailable, type NativeInputBackend, type NativeInputCommand,
-  type ScreenLedgerRow,
+  type ScreenLedgerRow, type DomLayer,
 } from './computer-use-host-native.js';
 
 const request = { type: 'session.create', data: { mode: 'dry-run', target_app: 'FixtureApp' } };
 
-function arrange(apply?: NativeInputBackend['apply']) {
+function arrange(apply?: NativeInputBackend['apply'], dom?: DomLayer) {
   const brain = fakeBrain();
   const rows: ScreenLedgerRow[] = [];
   const received: NativeInputCommand[] = [];
   const backend: NativeInputBackend = { platform: 'synthetic',
     apply: apply ?? (async input => { received.push(input); return { applied: true }; }) };
   const host = createNativeComputerUseHost({ gateway: brain.host.gateway, policy: brain.host.policy,
-    backend, ledger: { append: row => { rows.push(row); } }, brain: (req, signal) => brain.host.bind(req, signal) });
+    dom, backend, ledger: { append: row => { rows.push(row); } }, brain: (req, signal) => brain.host.bind(req, signal) });
   return { brain, rows, received, host };
 }
 
@@ -132,4 +132,15 @@ test('backend throws after delivery started: applied-unknown, never retried, nex
   const clean = await make().bind(request, signal);
   expect(await clean.execute({ cmd_id: 'c', line: 'click 1 2' }, signal))
     .toMatchObject({ ok: false, status: 'not-applied', applied: false, retry: true });
+});
+
+
+test('dry-run never resolves or dispatches a real DOM action', async () => {
+  const { host, received } = arrange(undefined, { async resolve() { throw new Error('real DOM must not run'); } });
+  const session = await host.bind(request, new AbortController().signal);
+  try {
+    expect(await session.execute({ cmd_id: 'c1', line: 'click 12 34' }, new AbortController().signal))
+      .toMatchObject({ ok: true });
+    expect(received.map(row => row.line)).toEqual(['click 12 34']);
+  } finally { await session.close(); }
 });

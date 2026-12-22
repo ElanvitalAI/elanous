@@ -55,16 +55,19 @@ test('RESERVE-SLOTS-11 (SUPERVISOR-RESERVE-RESHAPE · partition · LAND-GRAPH-RE
   expect(deferred).toEqual([...Array.from({ length: 9 - ordinary }, (_, i) => `cron-short-${ordinary + i}`), sups[11]]);
 });
 
-// RESERVE-MEMBER-PRIORITY r1 should②: the yield_last block's parser bounds (graphs non-empty · keep_free 1..slots−1).
+// RESERVE-MEMBER-PRIORITY r1 should②: the yield_last block's parser bounds (graphs non-empty · keep_free 1..slots−1, and < slots_range[0] when bounded — TRIGGER-RESERVE-KNOBS-LEDGER c5106b9e75).
 test('RESERVE-MEMBER-PRIORITY: yield_last parser — empty graphs · keep_free 0 · keep_free ≥ slots refused · 1 and slots−1 accepted', () => {
   const text = readFileSync(resolve(import.meta.dir, '../../graphs/policies/trigger-registry.yaml'), 'utf8');
-  const slots = parseRunTimeoutPolicy(text).reserve!.slots;
+  const parsed = parseRunTimeoutPolicy(text).reserve!;
+  const slots = parsed.slots;
   const block = /    yield_last:\n      graphs: \[[^\]]*\]\n      keep_free: \d+\n/u;
   expect(block.test(text)).toBe(true);
-  const withBlock = (graphs: string, keepFree: number) => text.replace(block, `    yield_last:\n      graphs: ${graphs}\n      keep_free: ${keepFree}\n`);
+  const withBlock = (graphs: string, keepFree: number, base = text) => base.replace(block, `    yield_last:\n      graphs: ${graphs}\n      keep_free: ${keepFree}\n`);
   expect(() => parseRunTimeoutPolicy(withBlock('[]', 1))).toThrow(/yield_last\.graphs/u);
   expect(() => parseRunTimeoutPolicy(withBlock('[guardian-spot-workers]', 0))).toThrow(/yield_last\.keep_free/u);
   expect(() => parseRunTimeoutPolicy(withBlock('[guardian-spot-workers]', slots))).toThrow(/yield_last\.keep_free/u);
   expect(parseRunTimeoutPolicy(withBlock('[guardian-spot-workers]', 1)).reserve!.yieldLast).toEqual({ graphs: ['guardian-spot-workers'], keepFree: 1 });
-  expect(parseRunTimeoutPolicy(withBlock('[guardian-spot-workers]', slots - 1)).reserve!.yieldLast!.keepFree).toBe(slots - 1);
+  if (parsed.slotsRange) expect(() => parseRunTimeoutPolicy(withBlock('[guardian-spot-workers]', parsed.slotsRange![0]))).toThrow(/slots_range/u);
+  const withoutSlotsRange = text.replace(/^    slots_range: \[[^\]]*\]\n/mu, '');
+  expect(parseRunTimeoutPolicy(withBlock('[guardian-spot-workers]', slots - 1, withoutSlotsRange)).reserve!.yieldLast!.keepFree).toBe(slots - 1);
 });

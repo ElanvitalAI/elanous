@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FU-MAIN-838446A1920AE3991411": {
+      "expect": "green",
+      "reason": "The real task CLI refuses a second launch until parent evidence exists; RECOVERY reports and pins the reproduced failure identity.",
+      "greenSince": "2026-12-22"
+    }
+  }
+}

@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -16,6 +16,15 @@ function redact(text: string): string {
     .replace(/Bearer\s+\S+/g, 'Bearer [redacted]');
 }
 
+/** HQ's answer for this fixture host: the default account may bill credits (without an answer it is refused · CODEX-PAID-REFUSE-UNREAD). */
+function hqAllowsDefault(root: string): string {
+  const file = join(root, 'hq-allows-default.jsonl');
+  const at = new Date();
+  writeFileSync(file, `${JSON.stringify({ event: 'llm-override', op: 'set', id: 'ovr-fixture', by: 'OP', at: at.toISOString(),
+    scope: 'openai-codex:default', action: 'credits_allow', why: 'fixture', until: new Date(at.getTime() + 3_600_000).toISOString() })}\n`);
+  return file;
+}
+
 function childEnv(root: string): Record<string, string> {
   const env: Record<string, string> = {};
   for (const key of ['PATH', 'TMPDIR', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'LC_ALL']) {
@@ -23,6 +32,7 @@ function childEnv(root: string): Record<string, string> {
     if (value) env[key] = value;
   }
   env.HOME = root;
+  env.RESOURCE_FACTS_LEDGER = hqAllowsDefault(root);
   env.NODE_ENV = 'production';
   env.ELANOUS_LLM_MODE = 'real';
   env.ELANOUS_REMOTE_CODEX_ACCESS_ONLY = '1';

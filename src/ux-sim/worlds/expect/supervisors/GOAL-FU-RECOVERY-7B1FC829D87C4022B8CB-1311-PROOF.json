@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-7B1FC829D87C4022B8CB-1311-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22 FU-RECOVERY-7B1FC829D87C4022B8CB-1311",
+      "reason": "A refused capsule retries with refreshed evidence and the original file pin, then queues the PR."
+    }
+  }
+}

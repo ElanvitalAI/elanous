@@ -1,0 +1,9 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-IMMUNE-DECISION-CARD-STALE-SWEEP-PROOF
+    module: src/ux-sim/sim-world/supervisors/immune-decision-card-stale-sweep.ts
+  - id: GOAL-IMMUNE-DECISION-CARD-STALE-SWEEP-PROOF-UNREADABLE
+    module: src/ux-sim/sim-world/supervisors/immune-decision-card-stale-sweep.ts
+  - id: GOAL-IMMUNE-DECISION-CARD-STALE-SWEEP-PROOF-CONCURRENT
+    module: src/ux-sim/sim-world/supervisors/immune-decision-card-stale-sweep.ts

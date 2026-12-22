@@ -222,16 +222,22 @@ export function triage(stateRoot: string, family: string, vars: Readonly<Record<
   appendRx(rxPath(stateRoot, family, vars, p), [built], () => ob.resolvedBodyField(resolved));
   return built;
 }
-/** The actor's outcome row closes the open prescription (`done` → verified on the next sweep when verify holds). */
+/** Record the actor's outcome; only the machine sweep turns `done` into `verified`.
+ * Outcome retries never reopen a terminal row or append the same transition twice. The read and append share the sweep lock. */
 export function closeRx(stateRoot: string, family: string, vars: Readonly<Record<string, string>>, outcome: OutcomeInput, now: Date, p: ElanLedgerPolicy = loadElanLedgerPolicy()): RxRow {
   const path = rxPath(stateRoot, family, vars, p);
-  const prev = latestRx(path).get(outcome.rx);
-  const open = prev?.row;
-  if (!open) throw new Error(`Rx ${outcome.rx}: no open prescription`);
-  const closed: RxRow = { ...open, status: outcome.outcome === 'done' ? 'done' : 'failed', at: now.toISOString(), why: `${outcome.by}: ${outcome.outcome}${outcome.why ? ` · ${outcome.why}` : ''}` };
-  // OWNER-BODY-RESOLVE r1c: the closing row keeps the body the row was assigned to (resolved_body · via · why)
-  appendRx(path, [closed], () => resolvedFieldsOf(prev.raw));
-  return closed;
+  mkdirSync(dirname(path), { recursive: true });
+  return withFileLockSync(`${path}.lock`, () => {
+    const prev = latestRx(path).get(outcome.rx);
+    if (!prev) throw new Error(`Rx ${outcome.rx}: no open prescription`);
+    const open = prev.row;
+    const status = outcome.outcome === 'done' ? 'done' : 'failed';
+    if (!OPEN.has(open.status) || open.status === status) return open;
+    const closed: RxRow = { ...open, status, at: now.toISOString(), why: `${outcome.by}: ${outcome.outcome}${outcome.why ? ` · ${outcome.why}` : ''}` };
+    // Keep legacy fields and the assigned body on the same append-only history.
+    appendLine(path, { ...prev.raw, ...closed });
+    return closed;
+  }, { breakDeadHolder: true });
 }
 /** SUPER-COORDINATOR-COVERS-SUBS: the super's card took the row — «carded» = an OPEN matter the super did everything it could for and
  *  handed to a person / OP by its card: only the sweep's re-hand-off stops (never «resolved» · no resolution until the card's outcome is

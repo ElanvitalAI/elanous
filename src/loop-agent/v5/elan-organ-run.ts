@@ -61,7 +61,7 @@ export async function applyExpiredOrganMoves(
 }
 
 /** One configured catalog turn for an organ captain or its read-only browser member. */
-async function organCaptainVoice(profileOpt: string | undefined, organ: string) {
+export async function organCaptainVoice(profileOpt: string | undefined, organ: string) {
   const cd = await import('../../kit/elan-organ/captain-decompose.js');
   const { getUserConfig } = await import('../../user-config.js');
   const { liveRoleLlmDeps } = await import('../role-llm.js');
@@ -141,7 +141,7 @@ export interface LiveOrganPorts {
  *  land-repair-organ.yaml runs it on the HQ) — fewer than units_at_least = no run. Every run writes <organ>/last-run.json. */
 export async function runLiveOrganCli(id: string, unitsFile: string | undefined, maxTicksOpt: number | null, json = false, mission: LiveOrganMission = {}, ports: LiveOrganPorts = {}): Promise<number> {
   const { liveStateRoot } = await import('../live.js');
-  const { loadOrgans, driveLiveOrgan, formLandRepairUnits, landLedgerRefusedRows, organMaxTicks, readTried, recordStartedUnits, repairLaneTouched, writeLastRun } = await import('../../kit/elan-organ/index.js');
+  const { loadOrgans, driveLiveOrgan, formLandRepairUnits, landLedgerRefusedRows, organMaxTicks, readAttempts, readTried, recordStartedUnits, repairLaneTouched, writeLastRun } = await import('../../kit/elan-organ/index.js');
   const { liveOrganDeps } = await import('../../kit/elan-organ/live-wiring.js');
   const stateRoot = ports.stateRoot ?? liveStateRoot();
   const startedAt = new Date().toISOString();
@@ -248,6 +248,7 @@ export async function runLiveOrganCli(id: string, unitsFile: string | undefined,
       rows: () => landLedgerRefusedRows(stateRoot),
       laneTouched: (since) => repairLaneTouched(stateRoot, since),
       tried: () => readTried(stateRoot, id),
+      attempts: () => readAttempts(stateRoot, id),
       greenReceipt: (pr, head) => findPregateReceipt(green, pr, head),
       pr: repairPrReader(stateRoot, repo, pr => !!cells.get(`${prefix}${pr}`)?.claimedAt),
     });
@@ -327,8 +328,8 @@ export async function runLiveOrganCli(id: string, unitsFile: string | undefined,
   const tickEveryMs = 15_000;
   // the organ's own wall budget bounds the drive (organ.yaml budget.wall_min) — a fixed tick count would end it early
   const graceMs = stopPolicy.graceSeconds * 1000; // not-policy: unit conversion
-  // The strict wall and grace comparisons each need a boundary tick, then one tick observes termination.
-  const shutdownTicks = Math.floor(graceMs / tickEveryMs) + 3;
+  // organMaxTicks covers wall expiry. Poll strictly past grace, then observe termination.
+  const shutdownTicks = Math.floor(graceMs / tickEveryMs) + 2;
   const maxTicks = organMaxTicks(spec, tickEveryMs, maxTicksOpt)
     + (maxTicksOpt !== null && Number.isFinite(maxTicksOpt) && maxTicksOpt > 0 ? 0 : shutdownTicks);
   const r = await driveLiveOrgan({ spec, units, maxTicks, tickEveryMs,
@@ -517,10 +518,11 @@ export function registerElanOrganCommands(elan: Command): void {
         if (!o.json) console.log(`tick ${organ.name}: ${r.line} · moves ${r.moves.length}`);
         if (r.note?.unitsLeft.length || r.missing.length) process.exitCode = 1;
       }
-      const rows = organs.map(x => organViewRow(x, readOrganState(stateRoot, x.name), readOrganMemory(stateRoot, x.name)));
+      const { readGenerationHarvest, generationHarvestLines } = await import('../../kit/elan-organ/generation-harvest.js');
+      const rows = organs.map(x => ({ ...organViewRow(x, readOrganState(stateRoot, x.name), readOrganMemory(stateRoot, x.name)), generations: readGenerationHarvest(stateRoot, x.name) }));
       if (o.json) { console.log(JSON.stringify(rows)); return; }
       if (!rows.length) { console.log('no organs declared (graphs/loop-agents/_organs/<id>/organ.yaml)'); return; }
-      for (const r of rows) for (const l of organViewLines(r)) console.log(l);
+      for (const r of rows) for (const l of [...organViewLines(r), ...generationHarvestLines(r.generations)]) console.log(l);
       if (rows.some(r => !r.ok)) process.exitCode = 1;
     });
 }

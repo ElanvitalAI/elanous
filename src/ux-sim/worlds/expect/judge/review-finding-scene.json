@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/REVIEW-FINDING-SCENE-PROOF": {
+      "expect": "green",
+      "greenSince": "REVIEW-FINDING-SCENE",
+      "reason": "A re-review binds a fixed core finding to a scene the PR registered, and only that scene passing clears it. An invented name, a missing reason or NONE changes nothing."
+    }
+  }
+}

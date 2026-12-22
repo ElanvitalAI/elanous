@@ -1,4 +1,5 @@
 import { argAdjustmentPolicy, withArgNodeAdjustments, verifyArgAdjustment, type ArgNodeAdjustment, type ArgThroughput } from './arg-node-adjustment.js';
+import { runArgVariantAb, type ArgVariantAbReceipt, type ArgVariantAbRequest } from './arg-variant-ab.js';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { dirname, resolve } from 'node:path';
@@ -89,6 +90,8 @@ export interface ArgStepResult {
   readonly graphRevision?: number;
   /** Propose must disclose the exact effect before apply is allowed. */
   readonly effect?: ArgEffect;
+  /** Optional paired A/B receipt recorded when verification executes a graph variant comparison. */
+  readonly abReceipt?: Pick<ArgVariantAbReceipt, 'abId' | 'verdict' | 'promote' | 'digest'>;
 }
 export type ArgSupervisorPorts = Readonly<Record<'observe' | 'propose' | 'validate' | 'verify',
   (context: {
@@ -195,6 +198,12 @@ export interface ArgSupervisorTickRequest {
     readonly clauses?: readonly KnowhowClause[];
     readonly request: KnowhowPackRequest;
     readonly sourcePath?: string;
+  };
+  /** Optional paired A/B verification (M5-ARG-AB-GRAPH-VARIANT): compares baseline vs candidate variant before keeping the edit. */
+  readonly variantAb?: {
+    readonly trials: readonly number[];
+    readonly policyPath?: string;
+    readonly createTrialHandlers: ArgVariantAbRequest['createTrialHandlers'];
   };
   /** Root whose `graphs/` declarations receive this supervisor's events; defaults to the loop root. */
   readonly eventTriggerRoot?: string;
@@ -433,13 +442,23 @@ export async function runArgSupervisorTick(request: ArgSupervisorTickRequest): P
     ...(feedback?.packs ?? []),
     ...(knowhowPack && knowhowPack.snippets.length > 0 ? [{ kind: 'knowhow-pack', snippets: knowhowPack.snippets }] : []),
   ];
+  // Carry the decision basis forward so verification/rollback rows stand on their own.
+  const adjustmentBasis: Partial<Record<'observe' | 'propose' | 'validate', string>> = {};
+  let adjustmentExpectation: { metric: 'throughput'; comparison: 'increase'; windowMs: number } | undefined;
   const writeDecision = (verb: ArgVerb, result: ArgStepResult, beforeRevision: number): Promise<void> =>
     runWithIncidentClaim(activeClaim.claimToken, () => {
+      if (verb === 'observe' || verb === 'propose' || verb === 'validate') adjustmentBasis[verb] = result.evidence;
+      if (verb === 'propose' && plannedEffect?.kind === 'clone-node')
+        adjustmentExpectation = { metric: 'throughput', comparison: 'increase', windowMs: argAdjustmentPolicy().verifyWindowMs };
       mkdirSync(dirname(ledgerPath), { recursive: true });
       appendFileSync(ledgerPath, JSON.stringify({ supervisorId: identity, targetGraphId: request.targetGraphId,
         targetRunId: request.targetRunId, gateEventId: request.gateEventId, verb,
+        ...(plannedEffect?.kind === 'clone-node' ? { adjustment: {
+          effect: plannedEffect, basis: adjustmentBasis, expected: adjustmentExpectation,
+        } } : {}),
         outcome: result.outcome, evidence: result.evidence, beforeRevision,
         ...(result.throughput ? { throughput: result.throughput } : {}),
+        ...(result.abReceipt ? { abReceipt: result.abReceipt } : {}),
         graphRevision: durabilityUnknown ? null : revision,
         ...(knowhowClauseIds.length > 0 ? { knowhowClauseIds } : {}),
         ...(durabilityUnknown ? { durability: 'unknown' } : {}) }) + '\n');
@@ -587,6 +606,22 @@ export async function runArgSupervisorTick(request: ArgSupervisorTickRequest): P
             ? { outcome: 'reuse', evidence: `existing run-local vocabulary reused: ${plannedEffect.term}` }
           : verb === 'apply' ? await apply(plannedEffect!)
             : verb === 'rollback' ? await restore()
+            : verb === 'verify' && plannedEffect?.kind === 'clone-node' && request.variantAb
+              ? await (async () => {
+                  const { receipt } = await runArgVariantAb({
+                    root: request.root, targetGraphPath: targetPath, edits: [plannedEffect],
+                    trials: request.variantAb!.trials, policyPath: request.variantAb!.policyPath,
+                    supervisorId: identity as string, targetRunId: request.targetRunId,
+                    gateEventId: request.gateEventId, createTrialHandlers: request.variantAb!.createTrialHandlers,
+                  });
+                  const windowMs = argAdjustmentPolicy().verifyWindowMs;
+                  return {
+                    outcome: receipt.promote ? 'ok' as const : 'fail' as const,
+                    evidence: `ARG variant A/B ${receipt.verdict}: ${receipt.rationale}`,
+                    throughput: { before: receipt.comparison.throughputBefore, after: receipt.comparison.throughputAfter, windowMs },
+                    abReceipt: { abId: receipt.abId, verdict: receipt.verdict, promote: receipt.promote, digest: receipt.digest },
+                  };
+                })()
             : verb === 'verify' && plannedEffect?.kind === 'clone-node'
               ? await verifyArgAdjustment(signal => request.ports.verify({ effect: plannedEffect, signal }))
             : await runWithIncidentClaim(activeClaim.claimToken, () => request.ports[verb]!({

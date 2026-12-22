@@ -18,6 +18,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { parse } from 'yaml';
+import { withOpsValuesText } from '../ops-values/reader.js';
 
 export const LOOP_TICK_BUDGET_POLICY_FILE = resolve(import.meta.dir, '../../../graphs/policies/loop-tick-budget.yaml');
 
@@ -27,6 +28,8 @@ export interface TickBudgetPolicy {
   readonly startMinPerTick?: number;
   readonly settleMinPerTick?: number;
   readonly settleMinRemainingMs?: number;
+  /** Time that belongs to settles alone, counted from the first settle of the tick (observation and the brain cannot spend it). */
+  readonly settleReserveMs?: number;
   readonly heartbeatStaleMs: number;
   readonly backPressureAfterTicks: number;
 }
@@ -48,6 +51,7 @@ export function parseTickBudgetPolicy(text: string, agent?: string): TickBudgetP
   const min = pick('start_min_per_tick');
   const settleMin = pick('settle_min_per_tick');
   const settleRoom = pick('settle_min_remaining_ms');
+  const settleReserve = pick('settle_reserve_ms');
   const startReserveMs = reserve === undefined ? undefined : posInt(reserve, 'start_reserve_ms');
   if (startReserveMs !== undefined && startReserveMs >= budgetMs) throw new Error('loop tick budget policy: start_reserve_ms must be below budget');
   return {
@@ -56,13 +60,16 @@ export function parseTickBudgetPolicy(text: string, agent?: string): TickBudgetP
     ...(min === undefined ? {} : { startMinPerTick: posInt(min, 'start_min_per_tick') }),
     ...(settleMin === undefined ? {} : { settleMinPerTick: posInt(settleMin, 'settle_min_per_tick') }),
     ...(settleRoom === undefined ? {} : { settleMinRemainingMs: posInt(settleRoom, 'settle_min_remaining_ms') }),
+    ...(settleReserve === undefined ? {} : { settleReserveMs: posInt(settleReserve, 'settle_reserve_ms') }),
     heartbeatStaleMs: posInt(pick('heartbeat_stale_sec'), 'heartbeat_stale_sec') * 1000,
     backPressureAfterTicks: posInt(pick('back_pressure_after_ticks'), 'back_pressure_after_ticks'),
   };
 }
 
 export function loadTickBudgetPolicy(agent?: string, path = process.env.ELANOUS_LOOP_TICK_BUDGET_POLICY ?? LOOP_TICK_BUDGET_POLICY_FILE): TickBudgetPolicy {
-  return parseTickBudgetPolicy(readFileSync(path, 'utf8'), agent);
+  const text = readFileSync(path, 'utf8');
+  // Only the shipped policy takes ledger values. A test's own policy file is read as written.
+  return parseTickBudgetPolicy(path === LOOP_TICK_BUDGET_POLICY_FILE ? withOpsValuesText('loop-tick-budget.yaml', text) : text, agent);
 }
 
 /** One item of a tick: `fingerprint` = the cheap facts that, when changed, make the item worth walking again. */

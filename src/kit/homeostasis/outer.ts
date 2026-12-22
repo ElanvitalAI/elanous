@@ -65,6 +65,7 @@ export interface OuterPorts {
   outerBeat(as: string, at: string, summary: string): void;
   /** Last outer heartbeat time per watcher (null = never). */
   peerBeat(as: string): string | null;
+  peerProgress?(as: string): string | null;
   /** The address of a loop agent id (the deputy's lease holder name). */
   address(id: string): string;
   /** Is the agent's wake trigger registered (not retired) in the trigger registry? null = the registry could not be read. */
@@ -255,18 +256,21 @@ export function outerPass(as: string, watched: readonly string[], policy: KitPol
   for (const w of Object.keys(policy.ring)) {
     if (w === as.toUpperCase()) continue;
     const watchedSince = firstSeen(`peer:${w}`);                            // recorded at the FIRST watch, healthy or not
-    const beats = [p.peerBeat(w), policy.watcherSeats[w] ? p.seatPulse(policy.watcherSeats[w]!) : null].filter((x): x is string => !!x).map(x => Date.parse(x));
+    const beats = [p.peerProgress?.(w), p.peerBeat(w), policy.watcherSeats[w] ? p.seatPulse(policy.watcherSeats[w]!) : null].filter((x): x is string => !!x).map(x => Date.parse(x));
     const last = beats.length ? Math.max(...beats) : null;
     const age = last !== null ? (nowMs - last) / MIN : Number.POSITIVE_INFINITY;
     const kick = marks[`kick:${w}`];
-    if (age <= W) { if (kick) { delete marks[`kick:${w}`]; finding(`watcher:${w}`, 'watcher', w, 'healed', `감시자 ${w} 맥박 복귀 (킥 ${kick.slice(11, 16)}Z 뒤 · 스스로)`); } continue; }
+    if (age <= W) { if (kick) { delete marks[`kick:${w}`]; delete marks[`cause:${w}`]; delete marks[`kick-result:${w}`]; finding(`watcher:${w}`, 'watcher', w, 'healed', `감시자 ${w} 맥박 복귀 (킥 ${kick.slice(11, 16)}Z 뒤 · 스스로)`); } continue; }
     if ((nowMs - watchedSince) / MIN < W) continue;                // startup grace: one outer window since first watched
     peers.push(`${w} ${last !== null ? `${Math.round(age)}m` : 'never'}`);
     if (!kick) {                                                                // act first: run that watcher's pass through its door
       const r = p.door(['loop', 'homeostasis', 'outer', '--as', w]);
+      marks[`kick-result:${w}`] = `${r.ok ? 'started' : 'failed'}: ${r.line}`;
+      marks[`cause:${w}`] = r.ok ? '' : r.line; // A spawn receipt is not a diagnosed failure.
       marks[`kick:${w}`] = at; finding(`watcher:${w}`, 'watcher', w, 'open', `감시자 ${w} 맥박 ${last !== null ? `${Math.round(age)}분 전` : '없음'} → 바깥 패스 킥 ${r.ok ? 'ok' : 'fail'}`);
     } else if ((nowMs - Date.parse(kick)) / MIN >= W) {
-      card(`homeostasis-watcher-down:${w}`, `[homeostasis · ${as}] 감시자 ${w} 회복 실패 — 시도: 바깥 패스 킥 ${kick.slice(11, 16)}Z · 결과: 맥박 ${last !== null ? `${Math.round(age)}분 전` : '없음'} · 결정 필요: ${w} 자리/트리거를 사람이 되살릴지`, policy.emergency.cardRepeatMin);
+      p.writeMarks(as.toUpperCase(), marks); // Persist the attempt and cause before the transport gate reads them.
+      card(`homeostasis-watcher-down:${w}`, `[homeostasis · ${as}] Watcher ${w} recovery failed. Attempt: ${marks[`kick-result:${w}`]}. Cause: ${marks[`cause:${w}`]}. Decision needed: restore the watcher manually?`, policy.emergency.cardRepeatMin);
     }
   }
   p.writeLadder(ladder);

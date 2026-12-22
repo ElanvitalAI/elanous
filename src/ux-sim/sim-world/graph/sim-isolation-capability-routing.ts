@@ -12,6 +12,17 @@ const hosts = DEFAULT_HOSTS.filter((h) => h.roles.includes('test')).map((h) => h
 const [unsupported, supported] = hosts;
 const capability = 'capability:userns';
 
+// HEAL measurements must agree with the current readiness row. A tag alone grants nothing.
+export function usernsEvidence(ok: boolean) {
+  const at = new Date().toISOString();
+  return {
+    factsAt: at, ncpu: 8, load1: 1, memAvailGb: 64,
+    tags: [ok ? capability : 'capability:no-userns'],
+    readiness: { at, verdict: 'ready', passed: ['base', 'root_disk', 'unheld', 'tailnet_name', ...(ok ? ['userns'] : [])], failed: ok ? [] : ['userns'] },
+    capability: { userns: { ok, at, last_pass: ok ? at : null, probe: 'probeUserns', detail: ok ? 'passed' : 'unavailable' } },
+  };
+}
+
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'SIM-ISOLATION-CAPABILITY-ROUTING',
   title: 'Simulation jobs require a confirmed host namespace capability',
@@ -26,15 +37,17 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       process.env.ELANOUS_STATE_DIR = root;
       const setFacts = (hasSupport: boolean) => {
         writeFileSync(process.env.RESOURCE_FACTS_POLICY!, '{}');
-        recordWorldEvents([unsupported!, supported!].map((host) => ({ event: 'world-actor' as const, at: new Date().toISOString(), by: 'loop:guardian', actor: {
+        recordWorldEvents([unsupported!, supported!].map((host) => ({ event: 'world-actor' as const, at: new Date().toISOString(), by: 'loop:heal/readiness', actor: {
           id: `host:${host}`, kind: 'host' as const, mode: 'owner' as const, registered: true, host, owner: 'RES',
-          meta: { roles: ['test'], health: 'healthy', registryHealth: 'ready', tags: host === unsupported ? ['capability:no-userns'] : hasSupport ? [capability] : [] },
+          meta: { roles: ['test'], health: 'healthy', registryHealth: 'ready',
+            ...(host === unsupported || hasSupport ? usernsEvidence(host === supported) : { tags: [capability] }) },
         } })), process.env.RESOURCE_FACTS_LEDGER!);
         resetResourceFactsCache();
       };
       const kinds = loadJobKinds();
+      // A test-only host cannot lend pregate or hand slots to the judge fleet.
       const run = (state: string, room: string[]) => liveDispatch(state, Date.now(), {
-        room: () => room.map((host) => ({ host, free: 1 })),
+        room: lane => lane === 'test-run' ? room.map((host) => ({ host, free: 1 })) : [],
         launch: () => process.pid,
       });
       setFacts(false);

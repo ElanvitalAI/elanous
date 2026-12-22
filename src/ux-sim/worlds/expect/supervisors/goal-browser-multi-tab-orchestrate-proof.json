@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-BROWSER-MULTI-TAB-ORCHESTRATE-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Three pending reads through the real menu produce one masked result; password, stale page and malformed data cancel delivery."
+    }
+  }
+}

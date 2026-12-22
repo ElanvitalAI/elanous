@@ -17,6 +17,9 @@ import { updateAllElsTabs, type UpdateSeatRow } from '../els/update-all.js';
 import { runSeatControl } from './seat-control-cli.js';
 import { runUpdateForInstallation } from './self-update.js';
 import { renderUpdatePlist, renderUpdateUnits, updateCommand } from './update-auto.js';
+import { knownGithubCaller } from '../../test/known-github-caller.js';
+
+knownGithubCaller();
 
 const made: string[] = [];
 const tmp = (prefix: string): string => { const dir = mkdtempSync(join(tmpdir(), prefix)); made.push(dir); return dir; };
@@ -598,7 +601,7 @@ describe('OP-SELF-UPDATE-NOTIFY-OP-BOT: OP self-update notices deliver to OP roo
       .map((line) => JSON.parse(line) as { type: string; entry: { seat: string; title: string; decision: string; refs?: string[] } });
   }
 
-  test('background OP hold delivers to OP room bot (ops-alert -> system channel) and preserves decision ledger row', async () => {
+  test('background OP hold stays in the routine ledger and preserves decision ledger row', async () => {
     const r = rig();
     const decisionDir = tmp('op-bot-hold-dec-');
     const cfg = opRoomConfig();
@@ -627,12 +630,7 @@ describe('OP-SELF-UPDATE-NOTIFY-OP-BOT: OP self-update notices deliver to OP roo
     expect(r.gate()).toBe('closed');
 
     // Delivered strictly to OP room bot (never trading bot) with expected hold payload.
-    expect(sentRequests.length).toBe(1);
-    expect(sentRequests[0]?.url).toContain(`/bot${OP_BOT_TOKEN}/sendMessage`);
-    expect(sentRequests[0]?.url).not.toContain(TRADING_BOT_TOKEN);
-    expect(sentRequests[0]?.chatId).toBe(OP_ROOM_CHAT_ID);
-    expect(sentRequests[0]?.text).toContain('[self-update] OP seat update held');
-    expect(sentRequests[0]?.text).toContain(NEW12);
+    expect(sentRequests.length).toBe(0);
 
     // Existing decision ledger record is preserved (seat-recorded, zero CEO card).
     const events = readLedgerEvents(decisionDir);
@@ -644,11 +642,11 @@ describe('OP-SELF-UPDATE-NOTIFY-OP-BOT: OP self-update notices deliver to OP roo
     // Repeat at the same desired sha is idempotent: zero duplicate OP bot messages or ledger rows.
     const second = await runCatchUp({ seat: 'OP', restart: true }, deps);
     expect(second.exitCode).toBe(0);
-    expect(sentRequests.length).toBe(1);
+    expect(sentRequests.length).toBe(0);
     expect(readLedgerEvents(decisionDir).length).toBe(1);
   });
 
-  test('interactive OP approval delivers to OP room bot (op-report) and preserves approved decision ledger row', async () => {
+  test('interactive OP approval stays in the routine ledger and preserves approved decision ledger row', async () => {
     const r = rig();
     const decisionDir = tmp('op-bot-approved-dec-');
     const cfg = opRoomConfig();
@@ -673,12 +671,8 @@ describe('OP-SELF-UPDATE-NOTIFY-OP-BOT: OP self-update notices deliver to OP roo
     expect(res.exitCode).toBe(1);
     expect(r.calls[0]).toBe('git diff --quiet HEAD --');
 
-    // OP room bot received the op-report approval notification.
-    expect(sentRequests.length).toBe(1);
-    expect(sentRequests[0]?.url).toContain(`/bot${OP_BOT_TOKEN}/sendMessage`);
-    expect(sentRequests[0]?.chatId).toBe(OP_ROOM_CHAT_ID);
-    expect(sentRequests[0]?.text).toContain('[self-update] OP seat update approved.');
-    expect(sentRequests[0]?.text).toContain(NEW12);
+    // The notification floor keeps approval out of the CEO channel.
+    expect(sentRequests.length).toBe(0);
 
     // Approved decision ledger row is preserved (seat-recorded, zero CEO card).
     const events = readLedgerEvents(decisionDir);

@@ -20,12 +20,12 @@ function scene() {
   let sha = A, current = 'exit 0', previous = 'exit 0', time = Date.parse('2026-12-21T18:00:00Z');
   let reads = 0, controls = 0, rollbacks = 0;
   const alerts: string[] = [];
-  const policy = loadRailWatchRollbackPolicy()!;
+  const policy = { ...loadRailWatchRollbackPolicy()!, auto: true };
   const deps: RailWatchDeps = {
     stateRoot: root, now: () => new Date(time), installedSha: () => sha,
     runSmokes: () => { reads++; return result(current); },
     runPreviousSmokes: ids => { expect(ids).toEqual(['land-graph-status']); controls++; return result(previous); },
-    railBusy: () => railWatchBusy(root), rollbackPolicy: policy, installSource: () => 'rail-edge',
+    railBusy: () => railWatchBusy(root, new Date(time)), rollbackPolicy: policy, installSource: () => 'rail-edge',
     landedBetween: () => [], recipients: ['synthetic-owner'], post: (_to, body) => { alerts.push(body); },
     rollback: () => railWatchRollback(io, () => { rollbacks++; sha = B; current = previous; return { ok: true, to: B }; }, sha),
   };
@@ -36,7 +36,7 @@ function scene() {
   return { root, io, deps, alerts, tick: () => tickRailWatch(deps),
     samples: (n: string, p: string) => { current = n; previous = p; },
     later: () => { time += policy.timeoutBackoffMin! * 60_000; },
-    counts: () => [reads, controls, rollbacks], rows: () => projectRail(readRailRows(root)).entries };
+    clock: () => new Date(time), counts: () => [reads, controls, rollbacks], rows: () => projectRail(readRailRows(root)).entries };
 }
 
 test('both builds time out: no rollback/card; back-off then remeasure without losing the baseline', () => {
@@ -69,7 +69,7 @@ test('rail lock and open request each veto smokes, including pending Rx verifica
   const lock = join(w.root, 'rail', '.rail-now.lock'); writeFileSync(lock, 'held');
   expect(w.tick().status).toBe('rail-busy'); expect(w.counts()).toEqual([1, 0, 0]);
   rmSync(lock);
-  const req = openRequest(w.io, { kind: 'rollback', door: 'synthetic-rail', actor: { actor: 'test', basis: 'scene' } });
+  const req = openRequest(w.io, { kind: 'rollback', door: 'synthetic-rail', actor: { actor: 'test', basis: 'scene' } }, w.clock());
   expect(req.ok).toBe(true); expect(w.tick().status).toBe('rail-busy');
   expect(w.counts()).toEqual([1, 0, 0]);
   closeRequest(w.io, { id: req.id, kind: 'rollback', door: 'synthetic-rail', actor: 'test' }, { rc: 0 });
@@ -77,6 +77,24 @@ test('rail lock and open request each veto smokes, including pending Rx verifica
   const before = w.counts(); writeFileSync(lock, 'held');
   expect(w.tick().status).toBe('rail-busy'); expect(w.counts()).toEqual(before);
   rmSync(lock); expect(w.tick().status).toBe('rollback-verified');
+});
+
+// 12-22: 73 requests without an end row (the oldest from 11-30) kept every tick at rail-busy, so no install was checked for 12 hours.
+test('an install request that never ended does not switch the check off', () => {
+  const w = scene();
+  const open = (min: number) => openRequest(w.io, { kind: 'update-all', door: 'graph els-update-all', actor: { actor: 'test', basis: 'scene' } }, new Date(+w.clock() - min * 60_000));
+  open(121); open(22 * 1440);
+  w.samples('exit 0', 'exit 0');
+  expect(w.tick().status).toBe('ok');
+  open(119);
+  expect(w.tick().status).toBe('rail-busy');
+});
+
+test('as shipped, a confirmed regression only raises the card', () => {
+  const w = scene(); w.deps.rollbackPolicy = loadRailWatchRollbackPolicy()!; // as shipped
+  w.samples('exit 1', 'exit 0');
+  expect(w.tick()).toMatchObject({ status: 'regressed', rollbackSkipped: 'automatic rollback is off (rail-watch.yaml rollback.auto)' });
+  expect(w.counts()[2]).toBe(0); expect(w.alerts).toHaveLength(1);
 });
 
 test('previous smoke resolves install.json previous without changing current', () => {

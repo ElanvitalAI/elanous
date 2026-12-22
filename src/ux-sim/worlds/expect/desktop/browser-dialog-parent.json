@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/BROWSER-DIALOG-PARENT": {
+      "expect": "green",
+      "reason": "Runs the shipped main-window adapter and the pane's saved sign-in question against a dialog that reads its arguments the way Electron does; a parent that is not a real window leaves the question without text and answers and is RED. Process lifecycle edges are not applicable: no child processes are introduced.",
+      "greenSince": "2026-12-22 BROWSER-DIALOG-PARENT"
+    }
+  }
+}

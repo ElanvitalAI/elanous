@@ -3,6 +3,14 @@
 import type { Messages } from './types.js';
 
 export const messagesZh: Messages = {
+  browserConditionalAccess: '您的组织阻止了此浏览器或设备。请使用已批准的配置文件或联系管理员，然后按 Done。',
+  capsuleStop: 'Stop',
+  capsuleStopping: 'Stopping…',
+  capsuleStopped: 'Stopped',
+  capsuleFinished: 'Finished',
+  capsulePending: 'Stop pending — retry to check',
+  capsuleRefused: 'Stop refused',
+  capsuleFailed: 'Could not stop — retry',
   // Action labels
   ok: '确定',
   cancel: '取消',

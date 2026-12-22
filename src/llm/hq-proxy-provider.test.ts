@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test';
 import { makeHqProxyProvider } from './hq-proxy-provider.js';
 import { finalizeProviderModelCompatibility, getProviderForConfigAsync } from '../llm.js';
 import type { UserConfig } from '../user-config/types.js';
+import { withRealProviderFakeFetchDevice } from '../ux-sim/fake-fetch.js';
 
 test('member access token uses bearer alone, without a machine token header', async () => {
   const previousFetch = globalThis.fetch;
@@ -34,7 +35,10 @@ test('config-routed Codex model stays on the HQ proxy provider', async () => {
   const config = { llm: { provider: 'hq-proxy', model: 'gpt-6.1-terra',
     baseUrl: 'https://hq.example.ts.net', apiKey: 'owner-only' } } as UserConfig;
   expect(finalizeProviderModelCompatibility({ provider: 'hq-proxy', model: 'gpt-6.1-terra', auth: 'apikey' }).provider).toBe('hq-proxy');
-  expect((await getProviderForConfigAsync(config)).name).toBe('hq-proxy');
+  // Default test runs resolve to the fake LLM (#36422); a routing check runs in real mode behind fake HTTP (#37202), no network.
+  const routes = [{ url: 'https://hq.example.ts.net', response: () => new Response('unexpected', { status: 500 }) }];
+  const resolved = await withRealProviderFakeFetchDevice(routes, async (device) => ({ name: (await getProviderForConfigAsync(config)).name, calls: device.calls().length }));
+  expect(resolved).toEqual({ name: 'hq-proxy', calls: 0 });
 });
 
 test('remote provider sends only Nexus credentials and returns fake upstream events', async () => {

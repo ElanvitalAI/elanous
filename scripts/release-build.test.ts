@@ -32,6 +32,19 @@ function fixture(version = '0.0.1'): { root: string; out: string } {
 
 const script = join(import.meta.dir, 'release-build.ts');
 
+test('RELEASE-PACKS-OWN-SCREEN: a web screen of another commit, or with no marker, never enters a release', () => {
+  const { root, out } = fixture();
+  const git = (...args: string[]) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd: root, encoding: 'utf8' });
+  expect(git('commit', '-qm', 'cut').status).toBe(0);
+  const head = git('rev-parse', 'HEAD').stdout.trim(), marker = join(root, 'apps/pwa/out/elanous-pwa-build.json');
+  expect(() => buildRelease({ root, out })).toThrow('screen=unknown');
+  writeFileSync(marker, JSON.stringify({ commit: '1'.repeat(40) }));
+  expect(() => buildRelease({ root, out })).toThrow('screen=111111111111');
+  expect(existsSync(out)).toBe(false);
+  writeFileSync(marker, JSON.stringify({ commit: head }));
+  expect(buildRelease({ root, out }).version).toBe('0.0.1');
+});
+
 test('packs only the supplied tree, copies installers, writes sorted SHA256SUMS and package version', () => {
   const { root, out } = fixture();
   const result = buildRelease({ root, out });

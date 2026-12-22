@@ -1,0 +1,7 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-RELEASE-NEXT-SCHEDULE-ON-FLIP-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-RELEASE-NEXT-SCHEDULE-ON-FLIP-PROOF.ts }
+  - { id: GOAL-RELEASE-NEXT-SCHEDULE-ON-FLIP-PROOF-ROLLBACK, module: src/ux-sim/sim-world/supervisors/GOAL-RELEASE-NEXT-SCHEDULE-ON-FLIP-PROOF.ts }
+  - { id: GOAL-RELEASE-NEXT-SCHEDULE-ON-FLIP-PROOF-PLANNED, module: src/ux-sim/sim-world/supervisors/GOAL-RELEASE-NEXT-SCHEDULE-ON-FLIP-PROOF.ts }
+  - { id: GOAL-RELEASE-NEXT-SCHEDULE-ON-FLIP-PROOF-MISSING, module: src/ux-sim/sim-world/supervisors/GOAL-RELEASE-NEXT-SCHEDULE-ON-FLIP-PROOF.ts }

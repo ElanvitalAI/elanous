@@ -1,0 +1,11 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-GUARDIAN-BODY-ROOM-TABLE-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-GUARDIAN-BODY-ROOM-TABLE-PROOF.ts
+  - id: GUARDIAN-BODY-ROOM-OPEN
+    module: src/ux-sim/sim-world/supervisors/GOAL-GUARDIAN-BODY-ROOM-TABLE-PROOF.ts
+  - id: GUARDIAN-BODY-ROOM-OLD
+    module: src/ux-sim/sim-world/supervisors/GOAL-GUARDIAN-BODY-ROOM-TABLE-PROOF.ts
+  - id: GUARDIAN-BODY-ROOM-UNMEASURED
+    module: src/ux-sim/sim-world/supervisors/GOAL-GUARDIAN-BODY-ROOM-TABLE-PROOF.ts

@@ -1,3 +1,4 @@
+import { getElanousConfigDirOverride, getElanousConfigDirOverrideSource, resetElanousConfigDir, setElanousConfigDir } from '../../../elanous-config-dir.js';
 // BROWSER-AGENT-PLAYTEST P1 — bug card model on a synthetic shop with two planted bugs. Explorer claims → cards filed only
 // when a fresh replay reproduces them · an invented claim is marked «unreproducible» · cards survive a save/load as recipes ·
 // after the fix the same recipes re-check to «fixed» · a foreign origin or too many steps is refused before the page is
@@ -47,6 +48,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'BROWSER-PLAYTEST-BUG-CARD',
   title: 'Playtest bug cards: filed only when reproduced, saved as recipes, re-checked after the fix, scope fail closed',
   async run(ctx) {
+    const oldRoot = getElanousConfigDirOverride(), oldSource = getElanousConfigDirOverrideSource();
+    setElanousConfigDir(ctx.universeRoot);
+    try {
     const failures: string[] = [];
     // Everything the scene lets out (recorder events) is kept, so the secret sweep below covers the log as well.
     const emitted: string[] = [];
@@ -155,5 +159,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     check('look-alike addresses are refused untouched', refusedAll.every((r) => 'refused' in r) && app.calls.length === lookBefore);
 
     return failures.length ? { ok: false, reason: failures[0], diff: failures.join('\n') } : { ok: true };
+    } finally {
+      resetElanousConfigDir();
+      if (oldRoot) setElanousConfigDir(oldRoot, oldSource);
+    }
   },
 }];

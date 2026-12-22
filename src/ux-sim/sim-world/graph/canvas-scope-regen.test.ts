@@ -80,7 +80,10 @@ test('real wizard chat sends the chip and refuses an outside change before onApp
 test('real wizard chat applies an internal change with unchanged boundary exits', async () => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   const graph = fromYaml(canvasYaml), yaml = toYaml(graph);
-  const candidate = toYaml({ ...graph, nodes: graph.nodes.map(node => node.id === 'a' ? { ...node, recipe: 'cmd:changed' } : node) });
+  // Model a wizard reply editing only the recipe. Re-serializing the whole model also changes terminal_nodes and defaults.
+  const candidate = yaml.replace('cmd:a', 'cmd:changed');
+  expect(candidate).not.toBe(yaml);
+  expect(canvasScopeOutsideCount(yaml, candidate, ['a'])).toBe(0);
   let applied = 0;
   let root!: ReturnType<typeof renderer.create>;
   await renderer.act(async () => { root = renderer.create(React.createElement(GraphWizardChat, {

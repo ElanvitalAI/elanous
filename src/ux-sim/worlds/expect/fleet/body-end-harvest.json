@@ -1,0 +1,40 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/BODY-END-HARVEST-ONCE": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Bodies that ended are named once and the conductor graph starts from that row."
+    },
+    "fleet/BODY-END-HARVEST-SILENT-HOST": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A host that does not answer ends nothing and is asked again."
+    },
+    "fleet/BODY-END-ALL-PLACED": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Supervisor missions and gateway jobs that ended start the harvest too."
+    },
+    "fleet/BODY-END-RECEIPT-LATE": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A mission number missing from the ledger is read from the receipt on the host."
+    },
+    "fleet/BODY-END-ONCE-INTERRUPTED": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Overlapping passes say one end once, and a cut off pass is finished by the next one without a second row."
+    },
+    "fleet/BODY-END-CHECKPOINT-TO-HARVEST": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "The minute node, the trigger and the conductor graph harvest an ended mission within the cooldown."
+    },
+    "fleet/BODY-END-BUDGET-FAIRNESS": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Silent hosts in front of the list do not starve the last one."
+    }
+  }
+}

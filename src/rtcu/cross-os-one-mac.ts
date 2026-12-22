@@ -27,10 +27,10 @@ import { hostRowOf } from '../resource-ledger/host-registry.js';
 import {
   effectiveTags, parseSelector, selectFrom, tryHostTagSchema, type SelectableHost,
 } from '../kit/resource-facts/host-tags.js';
-import {
-  resolveArtifactRef, runLedgeredAction, type LedgeredActResult,
-  type RedactedFrame, type ScreenArtifactRef, type ScreenFrame, type ScreenLedger,
+import type {
+  LedgeredActResult, RedactedFrame, ScreenArtifactRef, ScreenFrame, ScreenLedger,
 } from '../../apps/desktop/src/computer-use-ledger.js';
+import { desktopOnly } from '../platform/desktop-only.js';
 
 export type CrossOsLegStatus = OutputCardStatus | 'skipped';
 
@@ -209,6 +209,7 @@ export async function runCrossOsOneMac(
   ref: OutputRunRef,
   deps: CrossOsDeps,
 ): Promise<CrossOsOutputCard> {
+  const { resolveArtifactRef, runLedgeredAction } = await desktopOnly(() => import('../../apps/desktop/src/computer-use-ledger.js'));
   deps.onProgress?.(THINKING_LINE);
   const beforeFocus = await deps.focus.current();
   const macHost = clean(deps.macHostName ?? 'local-mac');

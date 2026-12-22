@@ -2,10 +2,10 @@
 // The catalogue is graphs/policies/chaos-monkeys.yaml: monkeys (door ⊕ inject ⊕ expect ⊕ MTTR budget ⊕ live guard) and the
 // incident replay library. Unknown doors and incidents that name a missing monkey are errors (fail-closed for the executor).
 import { readFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { parse } from 'yaml';
 
-export const CHAOS_DOORS = ['op-organ', 'trigger-tick-lock', 'trigger-retry', 'liaison', 'heartbeat', 'guardian-pulse', 'reap', 'immune-memory', 'guardian-world', 'extinction', 'none'] as const;
+export const CHAOS_DOORS = ['card-ownerless', 'op-organ', 'trigger-tick-lock', 'trigger-cap-starvation', 'trigger-retry', 'liaison', 'heartbeat', 'guardian-pulse', 'reap', 'immune-memory', 'batch-brain', 'guardian-world', 'spot-oscillation', 'extinction', 'none'] as const;
 export type ChaosDoor = typeof CHAOS_DOORS[number];
 export type ChaosUniverse = 'sim' | 'test' | 'live';
 export type HealerClass = 'elan' | 'claude-op' | 'crown';
@@ -15,7 +15,7 @@ export interface ChaosMonkey {
   readonly family: string;
   readonly stage: 1 | 2;
   readonly title: string;
-  readonly antigen: string | null;
+  readonly antigen: string;
   readonly door: ChaosDoor;
   readonly inject: Readonly<Record<string, unknown>>;
   readonly expect: { readonly detectBy: readonly string[]; readonly healBy: readonly string[] };
@@ -61,6 +61,8 @@ export function parseChaosCatalog(text: string): { catalog: ChaosCatalog | null;
   const monkeys: ChaosMonkey[] = (Array.isArray(y.monkeys) ? y.monkeys : []).map((raw, i) => {
     const m = obj(raw); const id = str(m.id) ?? `#${i}`; const at = `monkeys[${id}]`;
     if (seen.has(id)) errors.push(`${at}: duplicate id`); seen.add(id);
+    const antigen = str(m.antigen);
+    if (!antigen) errors.push(`${at}: antigen is required (use an immune.yaml antigens[].id)`);
     const door = String(m.door ?? '') as ChaosDoor;
     if (!(CHAOS_DOORS as readonly string[]).includes(door)) errors.push(`${at}: unknown door ${door} (known: ${CHAOS_DOORS.join(', ')})`);
     const e = obj(m.expect);
@@ -70,7 +72,7 @@ export function parseChaosCatalog(text: string): { catalog: ChaosCatalog | null;
     const universes = strs(m.universes).filter((u): u is ChaosUniverse => (UNIVERSES as readonly string[]).includes(u));
     const l = obj(m.live);
     return {
-      id, family: String(m.family ?? ''), stage: m.stage === 2 ? 2 : 1, title: String(m.title ?? ''), antigen: str(m.antigen), door,
+      id, family: String(m.family ?? ''), stage: m.stage === 2 ? 2 : 1, title: String(m.title ?? ''), antigen: antigen ?? '', door,
       inject: obj(m.inject), expect: { detectBy: strs(e.detect_by), healBy }, mttrBudgetMin: num(m.mttr_budget_min, `${at}.mttr_budget_min`),
       gap: str(m.gap), universes: universes.length ? universes : ['sim'],
       live: { allowed: l.allowed === true, reversible: l.reversible !== false, undo: str(l.undo) },
@@ -93,6 +95,10 @@ export const chaosCatalogPath = (repo = resolve(import.meta.dir, '../../..')): s
 export function loadChaosCatalog(path = chaosCatalogPath()): ChaosCatalog {
   const { catalog, errors } = parseChaosCatalog(readFileSync(path, 'utf8'));
   if (!catalog) throw new Error(`chaos catalogue ${path}: ${errors.join('; ')}`);
+  const immune = obj(parse(readFileSync(join(dirname(path), 'immune.yaml'), 'utf8')));
+  const ids = new Set((Array.isArray(immune.antigens) ? immune.antigens : []).map(row => str(obj(row).id)));
+  const unknown = catalog.monkeys.filter(m => !ids.has(m.antigen));
+  if (unknown.length) throw new Error(`chaos catalogue ${path}: ${unknown.map(m => `monkeys[${m.id}]: unknown antigen ${m.antigen} (use an immune.yaml antigens[].id)`).join('; ')}`);
   return catalog;
 }
 

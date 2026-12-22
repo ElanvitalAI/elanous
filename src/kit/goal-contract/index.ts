@@ -7,6 +7,8 @@ export interface GoalProof {
   ref: string;
   command?: string;
   status: 'exists' | 'new';
+  /** Judge-time only, never stored: the scene name the contract planned, when `ref` is read as the scene that shipped. */
+  planned?: string;
 }
 export interface GoalContract {
   contract: 'goal-contract@1';
@@ -17,6 +19,8 @@ export interface GoalContract {
   sim?: { device: SimWorldPackId; status: GoalProof['status'] };
   universe?: { id: string; universe: 'test' | 'ops-synthetic'; event: string; proof: GoalProof }[];
   edges_none_reason?: string;
+  /** What synthetic proof cannot stand for: a real run or device. `none` = declared absent · no field = not declared (never inferred). */
+  live_proof?: 'none' | { kind: string; what: string }[];
   proof_budget?: { scenes_max?: number; seeds?: number };
 }
 export type ContractResult = { value: GoalContract; legacy?: true; incomplete?: ContractBlock[] } | { error: string; missing?: true };
@@ -70,6 +74,10 @@ export function parseGoalContract(raw: unknown): ContractResult {
   if (new Set(ids).size !== ids.length) return { error: 'Contract row IDs must be unique' };
   if (raw.proof_budget !== undefined && (!record(raw.proof_budget) || Object.values(raw.proof_budget).some(v => typeof v !== 'number' || !Number.isSafeInteger(v) || v < 1))) {
     return { error: 'proof_budget values must be positive integers' };
+  }
+  if (raw.live_proof !== undefined && raw.live_proof !== 'none' && (!Array.isArray(raw.live_proof) || !raw.live_proof.length ||
+    raw.live_proof.some(row => !record(row) || !text(row.kind) || !text(row.what)))) {
+    return { error: 'live_proof must be none, or a list of rows with kind and what' };
   }
   const value = { ...raw, edges } as unknown as GoalContract;
   if (value.sim?.status === 'new') {

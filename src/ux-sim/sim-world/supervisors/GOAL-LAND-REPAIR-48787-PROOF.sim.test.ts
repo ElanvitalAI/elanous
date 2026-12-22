@@ -44,7 +44,7 @@ test('a confirmed urgent landing fences the shell and hands its exact pin to the
     try {
       const rows = db.query('SELECT events.request, installSha, fact FROM events JOIN installs USING (installSha)').values();
       expect(rows).toHaveLength(1);
-      expect(rows[0]?.slice(1)).toEqual([sha, 'fleet-bulk-hold']);
+      expect(rows[0]?.slice(1)).toEqual([sha, 'fleet-canary-pending']);
       expect(output).toContain('rail-request=' + rows[0]![0]);
     } finally { db.close(); }
   } finally { rmSync(root, { recursive: true, force: true }); }

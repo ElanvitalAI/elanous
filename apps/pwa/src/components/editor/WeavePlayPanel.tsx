@@ -214,6 +214,17 @@ export function WeavePlayPanel({ session, client, graph, onSession, onStatus }: 
   const others = (session.doc?.sets ?? []).filter((s) => s.name !== set?.name);
 
   return <section data-el="weave.play.panel" aria-label="플레이 결과" className="flex max-h-[45vh] flex-col gap-3 overflow-y-auto border-t border-border px-3 py-2 text-xs">
+    {session.comparison && <section data-el="weave.play.ab.card" aria-label="A/B comparison">
+      <h3 className="font-semibold">A/B comparison</h3>
+      <table className="w-full text-left"><thead><tr><th>Assumption set</th><th>Status</th><th>Play ID</th><th>Output</th></tr></thead>
+        <tbody>{session.comparison.map(({ set, response }) => <tr key={set} data-el="weave.play.ab.row">
+          <th>{set}</th><td>{response.ok ? response.play.status : 'refused'}</td>
+          <td>{response.ok ? response.play.playId : '—'}</td>
+          <td>{response.ok ? <pre className="max-h-40 overflow-auto whitespace-pre-wrap">{JSON.stringify(response.play.outputs, null, 2)}</pre>
+            : <span role="alert">{response.error} {response.lines?.join(' · ')} · Review assumptions and retry Play A/B.</span>}</td>
+        </tr>)}</tbody>
+      </table>
+    </section>}
     {phase.kind === 'refused' && <div role="alert" data-el="weave.play.refused" className="text-red-700 dark:text-red-400">
       <strong>{phase.error}</strong>{phase.lines.length > 0 && <ul className="list-disc pl-4">{phase.lines.map((line) => <li key={line}>{line}</li>)}</ul>}
     </div>}

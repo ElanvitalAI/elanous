@@ -52,5 +52,18 @@ export function repairStage(l: Ledger, policy: FleetConductorPolicy, now: number
       if (pr) { active.add(pr); row.leased++; }
     }
   }
-  return { row, admit, reserve, key };
+  /** The tick's repairs, spread through the queue at `share` (the part a batch leaves them, 1 − mix.feature_share). `requested` was only
+   *  a ceiling: a repair is large and off the roster, so 184 of them stood behind every small cell and 18 ticks leased one (12-22). */
+  function spread(queue: GoalRow[], share: number, urgent: (g: GoalRow) => boolean): GoalRow[] {
+    const later = queue.filter(g => !urgent(g)), rest = later.filter(g => !key(g));
+    const wait = admit(later.filter(g => key(g))), mine = new Set(wait);
+    const out = queue.filter(urgent);
+    for (let credit = 0; wait.length || rest.length;) {
+      credit += share;
+      if (wait.length && (credit >= 1 || !rest.length)) { out.push(wait.shift()!); credit -= 1; }
+      else out.push(rest.shift()!);
+    }
+    return [...out, ...later.filter(g => key(g) && !mine.has(g))];   // over the tick's share: not placed now
+  }
+  return { row, admit, reserve, key, spread };
 }

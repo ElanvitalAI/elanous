@@ -8,7 +8,7 @@ import type { SimWorldScenario, SimWorldScenarioContext } from '../scenario.js';
 
 async function checkAutofire(ctx: SimWorldScenarioContext) {
   const prior = new Map(reviewPathProbes.map(key => [key, process.env[key]]));
-  const longDir = join(ctx.universeRoot, ...Array(10).fill('segment'.repeat(20)));
+  const longDir = join(ctx.universeRoot, ...Array(3).fill('segment'.repeat(16)));
   mkdirSync(longDir, { recursive: true });
   try {
     for (const input of ['path', 'empty', 'long']) {

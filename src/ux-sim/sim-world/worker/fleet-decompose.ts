@@ -426,6 +426,20 @@ export async function registerOffHqScene(ctx: SimWorldScenarioContext): Promise<
   }
 }
 
+/** SPLIT-CARRIED-TO-HQ: the real worker ports on a host whose facts name no HQ (828a, 12-22) → the batch result it leaves. */
+export async function noHqBatchResult(random: () => number): Promise<{ batch: string; launched: number; boardCalls: number }> {
+  const w = world({ plans: [TWO], pastFailures: { 'ENT-LEDGER-UNIFY': 4 }, random });
+  let boardCalls = 0;
+  try {
+    const { register } = await liveFleetDecomposePorts({ policy: w.ports.policy, repo: w.root, eln: ['fake-local-eln'], ledgerPorts: {
+      fence: () => decideFence({ me: 'synthetic-worker', now: 1, local: {}, record: 'unreachable' }), hqHosts: () => [],
+      run: async () => { boardCalls++; return { ok: true, out: '' }; } } });
+    const split = decomposeBatchGoals([{ goal: BIG_GOAL.goal, id: BIG_GOAL.cellId!, cellId: BIG_GOAL.cellId! }], (goal, onRouted) => runGoalDecompose(goal, { ...w.ports, register }, { root: w.root, onRouted }));
+    const { handled } = await split.done;
+    return { batch: JSON.stringify({ plan: { slots: { slots: 1 } }, envelopes: handled }), launched: w.launches.length, boardCalls };
+  } finally { rmSync(w.root, { recursive: true, force: true }); }
+}
+
 export const simWorldScenarios: readonly SimWorldScenario[] = [
   { id: ATOMIC_CELL, title: 'One cross-module invariant launches as a single CORE while independent changes split', run: atomicMultiModuleScene },
   { id: 'DECOMPOSE-BIG-FIVE', title: 'goal-decompose: a big cell → 5 sub-cells registered under the parent · launched in dependency waves ({1 ∥ 3} → 2 → 4 → 5) · decomposed', run: bigFiveScene },

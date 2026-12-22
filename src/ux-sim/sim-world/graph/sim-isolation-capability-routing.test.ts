@@ -7,6 +7,7 @@ import { jobKindsPath, liveDeskStore, liveDispatch, loadJobKinds } from '../../.
 import { resetResourceFactsCache } from '../../../kit/resource-facts/index.js';
 import { recordWorldEvents } from '../../../resource-ledger/resource-ledger.js';
 import { runSimWorldPackInProcess, SIM_WORLD_PACK_ROOT } from '../kernel.js';
+import { usernsEvidence } from './sim-isolation-capability-routing.js';
 import { DEFAULT_HOSTS } from '../../../kit/resource-facts/defaults.js';
 import { hostRegistryPolicyPath, loadHostTagSchema, tagError } from '../../../kit/resource-facts/host-tags.js';
 
@@ -83,9 +84,9 @@ test('shipped policies route live jobs using registry facts without consuming wa
     const schema = loadHostTagSchema();
     const kinds = loadJobKinds();
     for (const tag of ['capability:userns', 'capability:no-userns']) expect(tagError(tag, schema)).toBeNull();
-    recordWorldEvents([unsupported!, supported!].map((host) => ({ event: 'world-actor' as const, at: new Date().toISOString(), by: 'loop:guardian', actor: {
+    recordWorldEvents([unsupported!, supported!].map((host) => ({ event: 'world-actor' as const, at: new Date().toISOString(), by: 'loop:heal/readiness', actor: {
       id: `host:${host}`, kind: 'host' as const, mode: 'owner' as const, registered: true, host, owner: 'RES',
-      meta: { roles: ['test'], health: 'healthy', registryHealth: 'ready', tags: [host === unsupported ? 'capability:no-userns' : 'capability:userns'] },
+      meta: { roles: ['test'], health: 'healthy', registryHealth: 'ready', ...usernsEvidence(host === supported) },
     } })), process.env.RESOURCE_FACTS_LEDGER);
     resetResourceFactsCache();
     for (const kind of ['sim-scene', 'e4-evidence', 'pr-facts']) {
@@ -96,7 +97,7 @@ test('shipped policies route live jobs using registry facts without consuming wa
           : { pr: '1', head: 'example', old: 'example', policy: 'example' };
       const job = submit(store, kinds, { kind, by: 'SIM', params }, Date.now()).job;
       const dispatch = (hosts: string[]) => liveDispatch(state, Date.now(), {
-        room: () => hosts.map((host) => ({ host, free: 1 })), launch: () => process.pid,
+        room: lane => lane === 'test-run' ? hosts.map((host) => ({ host, free: 1 })) : [], launch: () => process.pid,
       });
       const first = dispatch([unsupported!]);
       if (kind === 'pr-facts') {
@@ -106,10 +107,16 @@ test('shipped policies route live jobs using registry facts without consuming wa
         expect(dispatch([unsupported!]).launched).toEqual([]);
         const empty = dispatch([]);
         expect(empty.launched).toEqual([]);
-        expect(empty.capabilityWaiting?.[0]?.why).toContain('capability:userns');
+        if (kind === 'e4-evidence') {
+          expect(empty.capabilityWaiting).toBeUndefined();
+          expect(empty.waiting).toEqual([{ key: job.key, kind, why: 'no room hosts' }]);
+        } else expect(empty.capabilityWaiting?.[0]?.why).toContain('capability:userns');
         const missing = dispatch([DEFAULT_HOSTS.find((host) => host.host !== unsupported && host.host !== supported)!.host]);
         expect(missing.launched).toEqual([]);
-        expect(missing.capabilityWaiting?.[0]?.why).toContain('capability:userns');
+        if (kind === 'e4-evidence') {
+          expect(missing.capabilityWaiting).toBeUndefined();
+          expect(missing.stalled?.['test-run']?.why).toContain('registry-miss');
+        } else expect(missing.capabilityWaiting?.[0]?.why).toContain('capability:userns');
         expect(store.read(job.key)).toMatchObject({ status: 'queued', attempt: job.attempt });
         expect(store.read(job.key)?.infraAttempts).toBe(job.infraAttempts);
         expect(first.capabilityWaiting?.[0]?.why).toContain('capability:userns');

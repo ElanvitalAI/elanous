@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "enterprise/SUBAGENT-FLEET-UNION-MEMBER": {
+      "expect": "green",
+      "reason": "One mixed union completes with two successful subagents, a replacement and an isolation promotion.",
+      "greenSince": "2026-12-22"
+    }
+  }
+}

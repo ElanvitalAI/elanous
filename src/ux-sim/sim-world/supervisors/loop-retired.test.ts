@@ -21,5 +21,5 @@ test('SUP-LOOP-RETIRED · seeds 1–5 green', async () => {
   expect(simWorldScenarios.map((s) => s.id)).toEqual(['SUP-LOOP-RETIRED']);
   expect(await simWorldScenarios[0]!.run(ctx)).toEqual({ ok: true });
   const rows = events.filter((e) => e.kind === 'sup:loop-retired').map((e) => e.data as { seed: number; posts: string[]; unnormalized: number });
-  expect(rows.map((r) => [r.seed, r.posts, r.unnormalized])).toEqual([1, 2, 3, 4, 5].map((s) => [s, ['OP:loop-exception:release-traffic:2026-11-28T02:20:00.000Z'], 1]));
+  expect(rows.map((r) => [r.seed, r.posts, r.unnormalized])).toEqual([1, 2, 3, 4, 5].map((s) => [s, ['TC:loop-exception:release-traffic:2026-11-28T02:20:00.000Z'], 1]));
 });

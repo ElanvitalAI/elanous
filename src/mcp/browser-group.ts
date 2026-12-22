@@ -20,3 +20,10 @@ export const browserGroup = {
     additionalProperties: false,
   },
 };
+
+// Harness children operate the same visible desktop pane as their parent.
+export const harnessBrowserGroup = {
+  ...browserGroup,
+  description: 'Use the shared desktop browser. Call with {} to discover desktop_browser_* tools, then pass tool and args. If the desktop is unavailable, report the error and ask for recovery.',
+};
+export const desktopBrowserNames = new Set<string>(DESKTOP_BROWSER_TOOL_NAMES);

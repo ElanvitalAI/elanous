@@ -17,19 +17,25 @@ afterEach(() => {
 });
 
 describe('COORD-TEMPLATE-MK-UX sim-world conformance', () => {
-  test('registered coordinators share the TC body and observe their own organ live (No shadow mode)', () => {
+  test('registered coordinators share the organ body after the TC board prelude and observe their own organ live (No shadow mode)', () => {
     const load = (seat: string) => lintAgentDir(join(REPO, 'graphs/loop-agents', `${seat.toLowerCase()}-super-agent`), {
       triggersDir: join(REPO, 'graphs/triggers'),
     }).compiled;
     const tc = load('TC');
     expect(tc).toBeDefined();
+    expect(tc!.body.entry).toBe('board');
+    expect(tc!.body.nodes.find(n => n.node_id === 'board')).toMatchObject({ kind: 'board.read' });
+    expect(tc!.body.edges.find(e => e.from === 'board')).toMatchObject({ map: { ok: 'organ', error: 'organ', fail: 'organ' } });
+    const commonBody = { ...tc!.body, entry: 'organ',
+      nodes: tc!.body.nodes.filter(n => n.node_id !== 'board'),
+      edges: tc!.body.edges.filter(e => e.from !== 'board') };
     for (const seat of ['MK', 'UX']) {
       const id = `${seat.toLowerCase()}-super-agent`;
       const trigger = join(REPO, 'graphs/triggers', `${id}.yaml`);
       expect(readFileSync(trigger, 'utf8')).toContain(`from_agent: ${id}`);
       expect(agentTriggerLoop(trigger, id)).toMatchObject({ owner: seat });
       expect(load(seat)).toMatchObject({
-        body: tc!.body,
+        body: commonBody,
         space: seat,
         levels: { start: 'live' },
         wake: { registeredAs: id },

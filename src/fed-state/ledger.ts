@@ -138,15 +138,61 @@ export interface FactRead { facts: Fact[]; skipped: number; bytesRead: number }
 
 /** Read facts with ts in [since, until). Malformed lines are skipped (counted in `skipped`).
  *  With `since`, never slurps the monolith: day segments ⊕ a reverse tail of the legacy prefix. */
-export function readFacts(opts: { since?: Date; until?: Date; path?: string } = {}): FactRead {
+export function readFacts(opts: { since?: Date; until?: Date; path?: string; only?: FactFilter } = {}): FactRead {
   const p = opts.path ?? fedStatePath();
   const untilMs = opts.until?.getTime() ?? Infinity;
+  if (opts.only && !opts.since) return readFactsOnly(p, opts.only, untilMs);
   if (opts.since) return readFactsWindow(p, opts.since.getTime(), untilMs);
   if (!existsSync(p)) return { facts: [], skipped: 0, bytesRead: 0 };
   const text = readFileSync(p, 'utf8');
   const parsed = parseLines(text.split('\n'), Buffer.byteLength(text));
   if (!opts.until) return parsed;
   return { ...parsed, facts: parsed.facts.filter(f => Date.parse(f.ts) < untilMs) };
+}
+
+const FILTER_CHUNK = 4 << 20;
+/** Which rows a whole-history reader uses. `states` empty = every state of those types. */
+export interface FactFilter { readonly types: readonly FactType[]; readonly states?: readonly string[] }
+
+/** WORK-NEXT-LIGHT: the whole history, but only the rows the caller uses are parsed, one chunk of text at a time. 12-22: the ledger was
+ *  257 MB and 927k rows (mail 352k), and one `eln work next` held 2.2 GB to use a few thousand of them. Same rows, same order as
+ *  `readFacts()` filtered by the caller; `skipped` counts only the rows this read looked at. */
+function readFactsOnly(ledgerPath: string, only: FactFilter, untilMs: number): FactRead {
+  if (!existsSync(ledgerPath)) return { facts: [], skipped: 0, bytesRead: 0 };
+  // the narrower field finds the rows as bytes; only a hit becomes text (recordFact, the one writer, puts no space after the colon)
+  const [key, values] = only.states?.length ? ['state', only.states] as const : ['type', only.types] as const;
+  const needles = values.map(v => Buffer.from(`"${key}":"${v}"`));
+  const lines: string[] = [];
+  let bytesRead = 0;
+  const fd = openSync(ledgerPath, 'r');
+  try {
+    const size = fstatSync(fd).size;
+    let buf = Buffer.allocUnsafe(Math.min(FILTER_CHUNK, size));
+    let kept = 0; // bytes of the unfinished last row, carried to the front of the buffer
+    for (let at = 0; at < size;) {
+      if (kept === buf.length) buf = Buffer.concat([buf], buf.length * 2); // one row longer than the buffer
+      const n = readSync(fd, buf, kept, Math.min(buf.length - kept, size - at), at);
+      if (n <= 0) break;
+      at += n; bytesRead += n;
+      const have = buf.subarray(0, kept + n);
+      const cut = at >= size ? have.length : have.lastIndexOf(10) + 1;
+      const rows = have.subarray(0, cut);
+      const starts = new Map<number, number>();
+      for (const needle of needles) for (let i = rows.indexOf(needle); i >= 0;) {
+        const from = rows.lastIndexOf(10, i) + 1;
+        const end = rows.indexOf(10, i);
+        const to = end < 0 ? rows.length : end;
+        starts.set(from, to);
+        i = rows.indexOf(needle, to);
+      }
+      for (const [from, to] of [...starts].sort((x, y) => x[0] - y[0])) lines.push(rows.toString('utf8', from, to));
+      kept = have.length - cut;
+      buf.copyWithin(0, cut, cut + kept);
+    }
+  } finally { closeSync(fd); }
+  const read = parseLines(lines, bytesRead);
+  // the byte test may also hit a quoted value inside another field: the parsed row decides
+  return { ...read, facts: read.facts.filter(f => only.types.includes(f.type) && (!only.states?.length || only.states.includes(f.state ?? '')) && (untilMs === Infinity || Date.parse(f.ts) < untilMs)) };
 }
 
 function readFactsWindow(ledgerPath: string, sinceMs: number, untilMs: number): FactRead {

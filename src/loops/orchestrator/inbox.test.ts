@@ -147,7 +147,7 @@ test('ask-op follows the agent SSE then ordered tick path without repeating a re
     const request = store.post({ from: 'TELEGRAM', to: 'COORDINATOR', kind: 'question',
       body: 'Telegram /ask-op\nbotId=22\nchatId=23\nquestion: What is next?' });
     let queried = 0;
-    const context = async () => { queried++; return { queriedAt: '2026-10-25T11:00:00Z', topic: 'next',
+    const context: AskOpContextInboxOptions['context'] = async () => { queried++; return { queriedAt: '2026-10-25T11:00:00Z', topic: 'general',
       facts: [{ kind: 'cell', summary: 'Next: OP', source: 'checklist:0.2.38', observedAt: '2026-10-25T11:00:00Z' }], gaps: [] }; };
     const input = { store, context };
     expect(await runAskOpContextInbox({ ...input, request, acknowledge: false })).toEqual({ replied: 1, acknowledged: 0 });

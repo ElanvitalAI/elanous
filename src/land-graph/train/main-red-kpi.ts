@@ -24,33 +24,42 @@ export function landLimits(root?: string, repo?: string) {
   return { actor: String(land.A), directions: map.actors[land.A].kpis, limits };
 }
 
-async function sweep(root: string, now: Date) {
+async function sweep(root: string, now: Date, helpers?: import('../../kit/failure-inbox/index.js').Helpers | false) {
+  if (helpers === false) return undefined; // RUN-DOCTOR owns the independent sweep.
   try {
-    const { failures, sweepFailures } = await import('../../kit/failure-inbox/index.js');
-    if (failures(root).some(row => !row.closed)) await sweepFailures(root, +now);
+    const { sweepFailures } = await import('../../kit/failure-inbox/index.js');
+    return helpers ? await sweepFailures(root, +now, helpers)
+      : await (await import('../../kit/failure-inbox/sweep-worker.js')).runFailureSweep(root, +now);
   } catch (error) { console.error('RECOVERY sweep will retry', error); }
 }
 
 // The manager wakes even without train failures. Only a measured result can refresh checkedAt.
 type Verifier = ReturnType<typeof mainVerifier>;
-export type MainVerifier = Omit<Verifier, 'fixed' | 'poll'> & Partial<Pick<Verifier, 'fixed' | 'poll'>>;
-export async function verifyMainTick(root: string, now: Date, verifier: MainVerifier) {
+export type MainVerifier = Omit<Verifier, 'fixed' | 'poll' | 'web'> & Partial<Pick<Verifier, 'fixed' | 'poll' | 'web'>>;
+export async function verifyMainTick(root: string, now: Date, verifier: MainVerifier, helpers?: import('../../kit/failure-inbox/index.js').Helpers | false, signal?: AbortSignal) {
   const { gate } = verifier;
   const current = () => verifier.ready() ? gate.tip() : '';
-  await refreshMain(root, verifier);
+  await refreshMain(root, verifier, signal);
+  if (signal?.aborted) return;
   const latest = current();
   const end = verifier.clock();
   if (mainStatus(root, end, latest).stale) {
-    await sweep(root, end);
+    const swept = await sweep(root, end, helpers);
     watchMainStatus(root, end, latest);
-    return { breaches: mainStatus(root, end, latest).movedGreen ? [] : ['main_status_stale'] };
+    return { sweep: swept, breaches: mainStatus(root, end, latest).movedGreen ? [] : ['main_status_stale'] };
   }
-  return mainRedTick(root, end, gate.pin, verifier.fixed);
+  return mainRedTick(root, end, gate.pin, verifier.fixed, helpers);
 }
 
+type MainRedResult = {
+  sweep: Awaited<ReturnType<typeof sweep>>; breaches?: string[];
+  main_red_detect_to_repair_pr_min?: number | null; main_red_to_green_min?: number | null;
+  main_red_minutes_per_day?: number; main_red_auto_repair_ratio?: number; train_slowdown_during_main_red?: number;
+};
+
 // Completed incidents plus the age of the open incident. Only daily exposure is clipped at UTC midnight.
-export async function mainRedTick(root: string, now: Date, pin: (retry: boolean) => Promise<number | undefined>, fixed?: (key: string, pr: number) => void) {
-  await sweep(root, now);
+export async function mainRedTick(root: string, now: Date, pin: (retry: boolean) => Promise<number | undefined>, fixed?: (key: string, pr: number) => void, helpers?: import('../../kit/failure-inbox/index.js').Helpers | false): Promise<MainRedResult> {
+  const swept = await sweep(root, now, helpers);
   try { await knownTestTick(root, now, fixed); }
   catch (error) { console.error('LAND test repair will retry', error); }
   const at = now.toISOString();
@@ -62,7 +71,7 @@ export async function mainRedTick(root: string, now: Date, pin: (retry: boolean)
   if (active?.redSince) samples.push(active);
   if (!samples.length) {
     writeJsonAtomic(file, { at, samples: 0, main_red_minutes_per_day: 0 });
-    return;
+    return { sweep: swept };
   }
   const { limits, directions, actor } = landLimits(root);
   const dir = loadPipelineCheckPolicy().sources.paths.conductor_dir!.replace('{stateRoot}', root);
@@ -106,5 +115,5 @@ export async function mainRedTick(root: string, now: Date, pin: (retry: boolean)
     }
     if (retry) await pin(true);
   }
-  return { ...values, breaches };
+  return { ...values, breaches, sweep: swept };
 }

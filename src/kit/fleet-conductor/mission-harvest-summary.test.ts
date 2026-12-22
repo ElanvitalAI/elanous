@@ -1,12 +1,12 @@
 import { expect, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { loadFleetConductorPolicy, nodeHarvest, type ConductorPorts } from './graph-nodes.js';
+import { conductorTestDir } from './conductor-test-dir.js';
 import { loadMissionHarvestPolicy, registerSupervisorMission } from './mission-harvest.js';
 
 test('supervisor mission first line survives summary truncation and a ship retry into the PR body', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'harvest-summary-'));
+  const dir = conductorTestDir('harvest-summary-');
   try {
     const missionHarvest = loadMissionHarvestPolicy();
     const start = new Date('2026-12-16T00:00:00Z');

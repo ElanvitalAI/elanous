@@ -23,11 +23,37 @@ import { DaemonClient } from '../../../../apps/pwa/src/lib/daemon-client.js';
 import { createNexusClient } from '../../../../apps/pwa/src/nexus/client.js';
 import { applyV2Draft, openChatDraft } from '../../../../apps/pwa/src/components/workflows/graph-v2-session.js';
 import { getElanousConfigDirOverride, resetElanousConfigDir, setElanousConfigDir } from '../../../elanous-config-dir.js';
-import { parse as parseYaml } from 'yaml';
+import { parse as parseYaml, stringify } from 'yaml';
 import type { SimWorldScenario } from '../types.js';
 
 /** The chat line's scenarios: a person types one line (no base graph · no selection). */
 export const CHAT_SCENARIOS = AUTHOR_SCENARIOS.filter(s => !s.base && !s.scope);
+
+// The author examples also exercise invalid drafts. For the apply path, supply a model answer
+// with an explicit consent step before each unguarded external action (#46058).
+const approvals = new Map([
+  ['morning-market-brief', 'notify'], ['webhook-code-approve-notify', 'transform'],
+  ['youtube-keyword-pdf', 'post'], ['image-gen-pdf-publish', 'publish'],
+  ['weekly-report-mail', 'mail'], ['retry-then-human', 'notify'],
+  ['n8n-import-attachment', 'send'], ['sketch-image-summary', 'reply'],
+]);
+
+function chatFixture(scenario: typeof CHAT_SCENARIOS[number]): string {
+  const yaml = readFixture(scenario.fixture);
+  const target = approvals.get(scenario.id);
+  if (!target) return yaml;
+  const doc = parseYaml(yaml);
+  const id = `approve-${target}`;
+  if (doc.entry === target) doc.entry = id;
+  for (const edge of doc.edges) {
+    if (edge.to === target) edge.to = id;
+    for (const key of Object.keys(edge.map ?? {})) if (edge.map[key] === target) edge.map[key] = id;
+  }
+  if (doc.policy?.hitl) doc.policy.hitl.push(id);
+  doc.nodes.push({ id, type: 'hitl', hitl: { options: [{ key: 'y', exit: 'approved' }, { key: 'N', exit: 'rejected', default: true }] } });
+  doc.edges.push({ from: id, on: 'outcome', map: { approved: target, rejected: 'done' } });
+  return stringify(doc);
+}
 
 export interface ChatCanvasRun { scenario: string; seed: number; turnToolCalled: boolean; card: boolean; applicable: boolean; drawn: boolean; unappliedBefore: boolean; applied: boolean; ok: boolean; why?: string }
 
@@ -75,7 +101,7 @@ async function withDaemon<T>(root: string, fakeAuthorReply: string, request: str
  *  and apply through the PWA client. `stored` = a version of the same graph already active before the chat. */
 export async function runChatToCanvas(scenario: typeof CHAT_SCENARIOS[number], seed: number, root: string, stored?: string): Promise<ChatCanvasRun & { baseWasStored?: boolean; newHash?: boolean }> {
   const base = { scenario: scenario.id, seed, turnToolCalled: false, card: false, applicable: false, drawn: false, unappliedBefore: false, applied: false };
-  return withDaemon(root, fakeReplies(readFixture(scenario.fixture), seed)[0]!, scenario.request, async () => {
+  return withDaemon(root, fakeReplies(chatFixture(scenario), seed)[0]!, scenario.request, async () => {
     const canvas = createNexusClient({ baseUrl: DAEMON, token: TOKEN, timeoutMs: 0 });
     let storedHash: string | null = null;
     if (stored) storedHash = (await applyV2Draft(canvas, null, stored, 'earlier version')).response.hash;
@@ -119,7 +145,7 @@ export async function runChatToCanvasSeeds(): Promise<{ total: number; pass: num
       try { runs.push(await runChatToCanvas(scenario, seed, root)); } finally { rmSync(root, { recursive: true, force: true }); }
     }
     const root = mkdtempSync(join(tmpdir(), 'chat-to-canvas-stored-'));
-    const fixture = readFixture(scenario.fixture);
+    const fixture = chatFixture(scenario);
     const earlier = fixture.replace(/purpose: ([^}\n]+)/, 'purpose: earlier $1');
     try { runs.push({ ...await runChatToCanvas(scenario, 0, root, earlier), seed: -1 }); } finally { rmSync(root, { recursive: true, force: true }); }
   }

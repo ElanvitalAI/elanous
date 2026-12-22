@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { parse } from 'yaml';
+import { failureHead } from './last-answer.js';
 import { implementAbortClass } from '../self-implement/implement-budget.js';
 
 export type CapsuleCode = { owner: string; stage: string; reason: string };
@@ -37,7 +38,7 @@ export function classifyCapsuleStage(input: string | Detail): CapsuleCode {
   const { rules, owner_by_stage } = loadCapsuleStageCodes();
   const code = (stage: string, reason: string) => ({ stage, reason, owner: owner_by_stage[stage] ?? 'unclassified' });
   if (e.state === 'done') return code('S10', 'ok');
-  const raw = [e.detail, e.summary, e.refusal, e.signal, e.reason].filter(Boolean).join(' ');
+  const raw = [e.detail, e.summary, e.refusal, e.signal, e.reason].filter(x => typeof x === 'string' && x).map(x => failureHead(x!)).join(' ');
   // A refused envelope may still carry a downstream code from an older worker.
   if (e.state === 'refused' && (e.reason === 'pr/head-mismatch' || e.reason === 'harvest/receipt-unparsed')) {
     for (const reason of ['place/spot-no-harvest', 'launch/spot-refused']) {
@@ -45,9 +46,13 @@ export function classifyCapsuleStage(input: string | Detail): CapsuleCode {
       if (rule?.match.test(raw)) return code(rule.stage, reason);
     }
   }
-  if (e.reason && e.reason !== 'ok' && rules.has(e.reason)) return code(rules.get(e.reason)!.stage, e.reason);
-  const text = raw + ' ' + implementAbortClass(raw);
+  const abort = /\bimplement-abort=([a-z-]+)/.exec(raw)?.[1] ?? implementAbortClass(raw);
+  // A typed child result outranks incidental terms in the transcript.
   for (const [reason, { stage, match }] of rules)
-    if (reason !== 'ok' && (raw.includes(reason) || match.test(text))) return code(stage, reason);
+    if (reason !== 'ok' && abort !== 'other' && match.test(abort)) return code(stage, reason);
+  if (e.reason && e.reason !== 'ok' && e.reason !== 'brain/fake-pinned' && rules.has(e.reason)) return code(rules.get(e.reason)!.stage, e.reason);
+  const text = raw;
+  for (const [reason, { stage, match }] of rules)
+    if (reason !== 'ok' && reason !== 'brain/fake-pinned' && (raw.includes(reason) || match.test(text))) return code(stage, reason);
   return code('unclassified', 'unclassified');
 }

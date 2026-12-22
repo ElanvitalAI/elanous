@@ -1,0 +1,9 @@
+startedAt: '2026-12-21T00:00:00.000Z'
+captain: sim-captain
+hosts: [sim-spot-east, sim-spot-west, sim-spot-north]
+brain: sim-brain
+base: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+branch: OP/sim-spot-union
+slots: 2
+bodies: [sim-maker, sim-reviewer]
+prUrl: https://example.invalid/repo/pull/42

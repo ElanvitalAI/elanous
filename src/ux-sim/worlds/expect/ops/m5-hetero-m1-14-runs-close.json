@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/M5-HETERO-M1-14-RUNS-CLOSE": {
+      "expect": "green",
+      "greenSince": "2026-12-22 M5-HETERO-M1-14-RUNS-CLOSE",
+      "reason": "All 14 combinations of 7 cataloged verbs across hand-tab and child-harness complete with distinct run IDs in the M1 matrix, and full 21/21 M1 matrix closes cleanly."
+    }
+  }
+}

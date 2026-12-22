@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: REVIEW-ROOM-OWN-LOGIN-PROOF
+    module: src/ux-sim/sim-world/supervisors/review-room-own-login.ts

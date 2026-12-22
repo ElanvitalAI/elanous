@@ -20,6 +20,7 @@
 // ⚠️ 값은 tmpdir() 하위(`elanous-test-global-<pid>`) — 기존 안전망(session·conatus 의
 // `tmpdir()/elanous-test-*-<pid>`)과 동형. `homedir()`+`.elanous` 하드코딩은 격리 게이트
 // (scripts/ci-isolation-hardcode-gate.ts) 위반이자 격리의 정반대이므로 금지.
+import './birth-env.js';
 import { homedir, tmpdir } from 'node:os';
 import { join, sep } from 'node:path';
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
@@ -51,9 +52,14 @@ const SCRUBBED_ENV_PREFIXES = ['ELANOUS_POD_', 'KUBERNETES_', 'ELANOUS_HARNESS_'
 const scrubbedKeys = Object.keys(process.env).filter((key) => SCRUBBED_ENV_PREFIXES.some((prefix) => key.startsWith(prefix)));
 for (const key of scrubbedKeys) delete process.env[key];
 if (scrubbedKeys.length > 0) pendingEvents.push(['env-scrubbed', { keys: scrubbedKeys.sort(), prefixes: SCRUBBED_ENV_PREFIXES }]);
+// A test runner inside a production capsule is not itself a production dispatch.
+// Tests exercising the dispatch guard must set this marker explicitly after preload.
+delete process.env.ELANOUS_CAPSULE_PROD_DISPATCH;
 
 const clearedGitKeys = GIT_LOCATION_ENV_KEYS.filter((key) => Object.hasOwn(process.env, key));
 for (const key of clearedGitKeys) delete process.env[key];
+/** A pre-push hook hands us GIT_DIR. Deleting it here does not reach children: Bun spawns with the env this process started with. */
+export const gitLocationWasCleared = clearedGitKeys.length > 0;
 if (clearedGitKeys.length > 0) pendingEvents.push(['git-location-env-cleared', { keys: clearedGitKeys }]);
 
 // ⛔⭐⭐⭐ 2026-08-05 인시던트 — **이 그물이 «자격증명»을 안 덮고 있었다.**
@@ -106,6 +112,10 @@ delete process.env.LLM_ACCOUNT_POLICY_OVERLAY;
 // Point both at nothing (= «no signal installation»); signal tests inject `deps.trafficSignal` or set the env.
 process.env.ELANOUS_TRAFFIC_SIGNAL = join(tmpdir(), `elanous-test-traffic-${process.pid}`, 'absent.json');
 process.env.ELANOUS_HANDED_CELLS = join(tmpdir(), `elanous-test-traffic-${process.pid}`, 'absent-handed.txt');
+
+// The local subagent ceiling comes from this host's memory, cores and load. On a busy check server it fell to 1, and tests that start
+// two or more children went red (12-22: 14 rows of one PR, the same on its base). Every test process sizes itself from one idle host.
+process.env.ELANOUS_TEST_SCALE_OUT_HOST = JSON.stringify({ totalRamMb: 16_384, freeRamMb: 16_000, cpus: 4, load1: 0 });
 
 // The GitHub App key is machine-level (~/.elanous/secrets/github-app). A test that reaches it mints a real
 // bot token on the network, and that token can end up in a real gh under a temp HOME (10-01 keychain dialogs).

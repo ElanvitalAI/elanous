@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { acceptSpotSignal, drainSpotJobs, spotDrain } from '../../../worker/spot-park.js';
@@ -105,6 +105,8 @@ for (const provider of ['aws', 'gcp']) test(provider + ' watcher parks and relay
   const root = mkdtempSync(join(tmpdir(), 'watch-'));
   try {
     const script = readFileSync('scripts/res/spot-notice-watch.sh', 'utf8');
+    mkdirSync(join(root, 'src/worker'), { recursive: true });
+    writeFileSync(join(root, 'src/worker/spot-notify.ts'), '');
     const env = { ...process.env, HOME: root };
     const mock = `curl() { case "$*" in
       *preempted*) echo TRUE ;;

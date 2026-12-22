@@ -17,7 +17,7 @@ afterAll(() => rmSync(root, { recursive: true, force: true }));
 
 const entry = resolve(import.meta.dir, '../../bin/elanous.mjs');
 function query(flags: string[], stateDir?: string) {
-  const env = { ...process.env, XDG_CONFIG_HOME: xdg };
+  const env: NodeJS.ProcessEnv = { ...process.env, XDG_CONFIG_HOME: xdg };
   delete env.ELANOUS_CONFIG_DIR;
   if (stateDir) env.ELANOUS_STATE_DIR = stateDir;
   else delete env.ELANOUS_STATE_DIR;
@@ -64,7 +64,7 @@ describe('config path precedence with XDG legacy present', () => {
     const sameRoot = join(root, 'same-preload-root');
     mkdirSync(sameRoot, { recursive: true });
     writeFileSync(join(sameRoot, 'config.json'), JSON.stringify({ _precedenceProbe: 'SAME_PRELOAD_ROOT' }));
-    const env = { ...process.env, XDG_CONFIG_HOME: xdg, ELANOUS_STATE_DIR: sameRoot };
+    const env: NodeJS.ProcessEnv = { ...process.env, XDG_CONFIG_HOME: xdg, ELANOUS_STATE_DIR: sameRoot };
     delete env.ELANOUS_STATE_DIR_SOURCE;
     const child = spawnSync(process.execPath, [entry, '--test-state-dir', sameRoot, 'config', 'get', '_precedenceProbe'], {
       cwd: root, encoding: 'utf8', timeout: 15_000, env,
@@ -75,7 +75,7 @@ describe('config path precedence with XDG legacy present', () => {
   }, 30_000);
   test('inherited XDG cannot shadow the current test preload state root', () => {
     // Force a fresh preload root; never let the child reuse our test state.
-    const env = { ...process.env, XDG_CONFIG_HOME: xdg, ELANOUS_CONFIG_PRELOAD_PROBE: '1' };
+    const env: NodeJS.ProcessEnv = { ...process.env, XDG_CONFIG_HOME: xdg, ELANOUS_CONFIG_PRELOAD_PROBE: '1' };
     delete env.ELANOUS_STATE_DIR;
     const child = spawnSync(process.execPath, ['test', join(import.meta.dir, 'config-dir-precedence-preload.test.ts')], {
       cwd: resolve(import.meta.dir, '../..'), encoding: 'utf8', timeout: 30_000, env,
@@ -87,7 +87,7 @@ describe('config path precedence with XDG legacy present', () => {
     const sameRoot = join(root, 'inherited-state-root');
     mkdirSync(sameRoot, { recursive: true });
     writeFileSync(join(sameRoot, 'config.json'), JSON.stringify({ _precedenceProbe: 'STAMPED_CHILD' }));
-    const env = { ...process.env, XDG_CONFIG_HOME: xdg, ELANOUS_STATE_DIR: sameRoot };
+    const env: NodeJS.ProcessEnv = { ...process.env, XDG_CONFIG_HOME: xdg, ELANOUS_STATE_DIR: sameRoot };
     delete env.ELANOUS_STATE_DIR_SOURCE;
     const child = spawnSync(process.execPath, [entry, 'config', 'get', '_precedenceProbe'], {
       cwd: root, encoding: 'utf8', timeout: 15_000, env,

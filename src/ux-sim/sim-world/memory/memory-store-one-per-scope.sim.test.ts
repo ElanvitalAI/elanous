@@ -130,9 +130,12 @@ test('eln memory status and where agree on canonical store path in user and seat
   expect(userWhere.stdout).toContain(expectedUserDir);
   expect(userWhere.stdout).not.toContain(xdgDir);
 
-  // Seat scope: memory status and memory where both resolve to <state>/elanous/memory/seats/OP
+  // Seat scope: resolveMemoryStore(ELANOUS_TRACK='OP') points to <state>/elanous/memory/seats/OP,
+  // while isolated `--test` CLI launches stay seatless and fake (TEST-UNIVERSE-SEAT-CWD-LEAK · #43475).
   const expectedSeatDir = seatMemoryDir('OP');
   expect(expectedSeatDir).toBe(join(expectedUserDir, 'seats', 'OP'));
+  expect(resolveMemoryStore(plainCwd, { env: { ELANOUS_TRACK: 'OP' } }).dir).toBe(expectedSeatDir);
+  expect(resolveMemoryStore(plainCwd, { env: { ELANOUS_TRACK: 'OP', ELANOUS_LLM_MODE: 'fake' } }).dir).toBe(expectedUserDir);
   saveSeatMemory(
     { name: 'seat-rule-one-store', description: 'seat rule', type: 'feedback', body: 'seat body' },
     expectedSeatDir,
@@ -148,9 +151,8 @@ test('eln memory status and where agree on canonical store path in user and seat
     timeoutMs: 60_000, // 출처: graphs/policies/sim-at-land.yaml
   });
   expect(seatStatus.exitCode).toBe(0);
-  expect(seatStatus.stdout).toContain(expectedSeatDir);
-  expect(seatStatus.stdout).toContain('seat OP');
-  expect(seatStatus.stdout).toContain('1건');
+  expect(seatStatus.stdout).toContain(expectedUserDir);
+  expect(seatStatus.stdout).not.toContain(expectedSeatDir);
   expect(seatStatus.stdout).not.toContain(xdgDir);
 
   const seatWhere = await simCli(['memory', 'where'], {
@@ -162,6 +164,7 @@ test('eln memory status and where agree on canonical store path in user and seat
     timeoutMs: 60_000, // 출처: graphs/policies/sim-at-land.yaml
   });
   expect(seatWhere.exitCode).toBe(0);
-  expect(seatWhere.stdout).toContain(expectedSeatDir);
-  expect(seatWhere.stdout).toContain('store        seat OP');
+  expect(seatWhere.stdout).toContain(expectedUserDir);
+  expect(seatWhere.stdout).not.toContain(expectedSeatDir);
+  expect(seatWhere.stdout).toContain('store        user');
 });

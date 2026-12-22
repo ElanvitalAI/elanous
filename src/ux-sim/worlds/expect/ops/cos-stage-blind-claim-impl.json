@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/COS-STAGE-BLIND-CLAIM-IMPL": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "COS claim (idle_with_work) reads DSP last-tick.json kpi and impl (impl_freeze) reads folded nexus/cell-writer-leases.jsonl claim age instead of fed_kpi"
+    }
+  }
+}

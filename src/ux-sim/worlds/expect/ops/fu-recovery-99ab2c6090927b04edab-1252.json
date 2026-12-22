@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FU-RECOVERY-99AB2C6090927B04EDAB-1252": {
+      "expect": "green",
+      "greenSince": "2026-12-22 FU-RECOVERY-99AB2C6090927B04EDAB-1252",
+      "reason": "Closing a live seat produces no incident. A nonzero exit still reaches RUN-DOCTOR."
+    }
+  }
+}

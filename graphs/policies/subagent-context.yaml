@@ -1,0 +1,4 @@
+# Host-owned capsule context budget. Model window comes from the model catalog.
+trigger_ratio: 0.65
+state_chars: 8000
+output_chars: 8000

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/DISK-LADDER-100-200-300": {
+      "expect": "green",
+      "reason": "Grow by 100 GB to 300, prepare a replacement from 200 GB, and retire the old machine only after its work ends.",
+      "greenSince": "2026-12-22"
+    }
+  }
+}

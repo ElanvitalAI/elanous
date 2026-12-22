@@ -211,6 +211,7 @@ export function DesignCanvasEditor({ board: initialBoard, frameId, onSave, now, 
       selectLayer(hit.layerId);
     });
   }, [shows.browser, browser, frameIdNow]);
+  useEffect(() => () => { void browser?.preview?.(null, {}); }, [browser, board, selectedId, mode]);
   const explicitHex = hexChoice ?? Boolean(layer?.style?.fill);
   const tokenNames = useMemo(() => Object.keys(board.themeTokens).sort(), [board.themeTokens]);
 
@@ -380,6 +381,7 @@ export function DesignCanvasEditor({ board: initialBoard, frameId, onSave, now, 
         {applyClient && layer && dataEl && canApply && (
           <DesignApplyCard
             key={JSON.stringify([board.id, frame.id, layer.id, mapping?.source])}
+            preview={browser?.preview ? () => browser.preview!(selector, layerCssProperties(board, layer), targetUrl) : undefined}
             client={applyClient}
             boardId={board.id}
             dataEl={dataEl}

@@ -69,18 +69,25 @@ export function readVaccineEvents(policyDir = resolve(import.meta.dir, '../../..
 
 /**
  * A replay sha is verified when it is in the running build's history. A git checkout answers directly; an install
- * (`versions/<dir>/node_modules/elanous` · no .git) answers through its install record (`versions/<dir>/install.json`
- * · `source` checkout ⊕ `commit`): the sha must be an ancestor of (or equal to) the installed commit.
+ * first recognizes proofs from its shipped vaccine policy (the package's approved recipe list). Other proofs
+ * require its install record (`versions/<dir>/install.json`): equality with the installed commit, or
+ * ancestry checked through the recorded source checkout. Missing provenance remains unverified.
  */
 export function replayVerifier(codeRoot = resolve(import.meta.dir, '../../..'),
   git: (args: string[]) => number | null = args => spawnSync('git', args, { timeout: 10_000, stdio: 'ignore' }).status): (sha: string) => boolean {
   return sha => {
     if (!SHA40.test(sha)) return false;
     if (existsSync(join(codeRoot, '.git'))) return git(['-C', codeRoot, 'cat-file', '-e', `${sha}^{commit}`]) === 0;
+    // Installed packages carry the approved vaccine proofs with their policy assets.
+    // Recognize only those shipped proofs; arbitrary memory SHAs still need install ancestry.
+    try {
+      if (readVaccineEvents(join(codeRoot, 'graphs', 'policies')).some(event => event.simReplaySha === sha)) return true;
+    } catch { /* missing package policy: use the installation record below */ }
     let rec: { source?: unknown; commit?: unknown };
     try { rec = JSON.parse(readFileSync(join(codeRoot, '..', '..', 'install.json'), 'utf8')) as typeof rec; } catch { return false; }
-    if (typeof rec.source !== 'string' || typeof rec.commit !== 'string' || !SHA40.test(rec.commit)) return false;
+    if (typeof rec.commit !== 'string' || !SHA40.test(rec.commit)) return false;
     if (sha === rec.commit) return true;
+    if (typeof rec.source !== 'string') return false;
     return git(['-C', rec.source, 'merge-base', '--is-ancestor', sha, rec.commit]) === 0;
   };
 }

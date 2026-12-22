@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse } from 'yaml';
 import { gitAt, type GitRun } from '../../git-fs/smart-run.js';
-import { landTrainQueuePath, parseQueue, isRepairParkedNote } from '../../land-graph/train/queue.js';
+import { landTrainQueuePath, parseQueue } from '../../land-graph/train/queue.js';
 import { mainStatus } from '../../land-graph/train/main-status.js';
 import { opsNumber, policiesDir } from '../ops-values/reader.js';
 import { appendJsonl, readJson, writeJsonAtomic } from '../homeostasis/ledger.js';
@@ -13,6 +13,7 @@ import { acquireTickLock } from '../tick-lock/index.js';
 import { liveTrainRepo } from '../host-paths/live.js';
 import { readOpenPrSnapshotFile } from '../gh-governor/open-pr-snapshot.js';
 
+import { watchHeal } from './heal.js';
 import { observeAxes, type Inventory } from './axes.js';
 
 const minute = 60_000;
@@ -62,7 +63,7 @@ export function catchTick(root: string, now: number, io: Ports) {
     const train = join(root, 'land-graph/train.jsonl');
     const rows = tail(train);
     const queue = landTrainQueuePath(root);
-    const waiting = existsSync(queue) ? parseQueue(readFileSync(queue, 'utf8')).filter(q => !isRepairParkedNote(q.note) && !q.note.includes('reboard-wait:')) : [];
+    const waiting = existsSync(queue) ? parseQueue(readFileSync(queue, 'utf8')).filter(q => !/\bparked:/i.test(q.note) && !q.note.includes('reboard-wait:')) : [];
     const green = new Set<number>();
     const stall = p('stall_min'), receipt = p('receipt_min'), checks = p('checks_min'), hostWindow = p('host_min');
     const requests = new Map<string, number>();
@@ -72,8 +73,8 @@ export function catchTick(root: string, now: number, io: Ports) {
     for (const r of rows) {
       const mins = age(r), pr = Number(r.pr);
       if (r.event === 'train.green-intake') green.add(pr);
-      if (r.event === 'train.landed' || r.event === 'train.landed-by-other') green.delete(pr);
-      if (r.event === 'train.landed' && mins <= stall) landed = true;
+      if (r.event === 'train.landed' || r.event === 'individual.landed' || r.event === 'train.landed-by-other') green.delete(pr);
+      if ((r.event === 'train.landed' || r.event === 'individual.landed') && mins <= stall) landed = true;
       if (r.event === 'train.receipt-regate' && r.action === 'requested' && mins <= receipt && pr && r.head) {
         const key = pr + '@' + (r.from ?? r.head);
         requests.set(key, (requests.get(key) ?? 0) + 1);
@@ -88,8 +89,11 @@ export function catchTick(root: string, now: number, io: Ports) {
           hit('Batch requeue', String(r.run ?? r.at) + '/' + cars[0], train + ' cars=' + cars.join(','));
       }
       if (r.event === 'train.shard-attempt' && mins <= hostWindow && typeof r.host === 'string' && (r.verdict === 'red' || r.verdict === 'green')) {
-        // The train records one verdict for the entire sorted carsKey. A split retry tests different code.
-        const key = JSON.stringify([r.shard, r.carsKey]);
+        // A row of an older version names no main: nothing proves two such rows measured the same code, so it is no vote.
+        if (r.infra || typeof r.main !== 'string' || !r.main) continue;
+        // The train records one verdict for the entire sorted carsKey, base main sha, and check mode (pretsc · fast · full).
+        const mode = r.pretsc ? 'pretsc' : r.fast ? 'fast' : 'full';
+        const key = JSON.stringify([r.shard, r.carsKey, r.main, mode]);
         let batch = votes.get(key);
         if (!batch) {
           let cars;
@@ -121,9 +125,9 @@ export function catchTick(root: string, now: number, io: Ports) {
       if (count.status !== 0 || !/^\d+$/.test(count.stdout.trim())) missing.push('git count');
       else if (Number(count.stdout) * 60 < window * opsNumber('throughput-targets.yaml#targets.lands_per_hour', root))
         hit('Landing rate below target', 'main', sha + ' first-parent count=' + count.stdout.trim() + '/' + window + 'm');
-      const { stale, row } = mainStatus(root, new Date(now), sha);
-      if (stale) hit('Main status stale', 'main', sha + ' checked=' + row?.checkedAt + ' head=' + row?.head);
-      else if (row?.status === 'red') {
+      const { stale, movedGreen, row } = mainStatus(root, new Date(now), sha);
+      if (stale && !movedGreen) hit('Main status stale', 'main', sha + ' checked=' + row?.checkedAt + ' head=' + row?.head);
+      else if (!stale && row?.status === 'red') {
         hit('Main RED', sha, 'land-rail/main-status.json');
         alerts.set(sha, 'Main RED ' + sha);
       }
@@ -163,23 +167,52 @@ export function catchTick(root: string, now: number, io: Ports) {
     const save = () => writeJsonAtomic(file, state);
     save();
     const timeout = p('door_ms');
-    const send = (...args: string[]) => io.door(args, timeout).rc === 0;
+    // WATCH-SECOND-ROUTE: what the watch saw always reaches someone. A door killed at its time limit has no answer (rc null): on
+    // 12-22 14:12 the digest had arrived and the tick still failed as «refused» and sent it again. Unconfirmed or refused, the same
+    // text goes once to the Director's mailbox; the tick fails only when both routes do, and it says what each answered.
+    const said = (r: { rc: number | null; out: string }) => r.rc === null ? `no answer in ${timeout} ms` : `rc ${r.rc} ${r.out}`.trim();
+    let undelivered = '';
+    const send = (...args: string[]) => {
+      const first = io.door(args, timeout);
+      if (first.rc === 0) return true;
+      const second = io.door(['msg', 'post', '--from', 'FED-AUDITOR', '--to', 'DIRECTOR', '--kind', 'report', '--body', args.at(-1)!], timeout);
+      if (second.rc === 0) return true;
+      undelivered = ` · notify ${said(first)} · mail ${said(second)}`;
+      return false;
+    };
     for (const [k, text] of Object.entries(state.urgent)) if (send('notify', '--kind', 'ops-alert', text)) {
       state.alerts.push(k); delete state.urgent[k]; save();
     }
-    // Inbox kind loop routes to RUN-DOCTOR (RECOVERY in liaison-map), including host suspicions.
-    for (const [k, h] of Object.entries(state.pending)) {
-      if (!send('fail', 'submit', h.line, '--kind', h.ref === 'fleet-capacity' ? 'host' : 'loop', '--ref', h.ref, '--by', 'FED-AUDITOR', '--evidence', h.evidence)) continue;
-      state.sent.push(k); state.summary.push(h.line); delete state.pending[k]; save();
-    }
+    for (const key of axes.active) { const split = key.lastIndexOf(':'); hit(key.slice(0, split), key.slice(split + 1), JSON.stringify(axes.numbers)); }
+    const healing = watchHeal(root, now, hits, h => {
+      if (hits.has(h.line + ':' + h.ref)) return false;
+      if (h.line === 'Organ tick stale') {
+        const stamp = statSync(join(root, h.ref), { throwIfNoEntry: false })?.mtimeMs;
+        const period = organPeriods()[h.ref];
+        return stamp && period ? now >= stamp && now - stamp <= period * multiple * minute : null;
+      }
+      const n = axes.numbers;
+      if (h.line === 'Fleet canary below target') return n.canary_decided_open === 1 ? true : n.canary_pass_ratio === null ? null : n.canary_pass_ratio! >= p('canary_pass_ratio');
+      if (h.line === 'Fleet placement below target') return n.placed_per_30m === null ? null : n.placed_per_30m! >= p('placed_per_30m');
+      if (h.line === 'Fleet wave paused') return n.outcome_fail_ratio_1h === null ? null : n.outcome_fail_ratio_1h! <= p('outcome_fail_ratio_1h');
+      if (h.ref === 'dispatch') return n.stale_owned_cells === null ? null : n.stale_owned_cells! <= p('stale_owned_cells');
+      if (h.line === 'Open PR growth' && decrease === null) return null;
+      if (h.line === 'Main RED' && [...hits.values()].some(f => f.line === 'Main status stale' || f.line === 'Main RED')) return null;
+      if (!['Main RED', 'Main status stale', 'Landing rate below target', 'Gate capacity low', 'Open PR growth', 'Train stalled'].includes(h.line)) return null;
+      const unread = h.line.startsWith('Main ') ? ['origin/main'] : h.line === 'Landing rate below target' ? ['origin/main', 'git count'] :
+        h.line === 'Gate capacity low' ? [] : h.line === 'Open PR growth' ? ['open-prs'] : ['train', 'queue'];
+      return unread.some(key => missing.includes(key)) ? null : true;
+    }, io.door, timeout);
+    for (const [k, h] of Object.entries(state.pending)) { state.sent.push(k); state.summary.push(h.line); }
+    state.pending = {}; save();
     const pending = axes.pending + Object.keys(state.pending).length + Object.keys(state.urgent).length;
     const due = now - state.digestAt >= p('digest_min') * minute;
-    if (due && send('notify', '--kind', 'op-report', `FED-AUDITOR · ${state.summary.length} submitted · ${hits.size} active · ${pending} pending · ${missing.length} unread · ${[...new Set(state.summary)].join(', ')}`)) {
+    if (due && send('notify', '--kind', 'op-report', `FED-AUDITOR · ${state.summary.length} recorded · ${hits.size} active · ${pending} pending · ${missing.length} unread · ${[...new Set(state.summary)].join(', ')}`)) {
       state.digestAt = now; state.summary = []; save();
     }
-    const result = { at: new Date(now).toISOString(), numbers: axes.numbers, active: [...hits.keys(), ...axes.active], missing, pending };
+    const result = { at: new Date(now).toISOString(), numbers: { ...axes.numbers, ...healing }, active: [...hits.keys()], missing, pending };
     appendJsonl(join(home, 'ticks.jsonl'), result);
-    return { outcome: pending || (due && state.digestAt !== now) ? 'fail' : 'ok', result };
+    return { outcome: pending || (due && state.digestAt !== now) ? 'fail' : 'ok', reason: pending ? `WATCH delivery pending${undelivered}` : due && state.digestAt !== now ? `WATCH digest not delivered${undelivered}` : undefined, result };
   } finally { lock.release(); }
 }
 

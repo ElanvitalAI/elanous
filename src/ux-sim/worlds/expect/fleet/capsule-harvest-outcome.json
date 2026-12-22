@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/GOAL-CAPSULE-HARVEST-OUTCOME-ROW-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Synthetic events at nodeHarvest/nodePlace preserve outcome rows and skip completed work."
+    },
+    "fleet/CAPSULE-HARVEST-HOST-LOST": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Synthetic events at nodeHarvest/nodePlace preserve outcome rows and skip completed work."
+    },
+    "fleet/CAPSULE-PLACEMENT-VERIFIED-RACE": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Synthetic events at nodeHarvest/nodePlace preserve outcome rows and skip completed work."
+    }
+  }
+}

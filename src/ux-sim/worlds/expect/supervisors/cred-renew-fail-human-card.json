@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CRED-RENEW-FAIL-HUMAN-CARD-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21 CRED-RENEW-FAIL-HUMAN-CARD",
+      "reason": "Browser challenge emits one fixed human card across repeated and overlapping ticks."
+    },
+    "supervisors/GOAL-CRED-RENEW-FAIL-HUMAN-CARD-PROOF-timeout": {
+      "expect": "green",
+      "greenSince": "2026-12-21 CRED-RENEW-FAIL-HUMAN-CARD",
+      "reason": "Browser timeout emits one card without leaking error data or repeating capture."
+    },
+    "supervisors/GOAL-CRED-RENEW-FAIL-HUMAN-CARD-PROOF-delivery-retry": {
+      "expect": "green",
+      "greenSince": "2026-12-21 CRED-RENEW-FAIL-HUMAN-CARD",
+      "reason": "Rejected outbound leaves pending audit; next tick delivers one card without repeating browser work."
+    }
+  }
+}

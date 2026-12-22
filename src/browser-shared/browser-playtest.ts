@@ -4,7 +4,7 @@
 // steps + expectation are the card's recipe: after a fix the same recipe re-checks it (fixed / still open).
 // Scope (fail closed): steps may only open the allowed origins (our app · the local preview), within a step cap — the caller
 // passes the policy values. Exploration results never feed deterministic PASS/FAIL scenario verdicts.
-// Pure: the page is reached through a PlaytestDriver; no Electron, no network.
+// The page is reached through a PlaytestDriver. Filing a reproduced bug also registers its repair cell.
 // P2: a driver may refuse a step itself (PlaytestRefusal) — the run's bound is reached («상한 도달»: the card is filed as
 // «cap-reached», never as a verdict), or the page left the allowed origins / the step would submit, pay or send.
 import { createHash } from 'node:crypto';
@@ -140,8 +140,7 @@ export function parseBugCard(value: unknown): BugCard | null {
 }
 
 /** Canonical: fixed field order per step kind, so a saved card re-hashes to the same id whatever its key order was.
- *  (Changed from #47502's object hash on its landing day: nothing stores cards yet — no caller persists them on main — so
- *  no card in the old form exists; one would be refused, never misread.) */
+ *  The board stores this recipe identity too; a saved card with a different recipe hash is refused. */
 export function bugCardId(steps: readonly PlaytestStep[], expect: PlaytestExpect): string {
   const canonical = [
     steps.map((s) => (s.kind === 'open' ? ['open', s.url] : s.kind === 'click' ? ['click', s.selector] : ['type', s.selector, s.text])),
@@ -196,7 +195,12 @@ export async function fileBugCard(driver: PlaytestDriver, claim: { title: string
   const card = { id: bugCardId(claim.steps, claim.expect), title: claim.title, steps: [...claim.steps], expect: claim.expect };
   // The bound stopped the replay: the card is kept as a recipe for a later run, marked «상한 도달» — never open or unreproducible.
   if ('capped' in run) return { ...card, actual: run.capped, status: 'cap-reached' };
-  return { ...card, actual: actualOf(run.view), status: run.holds ? 'unreproducible' : 'open' };
+  const result: BugCard = { ...card, actual: actualOf(run.view), status: run.holds ? 'unreproducible' : 'open' };
+  if (result.status === 'open') {
+    const { registerPlaytestCell } = await import('./browser-playtest-cell.js');
+    registerPlaytestCell(result);
+  }
+  return result;
 }
 
 /** After a fix: the same recipe again. Holds → «fixed»; still broken → «open» with the new actual. A «fixed» card replays

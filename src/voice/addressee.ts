@@ -13,7 +13,8 @@ const reported = /(?:라고|다고|자고|냐고|달라고|라던데|랬어|했�
 const multipleStatements = /[\r\n]|[.!?]\s+/;
 const politeRequest = /(?:주시면 감사하겠습니다|부탁드립니다)[.!?]*$/;
 const koreanRequest = /(?:줘|주세요|줄래요?|해라|하라|열어|닫아|보여|만들어|옮겨|지워|부탁해요?|(?:실행|요약|정리|검색|시작|중지|추가|삭제|이동|확인)(?:해)?)[.!?]*$/;
-const englishRequest = /^(?:please\s+)?(?:open|close|show|summarize|run|search|create|start|stop)\b/i;
+const speechControl = /^(?:(?:please\s+)?(?:stop|cancel|continue|keep going)(?:\s+(?:speaking|talking))?|(?:멈춰|멈춰줘|그만|취소|계속|계속해|계속해줘))[.!?]*$/i;
+const englishRequest = /^(?:please\s+)?(?:open|close|show|summarize|run|search|create|start|stop|change|revise)\b/i;
 
 // In an explicitly opened ELS command popup a complete workspace operation
 // already has a target. Never infer that from a substring in free speech.
@@ -37,7 +38,7 @@ export function createAddresseeGate(source: 'mic' | 'popup') {
     }
     // An app-qualified instruction keeps its target, but tests the task verb.
     const request = body.replace(/^[^:]{1,60}:\s*/, '');
-    if (prefix && (koreanRequest.test(request) || englishRequest.test(request) || politeRequest.test(request))) {
+    if (prefix && (speechControl.test(body) || koreanRequest.test(request) || englishRequest.test(request) || politeRequest.test(request))) {
       return { kind: 'command', text: body };
     }
     if (!prefix && source === 'popup' && popupOperation.test(text)) return { kind: 'command', text };
@@ -51,16 +52,49 @@ export function createVoiceTranscriptHandler(sinks: {
   submit: (text: string) => void;
   notify: (text: string) => void;
   context?: (text: string) => void;
+  onWakeState?: (state: 'standby' | 'listening') => void;
+  bargeIn?: {
+    speaking: () => boolean;
+    interrupt: () => void;
+    observe: (branch: 'stop' | 'revise' | 'continue', reason: string) => void;
+  };
 }) {
   const gate = createAddresseeGate('mic');
-  return (event: { kind: 'partial' | 'final' | 'assistant'; text: string }) => {
-    if (event.kind !== 'final' || !event.text.trim()) return;
+  let state: 'standby' | 'listening' = 'standby';
+  let closed = false;
+  function transition(next: typeof state) {
+    if (state === next) return;
+    state = next;
+    sinks.onWakeState?.(state);
+  }
+  const handle = (event: { kind: 'partial' | 'final' | 'assistant'; text: string }) => {
+    if (closed || event.kind !== 'final' || !event.text.trim()) return;
+    // Local transcript-only judgment: reuse the command address grammar. A bare
+    // wake word releases standby but grants no authority to subsequent speech.
+    const text = event.text.trim().replace(/[.!?]+$/, '');
+    const prefix = addressed.exec(text);
+    if (prefix && !text.slice(prefix[0].length).trim()) {
+      transition('listening');
+      return;
+    }
     const decision = gate.decide(event.text);
+    if (sinks.bargeIn?.speaking()) {
+      const control = decision.kind === 'command' && speechControl.test(decision.text);
+      const keepGoing = control && /^(?:please\s+)?(?:continue|keep going|계속)/i.test(decision.text);
+      const branch = decision.kind !== 'command' || keepGoing ? 'continue' : control ? 'stop' : 'revise';
+      sinks.bargeIn.observe(branch, decision.kind === 'command' ? 'addressed command' : decision.kind);
+      if (branch !== 'continue') sinks.bargeIn.interrupt();
+      if (control) return; // A speech control must never become a new task.
+    }
     switch (decision.kind) {
       case 'context': sinks.context?.(decision.text); break;
       case 'recall': sinks.notify(decision.text); break;
       case 'unknown': sinks.notify(askAddressee); break;
-      case 'command': sinks.submit(decision.text); break;
+      case 'command': transition('standby'); sinks.submit(decision.text); break;
     }
   };
+  return Object.assign(handle, {
+    state: () => state,
+    close() { closed = true; state = 'standby'; gate.clear(); },
+  });
 }

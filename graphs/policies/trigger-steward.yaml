@@ -44,6 +44,7 @@ capacity:
   offload_top: 5
   load_per_cpu_high: 1.5             # 이 이상이면 «CPU 가 병목 — 칸 증설은 역효과»
 prescriptions:
+  repair_max_per_cycle: 1            # Bounded declaration refresh; guarded by current SHA, owner and live stage.
   # kind → 실행 주체(2차부터 발송) · 1차는 행만 쓴다
   reregister: { actor: GUARDIAN, why: 등록된 트리거의 선언이 거절됨 — 지금 도는 행이 낡음 }
   declaration-fix: { actor: owner, why: 선언됐지만 한 번도 등록 안 됨(owner·goal·supervisor 결함) }

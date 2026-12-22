@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/CAPSULE-REMOTE-TYPECHECK": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A capsule on a host without type-check room commits only and HQ ships it to the pregate."
+    }
+  }
+}

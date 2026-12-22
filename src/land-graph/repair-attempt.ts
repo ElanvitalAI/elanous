@@ -13,6 +13,7 @@
 //          guess from the log's prose around it / 수복과 인계 = review-reject-owner decides (relaunch · retry · hand off) on it.
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
+import { failedLaunch } from './repair-launch-verification.js';
 
 export type RepairAttemptKind = 'running' | 'refused' | 'stranded' | 'done' | 'failed' | 'timeout' | 'stopped' | 'lease-lost';
 
@@ -111,9 +112,13 @@ export function repairAttemptOf(batch: string, text: string): RepairAttempt {
 /** The launch in a request dir (`<root>/<batch>/batch.log`) · null = never launched. */
 export function readRepairAttempt(root: string, batch: string): RepairAttempt | null {
   const log = join(root, batch, 'batch.log');
-  if (!existsSync(log)) return null;
+  const failure = failedLaunch(join(root, batch));
+  if (!existsSync(log) && !failure) return null;
   let text = '';
-  try { text = readFileSync(log, 'utf8'); } catch { text = ''; }
+  try { text = readFileSync(log, 'utf8'); } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'ENOENT') return { batch, at: stampOf(batch), kind: 'running', host: null, detail: 'batch log unreadable' };
+  }
+  if (failure && !text.trim()) return { batch, at: stampOf(batch), kind: 'refused', host: null, detail: failure };
   const a = repairAttemptOf(batch, text);
   // #47545 r1 ①: a finished launch's end = the batch door's last write to its log (a 60-min run that lost its lease ends 60 min after
   // its stamp — a relaunch wait counts from there, not from the launch)

@@ -1,4 +1,5 @@
 import { spawn as nodeSpawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { startHandTurnClock, type HandTurnClock, type HandTurnEndReason, type HandTurnSummary } from '../acp/hand-turn-clock.js';
 
 export type ClaudeHeadlessResult = {
   ok: boolean;
@@ -15,6 +16,8 @@ export type ClaudeHeadlessResult = {
   usage: Record<string, unknown> | null;
   toolEvents: number;
   malformedLines: number;
+  heldMs?: number;
+  endReason?: HandTurnEndReason;
 };
 
 type Spawn = (command: string, args: string[], options: {
@@ -30,7 +33,7 @@ const string = (value: unknown): string | null => typeof value === 'string' ? va
 const number = (value: unknown): number | null => typeof value === 'number' && Number.isFinite(value) ? value : null;
 
 /** Run the non-interactive Claude CLI with a pipe, never passing the prompt as an argv value. */
-export async function runClaudeHeadless({ cwd, prompt, env, resumeSessionId, spawn = nodeSpawn, timeoutMs = 1_800_000, maxTurns, onSpawn }: {
+export async function runClaudeHeadless({ cwd, prompt, env, resumeSessionId, spawn = nodeSpawn, timeoutMs, maxTurns, onSpawn, clock, now, checkFileActivity, ownFolder }: {
   cwd: string;
   prompt: string;
   env: NodeJS.ProcessEnv;
@@ -39,6 +42,11 @@ export async function runClaudeHeadless({ cwd, prompt, env, resumeSessionId, spa
   timeoutMs?: number;
   maxTurns?: number;
   onSpawn?: (pid: number, kill: () => void) => void;
+  clock?: HandTurnClock;
+  now?: () => Date | number;
+  checkFileActivity?: (sinceMs: number) => boolean;
+  /** The worktree made for this run (see hand-turn-clock): only there a copy of a cut turn's work is saved. */
+  ownFolder?: string;
 }): Promise<ClaudeHeadlessResult> {
   if (maxTurns !== undefined && (!Number.isSafeInteger(maxTurns) || maxTurns < 1)) {
     throw new Error('Claude headless maxTurns must be a positive integer');
@@ -49,6 +57,7 @@ export async function runClaudeHeadless({ cwd, prompt, env, resumeSessionId, spa
     ok: false, reason: 'no-result', exitCode: null, result: null, subtype: null,
     sessionId: null, isError: null, numTurns: null, durationMs: null,
     durationApiMs: null, totalCostUsd: null, usage: null, toolEvents: 0, malformedLines: 0,
+    heldMs: 0, endReason: 'completed',
   };
   try {
     child = spawn('claude', [
@@ -69,6 +78,7 @@ export async function runClaudeHeadless({ cwd, prompt, env, resumeSessionId, spa
     let timedOut = false;
     let spawnError = false;
     let settled = false;
+    let timeoutSummary: HandTurnSummary | undefined;
     const parseLine = (line: string): void => {
       if (!line.trim()) return;
       let event: unknown;
@@ -79,7 +89,13 @@ export async function runClaudeHeadless({ cwd, prompt, env, resumeSessionId, spa
         return;
       }
       if (event.type === 'assistant' && object(event.message) && Array.isArray(event.message.content)) {
-        state.toolEvents += event.message.content.filter((block: unknown) => object(block) && block.type === 'tool_use').length;
+        for (const block of event.message.content as unknown[]) if (object(block) && block.type === 'tool_use') {
+          state.toolEvents++;
+          if (typeof block.id === 'string') turnClock.toolStarted(block.id);
+        }
+      }
+      if (event.type === 'user' && object(event.message) && Array.isArray(event.message.content)) {
+        for (const block of event.message.content as unknown[]) if (object(block) && block.type === 'tool_result' && typeof block.tool_use_id === 'string') turnClock.toolEnded(block.tool_use_id);
       }
       if (event.type !== 'result') return;
       sawResult = true;
@@ -96,7 +112,7 @@ export async function runClaudeHeadless({ cwd, prompt, env, resumeSessionId, spa
     const finish = (exitCode: number | null): void => {
       if (settled) return;
       settled = true;
-      clearTimeout(timer);
+      const summary = timedOut ? (timeoutSummary ?? turnClock.summary()) : turnClock.complete();
       child.stdout.off('data', onData);
       const finalLine = pending;
       pending = '';
@@ -105,16 +121,31 @@ export async function runClaudeHeadless({ cwd, prompt, env, resumeSessionId, spa
       state.reason = timedOut ? 'timeout' : spawnError ? 'spawn-error' : !sawResult ? 'no-result'
         : exitCode !== 0 ? 'cli-error' : state.isError === true || state.subtype !== 'success' ? 'result-error' : 'success';
       state.ok = state.reason === 'success';
+      if (timedOut) turnClock.keepWork();
+      state.heldMs = summary.heldMs;
+      state.endReason = timedOut ? summary.endReason : 'completed';
       resolve(state);
     };
-    const timer = setTimeout(() => {
-      timedOut = true;
-      try { child.kill('SIGKILL'); } catch { /* Report timeout even when the process cannot be killed. */ }
-      finish(null);
-    }, timeoutMs);
+    const turnClock = startHandTurnClock({
+      cwd,
+      ownFolder,
+      watchFiles: true,
+      timeoutMs,
+      clock,
+      now,
+      checkFileActivity,
+      onTimeout: (_reason, summary) => {
+        timedOut = true;
+        timeoutSummary = summary;
+        try { child.kill('SIGKILL'); } catch { /* Report timeout even when the process cannot be killed. */ }
+        // The body still writes until it is gone: its `close` finishes the turn, this is only the limit of that wait.
+        turnClock.onceStopped(() => finish(null));
+      },
+    });
     child.stdout.setEncoding('utf8');
     const onData = (chunk: string): void => {
       if (settled) return;
+      turnClock.recordActivity();
       pending += chunk;
       let end: number;
       while ((end = pending.indexOf('\n')) !== -1) {

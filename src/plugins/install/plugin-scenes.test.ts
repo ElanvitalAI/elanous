@@ -60,11 +60,16 @@ describe('SIM-PACK-WITH-AGENT — plugin.yaml scenes: pointer & post-install aut
     const stateRoot = join(sandbox, 'state');
     mkdirSync(stateRoot, { recursive: true });
 
-    // Copy a clean loop-agent plugin into the sandbox and attach a bundled verification scene.
-    for (const d of ['graphs/loop-agents/run-doctor', 'graphs/triggers', 'plugins/run-doctor']) {
-      cpSync(join(REPO, d), join(sandbox, d), { recursive: true });
-    }
-    const pluginDir = join(sandbox, 'plugins', 'run-doctor');
+    // A standalone scene pack does not compete with installed loop agents at admission.
+    const pluginDir = join(sandbox, 'plugins', 'scene-fixture');
+    mkdirSync(pluginDir, { recursive: true });
+    writeFileSync(join(pluginDir, 'plugin.yaml'), [
+      'apiVersion: elanous.dev/plugin/v2', 'id: scene-fixture', 'name: Scene fixture',
+      'version: 1.0.0', 'capabilities: []', 'graphs: [graphs/run.yaml]',
+    ].join('\n') + '\n');
+    mkdirSync(join(pluginDir, 'graphs'));
+    writeFileSync(join(pluginDir, 'graphs', 'run.yaml'), 'apiVersion: elanous.dev/graph/v2\ngraph:\n  id: scene-fixture\n  purpose: Fixture graph for bundled scene verification\nnodes: []\n');
+    writeFileSync(join(pluginDir, 'plugin.ts'), 'export default {}');
     mkdirSync(join(pluginDir, 'scenes'), { recursive: true });
     writeFileSync(
       join(pluginDir, 'scenes', 'doctor-smoke.json'),
@@ -100,7 +105,7 @@ describe('SIM-PACK-WITH-AGENT — plugin.yaml scenes: pointer & post-install aut
       registerPluginCommands(program);
       await program.parseAsync(['plugin', 'add', pluginDir, '--yes', '--json'], { from: 'user' });
 
-      expect(process.exitCode).toBe(0);
+      expect({ code: process.exitCode, events: chunks.join('') }).toMatchObject({ code: 0 });
       const events = chunks
         .join('')
         .split('\n')

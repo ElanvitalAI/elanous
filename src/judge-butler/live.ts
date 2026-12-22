@@ -1,3 +1,4 @@
+import { judgeEvidenceDemand } from '../kit/stage-slots/judge-evidence.js';
 import { judgeCostLastHour } from '../kit/judge-queue/stage-owner.js';
 import { mainOverlap } from '../kit/land-overlap/index.js';
 import { signOrders, signOrderSql } from '../kit/judge-standards/sign-orders.js';
@@ -32,6 +33,9 @@ import { installedBuildSha, readLiveBlocks } from '../fed-observe/sources-live.j
 import type { ButlerPorts, ButlerView, HandIn } from './body.js';
 import { inJudgeDomain } from './body.js';
 import { fleetFacts } from '../kit/pr-facts/fleet.js';
+import { orderedFactsRead } from '../kit/pr-facts/read-order.js';
+import { loadPrFactsCachePolicy } from '../kit/pr-facts/sign-cache.js';
+import { livePostLandReviews } from '../kit/review-loop/postland-supply.js';
 import { linkedSimEvidence } from '../kit/requirement-judge/sim-link.js';
 import { BUTLER_SEAT, butlerHome, fileMemory } from './memory.js';
 import { fileLeaseStore, indexActiveLeases } from '../nexus/cell-writer-lease.js';
@@ -100,9 +104,11 @@ function prepareFacts(now: Date, opts: LiveContextOpts) {
   const deskStore = deskLive.liveDeskStore(stateRoot);
   let kinds: ReturnType<typeof deskLive.loadJobKinds> | undefined;
   const deskKinds = () => kinds ??= deskLive.loadJobKinds();
-  const pending = new Set<number>();
+  const pending = new Set<number>(), due = new Set<number>();
   const simJobs = new Map<string, Job[]>();
+  let factsLaneIdle = true;
   for (const job of deskStore.list()) {
+    if (job.kind === 'pr-facts' && (job.status === 'queued' || job.status === 'running')) factsLaneIdle = false;
     const cell = job.params.cell;
     if (job.kind !== 'sim-scene' || job.by !== BUTLER_SEAT || job.params.version !== version || !cell || !job.result?.simHead || job.result.rc !== 0 || job.status !== 'done') continue;
     const jobs = simJobs.get(cell) ?? [];
@@ -118,10 +124,13 @@ function prepareFacts(now: Date, opts: LiveContextOpts) {
   return { finish };
   function finish(): LiveContext {
   enter('collect.prs');
-  const read = fleetFacts({ cache, sources: collectorDeps, store: deskStore, kinds: deskKinds(),
+  const reader = (source: ReturnType<typeof liveFactsSources>) => fleetFacts({ ...source, store: deskStore, kinds: deskKinds(),
     build, policyHash, main: resolveRepoRefSha(HQ_REPO_DIR, 'refs/remotes/origin/main'),
-    version, eventCell: opts.eventCell, pending: pr => pending.add(pr) });
-  const prFacts = read(prs, true);
+    version, eventCell: opts.eventCell, pending: (pr, served) => (served ? due : pending).add(pr) });
+  const read = reader({ cache, sources: collectorDeps });
+  let retryRead: ReturnType<typeof fleetFacts> | undefined;
+  // Event wakes may return before runTick, so they still submit immediately.
+  const prFacts = read(prs, true, opts.eventCell ? 'submit' : 'cache-only');
   opts.observe?.('collect', { prs: prs.length, cached: prFacts.size, fresh: 0, deferred: prs.length - prFacts.size });
   enter('collect.msg-open');
   const store = openMsgStore(defaultMsgStorePath());
@@ -134,7 +143,12 @@ function prepareFacts(now: Date, opts: LiveContextOpts) {
   })).filter(inJudgeDomain);
   let restrictionSnapshot: RestrictionSnapshot | null = null;
   try { restrictionSnapshot = loadRestrictionSnapshot(join(import.meta.dir, '../../graphs/policies/judging.yaml')); } catch { /* unknown is fail-closed for signing */ }
-  const freshFacts = (cell: Parameters<NonNullable<ButlerPorts['freshFacts']>>[0]) => read(evidencePrRefs(cell.evidence ?? ''));
+  const cachedFacts = (cell: ButlerView['cells'][number], lookup = read) => {
+    const rows = lookup(evidencePrRefs(cell.evidence ?? '').filter(pr => triage.merged.has(pr)), false, 'cache-only');
+    for (const pr of rows.keys()) pending.delete(pr);
+    return rows;
+  };
+  const freshFacts: ButlerPorts['freshFacts'] = cell => cachedFacts(cell);
   const withSimE4 = (cell: (typeof cells)[number], facts: () => ReturnType<typeof freshFacts>): ButlerView['cells'][number] => {
     const jobs = simJobs.get(cell.id);
     if (!jobs || !cell.evidence?.includes(SIM_E4_PREFIX)) return cell;
@@ -144,8 +158,12 @@ function prepareFacts(now: Date, opts: LiveContextOpts) {
   enter('collect.view');
   // Never judge a subset of a cell's merged evidence while another batch waits.
   const deferred = new Set(prs.filter(pr => !prFacts.has(pr)));
-  const ready = cells.filter(c => !evidencePrRefs(c.evidence ?? '').some(pr => deferred.has(pr)));
-  const view: ButlerView = { landingPrs, now, version, actable: target.actable, targetWhy: target.why, build, cells: ready.map(c => withSimE4(c, () => prFacts)), prFacts, restrictionSnapshot, holds: readHolds(stateRoot, now), blocks: readLiveBlocks(stateRoot, version, now.getTime() - 60 * 60_000, now.getTime()), hands };
+  const ready: typeof cells = [], factsWaiting: typeof cells = [];
+  for (const cell of cells) {
+    const waiting = evidencePrRefs(cell.evidence ?? '').some(pr => deferred.has(pr));
+    (waiting ? factsWaiting : ready).push(cell);
+  }
+  const view: ButlerView = { factsWaiting, landingPrs, now, version, actable: target.actable, targetWhy: target.why, build, cells: ready.map(c => withSimE4(c, () => prFacts)), prFacts, restrictionSnapshot, holds: readHolds(stateRoot, now), blocks: readLiveBlocks(stateRoot, version, now.getTime() - 60 * 60_000, now.getTime()), hands };
   const memory = fileMemory(stateRoot);
   const post = (key: string, to: string, body: string, kind = 'request'): number | null => {
     const w = appendOnce(store, key, () => ({ from: BUTLER_SEAT, to, body, kind, intent: kind === 'status' || kind === 'info' ? 'info' : 'decision', refs: [key] }));
@@ -155,10 +173,11 @@ function prepareFacts(now: Date, opts: LiveContextOpts) {
     stageInputs: () => {
       const { liveJudgeFleet } = require('../kit/gate-desk/judge-fleet.js') as typeof import('../kit/gate-desk/judge-fleet.js');
       const fleet = liveJudgeFleet(stateRoot, now.getTime(), true);
-      const jobs = deskStore.list().filter(j => j.by === BUTLER_SEAT && j.kind !== 'pregate-light');
-      return { evidenceBacklog: jobs.filter(j => j.status === 'queued').length, cacheHitRatio: cache.hitRatio(),
+      const demand = judgeEvidenceDemand(stateRoot, now.getTime(), { jobs: deskStore.list(),
+        factsWaiting: factsWaiting.map(c => ({ id: c.id, waitsOn: evidencePrRefs(c.evidence ?? '').filter(pr => deferred.has(pr)) })) });
+      return { waitingCells: demand?.waitingCells ?? 0, evidenceBacklog: demand?.queuedJobs ?? 0, cacheHitRatio: cache.hitRatio(),
         availableBodies: fleet.bodies.reduce((n, h) => n + Math.min(h.free, h.slotCap ?? h.free), 0),
-        busyBodies: jobs.filter(j => j.status === 'running').length, costLastHour: judgeCostLastHour(stateRoot, now.getTime()) };
+        busyBodies: demand?.busyJobs ?? 0, costLastHour: judgeCostLastHour(stateRoot, now.getTime()) };
     },
     signOrders: signOrders(store, BUTLER_SEAT),
     memory, merged: new Set(triage.merged.keys()),
@@ -170,6 +189,16 @@ function prepareFacts(now: Date, opts: LiveContextOpts) {
     // fresh receipt / focused / security read right before signing (head ⊕ files come from the merged-PR cache — immutable)
     freshFacts,
     pendingFacts: pr => pending.has(pr),
+    // The initial signing cache is a process snapshot. Open the latest publication once
+    // on an idle desk, after signing, without running a local metadata collector.
+    retryIdleFacts: factsLaneIdle ? cell => cachedFacts(cell,
+      retryRead ??= reader(liveFactsSources(stateRoot, version, items, triage.merged))) : undefined,
+    enqueueFacts: orderedFactsRead({ cells, pending, due, stateRoot, sources: collectorDeps, batch: () => {
+      const { localBatchSec, localRestMax } = loadPrFactsCachePolicy();
+      return { store: deskStore, repo: HQ_REPO_DIR, metaFile: join(butlerHome(stateRoot), 'pr-meta.json'),
+        open: () => liveFactsSources(stateRoot, version, items, triage.merged),
+        budgetMs: localBatchSec * 1000, restMax: localRestMax }; // not-policy: unit conversion
+    } }),
     readCell: checklist.reader(i => {
       refreshLeases();
       const c = cellInput(i);
@@ -232,6 +261,7 @@ function prepareFacts(now: Date, opts: LiveContextOpts) {
       const r = requestReview(io, { pr, head, actor: BUTLER_SEAT, via: 'judge', reason: `judge-butler ${scope} ${cell}`, scope, cell });
       return r.ok ? r.id : null;
     },
+    postLandReviews: livePostLandReviews(stateRoot),
     // JUDGE-SIM-RECEIPT: the sim world summaries under judging.yaml sim_evidence.roots (runIds bound «<pr>-<head12>…»)
     simSummaries: () => readSimSummaries(),
     // SIM-RECEIPT-CARRY: a receipt of an older head of the same PR stands for the landed head when the carry rule says so

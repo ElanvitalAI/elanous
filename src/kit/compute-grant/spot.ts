@@ -1,3 +1,6 @@
+import { workerPolicy } from './worker-local.js';
+import { deviceHello } from './worker-device.js';
+import { readSubagentCapacity, reportSubagentCapacity } from './spot-subagent.js';
 import { reportSpotHeal, readSpotHeal } from './spot-heal-report.js';
 import { randomBytes } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
@@ -8,7 +11,7 @@ import type { Database } from 'bun:sqlite';
 import { sha256, type GrantPolicy } from './policy.js';
 
 type Policy = NonNullable<GrantPolicy['spot']>;
-type Launch = { instanceId: string; region: string; accountId: string; pool: string; roles: string[] };
+type Launch = { kind?: string; capabilities?: string[]; instanceId: string; region: string; accountId: string; pool: string; roles: string[] };
 export type SpotSeat = Launch & { lease: number; expires: number; heartbeat: number | null; hourly: Policy['hourly'] };
 const secret = () => randomBytes(32).toString('hex');
 
@@ -26,7 +29,7 @@ export function spotStatus(db: Database, p: Policy, instance: string, now = Date
   const row = db.query<{ heartbeat: number; notice: string; load: number }, [string, number]>(
     'SELECT heartbeat,notice,load FROM expected_cells WHERE instance=? AND expires>?').get(instance, now);
   return { ready: !!row?.heartbeat && now - row.heartbeat < p.heartbeat * p.misses && !row.notice,
-    heal: readSpotHeal(db, instance), heartbeat: row?.heartbeat, notice: row?.notice ? JSON.parse(row.notice) : null, load: row?.load };
+    subagent: readSubagentCapacity(db, instance), heal: readSpotHeal(db, instance), heartbeat: row?.heartbeat, notice: row?.notice ? JSON.parse(row.notice) : null, load: row?.load };
 }
 
 export function spotSeat(db: Database, request: Request, p: Policy, now = Date.now()): SpotSeat | null {
@@ -69,16 +72,29 @@ export function spotRequest(db: Database, p: Policy, action: string, request: Re
         reportSpotHeal(db, body.instanceId, [{ gap: 'lease', detected: new Date(now).toISOString(), recipe: 'relay-heartbeat-renewal', result: 'retire' }]);
       return deny('unknown-seat');
     }
-    const expires = Math.min(seat.lease, now + p.ttl);
-    const ok = db.run(`UPDATE expected_cells SET heartbeat=?, expires=?, notice=coalesce(?,notice), load=?
-      WHERE instance=? AND document=? AND expires>?`, [now, expires, body.notice ? JSON.stringify(body.notice) : null,
+    const lease = seat.kind === 'device-ed25519' ? now + p.lease : seat.lease;
+    const expires = Math.min(lease, now + p.ttl);
+    const ok = db.run(`UPDATE expected_cells SET heartbeat=?, expires=?, lease=?, notice=coalesce(?,notice), load=?
+      WHERE instance=? AND document=? AND expires>?`, [now, expires, lease, body.notice ? JSON.stringify(body.notice) : null,
       typeof body.load === 'number' && Number.isFinite(body.load) ? body.load : null, seat.instanceId, body.documentHash, now]);
-    if (ok.changes) reportSpotHeal(db, seat.instanceId, body.heal);
+    const capabilities = workerPolicy();
+    if (ok.changes && Array.isArray(body.capabilities) && body.capabilities.length <= capabilities.max_capabilities &&
+      body.capabilities.every(c => typeof c === 'string' && c.length <= capabilities.capability_chars && /^[\w:-]+$/.test(c)))
+      db.run("UPDATE expected_cells SET launch=json_set(launch,'$.capabilities',json(?)) WHERE instance=?",
+        [JSON.stringify(body.capabilities), seat.instanceId]);
+    if (ok.changes) {
+      reportSpotHeal(db, seat.instanceId, body.heal);
+      reportSubagentCapacity(db, seat.instanceId, body.subagent, !!body.notice);
+    }
     return ok.changes ? reply({ expires, heartbeatMs: p.heartbeat }) : deny('wrong-instance');
   }
   const { nonce, document, pkcs7 } = body;
   if (typeof nonce !== 'string' || !db.run('DELETE FROM spot_nonces WHERE hash=? AND expires>?', [sha256(nonce), now]).changes)
     return deny('invalid-nonce');
+  if (body.kind === 'device-ed25519') {
+    try { return reply(deviceHello(db, p, body, now)); } catch { return deny('device-refused'); }
+  }
+  if (body.kind !== undefined && body.kind !== 'imds') return deny('identity-kind');
   if (typeof document !== 'string') return deny('bad-document');
   let id;
   try { id = JSON.parse(document); } catch { return deny('bad-document'); }
@@ -88,6 +104,7 @@ export function spotRequest(db: Database, p: Policy, action: string, request: Re
     'SELECT launch,created,lease FROM expected_cells WHERE instance=? AND token_sha256 IS NULL').get(id.instanceId);
   if (!row) return deny('unexpected-instance');
   const launch: Launch = JSON.parse(row.launch);
+  if (launch.kind) return deny('identity-kind');
   if (launch.accountId !== id.accountId) return deny('wrong-account');
   if (launch.region !== id.region) return deny('wrong-region');
   const pending = Date.parse(id.pendingTime);
@@ -102,7 +119,7 @@ export function spotRequest(db: Database, p: Policy, action: string, request: Re
 
 /** Delete authorization rather than merely expiring a token; children join against this row. */
 export function revokeSpot(db: Database, instance?: string) {
-  if (instance !== undefined && !/^i-[0-9a-f]{8,17}$/.test(instance)) throw Error('Invalid spot instance');
+  if (instance !== undefined && (!instance || instance.length > 255)) throw Error('Invalid spot instance');
   if (instance) return db.run('DELETE FROM expected_cells WHERE instance=?', [instance]).changes;
   return db.transaction(() => {
     const count = db.run('DELETE FROM expected_cells').changes;

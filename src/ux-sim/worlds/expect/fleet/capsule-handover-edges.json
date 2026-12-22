@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/CAPSULE-HANDOVER-NO-NOTICE": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A host that dies without a notice hands its last checkpoint to the next host."
+    },
+    "fleet/CAPSULE-HANDOVER-TWICE": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Two handovers in a row keep both earlier parts."
+    },
+    "fleet/CAPSULE-HANDOVER-OLD-BODY-RETURNS": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A returned first body delivers nothing: one pull request."
+    },
+    "fleet/CAPSULE-HANDOVER-BROKEN-CHECKPOINT": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A checkpoint that cannot be handed over stops holding its goal."
+    },
+    "fleet/CAPSULE-HANDOVER-FIXED-HOST": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Work on a fixed host is on HQ too."
+    }
+  }
+}

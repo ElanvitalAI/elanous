@@ -316,7 +316,8 @@ export const USAGE_STALE_MS = 600_000;
 export const ALARM_EVERY_MS = 60 * 60_000;
 
 export interface RouterState { readonly health: HealthBook; readonly alarms: Readonly<Record<string, string>> }
-export interface UsageSnapshotIn { readonly ts: number; readonly accounts: readonly UsageRow[] }
+export interface UsageSnapshotIn { readonly ts: number; readonly accounts: readonly UsageRow[];
+  readonly logins?: readonly import('../kit/brain-door/ledger.js').LoginUsage[] }
 export interface RouterPorts {
   readonly policy: RoutePolicy;
   now(): number;

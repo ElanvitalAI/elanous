@@ -1,0 +1,4 @@
+schema: 1
+world: dsp
+scenarios:
+  - { id: DSP-ACTS-ON-REAL-HANDS, module: src/ux-sim/sim-world/dsp/dsp-acts-on-real-hands.ts }

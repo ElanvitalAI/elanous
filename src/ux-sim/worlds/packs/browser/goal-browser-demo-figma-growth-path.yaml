@@ -1,0 +1,9 @@
+schema: 1
+world: browser
+scenarios:
+  - id: GOAL-BROWSER-DEMO-FIGMA-GROWTH-PATH
+    module: src/ux-sim/sim-world/browser/GOAL-BROWSER-DEMO-FIGMA-GROWTH-PATH.ts
+  - id: BROWSER-GROWTH-PATH-EMPTY-ROW
+    module: src/ux-sim/sim-world/browser/GOAL-BROWSER-DEMO-FIGMA-GROWTH-PATH.ts
+  - id: BROWSER-GROWTH-PATH-OVERSIZED-ROW
+    module: src/ux-sim/sim-world/browser/GOAL-BROWSER-DEMO-FIGMA-GROWTH-PATH.ts

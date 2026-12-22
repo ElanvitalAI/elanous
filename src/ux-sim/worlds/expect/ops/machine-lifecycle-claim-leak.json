@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/MACHINE-LIFECYCLE-CLAIM-LEAK": {
+      "expect": "green",
+      "reason": "Failure releases claims and reports errors; stale claims are removed.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

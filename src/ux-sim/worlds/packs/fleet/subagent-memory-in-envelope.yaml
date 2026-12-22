@@ -1,0 +1,7 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: SUBAGENT-MEMORY-IN-ENVELOPE
+    module: src/ux-sim/sim-world/fleet/subagent-memory-in-envelope.ts
+  - id: SUBAGENT-MEMORY-WORKTREE-BODY
+    module: src/ux-sim/sim-world/fleet/subagent-memory-in-envelope.ts

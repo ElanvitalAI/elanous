@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/ELN-OP-ROLE-PACK-BOOT": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Real first-turn boot loads packaged policy and host rules, caches per conversation, refreshes on new conversation, and isolates other seats."
+    }
+  }
+}

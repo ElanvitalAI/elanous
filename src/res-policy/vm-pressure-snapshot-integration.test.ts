@@ -18,7 +18,8 @@ test('patrol snapshot drives fake pressure and recovery without a paid command',
     let commands = 0;
     const deps: PatrolRunDeps = {
       now: () => new Date(clock.nowMs),
-      config: () => ({ mode: 'live', dormant: false, vmStartCommand: 'fake-start {host}' }),
+      config: () => ({ mode: 'live', dormant: false, vmStartCommand: 'fake-start {host}',
+      policy: { preApprovedTestHosts: ['msb1'], cloudHosts: ['aws1'] } }),
       ledger: () => [{ event: 'host-readiness-heartbeat', at: new Date(clock.nowMs).toISOString(), heartbeat: {
         host: 'msb1', at: new Date(clock.nowMs).toISOString(), sshAvailable: true, maintenance: false, gateProtected: false, tools: {},
         sample: { loadPercent: 0, load15Percent: 0, memoryAvailablePercent: 50, rootDiskUsedPercent: 50, tmpDiskUsedPercent: 50, load1: load },

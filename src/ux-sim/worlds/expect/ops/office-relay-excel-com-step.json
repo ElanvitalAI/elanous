@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/OFFICE-RELAY-EXCEL-COM-STEP": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Synthetic table snapshot, persisted cell, SHA-256 row and missing or locked routes."
+    }
+  }
+}

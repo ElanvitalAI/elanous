@@ -1,0 +1,13 @@
+schema: 1
+world: elan-organ
+scenarios:
+  - id: GOAL-SUBAGENT-FLEET-MANUAL-PROOF
+    module: src/ux-sim/sim-world/elan-organ/subagent-fleet-manual.ts
+  - id: SUBAGENT-FLEET-MANUAL-CLI-DRIFT
+    module: src/ux-sim/sim-world/elan-organ/subagent-fleet-manual.ts
+  - id: SUBAGENT-FLEET-MANUAL-LITERAL-HOST
+    module: src/ux-sim/sim-world/elan-organ/subagent-fleet-manual.ts
+  - id: SUBAGENT-FLEET-MANUAL-MISSING-HOSTS
+    module: src/ux-sim/sim-world/elan-organ/subagent-fleet-manual.ts
+  - id: SUBAGENT-FLEET-MANUAL-MIXED-HOSTS
+    module: src/ux-sim/sim-world/elan-organ/subagent-fleet-manual.ts

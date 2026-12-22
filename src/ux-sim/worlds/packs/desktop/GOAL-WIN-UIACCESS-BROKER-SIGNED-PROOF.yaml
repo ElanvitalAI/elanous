@@ -1,0 +1,17 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: GOAL-WIN-UIACCESS-BROKER-SIGNED-PROOF
+    module: src/ux-sim/sim-world/desktop/GOAL-WIN-UIACCESS-BROKER-SIGNED-PROOF.ts
+  - id: WIN-UIACCESS-WINDOW-MISMATCH
+    module: src/ux-sim/sim-world/desktop/GOAL-WIN-UIACCESS-BROKER-SIGNED-PROOF.ts
+  - id: WIN-UIACCESS-UNSIGNED
+    module: src/ux-sim/sim-world/desktop/GOAL-WIN-UIACCESS-BROKER-SIGNED-PROOF.ts
+  - id: WIN-UIACCESS-TAMPERED
+    module: src/ux-sim/sim-world/desktop/GOAL-WIN-UIACCESS-BROKER-SIGNED-PROOF.ts
+  - id: WIN-UIACCESS-SECURE-DESKTOP
+    module: src/ux-sim/sim-world/desktop/GOAL-WIN-UIACCESS-BROKER-SIGNED-PROOF.ts
+  - id: WIN-UIACCESS-STOP
+    module: src/ux-sim/sim-world/desktop/GOAL-WIN-UIACCESS-BROKER-SIGNED-PROOF.ts
+  - id: WIN-UIACCESS-PIPE-HANDOFF
+    module: src/ux-sim/sim-world/desktop/GOAL-WIN-UIACCESS-BROKER-SIGNED-PROOF.ts

@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-LAND-CHECK-MISSING-COMMIT-PROOF": {
+      "expect": "green",
+      "reason": "A new PR's head is not on the host yet. The type check finds that out without a fetch or a pack walk, imports the bundle and goes on. RED before.",
+      "greenSince": "2026-12-22 LAND-CHECK-MISSING-COMMIT"
+    },
+    "land/GOAL-LAND-CHECK-MISSING-COMMIT-PROOF-ISOLATION-BRINGS-HEAD": {
+      "expect": "green",
+      "reason": "L2: the isolation check imports the bundle first. It adds the objects without walking the clone. RED before.",
+      "greenSince": "2026-12-22 LAND-CHECK-MISSING-COMMIT"
+    },
+    "land/GOAL-LAND-CHECK-MISSING-COMMIT-PROOF-HEAD-NOWHERE": {
+      "expect": "green",
+      "reason": "L2: the head is nowhere. The check still says head-missing, and nothing was fetched on the way. RED before.",
+      "greenSince": "2026-12-22 LAND-CHECK-MISSING-COMMIT"
+    },
+    "land/GOAL-LAND-CHECK-MISSING-COMMIT-PROOF-ISOLATION-UPPER-CASE": {
+      "expect": "green",
+      "reason": "L2: the same commit named in upper case is found. RED before: head_missing for a commit that is here.",
+      "greenSince": "2026-12-22 LAND-CHECK-MISSING-COMMIT"
+    }
+  }
+}

@@ -1,3 +1,4 @@
+import { readRecipe } from '../browser-shared/recipe.js';
 import { lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -35,7 +36,8 @@ function load(name: string): Step[] {
   check(!doc.errors.length && !doc.warnings.length);
   const recipe: unknown = doc.toJS({ maxAliasCount: 0 });
   fields(recipe, 'kind', 'schema', 'steps');
-  check(recipe.schema === 'recipe@1' && recipe.kind === 'web·credential' && Array.isArray(recipe.steps));
+  readRecipe(recipe, 'credential');
+  check(Array.isArray(recipe.steps));
   check(recipe.steps.length && recipe.steps.length <= clamp(limits.max_steps, 1, 256));
   let site = '';
   return recipe.steps.map((step: unknown): Step => {

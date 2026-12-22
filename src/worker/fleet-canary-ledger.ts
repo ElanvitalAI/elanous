@@ -3,14 +3,17 @@ import { opsNumber } from '../kit/ops-values/reader.js';
 import { readRailWatch } from '../land-graph/rail-watch.js';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { readRailRows } from '../kit/stage-ledger/rail.js';
+import { hqInstalled, readRailRows } from '../kit/stage-ledger/rail.js';
 import { Database } from 'bun:sqlite';
+import { debug } from '../debug/log.js';
 
 const file = (root: string) => join(root, 'fleet-canary.sqlite');
 export function canaryLedger(root: string) {
   const db = new Database(file(root), { create: true });
   db.exec(`PRAGMA busy_timeout=5000;
+    CREATE TABLE IF NOT EXISTS subagent_canaries (request TEXT PRIMARY KEY, row TEXT);
     CREATE TABLE IF NOT EXISTS installing (request TEXT PRIMARY KEY, installSha TEXT);
+    CREATE TABLE IF NOT EXISTS launching (id TEXT PRIMARY KEY, until INTEGER);
     CREATE TABLE IF NOT EXISTS probes (request TEXT PRIMARY KEY, row TEXT);
     CREATE TABLE IF NOT EXISTS fences (request TEXT, host TEXT, expires INTEGER, PRIMARY KEY(request,host));
     CREATE TABLE IF NOT EXISTS installs (installSha TEXT PRIMARY KEY, at TEXT, fact TEXT, request TEXT UNIQUE, started INTEGER);
@@ -21,21 +24,37 @@ export function canaryLedger(root: string) {
   return db;
 }
 
-// The request marker supports interrupted handoff. Only a nonempty host fences dispatch.
+/** FLEET-LAUNCH-NO-WRITE-LOCK: a dispatch runs SSH for up to a minute. It used to keep this database's only write lock that long, so every other
+ *  writer failed with «database is locked» after 5 s; on 12-22 two rail installs did. A dispatch now leaves a row here, and only a writer
+ *  that must come after it waits. A crashed dispatch stops counting at `until`, one minute past the longest dispatch. */
+function afterLaunches<T>(db: Database, waitSec: number, write: () => T): T {
+  const deadline = Date.now() + waitSec * 1000 + 5000;
+  for (;;) {
+    const done = db.transaction(() => {
+      const busy = db.query('SELECT 1 FROM launching WHERE until>?').get(Date.now());
+      return busy && Date.now() < deadline ? null : { value: write() };
+    }).immediate();
+    if (done) return done.value;
+    Bun.sleepSync(100);
+  }
+}
+
+// The request marker supports interrupted handoff. Host markers only steer canary probes, never work placement.
 export function fenceRailInstall(root: string, id: string, sha: string, timeoutSec: number) {
   const db = canaryLedger(root);
   try {
-    db.exec(`PRAGMA busy_timeout=${timeoutSec * 1000 + 5000}`);
-    db.transaction(() => {
+    afterLaunches(db, timeoutSec, () => {
       db.query('INSERT INTO installing VALUES (?, ?)').run(id, sha);
       fence(db, root, id, '');
-    }).immediate();
+    });
   } finally { db.close(); }
 }
 
 export const hostKey = (host: string) => host.toLowerCase().split('.')[0]!;
 function fence(db: Database, root: string, id: string, host: string) {
-  const until = Date.now() + opsNumber('fleet-canary.yaml#bulk_open.fence_min', root) * 60_000;
+  const until = Date.now() + (host
+    ? opsNumber('fleet-canary.yaml#bulk_open.host_fence_sec', root) * 1000
+    : opsNumber('fleet-canary.yaml#bulk_open.fence_min', root) * 60_000);
   db.query('INSERT OR REPLACE INTO fences VALUES (?,?,?)').run(id, hostKey(host), until);
 }
 export function hostFence(root: string, id: string, host: string, active: boolean) {
@@ -45,9 +64,16 @@ export function hostFence(root: string, id: string, host: string, active: boolea
     else db.query('DELETE FROM fences WHERE request=? AND host=?').run(id, hostKey(host));
   } finally { db.close(); }
 }
+/** RAIL-HOST-MARKER-NOT-VERDICT: a fleet launch holds this ledger's write lock while it runs over SSH, longer than the 5 s a marker
+ *  waits. On 12-22 the marker of one host could not be written, and a host that had the new build was recorded «database is locked». The
+ *  marker only steers probes, so a marker that cannot be written is logged and never decides the install; one left behind expires. */
 export async function installingHost<T>(root: string, id: string, host: string, install: () => Promise<T>) {
-  hostFence(root, id, host, true);
-  try { return await install(); } finally { hostFence(root, id, host, false); }
+  const mark = (active: boolean) => {
+    try { hostFence(root, id, host, active); }
+    catch (e) { debug.log('worker.fleet-canary', 'host-marker-unwritten', { request: id, host, active, error: String(e) }); }
+  };
+  mark(true);
+  try { return await install(); } finally { mark(false); }
 }
 export function installingHosts(root: string) {
   const hosts = new Set<string>();
@@ -92,27 +118,30 @@ export function resumeRailInstall(root: string, sha: string, timeoutSec: number)
 export function queueCanary(root: string, id: string, launchTimeoutSec = 0) {
   const result = readRailRows(root).find(r => r.id === id && r.phase === 'result');
   const sha = result?.meta?.target;
-  if (result?.outcome !== 'done' || result.meta?.rc !== 0 || typeof sha !== 'string' || !/^[a-f0-9]{40}$/.test(sha)) return false;
+  if (!result || !hqInstalled({ outcome: result.outcome === 'done' ? 'ok' : 'failed', rc: result.meta?.rc }) || typeof sha !== 'string' || !/^[a-f0-9]{40}$/.test(sha)) return false;
   const db = canaryLedger(root);
   try {
-    // A live SSH launch can outlast the ordinary SQLite busy timeout.
-    if (launchTimeoutSec) db.exec(`PRAGMA busy_timeout=${launchTimeoutSec * 1000 + 5000}`);
-    return db.transaction(() => {
-      const fresh = db.query("INSERT OR IGNORE INTO installs VALUES (?, ?, 'fleet-bulk-hold', ?, 0)").run(sha, result.at, id);
+    return afterLaunches(db, launchTimeoutSec, () => {
+      const fresh = db.query("INSERT OR IGNORE INTO installs VALUES (?, ?, 'fleet-canary-pending', ?, 0)").run(sha, result.at, id);
       db.query('INSERT OR IGNORE INTO events VALUES (?, ?, ?)').run(id, sha, result.at);
       db.query('DELETE FROM fences WHERE request=?').run(id);
       db.query('DELETE FROM installing WHERE request=? AND installSha=?').run(id, sha);
       // A concurrent placement read may already have recovered this exact handoff.
       return !!fresh.changes || !!db.query('SELECT 1 FROM installs WHERE request=? AND started=0').get(id) || !!db.query('SELECT 1 FROM pending WHERE installSha=?').get(sha);
-    }).immediate();
+    });
   } finally { db.close(); }
 }
 
-function held(db: Database, root: string) {
-  const latest = db.query(`SELECT fact, installSha, installs.at FROM events JOIN installs USING (installSha)
-    ORDER BY events.at DESC, events.rowid DESC LIMIT 1`).get() as { fact: string; installSha: string; at: string } | null;
+function held(db: Database, root: string, landing = false) {
+  const latest = db.query(`SELECT fact, installSha, installs.at, events.request FROM events JOIN installs USING (installSha)
+    ORDER BY events.at DESC, events.rowid DESC LIMIT 1`).get() as { fact: string; installSha: string; at: string; request: string } | null;
   if (!latest) return !!db.query('SELECT 1 FROM installs').get();
-  if (latest.fact === 'fleet-canary-open') return false;
+  // Once the subagent adapter accepts an install, no legacy timeout or manual open bypasses its three receipts.
+  const capsule = db.query('SELECT row FROM subagent_canaries WHERE request=?').get(latest.request) as { row: string } | null;
+  if (capsule && JSON.parse(capsule.row).state !== 'open') return true;
+  // Old joined fleet-bulk-hold rows are also rail evidence. Keep the landing
+  // decision and its audit independent of the placement of ordinary work.
+  if (!landing || latest.fact === 'fleet-canary-open') return false;
   if (Date.now() - Date.parse(latest.at) < opsNumber('fleet-canary.yaml#bulk_open.hold_min', root) * 60_000) return true;
   const sha = latest.installSha;
   const watch = readRailWatch(root);
@@ -126,21 +155,25 @@ function held(db: Database, root: string) {
   return false;
 }
 
-// Keep the same SQLite writer lock as queueCanary until the synchronous dispatch returns.
-export function launchIfOpen(root: string, launch: () => void, host = '', exempt = false) {
-  const db = canaryLedger(root);
+// Decide and register the dispatch in one short transaction. An install recorded after it waits for the dispatch to return (afterLaunches).
+export function launchIfOpen(root: string, launch: () => void, _host = '', exempt = false,
+  dispatchSec = opsNumber('fleet-canary.yaml#bulk_open.fence_min', root) * 60) {
+  const db = canaryLedger(root), id = crypto.randomUUID();
   try {
-    return db.transaction(() => {
-      if (host && db.query('SELECT 1 FROM fences WHERE host=? AND expires>?').get(hostKey(host), Date.now())) return false;
+    const open = db.transaction(() => {
       if (!exempt && held(db, root)) return false;
-      launch();
+      db.query('DELETE FROM launching WHERE until<=?').run(Date.now());
+      db.query('INSERT INTO launching VALUES (?,?)').run(id, Date.now() + (dispatchSec + 60) * 1000);
       return true;
     }).immediate();
+    if (!open) return false;
+    try { launch(); } finally { db.query('DELETE FROM launching WHERE id=?').run(id); }
+    return true;
   } finally { db.close(); }
 }
 
 // Order by installation, not harvest. An unfinished run cannot clear a previous hold.
-export function bulkHeld(root: string) {
+export function bulkHeld(root: string, landing = false) {
   if (!existsSync(file(root))) return false;
   let db: Database | undefined;
   try {
@@ -161,14 +194,14 @@ export function bulkHeld(root: string) {
     return db.transaction(() => {
       ledger.query('DELETE FROM fences WHERE expires<=?').run(Date.now());
       ledger.exec("DELETE FROM installing WHERE request NOT IN (SELECT request FROM fences WHERE host='')");
-      return held(ledger, root);
+      return held(ledger, root, landing);
     }).immediate();
   } catch { return true; } finally { db?.close(); }
 }
 
-export async function launchCanary(stateRoot: string, id: string) {
+export async function launchCanary(stateRoot: string, ...args: string[]) {
   const { spawnElanous } = await import('../instance/spawn-elanous.js');
-  const child = spawnElanous(['rail', 'canary', id], { stateDir: stateRoot, detached: true, stdio: 'ignore' });
+  const child = spawnElanous(['rail', ...(args.length > 1 ? args : ['canary', ...args])], { stateDir: stateRoot, detached: true, stdio: 'ignore' });
   await new Promise<void>((resolve, reject) => {
     child.once('error', reject);
     child.once('spawn', () => { child.unref(); resolve(); });

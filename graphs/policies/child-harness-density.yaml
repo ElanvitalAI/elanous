@@ -1,0 +1,35 @@
+# CHILD-HARNESS-DENSITY-GOVERNOR — one source for how many child-harness capsules a host may run.
+# Values are clamps, not guesses of a host. Per-child RAM and CPU come from the guardian's measured view.
+# A number outside [min, max] is clamped on read. Host names, accounts and models are never written here.
+version: 1
+cell: CHILD-HARNESS-DENSITY-GOVERNOR
+
+# RAM the OS and the parent keep (MiB). Never handed to a child-harness capsule.
+os_reserve_mb:
+  value: 4096
+  min: 512
+  max: 16384
+
+# Floor when a measurement is missing or not positive (MiB). Never a substitute for a real sample.
+fallback_child_rss_mb:
+  value: 450
+  min: 64
+  max: 8192
+
+# CPU cores one measured child is charged when its sample is missing.
+fallback_cpu_per_child:
+  value: 1
+  min: 0.25
+  max: 16
+
+# Backpressure starts when admitted children would leave less than this fraction of usable RAM free.
+backpressure_free_fraction:
+  value: 0.15
+  min: 0
+  max: 0.5
+
+# Bodies compared on the same measured view for usable output per GB·h (fed kpi).
+bodies: [child-harness, subagent, mission]
+
+# proc-lifecycle cases this governor does not own (stated n/a — not implemented here).
+proc_lifecycle_na: [setsid, double-fork, sync-busy, reaper, windows, inherited-fd]

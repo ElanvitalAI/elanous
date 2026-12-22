@@ -1,9 +1,9 @@
 import { admittedWorkers } from '../../ux-sim/sim-world/fleet/admitted-workers.js';
 import { expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { capacityAskOf, goalsWanted } from './index.js';
+import { conductorTestDir } from './conductor-test-dir.js';
 import { batchHostFromFact, hostBatchCapacity, hostBatchRoom, loadFleetConductorPolicy, nodePlace, nodeRead, readLedger, type ConductorDeps, type ConductorPorts } from './graph-nodes.js';
 import { batchSlots, loadFleetBatchPolicy, type BatchHost } from '../../worker/fleet-batch.js';
 import { parse as parseYaml } from 'yaml';
@@ -29,7 +29,7 @@ test('goalsWanted uses the sum of three hosts\' batch slots minus queued goals',
 });
 
 test('read records per-host slots and the unmeasured reason; placement uses each host capacity', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'room-slots-'));
+  const dir = conductorTestDir('room-slots-');
   const previousLedger = process.env.RESOURCE_FACTS_LEDGER;
   try {
     // A live cap on big would move missing ahead of it. Exercise that ranking on a separate snapshot.
@@ -77,7 +77,7 @@ test('read records per-host slots and the unmeasured reason; placement uses each
 });
 
 test('a measured zero-slot host never launches a batch', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'room-zero-'));
+  const dir = conductorTestDir('room-zero-');
   try {
     const goal = { id: 'G', version: 'v', kind: 'implement', world: 'ops', priority: 'P0', title: 't', done: 'd', route: 'goal', why: '', status: 'verified', attempts: 0, at: '2026-12-06T00:00:00Z', triedHosts: [], goal: 'test' };
     writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ goals: { G: goal }, batches: {}, pregates: {} }));
@@ -104,7 +104,7 @@ test('guardian total RAM participates in the worker reserve calculation', () => 
 });
 
 test('zero-slot hosts do not suppress a capacity request', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'room-ask-'));
+  const dir = conductorTestDir('room-ask-');
   try {
     const goal = { id: 'G', version: 'v', kind: 'implement', world: 'ops', priority: 'P0', title: 't', done: 'd', route: 'goal', why: '', status: 'verified', attempts: 0, at: '2026-12-06T00:00:00Z', triedHosts: [], goal: 'test' };
     writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ goals: { G: goal }, batches: {}, pregates: {} }));
@@ -127,7 +127,7 @@ test('unknown total RAM still keeps the OS reserve — same slots as the host wi
 });
 
 test('capacity.hosts lists every target host — busy (no batch room left) and held hosts carry why they take no batch', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'room-rows-'));
+  const dir = conductorTestDir('room-rows-');
   try {
     // FLEET-HOST-MULTI-BATCH: busy = the host's batch room (min(host_batches_max, ⌊32 ÷ host_cores_per_batch⌋) = 5) is used up
     const full = Object.fromEntries(Array.from({ length: 5 }, (_, i) => [`b${i}`, { id: `b${i}`, host: 'big', goals: [], at: '2026-12-06T11:50:00Z', state: 'placed' }]));

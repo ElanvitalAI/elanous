@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: IMMUNE-FU-RECOVERY-AUTOCLOSE-ON-LAND
+    module: src/ux-sim/sim-world/supervisors/IMMUNE-FU-RECOVERY-AUTOCLOSE-ON-LAND.ts

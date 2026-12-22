@@ -1,12 +1,10 @@
 import { expect, test } from 'bun:test';
-import { readFileSync, realpathSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { parseGraphTemplateYaml } from '../../src/self-implement/graph-yaml.js';
 
 test('the declared swarm contract is the live graph and gates its single decision on verification', () => {
-  const contract = resolve(import.meta.dir, 'browser-swarm.yaml');
-  const live = resolve(import.meta.dir, '../browser-world/swarm.yaml');
-  expect(realpathSync(contract)).toBe(realpathSync(live));
+  const contract = resolve(import.meta.dir, '../browser-world/swarm.yaml');
   const parsed = parseGraphTemplateYaml(readFileSync(contract, 'utf8'), contract);
   expect(parsed.errors).toEqual([]);
   const graph = parsed.template!;

@@ -54,7 +54,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
               priority: 1, ncpu: 32, load1: 0, loadAt: new Date().toISOString(), memAvailGb: 64, note: null, source: 'ledger',
               readiness: { at: new Date().toISOString(), verdict: 'ready', failed: [] },
             }], ranked: [worker.host], slots: null },
-            execute: async () => ({ rc: 1, out: old + ' [7ms]' + own + '\nRATCHET_PREFLIGHT result=failed log=logs/car.log' }),
+            // Bare-main probes must not inherit the car-only regression.
+            execute: async (_cmd, argv) => ({ rc: 1, out: old + ' [7ms]' + (argv[3] === main ? '' : own) + '\nRATCHET_PREFLIGHT result=failed log=logs/car.log' }),
           });
         },
       },
@@ -82,23 +83,24 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     ctx.recorder.event('recovery', actual);
     if (result.landed.sort().join() !== '47873,48145' || result.culprits.join() !== '48726' || actual.knobs.length ||
       preferred !== 48792 || actual.goals.join() !== id || launches.length !== 1 || !launches[0]?.includes('op-waiver:main-red') ||
-      status.status !== 'green' || status.head !== merged || rails.length !== 1 || !rails[0]?.includes('rail.now'))
+      status.status !== 'verify' || status.head !== merged || rails.length !== 1 || !rails[0]?.includes('rail.now'))
       return { ok: false, reason: 'main-red recovery mismatch', diff: JSON.stringify(actual) };
     return { ok: true };
   },
 }];
 
-export function placeRepair(dir: string, host: string, now: Date) {
+export function placeRepair(dir: string, host: string, now: Date, more: Partial<ConductorPorts> = {}) {
     const launches: string[] = [];
     writeFileSync(join(dir, 'execution.json'), JSON.stringify({ run: 'sim', paths: { local: { 'main-red': 'mission' }, spot: {} }, limited: {} }));
     const unexpected = (): never => { throw Error('unexpected placement port'); };
     const fleet: ConductorPorts = {
       boards: unexpected, throughput: unexpected, boardList: unexpected, boardSet: unexpected, brain: unexpected,
       readBatch: unexpected, pregateStart: unexpected, pregatePoll: unexpected, prReady: unexpected, mail: unexpected,
-      prView: () => null, hosts: () => [host], preemptible: () => false, launch: unexpected,
+      prView: () => null, hosts: () => [host], preemptible: () => false, launch: unexpected, openRepairs: () => [],
       missionAvailable: () => missionDoorFor({ nativeLogin: true, relayCli: true, relayEnabled: false, relayUrl: null }),
       accountPin: () => ({ account: null, why: 'sim' }),
       launchMission: (_, __, goal) => { launches.push(goal); return { ok: true, id: 'sim-repair' }; },
+      ...more,
     };
     const deps = { dir, now, policy: loadFleetConductorPolicy(), ports: fleet, runId: 'sim' };
     nodePlace(deps);

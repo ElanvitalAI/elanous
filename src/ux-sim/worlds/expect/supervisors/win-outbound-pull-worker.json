@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-WIN-OUTBOUND-PULL-WORKER-PROOF": {
+      "expect": "green",
+      "reason": "Owned Windows enrollment through hello and heartbeat delivers one review receipt via the relay.",
+      "greenSince": "2026-12-21 WIN-OUTBOUND-PULL-WORKER"
+    },
+    "supervisors/GOAL-WIN-OUTBOUND-PULL-WORKER-PROOF-replay": {
+      "expect": "green",
+      "reason": "Consumed and expired enrollment nonces cannot issue a new seat.",
+      "greenSince": "2026-12-21 WIN-OUTBOUND-PULL-WORKER"
+    },
+    "supervisors/GOAL-WIN-OUTBOUND-PULL-WORKER-PROOF-incompatible": {
+      "expect": "green",
+      "reason": "A queued bash pregate cannot be leased to a Windows worker; removing the capability predicate is RED.",
+      "greenSince": "2026-12-21 WIN-OUTBOUND-PULL-WORKER"
+    },
+    "supervisors/GOAL-WIN-OUTBOUND-PULL-WORKER-PROOF-lost-network": {
+      "expect": "green",
+      "reason": "Network loss expires the old lease; one capable replacement returns one receipt without duplicating the job.",
+      "greenSince": "2026-12-21 WIN-OUTBOUND-PULL-WORKER"
+    },
+    "supervisors/WIN-PULL-ABORT-TREE": {
+      "expect": "green",
+      "reason": "Abort reaches terminateTree with the Windows taskkill seam and returns rc 1.",
+      "greenSince": "2026-12-21 WIN-OUTBOUND-PULL-WORKER"
+    },
+    "supervisors/WIN-PULL-TOKEN-FINALLY": {
+      "expect": "green",
+      "reason": "A real bundle checkout followed by a throwing argv step removes the protected job token in finally.",
+      "greenSince": "2026-12-21 WIN-OUTBOUND-PULL-WORKER"
+    }
+  }
+}

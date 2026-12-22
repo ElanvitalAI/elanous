@@ -2,6 +2,8 @@
 import type { Command } from 'commander';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { readBoardRecord } from '../release-loop/current-board.js';
+import { scheduleIncident } from '../release-loop/next-board-schedule.js';
 import { readSchedule } from '../release-loop/feature-store.js';
 import { opsNumber } from '../kit/ops-values/reader.js';
 import { claimScheduledGraphAction } from '../release-loop/scheduled-graph-claim.js';
@@ -71,36 +73,56 @@ export function recordReleaseStageSignal(
     if (rehearsalRed > 0) refused['rehearsal-red'] = rehearsalRed;
     if (rollback > 0) refused.rollback = rollback;
     const cap = capOverride ?? 1;
-    return recordStageSignal(releaseSignalOf({ waiting, cap, done, refused, waitMinutes }, new Date(nowMs)), { path: sigPath });
+    const inflight = runs.filter(({ state }) => !state.done && (state.steps.cut?.status === 'done' || Object.values(state.steps).some(s => s.status === 'running'))).length;
+    return recordStageSignal({ ...releaseSignalOf({ waiting, cap, done, refused, waitMinutes }, new Date(nowMs)), inflight }, { path: sigPath });
   } catch { return false; }
 }
 
 /** One scheduler step. All side effects are supplied by the caller for isolated tests. */
 export async function scheduleGraphTick(input: {
-  stateRoot: string; version?: string; d: Pick<ExecDeps, 'mode' | 'now' | 'post'>;
+  stateRoot: string; version?: string; d: Pick<ExecDeps, 'mode' | 'now' | 'post' | 'ledgerRoot' | 'graphConfigPath'>;
   schedule: (version: string) => ReturnType<typeof readSchedule>;
 }): Promise<string> {
   const { stateRoot, version, d } = input;
   if (!version || d.mode(version) !== 'live') return 'none';
+  const now = d.now();
+  const claimPath = join(stateRoot, 'release-graph', 'schedule-claims.sqlite');
+  const incident = (reason?: string) => scheduleIncident({ path: claimPath, version, now, stateRoot,
+    ledgerRoot: d.ledgerRoot ?? stateRoot, reason, post: body => d.post('OP', 'alert', body) });
   const hasRun = !!loadRun(stateRoot, version);
   // An existing run does not depend on the schedule store remaining available.
   let schedule: ReturnType<typeof readSchedule> = null;
   if (!hasRun) {
-    try { schedule = input.schedule(version); }
-    catch (error) {
-      d.post('OP', 'alert', `🔴 release graph ${version}: no run; cannot read schedule: ${error instanceof Error ? error.message : String(error)}`);
+    try {
+      schedule = input.schedule(version);
+      // A kill between config rename and SQLite COMMIT leaves the durable publish receipt pending.
+      // Finish that handoff under the same locks before dispatch, even on the cut tick itself.
+      if (!schedule && d.graphConfigPath) {
+        const ledgerRoot = d.ledgerRoot ?? stateRoot;
+        const board = readBoardRecord(ledgerRoot);
+        const previous = board?.current === version && board.previous;
+        const run = previous && loadRun(stateRoot, previous);
+        if (board && run && run.publishedSuccessor === version && run.steps.publish?.status === 'done'
+          && run.steps['board-flip']?.status === 'pending') {
+          const { setGraphVersion } = await import('../release-loop/release-graph-knob.js');
+          setGraphVersion({ stateRoot, ledgerRoot, now, version, published: run.version, recovery: true, path: d.graphConfigPath,
+            by: board.by, cause: board.cause });
+          schedule = input.schedule(version);
+        }
+      }
+    } catch (error) {
+      incident(`no run, cannot read schedule: ${error instanceof Error ? error.message : String(error)}`);
       return 'red';
     }
   }
-  const now = d.now();
-  const claimPath = join(stateRoot, 'release-graph', 'schedule-claims.sqlite');
   const outcome = await dispatchScheduledGraph({
     mode: 'live', version, now, hasRun, schedule, claimPath,
-    red: async (v, reason) => { d.post('OP', 'alert', `🔴 release graph ${v}: ${reason}`); },
+    red: async (_v, reason) => { incident(reason); },
     // RELEASE-CUT-TRIGGER-OWNER: this tick is the release manager's countdown executor (graphs/release-rocket · supervised by
     // loop:release-rocket) — a run it opens at the cut time is the release manager's, recorded as such.
     create: async (v, clock) => { createRun(stateRoot, { version: v, quick: true, clock, profile: 'quick-surgery', by: 'release-rocket' }, d.now()); },
   });
+  if (outcome !== 'red') incident();
   // Creation remains due at cut. Report a late first observation even when this tick repaired it.
   if (!schedule || (outcome !== 'done' && outcome !== 'already-claimed')) return outcome;
   if (outcome === 'already-claimed' && loadRun(stateRoot, version)) return outcome;

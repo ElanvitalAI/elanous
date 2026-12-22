@@ -40,13 +40,11 @@ function world(root: string, engine: string, byTitle: boolean, nowMs: number): W
   addItem(V, { id: CELL, title: 'hand done auto report', priority: 'P1', doneCriterion: 'E4' });
   addItem(V, { id: 'OTHER-CELL', title: 'another held cell', priority: 'P2', doneCriterion: 'x' });
   if (engine === 'graph') {
-    for (const id of [CELL, 'OTHER-CELL']) {
-      setItem(V, id, { owner: 'OP' }, 'sim');
-      if (setWriterIf(V, id, { expectedOwner: 'OP', expectedWriter: null, to: HAND, actor: HAND, reason: 'sim claim' }).outcome !== 'swapped') throw new Error('writer seed');
-    }
+    setItem(V, CELL, { owner: 'OP' }, 'sim');
+    if (setWriterIf(V, CELL, { expectedOwner: 'OP', expectedWriter: null, to: HAND, actor: HAND, reason: 'sim claim' }).outcome !== 'swapped') throw new Error('writer seed');
   } else {
     setItem(V, CELL, { owner: HAND }, 'sim');
-    setItem(V, 'OTHER-CELL', { owner: HAND }, 'sim');
+    setItem(V, 'OTHER-CELL', { owner: 'OP' }, 'sim');
   }
   const prView = { number: PR, head: HEAD, branch: 'hand-91/hand-done', title: `feat: hand done (${CELL})`, draft: false };
   const w: World = {
@@ -54,6 +52,9 @@ function world(root: string, engine: string, byTitle: boolean, nowMs: number): W
     ports: {
       cellFacts: (seat) => {
         const held = listChecklist(V).items.filter((c) => c.status === 'yellow' && ((c.owner ?? '').toUpperCase() === seat || (c as { writer?: { seat?: string } }).writer?.seat?.toUpperCase() === seat)).map((c) => c.id);
+        // d5f918e265 enforces WIP-1 at the claim door. Replay the historical multi-hold
+        // snapshot at the cellFacts port while keeping real evidence writes on the board.
+        held.push('OTHER-CELL');
         // byTitle: the PR snapshot names the cell · else the hand's own-PR cells (seat-wip ownPrCells) carry it
         return { version: V, ownPrCells: byTitle ? [] : held.filter((id) => id === CELL).map((cell) => ({ pr: PR, cell })), held, namedByPr: byTitle ? held.filter((id) => prNamesCell(prView, id)) : [], prKnown: true };
       },
@@ -93,6 +94,7 @@ async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcom
       if (done.length !== 1 || done[0]!.seat !== HAND || done[0]!.cell !== CELL || done[0]!.ref !== `pr:${PR}` || done[0]!.to !== HEAD.slice(0, 12) || done[0]!.receipt !== lane(host, true) || done[0]!.from !== host)
         return fail('R1 hand/done fact', JSON.stringify(a.facts));
       if (!evidenceOf().split('\n').includes(`pr:${PR}`)) return fail('R1 pr evidence line', evidenceOf());
+      if (listChecklist(V).items.find(c => c.id === 'OTHER-CELL')?.evidence) return fail('R1 unrelated cell evidence', 'OTHER-CELL was changed');
       const ho = handDoneHandoffs(a.facts);
       if (ho.length !== 1 || ho[0]!.seat !== HAND || ho[0]!.ref !== `#${PR}` || ho[0]!.cells.join() !== CELL || ho[0]!.atMs !== nowMs) return fail('R1 KPI hand-off', JSON.stringify(ho));
       await pregateEnd({ ...base, status: 'GATES_PASS_REVIEW_REQUIRED', receipt: lane(host, true) }, a.ports);

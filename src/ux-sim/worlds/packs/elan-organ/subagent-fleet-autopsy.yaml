@@ -1,0 +1,15 @@
+schema: 1
+world: elan-organ
+scenarios:
+  - id: GOAL-SUBAGENT-FLEET-AUTOPSY-ROW-PROOF
+    module: src/ux-sim/sim-world/elan-organ/subagent-fleet-autopsy.ts
+  - id: SUBAGENT-AUTOPSY-WRITE-RETRY
+    module: src/ux-sim/sim-world/elan-organ/subagent-fleet-autopsy.ts
+  - id: SUBAGENT-AUTOPSY-REPEATED-SIGNATURE
+    module: src/ux-sim/sim-world/elan-organ/subagent-fleet-autopsy.ts
+  - id: SUBAGENT-AUTOPSY-WRITE-EXHAUSTED
+    module: src/ux-sim/sim-world/elan-organ/subagent-fleet-autopsy.ts
+  - id: SUBAGENT-AUTOPSY-RELAY-REJECTION
+    module: src/ux-sim/sim-world/elan-organ/subagent-relay-autopsy.ts
+  - id: SUBAGENT-AUTOPSY-RELAY-HANDOFF
+    module: src/ux-sim/sim-world/elan-organ/subagent-relay-autopsy.ts

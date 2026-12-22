@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/M5-FLEET-CAPSULE-REPAIR-NO-COMMIT": {
+      "expect": "green",
+      "greenSince": "2026-12-22 SCENES-M5-A",
+      "reason": "Real runElanImplementTick: zero-commit relet and one-commit harvest; empty pool, refused capsule and concurrent ownership."
+    }
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/remote-host-loss": {
+      "expect": "green",
+      "live": 4,
+      "attempt": 1,
+      "staleStatus": 409,
+      "reason": "All lane leases survive heartbeat; host loss reassigns each once and fences stale tickets.",
+      "greenSince": "2026-12-21"
+    },
+    "elan-organ/remote-host-memory": {
+      "expect": "green",
+      "live": 1,
+      "attempt": 1,
+      "reason": "Fleet-pool memory admission leaves the next goal unleased.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

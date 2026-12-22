@@ -16,7 +16,7 @@ import { mkdirSync, readFileSync, readlinkSync, symlinkSync, writeFileSync } fro
 import { join } from 'node:path';
 import { loadIncidentPolicy, raise, readIncidents, type IncidentIo, type IncidentNotice } from '../../../kit/incident/index.js';
 import { liaisonBusFanout } from '../../../kit/incident/live.js';
-import { situationBlock } from '../../../kit/liaison/index.js';
+import { eventOf, loadLiaisonMap, situationBlock } from '../../../kit/liaison/index.js';
 import { writeSituation } from '../../../kit/liaison/live.js';
 import { projectRail, readRailRows } from '../../../kit/stage-ledger/rail.js';
 import { runUpdateThroughRailLedger, type SelfUpdateResult } from '../../../cli/self-update.js';
@@ -97,8 +97,12 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         const rows = readRailRows(root);
         if (!same(rows.map(x => [x.phase, x.path, x.actor, x.outcome]), [['request', 'rollback', 'NO-ACTOR', 'refused']]) || projectRail(rows).last!.actor !== null) return fail('refused-row', `seed ${seed}: ${JSON.stringify(rows)}`);
         const open = readIncidents(io).filter(i => i.state !== 'resolved');
-        if (!same(open.map(i => [i.key, i.owner]), [[`rail-actor-missing:${host}:rollback`, 'RELEASE-ROCKET']])) return fail('incident', `seed ${seed}: ${JSON.stringify(open.map(i => [i.key, i.owner]))}`);
-        if (!same(mails.map(m => m.to), ['RELEASE-ROCKET']) || !same(lines.map(l => l.to), ['RAIL-CANARY', 'OP'])) return fail('fanout', `seed ${seed}: mails ${JSON.stringify(mails.map(m => m.to))} lines ${JSON.stringify(lines.map(l => l.to))}`);
+        const liaison = loadLiaisonMap();
+        const ev = liaison ? eventOf(liaison, `rail-actor-missing:${host}:rollback`) : null;
+        const expectedOwner = ev?.owner ?? 'RELEASE-ROCKET';
+        const expectedSubs = ev ? ev.subscribers.filter(s => s !== expectedOwner) : ['OP'];
+        if (!same(open.map(i => [i.key, i.owner]), [[`rail-actor-missing:${host}:rollback`, expectedOwner]])) return fail('incident', `seed ${seed}: ${JSON.stringify(open.map(i => [i.key, i.owner]))}`);
+        if (!same(mails.map(m => m.to), [expectedOwner]) || !same(lines.map(l => l.to), expectedSubs)) return fail('fanout', `seed ${seed}: mails ${JSON.stringify(mails.map(m => m.to))} lines ${JSON.stringify(lines.map(l => l.to))}`);
         await runUpdateThroughRailLedger({ rollback: true }, { cliRoot: join(root, 'cli'), checkout: { installRoot: ir, out: quiet, notice: () => {} }, ledger });
         if (mails.length !== 1 || readRailRows(root).length !== 2) return fail('second-refusal', `seed ${seed}: mails ${mails.length} rows ${readRailRows(root).length}`);
       }

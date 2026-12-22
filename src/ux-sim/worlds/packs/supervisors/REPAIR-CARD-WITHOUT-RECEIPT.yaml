@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: REPAIR-CARD-WITHOUT-RECEIPT, module: src/ux-sim/sim-world/supervisors/REPAIR-CARD-WITHOUT-RECEIPT.ts }

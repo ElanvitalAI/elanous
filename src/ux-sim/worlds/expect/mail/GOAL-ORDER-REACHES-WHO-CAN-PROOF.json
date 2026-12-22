@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "entries": {
+    "mail/GOAL-ORDER-REACHES-WHO-CAN-PROOF": {
+      "expect": "green",
+      "reason": "The orders the mail door refused on 12-20 to 12-22. Each ends with an owner who can act or with a cell. RED before: every one was refused and nobody acted.",
+      "greenSince": "2026-12-22 ORDER-REACHES-WHO-CAN"
+    },
+    "mail/ORDER-REACHES-WHO-CAN-CELL-OPEN": {
+      "expect": "green",
+      "reason": "L2: the same symptom again opens no second cell and costs no call when the tick already knows it.",
+      "greenSince": "2026-12-22 ORDER-REACHES-WHO-CAN"
+    },
+    "mail/ORDER-REACHES-WHO-CAN-CELL-DOOR-DOWN": {
+      "expect": "green",
+      "reason": "L2: the board does not answer. The order is not reported as sent.",
+      "greenSince": "2026-12-22 ORDER-REACHES-WHO-CAN"
+    },
+    "mail/ORDER-REACHES-WHO-CAN-QUESTION": {
+      "expect": "green",
+      "reason": "The landing audit of 12-22 16:27: a question needs no act and is received.",
+      "greenSince": "2026-12-22 ORDER-REACHES-WHO-CAN"
+    }
+  }
+}

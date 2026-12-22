@@ -27,8 +27,10 @@ import { gateRoomRequestLever } from '../../../kit/elan-organ/rx-levers-bodies.j
 import { loadRxLeverPolicy, subRxTick } from '../../../kit/elan-organ/rx-sub-hook.js';
 import type { SubTick } from '../../../kit/elan-organ/subcoord-watch.js';
 import { overloadedNow, readReviewLoopState, reviewLoopPolicy } from '../../../kit/review-loop/index.js';
+import { fileReviewLedgerStore, loadReviewStagePolicy, recordReviewResult, requestReview } from '../../../kit/stage-ledger/review.js';
 import { readRepairWake } from '../../../kit/smart-merge/repair-lane.js';
 import { openTriggerRegistry, readTriggerDecl, registerTrigger } from '../../../loops/trigger-registry.js';
+import { reviewFacts } from './REVIEWER-SWAP-BLAMES-ITS-OWN-FAILURES.js';
 import type { SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome } from '../types.js';
 
 const T0 = new Date('2026-12-17T05:00:00.000Z'); // 14:00 KST
@@ -53,7 +55,7 @@ function universe(ctx: SimWorldScenarioContext, name: string) {
       stageFacts: () => ({ facts, ageMin: 1 }), stageTargets: () => T, subTicks: () => subs });
   };
   const rows = (part: string) => readRx(prescriptionsPath(root, 'tc')).filter(r => r.id.includes(part));
-  const hook = (actor: string, min: number) => subRxTick({ stateRoot: root, actor, now: at(min), levers: liveLevers(actor, root) });
+  const hook = (actor: string, min: number) => subRxTick({ stateRoot: root, actor, now: at(min), levers: liveLevers(actor, root, undefined, reviewFacts(at(min).getTime())) });
   return { root, tc, rows, hook };
 }
 
@@ -145,14 +147,22 @@ async function review(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOut
   const home = seedReview(u.root,
     { '301@aaaaaaaaaaaa': { n: 3, at: iso(-10) }, '302@bbbbbbbbbbbb': { n: 1, at: iso(-20) }, '303@cccccccccccc': { n: 5, at: iso(-300) } },
     [{ at: iso(-70), pr: 301, reviewer: 'terra' }, { at: iso(-40), pr: 302, reviewer: 'claude-acp' }, { at: iso(-400), pr: 303, reviewer: 'claude-acp' }]);
+  // The two reviewers the mix gives work to here: one answered today, the other's provider answered twice with an overload.
+  const [busy, fine] = ['terra', 'claude-acp'] as const;
+  const io = { store: fileReviewLedgerStore(u.root), policy: loadReviewStagePolicy().policy! };
+  for (const [i, [reviewer, min, reviewed]] of ([[fine, -40, true], [busy, -30, false], [busy, -10, false]] as const).entries()) {
+    const run = { pr: 320 + i, head: 'a'.repeat(40), actor: 'REVIEW-LOOP', via: 'review-loop' as const };
+    requestReview(io, run, at(min));
+    recordReviewResult(io, { ...run, reviewer, reviewed, verdict: reviewed ? 'warn' : null, overload: !reviewed, failed: !reviewed, failureReason: reviewed ? null : 'at capacity' }, at(min));
+  }
   await u.tc(0, REVIEW_JAM);
   const row = u.rows(':stage-jam:review:')[0];
   if (row?.actor !== 'REVIEW-LOOP' || !row.id.includes(':review-held@')) return fail('REVIEW: TC writes the review-held row to REVIEW-LOOP', row);
   const h = u.hook('REVIEW-LOOP', 1);
-  if (h.pulled.length !== 1 || h.pulled[0]!.lever !== 'reviewer-swap' || !h.pulled[0]!.why.startsWith('terra out for')) return fail('REVIEW: terra (3 no-result in the hour) is swapped out', h);
+  if (h.pulled.length !== 1 || h.pulled[0]!.lever !== 'reviewer-swap' || !h.pulled[0]!.why.startsWith(`${busy} out for`)) return fail('REVIEW: the overloaded reviewer is swapped out', h);
   const pol = (() => { const p = (parseYaml(readFileSync(join(REPO, 'graphs/loop-agents/review-loop/agent.yaml'), 'utf8')) as { policies: Record<string, number> }).policies; return reviewLoopPolicy(k => p[k]!); })();
   const out = [...overloadedNow(readReviewLoopState(home), pol, at(2))];
-  if (JSON.stringify(out) !== '["terra"]') return fail('REVIEW: the loop\'s own overload rule now excludes terra', out);
+  if (JSON.stringify(out) !== JSON.stringify([busy])) return fail('REVIEW: the loop\'s own overload rule now excludes it', out);
   await u.tc(20, REVIEW_OK);
   if (u.rows(':stage-jam:review:')[0]?.status !== 'verified') return fail('REVIEW: verified when held drops', u.rows(':stage-jam:review:')[0]);
   // no reviewer failure in the hour → the lever fails → TC

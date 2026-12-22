@@ -20,6 +20,8 @@ export const startDemo = `(() => {
     const el = event.target.closest('button,a,input,textarea,[data-el]');
     if (!el) return;
     const field = el.matches('input,textarea');
+    if (field && (!el.matches('textarea,input[type=text],input:not([type])') ||
+        /(?:password|one-time-code|cc-)/i.test(el.getAttribute('autocomplete') || ''))) return stop();
     if (field && event.type === 'click') return;
     const target = el.getAttribute('data-el');
     if (!target || !/^[A-Za-z][\\w.-]*$/.test(target) ||

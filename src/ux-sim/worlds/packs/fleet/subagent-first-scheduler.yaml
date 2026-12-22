@@ -1,0 +1,9 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: GOAL-CAPSULE-SUBAGENT-FIRST-SCHEDULER-PROOF
+    module: src/ux-sim/sim-world/fleet/subagent-first-scheduler.ts
+  - id: CAPSULE-SUBAGENT-FIRST-PRESSURE
+    module: src/ux-sim/sim-world/fleet/subagent-first-scheduler.ts
+  - id: CAPSULE-SUBAGENT-FIRST-STORM
+    module: src/ux-sim/sim-world/fleet/subagent-first-scheduler.ts

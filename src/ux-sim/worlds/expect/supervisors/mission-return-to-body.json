@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MISSION-RETURN-SAME-SESSION": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A red check goes back into the session, folder and account that wrote the code, with the same approval flags."
+    },
+    "supervisors/MISSION-RETURN-CLAUDE": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A claude mission goes on with its own session id."
+    },
+    "supervisors/MISSION-RETURN-OTHER-ACCOUNT": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "When the account of the session is signed out, no other account starts and the mission says so."
+    },
+    "supervisors/MISSION-RETURN-REFUSED": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A running mission, one without a session, one whose folder is gone and an unknown id start nothing."
+    }
+  }
+}

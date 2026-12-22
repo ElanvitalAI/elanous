@@ -1,0 +1,9 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: BURST-DRAIN-STUCK-HOST-BLOCKS-REST
+    module: src/ux-sim/sim-world/supervisors/burst-drain-stuck-host-blocks-rest.ts
+  - id: MAIN-RED-WAVE-669
+    module: src/ux-sim/sim-world/supervisors/burst-drain-stuck-host-blocks-rest.ts
+  - id: MAIN-RED-WAVE-669-CRASH
+    module: src/ux-sim/sim-world/supervisors/burst-drain-stuck-host-blocks-rest.ts

@@ -62,6 +62,7 @@ test(`BROWSER-WIN-VAULT-HANDLES · ${native ? 'Windows CurrentUser' : 'synthetic
     for (const value of [password, token]) expect((after + backup + audit + JSON.stringify(result)).includes(value)).toBe(false);
     const empty = JSON.stringify({ ...JSON.parse(before), secrets: {} });
     writeFileSync(path, empty);
+    page.document.querySelector('code')!.textContent = randomUUID();
     const broken = { ...adapter, async protect() { throw new Error(token); } };
     await expect(run(capture, broken)).rejects.toThrow('Protected browser operation unavailable');
     expect(readFileSync(path, 'utf8')).toBe(empty);

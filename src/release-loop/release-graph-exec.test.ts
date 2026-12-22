@@ -13,7 +13,7 @@ import { landNotes, notesCommitMessage, notesSource, writeNotesPage } from '../.
 import { prepareRemote, remotePrepareScript, type Exec } from '../../scripts/release-loop/prepare-remote.js';
 import { loadFeedPolicy } from '../../scripts/release-loop/desktop-feed-publish.js';
 import type { ConditionProbes } from '../loops/trigger-conditions.js';
-import {
+import { FETCH_MAIN,
   desktopReleaseWarning, compareTable, configuredMode, createRehearsal, createRun, criticalPath, cutWorktree, isNetworkFailure, loadRun, markDone, noGoWith, parseStepHealPolicy, readLedger, rehearsalKey, rehearsalReceiptPath, releaseSteps, resumeFrom, runDir, saveRun, skipStep, stepHealPolicyPath, stepsFor, tickRelease,
   type Detected, type ExecDeps, type Mode, type StepDef,
 } from './release-graph-exec.js';
@@ -369,7 +369,7 @@ describe('plan', () => {
     expect(byId.get('rail')).toBe("elanous loop trigger emit rail.now --data actor=REL caller=release-graph-exec 'why=release-graph-exec: L-8 after publishing 0.3.36' hosts=local --json");
     expect(byId.get('traffic-restore')).toBe('if [ -d /r/.claude/wt/release-0.3.36 ]; then cd /r/.claude/wt/release-0.3.36 && bun scripts/release-loop/traffic-node.ts traffic-prep --version 0.3.36 --restore; else elanous release traffic-prep --version 0.3.36 --restore; fi');
     expect(byId.get('update-all')).toBe('(cd /hq/seats/OP 2>/dev/null || cd "$HOME") && ELANOUS_TRACK=OP els update-all');
-    expect(byId.get('docs')).toBe('cd /r && git fetch -q origin main && rm -rf /h/docs-main && git worktree prune && git worktree add -f --detach /h/docs-main origin/main && cd /h/docs-main && bun install --frozen-lockfile >/dev/null && bun website/scripts/deploy-pages.ts --remote minim5 --yes; rc=$?; has_src=false; [ -f /h/docs-main/release/public/docs/releases/0.3.36.md ] && has_src=true; has_page=false; grep -Fq \'"releases/0.3.36"\' /h/docs-main/website/pages.json 2>/dev/null && has_page=true; mkdir -p /h && printf \'{"version":%s,"pagesHost":%s,"rc":%d,"notesSourcePresent":%s,"pagesRegistered":%s}\\n\' \'"0.3.36"\' \'"minim5"\' "$rc" "$has_src" "$has_page" > /h/docs-result.json; cd /r && git worktree remove --force /h/docs-main; if [ "$rc" = 0 ] && { [ "$has_src" != true ] || [ "$has_page" != true ]; }; then echo \'docs: release/public/docs/releases/0.3.36.md or its website/pages.json entry is not on origin/main — the deploy published no 0.3.36 notes page (RELEASE-DOCS-ZERO-CHANGE)\' >&2; rc=3; fi; exit $rc');
+    expect(byId.get('docs')).toBe(`cd /r && ${FETCH_MAIN}` + ' && rm -rf /h/docs-main && git worktree prune && git worktree add -f --detach /h/docs-main origin/main && cd /h/docs-main && bun install --frozen-lockfile >/dev/null && bun website/scripts/deploy-pages.ts --remote minim5 --yes; rc=$?; has_src=false; [ -f /h/docs-main/release/public/docs/releases/0.3.36.md ] && has_src=true; has_page=false; grep -Fq \'"releases/0.3.36"\' /h/docs-main/website/pages.json 2>/dev/null && has_page=true; mkdir -p /h && printf \'{"version":%s,"pagesHost":%s,"rc":%d,"notesSourcePresent":%s,"pagesRegistered":%s}\\n\' \'"0.3.36"\' \'"minim5"\' "$rc" "$has_src" "$has_page" > /h/docs-result.json; cd /r && git worktree remove --force /h/docs-main; if [ "$rc" = 0 ] && { [ "$has_src" != true ] || [ "$has_page" != true ]; }; then echo \'docs: release/public/docs/releases/0.3.36.md or its website/pages.json entry is not on origin/main — the deploy published no 0.3.36 notes page (RELEASE-DOCS-ZERO-CHANGE)\' >&2; rc=3; fi; exit $rc');
     // RELEASE-DOCS-ZERO-CHANGE: the shipped public notes go to main through one release-docs/<v> PR before the deploy
     expect(byId.get('notes-land')).toBe("cd /r && bun /r/.claude/wt/release-0.3.36/scripts/release-loop/notes-land.ts --version 0.3.36 --notes /h/notes.public.md --repo /r --wait-min 60");
     expect(byId.get('verify')).toBe('cd /r/.claude/wt/release-0.3.36 && bun bin/elanous.mjs --config-dir /i release verify --version 0.3.36 --public-repo ElanvitalAI/elanous --docs-result /h/docs-result.json');
@@ -614,17 +614,18 @@ describe('rehearsal = the dry-run subset of the same DAG', () => {
   const RK = '0.3.36-rehearsal';
   const tickR = async (minutes: number) => { for (let m = 0; m < minutes; m += 1) { await tickRelease(RK, deps('live')); advance(1); } };
 
-  test('11 steps, none hard, nothing after the dry-runs; rehearsal ref and its own instance root', () => {
+  test('12 steps, none hard, nothing after the dry-runs; rehearsal ref and its own instance root', () => {
     const r = createRehearsal(root, { version: V, clock: CLOCK }, now, OPTS);
     expect(rehearsalKey(V)).toBe(RK);
     const steps = stepsFor(r, OPTS);
-    expect(steps.map(s => s.id)).toEqual(['cli-fresh', 'notes', 'roster', 'schedule', 'cut', 'cut-push', 'pregate', 'prebuild', 'prepare', 'rehearsal', 'notes-public']);
+    expect(steps.map(s => s.id)).toEqual(['cli-fresh', 'notes', 'roster', 'schedule', 'cut', 'cut-push', 'pregate', 'prebuild', 'prepare', 'rehearsal', 'notes-public', 'mac-sign-check']);
     expect(steps.filter(s => s.hard)).toEqual([]);
     const byId = new Map(steps.map(s => [s.id, s.cmd!]));
     expect(byId.get('pregate')).toContain('refs/heads/rehearsal/0.3.36-');
+    expect(byId.get('mac-sign-check')).toBe('cd /r/.claude/wt/release-0.3.36-rehearsal && bun scripts/release-loop/desktop-mac-sign-check.ts');
     expect(byId.get('pregate')).not.toContain('refs/heads/release/0.3.36');
     expect(byId.get('cut-push')).toContain('git push -q origin HEAD:refs/heads/rehearsal/0.3.36-$(cut -c1-12 ');
-    expect(byId.get('cut')!.startsWith('(git -C /r worktree remove --force /r/.claude/wt/release-0.3.36-rehearsal 2>/dev/null; true) && cd /r && git fetch -q origin main && git worktree add --detach /r/.claude/wt/release-0.3.36-rehearsal origin/main')).toBe(true);
+    expect(byId.get('cut')!.startsWith('(git -C /r worktree remove --force /r/.claude/wt/release-0.3.36-rehearsal 2>/dev/null; true) && cd /r && ' + FETCH_MAIN + ' && git worktree add --detach /r/.claude/wt/release-0.3.36-rehearsal origin/main')).toBe(true);
     expect(byId.get('prepare')).toContain('--dry-run');
     expect(byId.get('prepare')).toContain('/rehearsal/instance release critpath --version 0.3.36');
     for (const cmd of byId.values()) expect(cmd).not.toContain('release publish');
@@ -635,13 +636,26 @@ describe('rehearsal = the dry-run subset of the same DAG', () => {
     await tickR(60);
     expect(started).toEqual([]); // 12:00–13:00: before rehearsalAt
     await tickR(60);
-    expect(started.length).toBe(11);
+    expect(started.length).toBe(12);
     const r = loadRun(root, RK)!;
     expect(r.done).toBe(true);
     const receipt = JSON.parse(readFileSync(rehearsalReceiptPath(V), 'utf8')) as { ok: boolean; kind: string; steps: unknown[] };
     expect(receipt.kind).toBe('rehearsal');
     expect(receipt.ok).toBe(true);
-    expect(receipt.steps.length).toBe(11);
+    expect(receipt.steps.length).toBe(12);
+  });
+
+  test('the Mac signing check runs from the rehearsal tick; a refusal reddens the receipt and stops nothing', async () => {
+    exits['mac-sign-check'] = 1;
+    createRehearsal(root, { version: V, clock: CLOCK }, now, OPTS);
+    at('2026-11-25T13:00:00.000Z');
+    await tickR(60);
+    const r = loadRun(root, RK)!;
+    expect([r.hardStop, r.done]).toEqual([null, true]);
+    const receipt = JSON.parse(readFileSync(rehearsalReceiptPath(V), 'utf8')) as { ok: boolean; steps: { step: string; exit: number }[] };
+    expect(receipt.ok).toBe(false);
+    expect(receipt.steps.filter(s => s.exit !== 0).map(s => s.step)).toEqual(['mac-sign-check']);
+    expect(stepsFor(loadRun(root, V)!, OPTS).map(s => s.id)).not.toContain('mac-sign-check');
   });
 
   test('a failing prepare in the rehearsal never stops it; the receipt says ok=false', async () => {
@@ -989,7 +1003,7 @@ describe('board-flip activates the next roster (RELEASE-ROSTER-NEXT-AUTO)', () =
   });
 });
 
-test('quick surgery treats desktop signing failure as a release blocker card, never advisory soft-fail', async () => {
+test('a desktop signing failure holds Windows by name; the release finishes and a resume runs the Windows steps only', async () => {
   const version = loadFeedPolicy().windows_first_stable;
   const run = createRun(root, { version, quick: true, clock: CLOCK }, now, OPTS);
   for (const [id, step] of Object.entries(run.steps)) {
@@ -1003,9 +1017,10 @@ test('quick surgery treats desktop signing failure as a release blocker card, ne
   const rows = readLedger(root, version);
   expect(rows.some(row => row.step === 'desktop-win-sign' && row.kind === 'step-warn')).toBe(false);
   expect(rows.some(row => row.step === 'desktop-win-sign' && row.kind === 'step-failed' && row.hard === true)).toBe(true);
-  expect(rows.some(row => row.step === 'desktop-win-sign' && row.kind === 'card' && row.key === 'hard:desktop-win-sign')).toBe(true);
+  expect(rows.some(row => row.step === 'desktop-win-sign' && row.kind === 'card' && row.key === 'windows-held' && String(row.body).includes('--resume desktop-win-sign'))).toBe(true);
   expect(updated.steps['desktop-win-sign']!.status).toBe('failed');
-  expect(updated.hardStop?.step).toBe('desktop-win-sign');
+  expect(updated.hardStop).toBeNull();
+  expect(updated.done).toBe(true);
   expect(desktopReleaseWarning(updated)).toContain('desktop-win-sign');
   expect(started).toEqual(['desktop-win-sign']);
   expect(updated.steps['desktop-feed-publish']!.status).toBe('pending');
@@ -1053,6 +1068,15 @@ test('desktop-build failure surfaces sanitized cause from receipt into hard-stop
   expect(String(card?.body ?? '')).toContain('mac-signing');
   expect(updated.steps['desktop-feed-publish']!.exit).toBe(0);
   expect(updated.hardStop?.step).toBe('desktop-build');
+  // DESKTOP-FEED-PLATFORM-SPLIT: Windows ended as a normal publish. Only the Mac side is red, by name and resume command.
+  const windows = ['desktop-win-sign', 'desktop-win-feed-stage', 'desktop-feed-publish'];
+  expect(windows.map(id => updated.steps[id]!.status)).toEqual(['done', 'done', 'done']);
+  expect(desktopReleaseWarning(updated)).toBe(`⚠ Mac installer and feed publication unconfirmed · desktop-build · ${version}`);
+  expect(String(card?.body ?? '')).toContain('--resume desktop-build');
+  expect(rows.some(row => row.kind === 'windows-held')).toBe(false);
+  const resumed = resumeFrom(root, version, 'desktop-build', 'REL', now, OPTS);
+  expect(resumed.steps['desktop-build']!.status).toBe('pending');
+  expect(windows.map(id => resumed.steps[id]!.status)).toEqual(['done', 'done', 'done']); // the published Windows build is not signed again
 });
 
 test('published advances live approval once and the original tail still runs', async () => {
@@ -1091,4 +1115,26 @@ test('failed publish keeps its approval and records the stop reason', async () =
   }
   expect(readLedger(root, V)).toContainEqual(expect.objectContaining({ kind: 'hard-stop', step: 'publish', reason: 'publish exited 1' }));
   expect(readFileSync(path, 'utf8')).toBe(raw);
+});
+
+describe('another process moves origin/main while the release fetches it', () => {
+  // The real step command in a real shell; only git is a stand-in. It refuses the first `refusals` fetches and stops the step at `worktree`.
+  const run = (step: 'cut' | 'docs', refusals: number, shell: string) => {
+    const dir = mkdtempSync(join(tmpdir(), 'release-fetch-')), log = join(dir, 'git.log');
+    try {
+      writeFileSync(join(dir, 'git'), `#!/bin/sh\necho "$1" >> ${log}\n[ "$1" = fetch ] || exit 7\n[ "$(grep -c fetch ${log})" -gt ${refusals} ] || { echo "error: cannot lock ref 'refs/remotes/origin/main'" >&2; exit 1; }\n`, { mode: 0o755 });
+      const files = { notesFile: join(dir, 'notes.md'), prepDir: join(dir, 'home', 'prepared') };
+      const cmd = releaseSteps(V, CLOCK, files, { ...OPTS, repo: dir } as never).find(s => s.id === step)!.cmd!;
+      spawnSync(shell, ['-c', cmd], { env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, FETCH_RETRY_SEC: '0' }, encoding: 'utf8' });
+      return readFileSync(log, 'utf8').trim().split('\n');
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  };
+  for (const step of ['cut', 'docs'] as const) {
+    test(`${step}: two refused fetches, then the step goes on`, () => {
+      expect(run(step, 2, '/bin/sh').slice(0, 4)).toEqual(['fetch', 'fetch', 'fetch', 'worktree']);
+    });
+  }
+  test('a fetch that never works stops the cut after five tries, before any worktree', () => {
+    expect(run('cut', 99, '/bin/sh')).toEqual(['fetch', 'fetch', 'fetch', 'fetch', 'fetch']);
+  });
 });

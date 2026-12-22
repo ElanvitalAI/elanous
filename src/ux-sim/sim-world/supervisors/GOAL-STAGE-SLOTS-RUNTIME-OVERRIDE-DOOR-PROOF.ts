@@ -19,7 +19,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       if (!recordStageSignal(signal, { path: stageSignalsPath(stateRoot) })) throw new Error('Missing release signal');
       const run = async (seat: string, why: string, until: string, ...args: string[]) => {
         const pipeline = new Command('pipeline');
-        registerStageSlotsCommand(pipeline, { env: { ELANOUS_SEAT: seat }, now: () => now, report: () => {} });
+        registerStageSlotsCommand(pipeline, { env: { NODE_ENV: 'test', ELANOUS_SEAT: seat }, now: () => now, report: () => {} });
         await pipeline.parseAsync(['stage-slots', '--state-root', stateRoot, 'override', 'release', '--why', why, '--until', until, ...args], { from: 'user' });
       };
       const measure = (at: number) => {

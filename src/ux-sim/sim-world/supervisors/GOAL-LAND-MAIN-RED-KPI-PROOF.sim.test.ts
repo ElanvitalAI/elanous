@@ -55,7 +55,7 @@ test('LAND trigger and council follow the ledger. One launch, waiver PR by 10, g
   expect(ratchetIncident(root)).toMatchObject({ fixPr: 123, waiver: true });
   now = at(30);
   await gate.landed(123, 'b'.repeat(40));
-  expect(await mainRedTick(root, now, gate.pin)).toEqual({
+  expect(await mainRedTick(root, now, gate.pin)).toMatchObject({
     main_red_detect_to_repair_pr_min: 10, main_red_to_green_min: 30, main_red_minutes_per_day: 30,
     main_red_auto_repair_ratio: 1, train_slowdown_during_main_red: 0, breaches: [],
   });

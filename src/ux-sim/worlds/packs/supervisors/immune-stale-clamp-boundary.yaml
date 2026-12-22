@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: immune-stale-clamp-boundary
+    module: src/ux-sim/sim-world/supervisors/GOAL-IMMUNE-STALE-CLAMP-HEAL-PROOF.ts

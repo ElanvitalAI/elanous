@@ -1,0 +1,8 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-DESK-LANE-CAP-LAND-FINISHER-PROOF, module: src/ux-sim/sim-world/supervisors/desk-lane-cap-land-finisher.ts }
+  - { id: GOAL-DESK-LANE-CAP-LAND-FINISHER-PROOF-overload, module: src/ux-sim/sim-world/supervisors/desk-lane-cap-land-finisher.ts }
+  - { id: GOAL-DESK-LANE-CAP-LAND-FINISHER-PROOF-cancel, module: src/ux-sim/sim-world/supervisors/desk-lane-cap-land-finisher.ts }
+  - { id: GOAL-DESK-LANE-CAP-LAND-FINISHER-PROOF-tick-budget, module: src/ux-sim/sim-world/supervisors/desk-lane-cap-land-finisher.ts }
+  - { id: GOAL-DESK-LANE-CAP-LAND-FINISHER-PROOF-lane-cap, module: src/ux-sim/sim-world/supervisors/desk-lane-cap-land-finisher.ts }

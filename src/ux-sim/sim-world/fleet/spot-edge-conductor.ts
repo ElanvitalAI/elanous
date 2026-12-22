@@ -14,7 +14,7 @@ import { join } from 'node:path';
 import { loadFleetConductorPolicy, nodeCheckpoint, nodeHarvest, nodePlace, readLedger, type BatchGoalRow, type ConductorDeps, type ConductorPorts, type GoalRow } from '../../../kit/fleet-conductor/graph-nodes.js';
 import { writeGoal } from '../../../kit/fleet-conductor/index.js';
 import { liveFetchCheckpoints, liveSeedResume } from '../../../kit/fleet-conductor/spot-checkpoint-hq.js';
-import { emptyFleet, loadSpotPolicy, nodeWatch, saveFleet, type SpotDeps, type SpotWorker } from '../../../res-graphs/spot-workers.js';
+import { emptyFleet, loadSpotPolicy, nodeWatch, saveFleet, spotEndedSince, type SpotDeps, type SpotWorker } from '../../../res-graphs/spot-workers.js';
 import { readGoingAwayFacts } from '../../../worker/fleet-pool-live.js';
 import { loadSpotCheckpointPolicy, snapshotCheckpoint, spotCheckpointPolicyPath, type SpotCheckpointPolicy } from '../../../worker/spot-checkpoint.js';
 import type { SimWorldScenario } from '../types.js';
@@ -95,7 +95,8 @@ export async function sceneBTimeline(universe: string, seed: number, harvestAfte
   saveFleet({ root: res, now: t0 }, { ...emptyFleet(), workers: [row] });
   const awayDir = join(res, pol.goingAway.dir);
   // conductor side: the goal placed on the spot at t0
-  const r = rig(join(universe, 'conductor'), 'VANISH-CELL', h => h.startsWith('spot-'));
+  const r = rig(join(universe, 'conductor'), 'VANISH-CELL', h => h.startsWith('spot-'),
+    { machineEnded: (host, since) => spotEndedSince(res, host, since) });
   r.away = (host, now) => readGoingAwayFacts(awayDir, now.getTime()).has(host);
   r.hosts = [spot];
   nodePlace(r.d(t0));

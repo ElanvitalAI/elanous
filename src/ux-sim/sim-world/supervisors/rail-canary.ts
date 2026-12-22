@@ -93,6 +93,9 @@ function world(ctx: SimWorldScenarioContext, o: { badBuilds: readonly string[]; 
       return res(127, '', `unknown door ${line}`);
     },
     readFile(path) {
+      if (path.endsWith('land-rail/main-age.json')) {
+        return { text: JSON.stringify({ overLimit: 0 }), mtimeMs: clock - MIN };
+      }
       if (path.endsWith('land-graph/fired.json')) {
         const p = o.landStallFrom === undefined ? clock - 4 * MIN : Math.min(clock - 4 * MIN, T0 + o.landStallFrom * MIN);
         return { text: JSON.stringify({ at: new Date(p).toISOString(), progressAt: new Date(p).toISOString() }), mtimeMs: p }; // LAND-TICK-PROGRESS (#41741) reads progressAt
@@ -155,7 +158,8 @@ async function healthy(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOu
   const obs = { acted: reports.flatMap(acted), doors: w.doors, mails: w.mails.length, installed: sha12(w.install.commit), rollbacks: s.rollbacks.length, kpi: reports.map(r => r.kpi),
     state: `${s.origin}:${s.sha}:${s.prevSha}:${s.failSince}`, probesOk: Object.values(s.readings[s.sha!] ?? {}).map(r => r.ok) };
   ctx.recorder.event('sup:canary-healthy', obs);
-  const want = { acted: [], doors: [], mails: 0, installed: sha12(B), rollbacks: 0, kpi: [0, 0, 0, 0, 0, 0, 0, 0], state: `swap:${sha12(B)}:${sha12(A)}:null`, probesOk: [true, true, true, true, true, true] };
+  const pack = parseCanaryPack(readFileSync(join(REPO, 'graphs', 'policies', 'rail-canary.yaml'), 'utf8')).pack!;
+  const want = { acted: [], doors: [], mails: 0, installed: sha12(B), rollbacks: 0, kpi: [0, 0, 0, 0, 0, 0, 0, 0], state: `swap:${sha12(B)}:${sha12(A)}:null`, probesOk: pack.probes.map(() => true) };
   if (JSON.stringify(obs) !== JSON.stringify(want)) return fail('healthy-no-rollback', obs);
   return { ok: true };
 }

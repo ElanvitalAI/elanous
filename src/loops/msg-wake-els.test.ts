@@ -9,9 +9,9 @@ const SOCKET_SAFE_TMP = tmpdir().length > 40 ? '/tmp' : tmpdir();
 import { join } from 'node:path';
 import { requestEls } from '../els/client.js';
 import { simCli } from '../ux-sim/in-process-cli.js';
-import { elsSocketPath, startElsServer } from '../els/server.js';
+import { elsSocketPath, elsToolSocketPath, startElsServer } from '../els/server.js';
 import type { ElsPty } from '../els/core.js';
-import { registerSeatPaneAddress, resolveWake, wakeRecipient } from './msg-wake.js';
+import { claimWake, registerSeatPaneAddress, resolveWake, wakeRecipient } from './msg-wake.js';
 
 const cleanup: (() => Promise<void> | void)[] = [];
 afterEach(async () => { for (const fn of cleanup.splice(0).reverse()) await fn(); });
@@ -48,7 +48,7 @@ test('registered ELS route sends one verified wake through the actual ELS socket
   expect(writes).toEqual(['\x1b[200~[우편 깨움] OP → CX1 #10 — eln msg list --to CX1 로 읽고 처리\x1b[201~\r']);
 });
 
-test('the door stays shut: before OP is registered a wake is refused and nothing reaches the pane', async () => {
+test('the door stays shut: a tool-socket caller cannot wake a pane and nothing reaches the pane', async () => {
   const root = mkdtempSync(join(SOCKET_SAFE_TMP, 'elswake-'));
   cleanup.push(() => rmSync(root, { recursive: true, force: true }));
   const writes: string[] = [];
@@ -58,14 +58,15 @@ test('the door stays shut: before OP is registered a wake is refused and nothing
   if ('exitCode' in server) throw new Error(server.message);
   cleanup.push(() => server.close());
   const socket = elsSocketPath(root);
-  const call = (r: Parameters<typeof requestEls>[1]) => requestEls(socket, r);
-  const created = await call({ op: 'new', ws: 'HQ', cwd: root, command: ['fake'] });
+  const toolSocket = elsToolSocketPath(root);
+  const created = await requestEls(socket, { op: 'new', ws: 'HQ', cwd: root, command: ['fake'] });
   const address = (JSON.parse(created.message) as { address: string }).address;
+  const call = (r: Parameters<typeof requestEls>[1]) => requestEls(r.op === 'send-verified' ? toolSocket : socket, r);
   const deps = { seatStateRoot: join(root, 'seats'), stateRoot: root, live: true, elsRequest: call };
   registerSeatPaneAddress({ address: 'CX6', paneId: `els:${address}`, kind: 'els', host: 'local', enableWake: true }, deps);
   const result = await wakeRecipient('CX6', 16, { from: 'OP' }, deps);
   expect(result.result).toBe('failed');
-  expect(result.reason).toContain('denied');
+  expect(result.reason).toContain('unavailable on the tool socket');
   expect(writes).toEqual([]);
 });
 
@@ -157,6 +158,8 @@ test('a timed-out ELS submission keeps its claim to avoid duplicate injection', 
     elsRequest: async (r: { op: string }) => r.op === 'ls' ? { exitCode: 0, message: JSON.stringify({ panes: [{ address: 'w1/t1/p1', pane: 'p1' }] }) }
       : r.op === 'status' ? { exitCode: 0, message: JSON.stringify({ state: 'idle', inputEmpty: true }) } : stalled };
   registerSeatPaneAddress({ address: 'CX5', paneId: 'els:w1/t1/p1', kind: 'els', host: 'local', enableWake: true }, deps);
+  // Pre-create wake-claims.db so initial SQLite DDL does not consume the 30ms submission timeout before send-verified starts.
+  claimWake(join(root, 'msg', 'wake-claims.db'), 'WARMUP', Date.now());
   expect((await wakeRecipient('CX5', 14, { from: 'OP' }, deps)).result).toBe('timeout');
   expect((await wakeRecipient('CX5', 15, { from: 'OP' }, deps)).result).toBe('debounced');
   finish({ exitCode: 0, message: 'turn started' });

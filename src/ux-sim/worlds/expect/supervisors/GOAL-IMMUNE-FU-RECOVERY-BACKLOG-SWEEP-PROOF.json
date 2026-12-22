@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-IMMUNE-FU-RECOVERY-BACKLOG-SWEEP-PROOF": {
+      "expect": "green",
+      "reason": "73 verdicts; 65 proven legacy resolutions done; duplicates and contract cells retain their completion gates. Process lifecycle edges are not applicable: this changes board reconciliation, not process management.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

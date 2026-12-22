@@ -17,6 +17,7 @@
 // UNIFIED-FLEET-POOL (대표 12-04 05:44 «서브에이전트의 10여 개 제약은 왜 있나요?»): no count binds here any more — the local ceiling is the
 // fleet pool's in-process body against this host's RAM/CPU (floor 1 for liveness, no 11, no 24) and a remote host takes children
 // while its own RAM/CPU has room (no session budget 40, no live 20, no per-host 6). Placement for every body: src/worker/fleet-pool.ts.
+import { atLeast } from './work-limits.js';
 import policyDoc from '../../graphs/policies/subagent-scale-out.yaml';
 import { loadFleetPoolPolicy, type FleetPoolPolicy } from './fleet-pool.js';
 
@@ -85,8 +86,9 @@ export function parseSubagentScaleOutPolicy(raw: unknown): SubagentScaleOutPolic
 
 let cachedPolicy: SubagentScaleOutPolicy | null = null;
 export function loadSubagentScaleOutPolicy(): SubagentScaleOutPolicy {
-  cachedPolicy ??= parseSubagentScaleOutPolicy(policyDoc);
-  return cachedPolicy;
+  const p = cachedPolicy ??= parseSubagentScaleOutPolicy(policyDoc);
+  return { ...p, kpiStaleMin: atLeast(p.kpiStaleMin, 'body_wall_min'),
+    overflow: { ...p.overflow, remoteTimeoutMin: atLeast(p.overflow.remoteTimeoutMin, 'body_wall_min') } };
 }
 
 // ---------- local ceiling ----------
@@ -121,9 +123,13 @@ export function localSubagentCeiling(host: ScaleOutHost, pool: FleetPoolPolicy =
   return { ceiling: n, ramSlots, cpuSlots, limitedBy };
 }
 
+export const TEST_SCALE_OUT_HOST_ENV = 'ELANOUS_TEST_SCALE_OUT_HOST';
 /** This host's facts now — the fleet batch's own reading (Linux MemAvailable · macOS reclaimable pages), loaded lazily so the
  *  Agent tool does not pull the fleet in at import. */
 export function liveScaleOutHost(): ScaleOutHost {
+  // `bun test` names a fixed host (test/preload-isolation.ts): a busy check server must not decide how many children a test may start.
+  const fixed = process.env.NODE_ENV === 'test' ? process.env[TEST_SCALE_OUT_HOST_ENV] : undefined;
+  if (fixed) return JSON.parse(fixed) as ScaleOutHost;
   const { liveBatchHost } = require('./fleet-batch.js') as typeof import('./fleet-batch.js');
   return liveBatchHost();
 }

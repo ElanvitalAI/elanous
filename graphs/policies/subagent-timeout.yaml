@@ -1,0 +1,29 @@
+# SUBAGENT-TIMEOUT-POLICY-LONGRUN: ledger overrides are clamped at read time.
+bounds: { min_ms: 1000, max_ms: 86400000 }
+default_verb: make
+default_size: heavy
+profiles:
+  make:
+    light: { idle_ms: 900000, wall_ms: 3600000 }
+    heavy: { idle_ms: 900000, wall_ms: 21600000 }
+  verify:
+    light: { idle_ms: 900000, wall_ms: 3600000 }
+    heavy: { idle_ms: 900000, wall_ms: 14400000 }
+  review:
+    light: { idle_ms: 900000, wall_ms: 3600000 }
+    heavy: { idle_ms: 900000, wall_ms: 14400000 }
+  watch:
+    light: { idle_ms: 900000, wall_ms: 3600000 }
+    heavy: { idle_ms: 900000, wall_ms: 21600000 }
+  research:
+    light: { idle_ms: 900000, wall_ms: 3600000 }
+    heavy: { idle_ms: 900000, wall_ms: 21600000 }
+  decide:
+    light: { idle_ms: 900000, wall_ms: 3600000 }
+    heavy: { idle_ms: 900000, wall_ms: 21600000 }
+  execute:
+    light: { idle_ms: 900000, wall_ms: 3600000 }
+    heavy: { idle_ms: 900000, wall_ms: 21600000 }
+  remember:
+    light: { idle_ms: 900000, wall_ms: 3600000 }
+    heavy: { idle_ms: 900000, wall_ms: 21600000 }

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/LAND-GUARD-ARCHIVE-DEPS-IMPORT-CLOSURE": {
+      "expect": "green",
+      "reason": "The archived land guard runs and every reachable import lies within the archive paths.",
+      "greenSince": "2026-12-22"
+    }
+  }
+}

@@ -64,11 +64,15 @@ patch:
     expect(withOverlay.status).toBe(0);
     expect(withOverlay.stdout).toContain('lint.yaml — /nodes/0 = begin');
 
+    const supported = safeGraph.replace('entry: begin',
+      'cap: L1\nallow: { skills: [demo/*] }\npolicy: { forbid_recipes: [unsafe] }\nentry: begin');
+    expect(lint(supported).status).toBe(0);
+
     const denied = [
-      { name: 'cap', source: safeGraph.replace('entry: begin', 'cap: L1\nentry: begin'), path: '/cap' },
-      { name: 'allow', source: safeGraph.replace('terminal: [done]', 'allow: { skills: [demo/*] }\nterminal: [done]'), path: '/allow' },
+      { name: 'cap', source: safeGraph.replace('entry: begin', 'cap: L4\nentry: begin'), path: '/cap' },
+      { name: 'allow', source: safeGraph.replace('terminal: [done]', 'allow: { skills: [demo/*, demo/*] }\nterminal: [done]'), path: '/allow/skills' },
       { name: 'hitl', source: safeGraph.replace('terminal: [done]', 'policy: { hitl: [approve] }\nterminal: [done]'), path: '/policy/hitl' },
-      { name: 'forbid recipes', source: safeGraph.replace('terminal: [done]', 'policy: { forbid_recipes: [unsafe] }\nterminal: [done]'), path: '/policy' },
+      { name: 'forbid recipes', source: safeGraph.replace('terminal: [done]', 'policy: { forbid_recipes: [unsafe, unsafe] }\nterminal: [done]'), path: '/policy/forbid_recipes' },
       { name: 'ext bypass', source: safeGraph.replace('purpose: lint demo', 'purpose: lint demo, ext: { acme.cap_override: true }'), path: '/ext' },
     ];
     for (const scenario of denied) {
@@ -76,7 +80,7 @@ patch:
       expect(result.status, scenario.name).toBe(1);
       expect(result.stdout, scenario.name).toContain(scenario.path);
       const expectedMessage = scenario.name === 'ext bypass' ? '금지된다'
-        : scenario.name === 'hitl' ? 'policy.hitl 과 type: hitl 노드 목록은 정확히 같아야 한다' : '안전 거부';
+        : scenario.name === 'hitl' ? 'policy.hitl 과 type: hitl 노드 목록은 정확히 같아야 한다' : scenario.name === 'cap' ? 'L0·L1·L2·L3' : '중복 없는 문자열 목록';
       expect(result.stdout, scenario.name).toContain(expectedMessage);
     }
   } finally {

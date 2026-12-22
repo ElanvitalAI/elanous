@@ -1,0 +1,6 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-IMMUNE-CROWN-CARD-MIN-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-IMMUNE-CROWN-CARD-MIN-PROOF.ts }
+  - { id: IMMUNE-CROWN-CARD-MIN-RETRY, module: src/ux-sim/sim-world/supervisors/GOAL-IMMUNE-CROWN-CARD-MIN-PROOF.ts }
+  - { id: IMMUNE-CROWN-CARD-MIN-RELAPSE, module: src/ux-sim/sim-world/supervisors/GOAL-IMMUNE-CROWN-CARD-MIN-PROOF.ts }

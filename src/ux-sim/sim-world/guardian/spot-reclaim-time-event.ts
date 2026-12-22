@@ -83,7 +83,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         actual1648LaunchedOffer: 'aws-spot-r8g-2xl-c',
         actual1648LaunchedMarket: 'spot',
         seenFallback1648Hold: 'mass preemption (2 pools in 30분) — spot held to 2026-12-08T17:30:00.000Z',
-        seenFallback1648Market: null,
+        seenFallback1648Market: 'spot',
       };
 
       ctx.recorder.event('guardian.spot-reclaim-time-event', observations);

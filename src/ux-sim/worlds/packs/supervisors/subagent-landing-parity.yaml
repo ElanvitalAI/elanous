@@ -1,0 +1,6 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-SUBAGENT-LANDING-PARITY-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-SUBAGENT-LANDING-PARITY-PROOF.ts }
+  - { id: SUBAGENT-LANDING-REVIEW-FAIL, module: src/ux-sim/sim-world/supervisors/GOAL-SUBAGENT-LANDING-PARITY-PROOF.ts }
+  - { id: SUBAGENT-LANDING-REVIEW-UNAVAILABLE, module: src/ux-sim/sim-world/supervisors/GOAL-SUBAGENT-LANDING-PARITY-PROOF.ts }

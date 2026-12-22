@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-IMMUNE-HEAL-THROW-AND-FORGET-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-IMMUNE-HEAL-THROW-AND-FORGET-PROOF.ts }

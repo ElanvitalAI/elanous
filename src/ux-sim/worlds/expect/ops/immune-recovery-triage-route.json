@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/IMMUNE-RECOVERY-TRIAGE-ROUTE": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "RECOVERY triage classifies and routes slot->BRD, hand->DSP, body/brain->GUARDIAN, merges duplicate signatures, retries unanswered handoffs, and auto-closes on repair landing."
+    }
+  }
+}

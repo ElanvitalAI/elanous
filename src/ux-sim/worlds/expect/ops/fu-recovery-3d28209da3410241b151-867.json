@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FU-RECOVERY-3D28209DA3410241B151-867": {
+      "expect": "green",
+      "greenSince": "2026-12-22 FU-RECOVERY-3D28209DA3410241B151-867",
+      "reason": "Route body capsule lost failures to RUN-DOCTOR without creating a RECOVERY cell"
+    }
+  }
+}

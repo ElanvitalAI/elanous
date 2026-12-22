@@ -6,16 +6,17 @@ import { join } from 'node:path';
 import { CODEX_LEASE_REMOTE_DIR, padMirrorProbe } from '../../../secret/codex-cli-mirror.js';
 import { acceptSpotSignal, spotDrain } from '../../../worker/spot-park.js';
 import { loadSpotCheckpointPolicy, spotCheckpointPolicyPath } from '../../../worker/spot-checkpoint.js';
-import { loadFleetConductorPolicy, missionParkScript, nodeCheckpoint, nodeExecution, nodeHarvest, nodePlace,
+import { missionParkScript, nodeCheckpoint, nodeExecution, nodeHarvest, nodePlace,
   readCheckpointState, readLedger } from '../../../kit/fleet-conductor/graph-nodes.js';
+import { missionFact } from './GOAL-FLEET-COMMON-RESOURCE-CHECK-V2-PROOF.js';
+import { fleetResourceRoom, gatePlacement } from '../../../kit/gate-desk/placement.js';
+import { healMeasurements } from '../../../kit/host-readiness/capability.js';
 import { missionPad } from '../../../kit/fleet-conductor/mission-pad.js';
 import { liveFetchCheckpoints, liveSeedResume } from '../../../kit/fleet-conductor/spot-checkpoint-hq.js';
 import { git, rig } from '../fleet/spot-edge-conductor.js';
 import { makeWorld } from '../fleet/spot-work-checkpoint.js';
 
 const ready = 'brain_mirror=ready\nbrain_login=ok';
-const facts = ['disk=ok', 'gh=ok', 'version=ok', 'probe=ok'];
-const policy = loadFleetConductorPolicy();
 
 test('GOAL-SPOT-MISSION-PAD-PROOF · busy local, spot before fixed, interruption resumes both dirty trees once', () => {
   const root = mkdtempSync(join(tmpdir(), 'pads-'));
@@ -31,15 +32,16 @@ test('GOAL-SPOT-MISSION-PAD-PROOF · busy local, spot before fixed, interruption
       url: (h: string) => h === spot ? w.spot : w.next };
     const drain = (h: string) => spotDrain(root, h);
     const launches: string[] = [], resumed: string[] = [], cancelled: string[] = [], probes: string[] = [];
-    const owner: string[][] = [];
+    const world = hosts.map(h => ({ ...missionFact(h, +now, h === spot), paid: h !== local, load1: h === local ? 64 : 0 }));
     const c = rig(join(root, 'fleet'), ids[0]!, h => h === spot, {
       market: h => markets[hosts.indexOf(h)],
       batchHost: hostname => ({ hostname, totalRamMb: 65536, freeRamMb: 60000, cpus: 32, load1: hostname === local ? 64 : 0 }),
-      missionAvailable: h => missionPad(h, h !== local, policy, '', 'relay', {
-        owner: argv => { owner.push(argv); return true; }, relayUrl: () => null,
-        run: script => script.includes('fresh=ok') ? 'fresh=ok' : script.includes('probe=ok')
-          ? [...facts, h === spot ? 'brain_mirror=absent' : ready].join('\n') : ready,
-      }),
+      missionAvailable: h => missionPad(world.find(f => f.host === h), false, null, +now),
+      resourceRoom: (h, n, body, bodies) => fleetResourceRoom(h, n, body, +now, root,
+        { facts: world, evidence: world, slots: null }, { event() {} }, bodies),
+      hosts: (_purpose, request) => request ? gatePlacement(+now, { event() {} }, root,
+        { facts: world, evidence: world, slots: null })({ ...request, purpose: 'ta-launch', kind: 'fleet-batch',
+          action: request.body === 'codex-mission' ? 'mission' : 'fleet-goal' }) : hosts,
       launchMission: (h, _batch, _text, _agent, _pr, _guard, branch) => {
         launches.push(h);
         if (branch) resumed.push(branch);
@@ -63,7 +65,7 @@ test('GOAL-SPOT-MISSION-PAD-PROOF · busy local, spot before fixed, interruption
     nodeExecution(d);
     expect(nodePlace(d)).toMatchObject({ outcome: 'placed', goals: 2 });
     expect(launches).toEqual([spot, spot]);
-    expect(owner).toEqual([['codex', 'mirror', 'push', spot]]);
+    // HEAL supplied the mirror evidence; placement performs no private repair probe.
     const tick = { ...c.d(end), runId: 'park' };
     acceptSpotSignal(root, spot, 'interrupt', end.toISOString(), +now, () => {}, () => nodeCheckpoint(tick));
     nodeCheckpoint(tick);
@@ -105,15 +107,26 @@ test('A missing receipt reserves the goal without reporting success until harves
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test('Missing version, gh read, disk, checkout or access mirror refuses a native mission', () => {
-  for (const missing of [...facts, 'fresh=ok', ready]) {
-    const result = missionPad(crypto.randomUUID(), true, policy, '', 'relay', {
-      run: script => [...facts, ready, ...(script.includes('fresh=ok') ? ['fresh=ok'] : [])]
-        .filter(x => x !== missing && (!script.includes('fresh=ok') || x === 'fresh=ok')).join('\n'),
-      owner: () => true, relayUrl: () => null,
-    });
-    expect(result.door).toBe('none');
+test('Missing mission bundle evidence refuses a native mission', () => {
+  const now = Date.now();
+  const fact = missionFact(crypto.randomUUID(), now);
+  for (const missing of ['eln_version', 'gh_auth', 'work_tree', 'codex_mirror']) {
+    const capability = { ...(fact.capability as Record<string, unknown>) };
+    delete capability[missing];
+    expect(missionPad({ ...fact, capability }, false, null, now).door).toBe('none');
   }
+});
+
+test('READY-GH-OR-HARVEST · a login or the HQ harvest path opens the mission pad, neither closes it', () => {
+  const now = Date.now();
+  const fact = missionFact(crypto.randomUUID(), now);
+  const door = (gh: boolean, harvest: boolean, drop?: string) => {
+    const passed = [...fact.readiness!.passed!.filter(id => id !== 'gh_auth' && id !== drop), ...(gh ? ['gh_auth'] : []), ...(harvest ? ['hq_harvest'] : [])];
+    const readiness = { ...fact.readiness!, passed };
+    return missionPad({ ...fact, readiness, capability: healMeasurements(readiness, null) }, false, null, now).door;
+  };
+  expect([door(true, false), door(false, true), door(false, false), door(false, true, 'codex_mirror')])
+    .toEqual(['native', 'native', 'none', 'none']);
 });
 
 test('The remote pad probe rejects an otherwise live OAuth lease and never prints access data', () => {

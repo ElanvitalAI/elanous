@@ -1,0 +1,9 @@
+schema: 1
+world: browser
+scenarios:
+  - id: GOAL-BROWSER-OFFICE-REMOTE-WIN-DOOR-PROOF
+    module: src/ux-sim/sim-world/browser/GOAL-BROWSER-OFFICE-REMOTE-WIN-DOOR-PROOF.ts
+  - id: BROWSER-OFFICE-WIN-OFFLINE
+    module: src/ux-sim/sim-world/browser/GOAL-BROWSER-OFFICE-REMOTE-WIN-DOOR-PROOF.ts
+  - id: BROWSER-OFFICE-WIN-NO-BODY
+    module: src/ux-sim/sim-world/browser/GOAL-BROWSER-OFFICE-REMOTE-WIN-DOOR-PROOF.ts

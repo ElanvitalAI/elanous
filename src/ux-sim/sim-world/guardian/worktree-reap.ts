@@ -3,7 +3,7 @@
 // according to graphs/policies/guardian-world-rows.yaml, while preserving dirty, live-process, unmerged,
 // young, locked, and seat-root trees across dry/apply ticks and world-rows recovery.
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   listWorktrees,
@@ -102,6 +102,7 @@ function setupRepoFixture(root: string, seed: number, policy: WorldRowsPolicy, n
   writeFileSync(join(seedTree, 'base.txt'), `base-${seed}\n`);
   writeFileSync(join(seedTree, 'squash.txt'), 'init\n');
   writeFileSync(join(seedTree, 'pr.txt'), 'v0\n');
+  writeFileSync(join(seedTree, '.gitignore'), 'log/\nnode_modules/\nseat-notes/\n');
   runGit(seedTree, ['add', '.']);
   runGit(seedTree, ['commit', '-m', 'base commit']);
   runGit(seedTree, ['remote', 'add', 'origin', repoGit]);
@@ -138,6 +139,13 @@ function setupRepoFixture(root: string, seed: number, policy: WorldRowsPolicy, n
   // Add remaining fixture worktrees
   const staleAncestor = join(wtRoot, `stale-ancestor-${seed}`);
   runGit(repoGit, ['worktree', 'add', '-b', `wt-ancestor-${seed}`, staleAncestor, cBase]);
+  // ignored leftovers a build or a debug run writes again do not hold the tree
+  for (const [dir, file] of [['log', 'debug-1.log'], ['node_modules', 'x.js']] as const) { mkdirSync(join(staleAncestor, dir)); writeFileSync(join(staleAncestor, dir, file), 'x\n'); }
+  symlinkSync('debug-1.log', join(staleAncestor, 'log', 'latest'));
+  // an ignored file someone wrote does: git calls this tree clean
+  const ignoredNotes = join(wtRoot, `ignored-notes-${seed}`);
+  runGit(repoGit, ['worktree', 'add', '-b', `wt-ignored-notes-${seed}`, ignoredNotes, cMainNew]);
+  mkdirSync(join(ignoredNotes, 'seat-notes')); writeFileSync(join(ignoredNotes, 'seat-notes', 'result.json'), '{}\n');
 
   runGit(repoGit, ['worktree', 'add', '-b', `seat-op-${seed}`, seatRoot, cMainNew]);
 
@@ -169,7 +177,7 @@ function setupRepoFixture(root: string, seed: number, policy: WorldRowsPolicy, n
   const oldMs = nowMs - staleAgeMs;
   const freshMs = nowMs - Math.max(0.5, policy.worktrees.minAgeH - 0.5) * MS_PER_HOUR;
 
-  for (const wt of [staleAncestor, wtSquash, wtPrMerged, seatRoot, dirtyTracked, dirtyUntracked, liveProc, unmerged, locked]) {
+  for (const wt of [staleAncestor, wtSquash, wtPrMerged, seatRoot, dirtyTracked, dirtyUntracked, ignoredNotes, liveProc, unmerged, locked]) {
     backdateTree(wt, oldMs);
   }
   backdateTree(young, freshMs);
@@ -179,7 +187,7 @@ function setupRepoFixture(root: string, seed: number, policy: WorldRowsPolicy, n
     stateRoot,
     seatRoot,
     reclaimable: [staleAncestor, wtSquash, wtPrMerged],
-    preserved: [seatRoot, dirtyTracked, dirtyUntracked, liveProc, unmerged, locked, young],
+    preserved: [seatRoot, dirtyTracked, dirtyUntracked, ignoredNotes, liveProc, unmerged, locked, young],
     liveProc,
     prMergedHead,
     branchesOfReclaimable: [`wt-ancestor-${seed}`, `wt-squash-${seed}`, `wt-pr-merged-${seed}`],
@@ -268,6 +276,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         'locked': 1,
         'a process works in it': 1,
         'tracked changes': 2,
+        'ignored files to look at': 1,
         'HEAD not in origin/main': 1,
         [`younger than ${wtPolicy.minAgeH}h`]: 1,
       };

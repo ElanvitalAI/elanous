@@ -132,9 +132,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       const b = withBrain.res; const n = noBrain.res;
       if (b.status !== 'done' || prs(b.landed) !== '1001' || prs(b.culprits) !== '1002' || !b.path.includes('classify-red') || b.path.includes('heuristic'))
         return fail('brain path wrong', 'with brain: 1001 landed after retry, 1002 culprit, classify-red without heuristic', brief(b));
-      // the heuristic sees a failure naming the car's own file → culprit (the brain's retry is what saves #1001)
-      if (n.status !== 'done' || !n.path.includes('heuristic') || prs(n.culprits) !== '1001,1002' || n.landed.length !== 0)
-        return fail('fallback path wrong', 'without brain: heuristic node runs, 1001 and 1002 culprits, nothing landed', brief(n));
+      // cfe21c7277: a timeout is infrastructure evidence and is rehosted before either classifier blames a car.
+      const rehosted = noBrain.ledger.some(e => e.event === 'train.shard-rehost' && e.from !== e.to);
+      if (n.status !== 'done' || !n.path.includes('heuristic') || prs(n.culprits) !== '1002' || prs(n.landed) !== '1001' || !rehosted)
+        return fail('fallback path wrong', 'without brain: timeout rehosted, 1001 landed, heuristic identifies only 1002 as culprit', { ...brief(n), rehosted });
       return { ok: true };
     },
   },
@@ -241,13 +242,15 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         ...Array.from({ length: 4 }, () => ({ event: 'train.shard', host: 'wk-b', verdict: 'green' })),
         ...Array.from({ length: 5 }, () => ({ event: 'train.check', verdict: 'green' })), { event: 'train.flaky' }, { event: 'train.flaky' },
       ].map((e) => ({ at: SIM_T0, ...e }));
+      // 745c19539b changed the default; the adaptation still adds exactly one eject.
+      const initialEjects = policy().isolate.maxEjects;
       const queue = [car(1501, ['src/ah/a.ts']), car(1502, ['src/ah/b.ts'])];
       const { res, ledger } = await run(ctx, queue, { history, brokenHosts: new Set(['wk-a']) });
       const hosts = [...new Set(ledger.filter((e) => e.event === 'train.shard').map((e) => e.host))];
       ctx.recorder.event('arg-host', { adjustments: res.adjustments, hosts, ...brief(res) });
       if (res.status !== 'done' || hosts.join(',') !== 'wk-b' || !res.adjustments.some((a) => a.knob === 'check.avoid_host' && a.to === 'avoid wk-a')
-        || !res.adjustments.some((a) => a.knob === 'isolate.max_ejects' && a.from === 2 && a.to === 3) || prs(res.landed) !== '1501,1502')
-        return fail('placement not adapted', 'shards only on wk-b · avoid wk-a · max_ejects 2→3 · both land', { adjustments: res.adjustments, hosts, ...brief(res) });
+        || !res.adjustments.some((a) => a.knob === 'isolate.max_ejects' && a.from === initialEjects && a.to === initialEjects + 1) || prs(res.landed) !== '1501,1502')
+        return fail('placement not adapted', 'shards only on wk-b · avoid wk-a · max_ejects increases by one · both land', { adjustments: res.adjustments, hosts, ...brief(res) });
       return { ok: true };
     },
   },

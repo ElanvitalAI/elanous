@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/GOAL-FLEET-DESKTOP-CAPSULE-DETAIL-PROOF": {
+      "expect": "green",
+      "reason": "Real Agents click opens workspace layer, receipts and log targets.",
+      "greenSince": "2026-12-21"
+    },
+    "elan-organ/FLEET-DESKTOP-CAPSULE-DETAIL-GONE": {
+      "expect": "green",
+      "reason": "Deletion between list and click renders retained receipts and tombstone.",
+      "greenSince": "2026-12-21"
+    },
+    "elan-organ/FLEET-DESKTOP-CAPSULE-DETAIL-SECRET": {
+      "expect": "green",
+      "reason": "Secret in synthetic receipt is masked at HTTP boundary and in preview.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

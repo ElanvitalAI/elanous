@@ -41,7 +41,7 @@ test('goal lines precede eligible notes, limit counts inputs; safe LLM inputs ne
     const dry = await runIntakeToTasks(root, { limit: 2, dryRun: true }, deps);
     expect(dry).toMatchObject({ processed: 2, created: 0, failed: 0 });
     expect(dry.items.map((row) => row.status)).toEqual(['dry-run', 'dry-run']);
-    expect(llmInputs.map((input) => input.kind === 'goal-line' ? input.fact : input.content)).toEqual(['First goal', 'Second goal']);
+    expect(llmInputs.map((input) => input.kind === 'goal-line' ? input.fact : 'content' in input ? input.content : undefined)).toEqual(['First goal', 'Second goal']);
     expect(JSON.stringify(llmInputs)).not.toContain('SECRET');
     expect(posts).toHaveLength(0);
     const live = await runIntakeToTasks(root, { limit: 3 }, deps);

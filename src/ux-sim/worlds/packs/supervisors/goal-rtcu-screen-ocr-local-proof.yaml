@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-RTCU-SCREEN-OCR-LOCAL-PROOF
+    module: src/ux-sim/sim-world/supervisors/goal-rtcu-screen-ocr-local-proof.ts

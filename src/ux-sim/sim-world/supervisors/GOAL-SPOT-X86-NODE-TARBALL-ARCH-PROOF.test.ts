@@ -4,12 +4,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { loadSpotPolicy, parseSpotPolicy, offerArg, rankOffers } from '../../../res-graphs/spot-workers.ts';
+import { loadSpotPolicy, parseSpotPolicy, offerArg, rankOffers } from '../../../res-graphs/spot-workers.js';
 
-import { spotWorld } from '../fleet/guardian-spot-workers.ts';
+import { spotWorld } from '../fleet/guardian-spot-workers.js';
 
 // Synthetic cloud events at the real launch entry; no cloud executable or join credential is used.
-function scene(arch: 'x64' | 'arm64', present: boolean, corrupt = false, provider = 'aws') {
+function scene(arch: 'x64' | 'arm64', present: boolean, corrupt = false, provider = 'aws', headers = true) {
   const dir = mkdtempSync(join(tmpdir(), 'spot-node-'));
   try {
     const bin = join(dir, 'bin'); mkdirSync(bin);
@@ -18,17 +18,19 @@ function scene(arch: 'x64' | 'arm64', present: boolean, corrupt = false, provide
     const offer = provider === 'gcp' ? p.offers.find(o => o.provider === 'gcp')!
       : arch === 'x64' ? p.replaceOffers.find(o => o.type.startsWith('r7i.'))! : p.offers.find(o => o.type.startsWith('m7g.'))!;
     const node = structuredClone(p.providers.aws.node);
-    node.target = join(dir, 'node');
+    node.target = join(dir, 'rt/bin/node'); mkdirSync(join(dir, 'rt/bin'), { recursive: true });
     const pin = node.architectures[arch];
     const nodeBody = `#!/bin/bash\nif [[ $1 == --version ]]; then echo ${pin.version}; else echo ${arch}; fi\n`;
     const top = `node-${pin.version}-linux-${arch}`;
     mkdirSync(join(dir, top, 'bin'), { recursive: true });
     writeFileSync(join(dir, top, 'bin/node'), nodeBody, { mode: 0o755 });
+    mkdirSync(join(dir, top, 'include/node'), { recursive: true }); writeFileSync(join(dir, top, 'include/node/node.h'), 'headers');
     const archive = join(dir, 'archive.tar.xz');
     expect(spawnSync('tar', ['-cJf', archive, '-C', dir, top]).status).toBe(0);
     pin.sha256 = createHash('sha256').update(readFileSync(archive)).digest('hex');
     if (corrupt) pin.sha256 = '0'.repeat(64);
     if (present) writeFileSync(node.target, nodeBody, { mode: 0o755 });
+    if (present && headers) { mkdirSync(join(dir, 'rt/include/node'), { recursive: true }); writeFileSync(join(dir, 'rt/include/node/.version'), pin.version); }
     writeFileSync(join(dir, 'key'), 'synthetic'); writeFileSync(join(dir, 'key.pub'), 'ssh-ed25519 synthetic');
     put('eln', `echo "export ${p.providers.joinKeySecret}='synthetic'"`);
     put('aws', `case "$1 $2" in
@@ -57,10 +59,10 @@ function scene(arch: 'x64' | 'arm64', present: boolean, corrupt = false, provide
       .replaceAll('/etc/sysctl.d/60-elanous-sim-userns.conf', join(dir, 'sysctl'))
       .replaceAll('/var/lib/tailscale/tailscaled.state', join(dir, 'tailscaled.state'));
     const result = spawnSync('bash', ['-c', boot], { encoding: 'utf8', env: {
-      ...env, PATH: `${bin}:/usr/bin:/bin`, ARCHIVE: archive, DOWNLOADS: join(dir, 'downloads'), JOINED: join(dir, 'joined'), HN: 'synthetic',
+      ...env, PATH: `${bin}:/usr/bin:/bin`, ARCHIVE: archive, DOWNLOADS: join(dir, 'downloads'), JOINED: join(dir, 'joined'), HN: 'synthetic', ENVF: join(dir, 'environment'),
     } });
     const read = (name: string) => { try { return readFileSync(join(dir, name), 'utf8'); } catch { return ''; } };
-    return { status: result.status, stderr: result.stderr, downloads: read('downloads'), joined: read('joined'), pin };
+    return { status: result.status, stderr: result.stderr, downloads: read('downloads'), joined: read('joined'), header: read('rt/include/node/node.h'), environment: read('environment').replaceAll(dir, ''), pin };
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 
@@ -73,6 +75,15 @@ for (const arch of ['x64', 'arm64'] as const) for (const present of [true, false
     else expect(r.downloads).toContain(`node-${r.pin.version}-linux-${arch}.tar.xz`);
   });
 }
+// node-gyp otherwise fetches headers from nodejs.org, which the spot firewall closes: node-pty then fails to build (canary 12-22).
+test('native builds find the node headers locally, also when the image only had the binary', () => {
+  for (const present of [false, true]) {
+    const r = scene('arm64', present, false, 'aws', false);
+    expect([r.status, r.stderr]).toEqual([0, '']);
+    expect(r.header).toBe('headers');
+    expect(r.environment).toBe('npm_config_nodedir=/rt\n');
+  }
+});
 test('checksum mismatch stops before tailnet', () => {
   const r = scene('x64', false, true);
   expect(r.status).toBe(1); expect(r.joined).toBe('');

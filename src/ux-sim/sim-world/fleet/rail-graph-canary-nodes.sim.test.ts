@@ -43,7 +43,7 @@ test('the graph holds a short fleet once per installed SHA and detects a removed
     }
     const db = canaryLedger(root);
     try {
-      expect(db.query('SELECT installSha, fact FROM installs').values()).toEqual([['a'.repeat(40),'fleet-bulk-hold']]);
+      expect(db.query('SELECT installSha, fact FROM installs').values()).toEqual([['a'.repeat(40),'fleet-canary-pending']]);
       expect(db.query('SELECT count(*) FROM results').values()).toEqual([[1]]);
       expect(db.query('SELECT count(*) FROM events').values()).toEqual([[2]]);
     } finally { db.close(); }

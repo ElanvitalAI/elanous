@@ -85,7 +85,7 @@ test('real CEO overload tick uses ledger deadline and preserves capped decisions
       hqCauses: () => [{ cause: 'worktrees', subject: 'OP', value: 164 }, { cause: 'worktrees', subject: 'TC', value: 140 }, { cause: 'tests-gates', value: 3 }] };
     const first = await runCeoTick({ root, nowMs: now, version: '0.4.19', door, ports: facts, decide });
     expect(first.heal?.symptom).toBe('hq-overload');
-    expect(sent.some(a => a[0] === 'msg' && a.includes('GATE-DESK') && a.some(v => v.includes('기한 12분')))).toBe(true);
+    expect(sent.some(a => a[0] === 'release' && a.includes('HQ-LOCAL-CHECKS-MOVE-OFF') && a.some(v => v.includes('기한 12분')))).toBe(true);
     expect((first.decide as { rows: { kind: string; subject: string }[] }).rows.some(r => r.kind === 'worktree-sweep' && r.subject === 'OP')).toBe(true);
     expect((first.decide as { deferred: number }).deferred).toBe(1);
     expect(swept).toEqual(['OP']);
@@ -118,7 +118,7 @@ test('real grouped overload causes consume the ledger tick budget before the inb
       hqCauses: (mandate: typeof m) => groupLoadCauses(mandate.hq_overload, [{ pcpu: 300, cmd: 'bun test' }], [{ seat: 'OP', count: 164 }, { seat: 'TC', count: 140 }]) };
     const first = await runCeoTick({ root, nowMs: now, version: '0.4.19', door, ports: facts, decide });
     expect(first.heal?.symptom).toBe('hq-overload');
-    expect(sent.some(a => a[0] === 'msg' && a.includes('GATE-DESK') && a.some(v => v.includes('기한 12분')))).toBe(true);
+    expect(sent.some(a => a[0] === 'release' && a.includes('HQ-LOCAL-CHECKS-MOVE-OFF') && a.some(v => v.includes('기한 12분')))).toBe(true);
     expect((first.decide as { rows: { kind: string; subject: string }[] }).rows.map(r => [r.kind, r.subject])).toEqual([['worktree-sweep', 'OP']]);
     expect((first.decide as { deferred: number }).deferred).toBe(1);
     const second = await runCeoTick({ root, nowMs: now + 60_000, version: '0.4.19', door, ports: { ...facts, loadPerCpu: () => 0 }, decide });

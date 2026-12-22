@@ -16,7 +16,7 @@ import type { SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome
 const REPO = resolve(import.meta.dir, '../../../..');
 const RAIL_GRAPH = join(REPO, 'graphs', 'ops', 'rail.yaml');
 const PARK_POLICY = join(REPO, 'graphs', 'policies', 'rail-park.yaml');
-const LEGACY_CALLS = ['fetch', 'install', 'trigger-register', 'ledger-rc', 'update-all', 'els-restart'];
+const LEGACY_CALLS = ['fetch', 'install', 'trigger-register', 'ledger-rc', 'update-all', 'els-restart', 'all-hosts'];
 
 const fail = (reason: string, diff: string): SimWorldScenarioOutcome => ({ ok: false, reason, diff });
 const rec = (v: unknown): Record<string, unknown> => (v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : {});

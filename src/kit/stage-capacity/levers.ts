@@ -66,13 +66,17 @@ export function assignerRelaunchLever(ports: AssignerRelaunchPorts): SelfLever {
   };
 }
 
-export interface QueuedRefireState { overload: Record<string, { streak: number; lastAt: string }>; headRuns?: Record<string, { n: number; at: string }>; picks: ReadonlyArray<{ at: string; pr: number; reviewer: string }> }
+export interface QueuedRefireState { overload: Record<string, { streak: number; lastAt: string; swap?: true }>; headRuns?: Record<string, { n: number; at: string }>; picks: ReadonlyArray<{ at: string; pr: number; reviewer: string }> }
 export interface QueuedRefirePorts {
   table(now: Date): StageTable | null;
   read(): QueuedRefireState | null;
   write(s: QueuedRefireState): boolean;
   policy(): { sameHeadRunMax: number; streakMax: number } | null;
   reviewers: readonly string[];
+  /** Reviewers with work that answered within a day; absent = all of `reviewers`. */
+  usable?(now: Date): readonly string[];
+  /** Overload answers in the hour per reviewer · null = unreadable (then nobody is taken out). Absent = pure tests only. */
+  overloads?(sinceMs: number): ReadonlyMap<string, number> | null;
   locked?<T>(fn: () => T): T;
   /** PRs per pull (stage-capacity.yaml levers.review_refire_max_per_pull) */
   readonly maxPerPull: number;
@@ -90,14 +94,17 @@ export function reviewQueuedRefireLever(ports: QueuedRefirePorts): SelfLever {
     const s = ports.read(); if (!s) return { ok: false, why: 'review-loop state unreadable' };
     const done: string[] = []; const nowIso = now.toISOString();
     const out = (r: string) => (s.overload[r]?.streak ?? 0) >= pol.streakMax;
+    // An old queue is no proof against the reviewer picked last: it goes out only when its provider answered with an overload.
+    const usable = ports.usable?.(now) ?? ports.reviewers, overloads = ports.overloads?.(now.getTime() - 3_600_000);
+    const blamed = (r: string) => !ports.overloads || (overloads?.get(r) ?? 0) > 0;
     for (const pr of prs) {
       const keys = Object.keys(s.headRuns ?? {}).filter(k => k.startsWith(`${pr}@`));
       const reopened = keys.filter(k => s.headRuns![k]!.n >= pol.sameHeadRunMax);
       for (const k of reopened) s.headRuns![k] = { n: pol.sameHeadRunMax - 1, at: nowIso };
       const last = s.picks.filter(p => p.pr === pr).at(-1)?.reviewer;
-      const left = ports.reviewers.filter(r => r !== last && !out(r));
+      const left = usable.filter(r => r !== last && !out(r));
       let swapped = '';
-      if (last && left.length && !out(last)) { s.overload[last] = { streak: pol.streakMax, lastAt: nowIso }; swapped = ` · ${last} out → ${left.join('/')}`; }
+      if (last && left.length && !out(last) && blamed(last)) { s.overload[last] = { streak: pol.streakMax, lastAt: nowIso, swap: true }; swapped = ` · ${last} out → ${left.join('/')}`; }
       if (reopened.length || swapped) done.push(`#${pr}${reopened.length ? ` reopened ${reopened.length} key(s)` : ''}${swapped}`);
     }
     if (!done.length) return { ok: false, why: `queued PRs ${prs.map(p => `#${p}`).join(' ')}: no held key and no reviewer to swap — the queue is not the review loop's (request / dispatch)` };
@@ -135,12 +142,12 @@ export function liveAssignerRelaunch(stateRoot: string): SelfLever {
   return assignerRelaunchLever({ table: tableOf(stateRoot), loopIdOf: p.loopIdOf, fire: p.fire });
 }
 
-export function liveReviewQueuedRefire(stateRoot: string): SelfLever {
+export function liveReviewQueuedRefire(stateRoot: string, facts?: Parameters<typeof import('../elan-organ/rx-levers-bodies.js').liveReviewSwapPorts>[1], table = tableOf(stateRoot)): SelfLever {
   const b = require('../elan-organ/rx-levers-bodies.js') as typeof import('../elan-organ/rx-levers-bodies.js');
   const { loadStageCapacityLevers } = require('./live.js') as typeof import('./live.js');
-  const swap = b.liveReviewSwapPorts(stateRoot);
+  const swap = b.liveReviewSwapPorts(stateRoot, facts);
   return reviewQueuedRefireLever({
-    table: tableOf(stateRoot), maxPerPull: loadStageCapacityLevers().reviewRefireMaxPerPull, reviewers: swap.reviewers,
+    table, maxPerPull: loadStageCapacityLevers().reviewRefireMaxPerPull, reviewers: swap.reviewers, ...(swap.usable ? { usable: swap.usable } : {}), ...(swap.overloads ? { overloads: swap.overloads } : {}),
     read: () => swap.read(), write: (s) => swap.write(s as Parameters<typeof swap.write>[0]), ...(swap.locked ? { locked: swap.locked } : {}),
     policy: () => {
       try {

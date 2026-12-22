@@ -10,7 +10,7 @@ knobs:
 targets:
   lands_per_hour_min: lands_per_hour
 capacity:
-  rate_per_h: { file: '{stateRoot}/loops/throughput-controller.jsonl', jsonl: true, path: [lands] }
+  rate_per_h: { file: '{stateRoot}/loops/throughput-controller.jsonl', jsonl: true, path: [lands], stale_after_min: 60 }   # its writer (op-pulse) retired 12-18: an old row is unknown, not today's rate
   room:       { file: '{stateRoot}/loop-agents/guardian/stage-slots.json', path: [stages, land, cap] }
   # LAND-CAPACITY-AUTOSCALE ① (PIPELINE-RNR §5 · the stage's demand is its A's own row — never the guardian's echo): the land
   # graph's landable backlog (ready heads that took no slot and run no land job) and the oldest one's ready age (last-tick.json demand)

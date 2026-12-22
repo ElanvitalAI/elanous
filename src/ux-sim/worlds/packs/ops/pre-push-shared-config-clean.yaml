@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: PRE-PUSH-SHARED-CONFIG-CLEAN
+    module: src/ux-sim/sim-world/ops/pre-push-shared-config-clean.ts

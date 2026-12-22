@@ -22,6 +22,9 @@ import { verifyBeats } from '../../../loops/op-pulse-run.js';
 import type { SimWorldScenario } from '../types.js';
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', '..');
+// TC is an act-door organ since #49641/#49601-era mail gating: a beat to it is refused or becomes bus context, never a stored mail.
+// The mail-store contract is exercised with a conversational seat.
+const LEADER = 'MK';
 const RHYTHM_PATH = join(REPO_ROOT, 'graphs', 'triggers', 'op-pulse.rhythm.yaml');
 
 interface IsolatedMsgCli {
@@ -118,7 +121,7 @@ export const pulseKindScenarios: readonly SimWorldScenario[] = [
     async run(ctx) {
       const { window, nextWindow, now } = seedWindow(ctx.seed);
       const note = `seed-${ctx.seed} beat`;
-      const tokens = renderSuggestedPostTokens(window, 'TC', note);
+      const tokens = renderSuggestedPostTokens(window, LEADER, note);
       if (!tokens || tokens.slice(0, 3).join(' ') !== 'eln msg post') {
         return { ok: false, reason: 'R-PULSE-KIND-no-suggested-command', diff: `tokens=${JSON.stringify(tokens)}` };
       }
@@ -135,19 +138,19 @@ export const pulseKindScenarios: readonly SimWorldScenario[] = [
         };
       }
 
-      const mails = env.list('TC');
+      const mails = env.list(LEADER);
       const expectedBody = `[pulse ${window}] ${note}`;
       const stored = mails.find((m) => m.body === expectedBody);
-      if (!stored || stored.from !== 'OP' || stored.to !== 'TC' || stored.kind !== 'beat') {
+      if (!stored || stored.from !== 'OP' || stored.to !== LEADER || stored.kind !== 'beat') {
         return {
           ok: false,
           reason: 'R-PULSE-KIND-mail-mismatch',
-          diff: `expected from=OP to=TC kind=beat body=${expectedBody}; got=${JSON.stringify(mails)}`,
+          diff: `expected from=OP to=${LEADER} kind=beat body=${expectedBody}; got=${JSON.stringify(mails)}`,
         };
       }
 
       const verified = verifyBeats({ ledger: env.ledgerPath, window, mails, now });
-      if (!verified.ok || verified.beats.length !== 1 || verified.beats[0]?.id !== stored.id || verified.beats[0]?.to !== 'TC') {
+      if (!verified.ok || verified.beats.length !== 1 || verified.beats[0]?.id !== stored.id || verified.beats[0]?.to !== LEADER) {
         return {
           ok: false,
           reason: 'R-PULSE-KIND-verify-failed',
@@ -159,7 +162,7 @@ export const pulseKindScenarios: readonly SimWorldScenario[] = [
         ? readFileSync(env.ledgerPath, 'utf8').trim().split('\n').map((line) => JSON.parse(line) as Record<string, unknown>)
         : [];
       const row0 = ledgerRows[0];
-      const expectedBeatTag = `#${stored.id}→TC`;
+      const expectedBeatTag = `#${stored.id}→${LEADER}`;
       if (
         ledgerRows.length !== 1 ||
         row0?.goal !== 'met' ||
@@ -197,8 +200,8 @@ export const pulseKindScenarios: readonly SimWorldScenario[] = [
       const env = createIsolatedMsgCli(ctx.universeRoot, `r-pulse-unmarked-s${ctx.seed}`);
 
       // 1. Real parsed `--kind beat` mail WITHOUT the `[pulse <window>]` mark -> must pass 0 & write no ledger.
-      await env.run(['msg', 'post', '--from', 'OP', '--to', 'TC', '--kind', 'beat', '--body', `unmarked seed-${ctx.seed}`]);
-      const tcMails = env.list('TC');
+      await env.run(['msg', 'post', '--from', 'OP', '--to', LEADER, '--kind', 'beat', '--body', `unmarked seed-${ctx.seed}`]);
+      const tcMails = env.list(LEADER);
       if (tcMails.length !== 1) {
         return { ok: false, reason: 'R-PULSE-KIND-UNMARKED-store-count', diff: `tcMails=${JSON.stringify(tcMails)}` };
       }

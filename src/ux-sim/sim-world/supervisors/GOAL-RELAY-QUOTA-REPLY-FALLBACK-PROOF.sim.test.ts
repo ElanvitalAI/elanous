@@ -52,6 +52,8 @@ test('RELAY-QUOTA-REPLY-FALLBACK · split ACP notice, sticky repair brain and sh
     };
     const relay = makeBrainRelayHandler({ policy: () => policy, admission, now, token: () => 'fixture',
       tailnetPeer: () => '127.0.0.1', refOf: backend => ({ ref: backend, provider: backend }),
+      // the brain door's answer stands in: the relay moves a turn only where it says
+      next: tried => { const id = policy.order.find(x => !tried.some(y => y.id === x)); return id ? { id, why: 'door order' } : null; },
       provider: ref => ref === 'agy' ? upstream : fallback, endSession: () => 0, record: row => audit.push(row) });
     const body = (id: string, hasFallback = true) => makeHqRelayProvider('agy', {
       url: () => pin.ELANOUS_BRAIN_RELAY_URL, token: () => 'fixture', capsuleBase: () => id, log: () => {},
@@ -73,8 +75,10 @@ test('RELAY-QUOTA-REPLY-FALLBACK · split ACP notice, sticky repair brain and sh
     expect(audit).toHaveLength(1);
 
     time = reset - 1;
-    expect(livePacing(time)?.factors.agy).toBe(0);
-    expect(livePayerCurve('agy', time)).toBe(0);
+    expect(livePacing(time)?.factors[policy.backends.agy!.payer]).toBe(0);
+    // A reset belongs to this model's pool, not every pool of the parent subscription.
+    expect(livePayerCurve(policy.backends.agy!.payer, time)).toBe(0);
+    expect(livePayerCurve('agy', time)).toBeGreaterThan(0); // source: #49914 · one pool's reset leaves its sibling routable.
     await turn(body('second'), 'Check closed PR');
     expect(audit.at(-1)?.backend).toBe('spare');
     time = reset;

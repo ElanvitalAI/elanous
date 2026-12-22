@@ -1,10 +1,11 @@
+import { cancelDeskJob } from './runner.js';
 // `eln job` — GATE-DESK's first-class door (내부 문서 `GATE-INTAKE` §7): submit · status · collect · cancel for any
 // requester, dispatch (the gate-desk trigger graph's node) and run (the detached runner the desk launches).
 import type { Command } from 'commander';
 import { inferSeatFromCwdOrEnv } from '../../instance/work-root.js';
 import { effectiveInstanceRoot } from '../../instance/resolve.js';
-import { cancel, collect, TERMINAL, type Job } from './index.js';
-import { liveDeskStore, liveDispatch, liveSubmitAsk, loadJobKinds, runJobOnce } from './live.js';
+import { collect, TERMINAL, type Job } from './index.js';
+import { liveDeskStore, liveDispatch, liveSubmitAsk, loadRunnerGrace, loadJobKinds, runJobOnce } from './live.js';
 
 const line = (j: Job): string => `${j.key} · ${j.kind} · ${j.status}${j.host ? ` @${j.host}` : ''} · try ${j.attempt} · by ${j.by}${j.result ? ` · rc ${j.result.rc ?? '-'}${j.result.why ? ` (${j.result.why})` : ''}` : ''}${j.result?.receiptPath ? ` · ${j.result.receiptPath}` : ''}`;
 const params = (pairs: readonly string[]): Record<string, string> => Object.fromEntries(pairs.map((p) => {
@@ -50,11 +51,11 @@ export function registerJobCommands(program: Command): void {
       out(o.json, rows, () => rows.length ? rows.map(line).join('\n') : 'nothing to collect');
     });
   job.command('cancel <key>').option('--by <address>', 'Cancellation actor').option('--why <reason>', 'Cancellation reason').option('--json')
-    .action((key: string, o: { by?: string; why?: string; json?: boolean }) => {
+    .action(async (key: string, o: { by?: string; why?: string; json?: boolean }) => {
       const by = o.by?.trim() || inferSeatFromCwdOrEnv(process.cwd(), process.env) || 'unknown';
       if (!/^[A-Za-z0-9._-]+$/u.test(by)) throw new Error('job cancel: invalid actor address');
-      const j = cancel(liveDeskStore(effectiveInstanceRoot()), key, Date.now(), (pid) => { process.kill(pid, 'SIGTERM'); },
-        { by, ...(o.why ? { why: o.why } : {}) });
+      const j = await cancelDeskJob(liveDeskStore(effectiveInstanceRoot()), key,
+        { by, ...(o.why ? { why: o.why } : {}) }, (loadRunnerGrace() + 1) * 1000);
       out(o.json, j, () => (j ? line(j) : `no job ${key}`));
     });
   job.command('dispatch').description('One desk pass: reap lost runs · launch queued jobs inside the guardian room (detached) · gc — never waits on a run').option('--json')

@@ -139,6 +139,7 @@ describe('NEXUS-APP-DB-S1', () => {
   test('infers trigger REPLACE deletes when a later RAISE(FAIL) leaves a partial commit', () => {
     const directory = mkdtempSync(join(tmpdir(), 'app-db-partial-fail-replace-'));
     const base = manifest('notes');
+    if (!base.rpc || typeof base.rpc !== 'object') throw new Error('expected RPC declarations');
     const partialManifest = {
       ...base,
       rpc: {
@@ -176,6 +177,7 @@ describe('NEXUS-APP-DB-S1', () => {
   test('preserves the SQLite constraint error when OR ROLLBACK removes the RPC savepoint', () => {
     const directory = mkdtempSync(join(tmpdir(), 'app-db-or-rollback-'));
     const base = manifest('rollback-notes');
+    if (!base.rpc || typeof base.rpc !== 'object') throw new Error('expected RPC declarations');
     const rollbackManifest = {
       ...base,
       rpc: {

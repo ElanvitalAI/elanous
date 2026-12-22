@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FAIL-STRUCT-C35CE8F5C1AD3ED99E0C-797-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22 FAIL-STRUCT-C35CE8F5C1AD3ED99E0C-797",
+      "reason": "Repeated informational measurements keep one routed receipt per binding. Empty cohorts, peer loss, restored disk evidence and historical counts cannot create false structural repairs."
+    }
+  }
+}

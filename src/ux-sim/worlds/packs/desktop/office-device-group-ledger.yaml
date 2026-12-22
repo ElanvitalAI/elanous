@@ -1,0 +1,9 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: GOAL-OFFICE-DEVICE-GROUP-LEDGER-PROOF
+    module: src/ux-sim/sim-world/desktop/GOAL-OFFICE-DEVICE-GROUP-LEDGER-PROOF.ts
+  - id: GOAL-OFFICE-DEVICE-GROUP-LEDGER-PROOF-DUPLICATE
+    module: src/ux-sim/sim-world/desktop/GOAL-OFFICE-DEVICE-GROUP-LEDGER-PROOF.ts
+  - id: GOAL-OFFICE-DEVICE-GROUP-LEDGER-PROOF-ORPHAN
+    module: src/ux-sim/sim-world/desktop/GOAL-OFFICE-DEVICE-GROUP-LEDGER-PROOF.ts

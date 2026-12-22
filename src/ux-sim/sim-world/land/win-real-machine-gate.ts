@@ -82,9 +82,18 @@ function intakeFixture(root: string) {
 }
 
 export async function reviewIsolation(root: string) {
-  const { repo, git, main, first, clock, number, line, trainPolicy, pr, deps, paths, publishHeads, clearReview } = intakeFixture(root);
+  const { repo, git, main, first, clock, number, trainPolicy, pr, deps, paths, publishHeads, clearReview } = intakeFixture(root);
   clock.now = new Date('2027-01-01T00:00:00Z');
-  // A rejected request must park only the Windows PR, even when both are picked together.
+  // A rejected request must park only the heavy Windows PR, even when both are picked together.
+  // LAND-FAST-LANE-DEFAULT: only heavy PRs (e.g. security-4) enter lane 'review' and call reviewAskAhead.
+  git('checkout', '-q', '--detach', first);
+  mkdirSync(join(repo, 'src/secret'), { recursive: true });
+  writeFileSync(join(repo, 'src/secret/win-token.ts'), 'export const winToken = 1;\n');
+  git('add', 'src/secret/win-token.ts');
+  git('commit', '-qm', 'heavy windows secret path');
+  const reviewHead = git('rev-parse', 'HEAD');
+  const heavyPr = { ...pr, head: reviewHead, files: [...pr.files, 'src/secret/win-token.ts'] };
+  const heavyLine = `${number}|p1 head=${reviewHead}\n`;
   git('checkout', '-q', '--detach', main);
   // ps1-encoding: not-ps1 Markdown fixture
   writeFileSync(join(repo, 'notes.md'), 'notes\n');
@@ -94,22 +103,24 @@ export async function reviewIsolation(root: string) {
   const pairLane = join(root, 'review-pair.queue');
   const pair = fileQueueStore(pairLane);
   // ps1-encoding: not-ps1 paired landing queue text
-  writeFileSync(pairLane, line + `${other.number}|p1 head=${other.head}\n`);
-  publishHeads({ [number]: first, [other.number]: other.head });
+  writeFileSync(pairLane, heavyLine + `${other.number}|p1 head=${other.head}\n`);
+  publishHeads({ [number]: reviewHead, [other.number]: other.head });
   clearReview(other.number, other.head);
   const events: Record<string, unknown>[] = [];
   const holds: number[] = [];
   const train = await pickTrain({
-    queue: pair, resolve: numbers => resolveCars(numbers, paths, { ...deps, prNow: async n => n === other.number ? other : deps.prNow(n) },
+    queue: pair, resolve: numbers => resolveCars(numbers, paths, {
+      ...deps, prNow: async n => n === number ? heavyPr : n === other.number ? other : deps.prNow(n),
+    },
       undefined, undefined, {
         reviewAskAhead: async () => { throw new Error('synthetic dispatch failure'); },
         ledger: event => events.push(event),
       }),
     runTrain: async () => { throw new Error('intake only'); }, wait: async () => {},
     ledger: () => {},
-  }, trainPolicy, new Set(), new Set(), h => { if (h.head === first && h.why === 'review-request-failed') holds.push(h.pr); }, undefined, undefined, true);
-  const queued = pair.snapshot().startsWith(line);
-  return { holds, queued, boarded: train.map(c => c.pr), events, first };
+  }, trainPolicy, new Set(), new Set(), h => { if (h.head === reviewHead && h.why === 'review-request-failed') holds.push(h.pr); }, undefined, undefined, true);
+  const queued = pair.snapshot().startsWith(heavyLine);
+  return { holds, queued, boarded: train.map(c => c.pr), events, first: reviewHead };
 }
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{

@@ -21,7 +21,7 @@ export function readBatchScript(work: string, batchId: string): string {
   return `cd ${remoteHomePath(work)} 2>/dev/null || exit 0
 if [ -f batch.rc ]; then
   printf 'FLEET_BATCH_EXIT %s\n' "$(cat batch.rc)"
-  cat batch.out
+  if [ -s batch.out ]; then cat batch.out; else tail -n 1 batch.err 2>/dev/null | tail -c 400; fi
 elif [ -f batch.pid ]; then
   kill -0 "$(cat batch.pid)" 2>/dev/null || { echo '${DIED}'; tail -c 400 batch.err 2>/dev/null || true; }
 elif [ -s batch.out ]; then cat batch.out

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-IMMUNE-HEALER-BATCH-BRAIN-UNLEASED-PROOF": {
+      "expect": "green",
+      "reason": "Missing brain lease falls through real fleet supply to exactly one receipt; exhausted supply stays detected and unhealed. Process lifecycle edges are n/a: no processes are spawned.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

@@ -98,7 +98,7 @@ export function loadSimEvidencePolicy(path: string = policyFile): SimEvidencePol
   } catch { return DEFAULT_SIM_POLICY; }
 }
 
-const markerIn = (lower: string, m: string): boolean => {
+export const markerIn = (lower: string, m: string): boolean => {
   const k = m.toLowerCase();
   // an ASCII word marker («live») matches as a word only (not «deliver» · «olive»)
   return /^[a-z0-9 ]+$/u.test(k) ? new RegExp(`(^|[^a-z0-9])${k.replace(/ /gu, '\\s+')}($|[^a-z0-9])`, 'u').test(lower) : lower.includes(k);

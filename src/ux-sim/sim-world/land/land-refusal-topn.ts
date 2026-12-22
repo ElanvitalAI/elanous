@@ -68,6 +68,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       ['tsc-timeout:slots-unmeasured', 'repair', 'TC', 'code'],
       ['tsc-timeout:runner-stale', 'repair', 'TC', 'code'],
       ['tsc-timeout:no-free-slot', 'reroute', 'GUARDIAN', 'host'],
+      ['tsc-timeout', 'repair', 'TC', 'code'],
     ];
     ctx.recorder.event('refusal-ledger', { actual, expected });
     if (JSON.stringify(actual) !== JSON.stringify(expected)) {

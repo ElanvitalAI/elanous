@@ -18,5 +18,10 @@ gateway:
   egress:
     github: [github.com, api.github.com, codeload.github.com, objects.githubusercontent.com]
     packages: [registry.npmjs.org, registry.yarnpkg.com, bun.sh]
-    derp: [controlplane.tailscale.com, login.tailscale.com, derp3.tailscale.com, derp20.tailscale.com]
+    # The control plane, then the relay servers of derp_regions. A launch reads the live names from derp_map, because Tailscale renames
+    # them: derp3 and derp20 were retired names, so eight spots registered and could reach nobody (12-22). The names here are used only
+    # when the map cannot be read, and the launch then records `spot-relays-listed`.
+    derp: [controlplane.tailscale.com, login.tailscale.com, derp7e.tailscale.com, derp7f.tailscale.com, derp7g.tailscale.com, derp7h.tailscale.com, derp3e.tailscale.com, derp3f.tailscale.com, derp3g.tailscale.com, derp3h.tailscale.com, derp20b.tailscale.com, derp20c.tailscale.com, derp20d.tailscale.com]
+    derp_map: https://controlplane.tailscale.com/derpmap/default
+    derp_regions: [tok, sin, hkg]
     gcs: [storage.googleapis.com]

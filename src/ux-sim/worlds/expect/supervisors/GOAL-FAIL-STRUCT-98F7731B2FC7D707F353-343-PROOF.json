@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FAIL-STRUCT-98F7731B2FC7D707F353-343-PROOF": {
+      "expect": "green",
+      "reason": "Lost fleet host and duplicate slots defer the same head, fresh room reroutes it, a new head can use the original host.",
+      "greenSince": "2026-12-22 FAIL-STRUCT-98F7731B2FC7D707F353-343"
+    }
+  }
+}

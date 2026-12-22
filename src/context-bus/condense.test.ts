@@ -360,7 +360,7 @@ test('reads a populated context-bus journal without mutating its bytes', async (
   }
 });
 
-test('real isolated CLI drops harness-child and previews an empty candidate window without writes', () => {
+test('real isolated CLI drops harness-child and previews an empty candidate window without context writes', () => {
   const root = resolve(import.meta.dir, '../..');
   const state = mkdtempSync(join(root, 'context-condense-cli-')); dirs.push(state);
   const journal = join(state, 'surface_events.db');
@@ -378,6 +378,24 @@ test('real isolated CLI drops harness-child and previews an empty candidate wind
     JSON.stringify({ url: 'https://example.test/missing-seat' }), 'coord:channel', 'outbound']);
   db.close();
   const before = readFileSync(journal);
+  // CLI bootstrap persists its identity and one performance sample per invocation.
+  const checkState = (invocations: number) => {
+    expect(readdirSync(state).sort()).toEqual(['cli-spawn', 'identity.json', 'surface_events.db']);
+    const identity = readFileSync(join(state, 'identity.json'), 'utf8');
+    expect(JSON.parse(identity)).toEqual({
+      elanous_id: expect.stringMatching(/^[0-9A-HJKMNP-TV-Z]{26}$/u),
+      created_at: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u), schema_version: 1,
+    });
+    const ledger = join(state, 'cli-spawn');
+    const samples = readdirSync(ledger).flatMap(file => {
+      expect(file).toMatch(/^\d{8}\.jsonl$/u);
+      return readFileSync(join(ledger, file), 'utf8').trim().split('\n');
+    });
+    expect(samples).toHaveLength(invocations);
+    for (const row of samples) expect(JSON.parse(row).argv).toEqual(['context', 'condense']);
+    expect(readFileSync(journal)).toEqual(before);
+    return identity;
+  };
   const args = ['bin/elanous.mjs', `--test=${state}`, 'context', 'condense', '--since', '24h', '--dry-run'];
   const output = spawnSync(process.execPath, args, { cwd: root, encoding: 'utf8', timeout: 90_000,
     env: { ...process.env, ELANOUS_STATE_DIR: state, NODE_ENV: 'test' } });
@@ -388,14 +406,12 @@ test('real isolated CLI drops harness-child and previews an empty candidate wind
       sources: { droppedHarnessChild: { total: 2, bySeat: { 'harness-child': 2 } } } } });
   expect(markdown.join('\n')).toContain('# Long-term context memory candidates');
   expect(markdown.join('\n')).toContain('Funnel: read 3');
-  expect(readdirSync(state)).toEqual(['surface_events.db']);
-  expect(readFileSync(journal)).toEqual(before);
+  const identity = checkState(1);
   const bad = spawnSync(process.execPath, [...args, '--apply'], { cwd: root, encoding: 'utf8', timeout: 90_000,
     env: { ...process.env, ELANOUS_STATE_DIR: state, NODE_ENV: 'test' } });
   expect(bad.status).toBe(2);
   expect(bad.stderr).toContain('--apply and --dry-run cannot be combined');
-  expect(readdirSync(state)).not.toContain('context-memory');
-  expect(readFileSync(journal)).toEqual(before);
+  expect(checkState(2)).toBe(identity);
   const applied = spawnSync(process.execPath, ['bin/elanous.mjs', `--test=${state}`, 'context', 'condense', '--since', '24h', '--apply', '--json'],
     { cwd: root, encoding: 'utf8', timeout: 90_000,
       env: { ...process.env, ELANOUS_STATE_DIR: state, NODE_ENV: 'test' } });
@@ -403,6 +419,5 @@ test('real isolated CLI drops harness-child and previews an empty candidate wind
   expect(JSON.parse(applied.stdout.split('\n')[0]!)).toMatchObject({ cards: [], conflicts: 0,
     applied: { written: 0, retired: 0, decisions: [] } });
   expect(applied.stdout.trim().split('\n')).toHaveLength(1);
-  expect(readdirSync(state)).toEqual(['surface_events.db']);
-  expect(readFileSync(journal)).toEqual(before);
+  expect(checkState(3)).toBe(identity);
 }, 300_000);

@@ -12,6 +12,7 @@
 // ⛔ 「유료가 더 좋다」가 아니라 ***「유료는 품질·속도를 산다」***다.
 //    📏 2026-09-22 실측: free 라인만으로 ***생성을 뺀 전 구간이 닫힌다***.
 
+import { ossEnginesFor } from './engine-policy.js';
 import { mediaSshHost } from '../ssh/ssh-hosts.js';
 
 /** ssh 로 MLX 미디어 모델을 부를 호스트 — `ELANOUS_MEDIA_HOST` 또는 ssh-hosts.json 의 `media` 역할.
@@ -74,6 +75,9 @@ export const PROVIDERS: readonly ProviderInfo[] = [
 ];
 
 export interface Impl {
+  readonly license?: string;
+  readonly licenseUrl?: string;
+  readonly costUsd?: number;
   readonly id: string;
   readonly tier: Tier;
   /** 있는지 재는 법 — PATH 명령 · 파일 경로 · MCP 서버 id. ⛔ 「있다고 치고」 쓰지 않는다.
@@ -204,7 +208,7 @@ const mcp = (value: string) => ({ kind: 'mcp' as const, value });
 /** ⭐ `~/.claude/skills/<name>` — elanous 의 스킬 색인과 «같은 뿌리»다. */
 const skill = (value: string) => ({ kind: 'skill' as const, value });
 
-export const CAPABILITIES: readonly Capability[] = [
+const BASE_CAPABILITIES: readonly Capability[] = [
   {
     id: 'asr', what: '말을 글로 (전사)',
     impls: [
@@ -508,3 +512,8 @@ export const CAPABILITIES: readonly Capability[] = [
   },
 ];
 
+
+/** Policy-backed OSS engines are the first free rung for their capabilities. */
+export const CAPABILITIES: readonly Capability[] = BASE_CAPABILITIES.map(cap => ({
+  ...cap, impls: [...ossEnginesFor(cap.id), ...cap.impls],
+}));

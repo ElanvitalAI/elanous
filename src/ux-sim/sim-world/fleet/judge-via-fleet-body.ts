@@ -125,11 +125,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       }
       assert.equal(dispatch(3).running, 3);
       const full = dispatch(10);
-      assert.equal(full.running, 8);
+      assert.equal(full.running, hosts.length);
       assert.equal(dispatch(10).launched.length, 0);
       const active = store.list().filter(j => j.status === 'running');
       assert.deepEqual([...new Set(active.map(j => j.kind))].sort(), ['e4-evidence', 'sim-scene']);
-      assert.equal(new Set(active.map(j => j.host)).size, 8);
+      assert.equal(new Set(active.map(j => j.host)).size, hosts.length);
       assert.ok(active.every(j => j.judgeBody && j.host?.startsWith('body-')));
       const home = join(root, 'loop-agents/judge-butler');
       mkdirSync(home, { recursive: true });
@@ -141,6 +141,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         return [judge.localRoom, judge.queueDepth, judge.oldestAgeMin, judge.cap, extra];
       };
       assert.deepEqual(forecast(queue), [0, 300, 299, 80, 80]);
+      for (const job of store.list()) store.remove(job.key);
       assert.deepEqual(forecast([]), [0, 0, null, 0, 0]);
       ctx.recorder.event('judge.concurrency', { running: full.running });
       return { ok: true };

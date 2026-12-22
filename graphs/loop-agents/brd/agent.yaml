@@ -157,7 +157,8 @@ wake:
   trigger:
     condition:
       predicate: {"kind":"state-changed","parts":[{"file":"{stateRoot}/release/features.sqlite"},{"file":"{stateRoot}/release/features.sqlite-wal"}]}
-      cooldown_min: 5
+      # TRIGGER-CADENCE-FITS (12-22): one run takes 10.2 min · 5 really ran every 45 min
+      cooldown_min: 20
       max_wait_min: 30
       on_max_wait: fire
   failure: { goal_deadline_min: 30, max_attempts: 2, backoff_sec: [120] }

@@ -28,6 +28,9 @@ sweep:
   # 몇 대를 한 번에 재나 · ssh 한 번의 시계
   concurrency: 8
   probe_timeout_s: 40
+  # Capsule folder cleanup starts after the last measurement and runs apart from it, one at a time, for at most this long.
+  # Source: 12-22 16:40 msb1, over 100 s for 12 folders at load 52. 30 min leaves room for more folders and still ends a hung `du`.
+  cleanup_timeout_s: 1800
   # pregate 원격 실행과 같은 PATH 앞머리(src/self-implement/gate-remote.ts) — 점검이 손님보다 너그러우면 가짜 초록이 된다
   path_prefix: '$HOME/.bun/bin:/opt/homebrew/bin'
 
@@ -58,3 +61,9 @@ checks:
   # RESOURCE-READINESS-CONTRACT gate_runtime (12-21 pregate auto 가 공식 guard 없는 호스트를 골라 OFFICIAL_GUARD_MISSING RED) —
   # RES pregate(seat-state/RES/tools/pregate.py runtime binding)가 실행하는 파일들(HOME 기준). base 판정이 아니다 — pregate lane 이 요구한다.
   gate_runtime: { required: false, files: [.bun/bin/bun, elanous-hq/seat-state/OP/tools/hq-find-guard/bin/bun, elanous-hq/seat-state/K-EAST/tools/heavy-slot.py] }
+
+# Windows workers enter only these lanes; POSIX gate-host facts do not apply.
+platforms:
+  windows:
+    required: [ssh, platform, bun, node, git, repo, repo_fresh, disk, memory, clock, defender, long_paths]
+    purposes: [review, mission]

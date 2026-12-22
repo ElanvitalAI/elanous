@@ -1,0 +1,7 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: GOAL-SUBAGENT-CAPSULE-CLEANUP-RECEIPT-PROOF
+    module: src/ux-sim/sim-world/fleet/subagent-cleanup-receipt.ts
+  - id: SUBAGENT-CAPSULE-CLEANUP-RECEIPT-LIGHT
+    module: src/ux-sim/sim-world/fleet/subagent-cleanup-receipt.ts

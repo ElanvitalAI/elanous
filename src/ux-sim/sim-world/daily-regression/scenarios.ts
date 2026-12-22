@@ -258,7 +258,8 @@ const dr04: DailyRegressionScenario = {
         mkdirSync(join(home, 'elanous-hq', 'seat-state', 'OP'), { recursive: true });
         const seatCwd = join(home, 'elanous-hq', 'seats', 'OP');
         mkdirSync(seatCwd, { recursive: true });
-        const add = await cli(['add', 'feedback', 'dr04-seat-proof', 'quickpass publish order stands'], elsewhere, state, { HOME: home, ELANOUS_TRACK: 'OP' });
+        // Isolated CLI launches ignore inherited seat identity (#43475). Name the store explicitly.
+        const add = await cli(['add', '--seat', 'OP', '--from', 'OP', 'feedback', 'dr04-seat-proof', 'quickpass publish order stands'], elsewhere, state, { HOME: home });
         c.eq('seat: memory add rc', add.exitCode, 0);
         c.ok('seat: store file written', existsSync(join(state, 'elanous', 'memory', 'seats', 'OP', 'dr04-seat-proof.md')));
         const index = await cli(['seat-index', 'OP'], elsewhere, state, { HOME: home });
@@ -362,7 +363,7 @@ const dr06: DailyRegressionScenario = {
     const c = checks();
     const store = emptyStore();
     seedRequirements(store, { delegated: [overdueMail(101), overdueMail(102), overdueMail(103)] }, '2026-11-23T21:03:26.000Z');
-    seedRequirements(store, { directives: [{ turnId: 'ceo-new', text: 'Make 0.3.35 green today' }] }, T0.toISOString());
+    seedRequirements(store, { directives: [{ turnId: 'ceo-new', human: true, text: 'Make 0.3.35 green today' }] }, T0.toISOString());
     const decision = decideTurnEnd(store, { now: T0, waitState: () => 'expired' });
     c.eq('re-injection items (CEO first, ≤3)', decision.continuation?.items.map((item) => item.requirementId), ['ceo:ceo-new', 'req:msg:103', 'req:msg:102']);
     c.eq('re-injection head line', decision.continuation?.text.split('\n')[0], '[requirement-loop] 3 of 4 open requirements, newest CEO items first:');
@@ -422,7 +423,7 @@ const dr08: DailyRegressionScenario = {
   async run(ctx) {
     const c = checks();
     // Unix socket paths are length-limited: the server root is a short temp dir, removed after the run.
-    const root = mkdtempSync(join(tmpdir(), 'dr08-els-'));
+    const root = mkdtempSync(join(tmpdir(), 'dr08-'));
     const killed: string[] = [];
     let n = 0;
     const started = await startElsServer({ stateRoot: root, spawn: (_command, _cwd, title): ElsPty => {
@@ -440,7 +441,9 @@ const dr08: DailyRegressionScenario = {
     });
     try {
       const owner = { op: 'auth', token: readFileSync(join(root, 'els', 'owner-token'), 'utf8').trim() };
-      const seatTab = JSON.parse((await ask({ op: 'new', ws: 'W', cwd: '/w', command: ['sh'], title: 'JUD-A' })).message) as { pane: string };
+      // A title alone leaves the tab unowned (#39999). Register a real hand-owned tab.
+      const seatTab = JSON.parse(started.core.newPane({ ws: 'W', cwd: '/w', command: ['sh'], title: 'JUD-A',
+        ownerSeat: 'JUD-A', parent: { kind: 'hand', seat: 'JUD-A', workspaces: ['W'] } }).message) as { pane: string };
       c.eq('seat-set OP', (await ask({ op: 'seat-set', seat: 'OP' }, owner)).exitCode, 0);
       const opTab = JSON.parse((await ask({ op: 'new', ws: 'W', cwd: '/w', command: ['sh'], title: 'OP' }, owner)).message) as { pane: string };
       const listed = JSON.parse((await ask({ op: 'ls' })).message) as { panes: Array<{ pane: string; tab: string }> };
@@ -485,9 +488,10 @@ const dr11: DailyRegressionScenario = {
   title: 'graph run → els tab shows the graph-view widget (spinner moves, ✓ marks), good run closes, failed run stays ✗',
   async run(ctx) {
     const c = checks();
-    const root = mkdtempSync(join(tmpdir(), 'dr11-els-'));
+    const root = mkdtempSync(join(tmpdir(), 'dr11-'));
     const started = await startElsServer({ stateRoot: root, spawn: (): ElsPty => { throw new Error('no pty'); },
-      childTabs: { tabAfterMs: 1_200, closeDelayMs: 1_500, tickMs: 250 } });
+      // #39957 selects the dashboard on large panes. DR11 exercises the compact widget.
+      childTabs: { tabAfterMs: 1_200, closeDelayMs: 1_500, tickMs: 250, paneSize: () => ({ cols: 100, rows: 30 }) } });
     if ('exitCode' in started) { rmSync(root, { recursive: true, force: true }); return { ok: false, diff: `els server did not start: ${started.message}` }; }
     const socket = elsSocketPath(root);
     const producer = wireElsGraphProducer({ ws: 'OP', socketPath: socket, request: requestEls,
@@ -546,7 +550,7 @@ const dr12: DailyRegressionScenario = {
   title: 'els server: a 12-panelist fan-out graph in a large tab draws 12 cards, a consensus gauge, a moving spinner; a small pane keeps the compact widget',
   async run(ctx) {
     const c = checks();
-    const root = mkdtempSync(join(tmpdir(), 'dr12-els-'));
+    const root = mkdtempSync(join(tmpdir(), 'dr12-'));
     let size = { cols: 130, rows: 40 };
     const started = await startElsServer({ stateRoot: root, spawn: (): ElsPty => { throw new Error('no pty'); },
       childTabs: { tabAfterMs: 100, closeDelayMs: 60_000, tickMs: 120, paneSize: () => size, colorMode: 'none' } });

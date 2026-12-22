@@ -1,0 +1,12 @@
+apiVersion: elanous/v1
+kind: Union
+metadata: { name: schema-smoke }
+spec:
+  goal: Validate a scoped Union declaration without launching members.
+  scope: { paths: [src/kit/**], risk: low }
+  bodies:
+    editor: { needs: { verbs: [make], level: L2a, brain: code }, only: [subagent] }
+  topology:
+    pattern: map-reduce
+    map: { body: editor, over: { glob: 'src/kit/**/*.ts' } }
+    reduce: { strategy: concat }

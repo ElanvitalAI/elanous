@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CAPSULE-FLEET-SPOT-MULTIHOST-UNION-LIVE-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21 guardian captain placement",
+      "reason": "Six concurrent capsule dispatches fill three spots without direct readiness probes. Placement proof; end-to-end acceptance is covered by GOAL-CAPSULE-UNION-LIVE-ACCEPT-AND-PACK-PROOF."
+    },
+    "supervisors/GOAL-CAPSULE-FLEET-SPOT-MULTIHOST-UNION-LIVE-RECLAIM": {
+      "expect": "green",
+      "greenSince": "2026-12-21 guardian captain placement",
+      "reason": "Lost spot is excluded; the slice is re-placed only after the existing lease fence settles."
+    },
+    "supervisors/GOAL-CAPSULE-FLEET-SPOT-MULTIHOST-UNION-LIVE-BUSY": {
+      "expect": "green",
+      "greenSince": "2026-12-21 guardian captain placement",
+      "reason": "A full common room returns busy without launching or falling back locally."
+    },
+    "supervisors/GOAL-CAPSULE-FLEET-SPOT-MULTIHOST-UNION-LIVE-STALE": {
+      "expect": "green",
+      "greenSince": "2026-12-21 guardian captain placement",
+      "reason": "A readiness row from an earlier health generation cannot admit a spot."
+    },
+    "supervisors/GOAL-CAPSULE-FLEET-SPOT-MULTIHOST-UNION-LIVE-BUNDLE": {
+      "expect": "green",
+      "greenSince": "2026-12-21 guardian captain placement",
+      "reason": "Missing capability measurements block both B-FLEET and B-MISSION placement."
+    },
+    "supervisors/GOAL-CAPSULE-FLEET-SPOT-MULTIHOST-UNION-LIVE-RACE": {
+      "expect": "green",
+      "greenSince": "2026-12-21 guardian captain placement",
+      "reason": "A concurrent claim between selection and dispatch queues work without poisoning the host."
+    }
+  }
+}

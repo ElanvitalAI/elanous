@@ -1,0 +1,9 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SUBAGENT-DENSITY-GOVERNOR-PROOF": { "expect": "green", "greenSince": "SUBAGENT-DENSITY-GOVERNOR", "reason": "16 GiB spot admits five measured 3 GiB tasks; sixth queues and drains on completion." },
+    "supervisors/SUBAGENT-DENSITY-MEMORY-SPIKE": { "expect": "green", "greenSince": "SUBAGENT-DENSITY-GOVERNOR", "reason": "Fresh low headroom blocks admission while a task runs; recovery drains the queue." },
+    "supervisors/SUBAGENT-DENSITY-STALE-SAMPLE": { "expect": "green", "greenSince": "SUBAGENT-DENSITY-GOVERNOR", "reason": "Expired guardian measurements queue instead of using guessed costs." },
+    "supervisors/SUBAGENT-DENSITY-HOST-LOSS": { "expect": "green", "greenSince": "SUBAGENT-DENSITY-GOVERNOR", "reason": "An unhealthy spot host admits no new subagent." }
+  }
+}

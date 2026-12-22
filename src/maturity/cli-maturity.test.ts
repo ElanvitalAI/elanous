@@ -1,9 +1,10 @@
-import { describe, expect, test } from 'bun:test';
+import { afterAll, describe, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Command } from 'commander';
 import { spawn } from 'node:child_process';
+import { llmModeBeforeIndex } from './llm-mode-before-index';
 import { program } from '../index';
 import { buildUserConfig, parseCliHelpRole } from '../user-config';
 import { FEATURE_MATURITY } from './feature-maturity';
@@ -14,6 +15,12 @@ function helpNames(command: Command): string[] {
   const start = lines.findIndex(line => line.trim() === 'Commands:');
   return lines.slice(start + 1).filter(line => /^  [a-z]/.test(line)).map(line => line.trim().split(/[\s|]+/)[0]!).filter(name => name !== 'help');
 }
+
+// Importing the CLI entry pins the test-instance LLM mode; restore it for later files in this process.
+afterAll(() => {
+  if (llmModeBeforeIndex === undefined) delete process.env.ELANOUS_LLM_MODE;
+  else process.env.ELANOUS_LLM_MODE = llmModeBeforeIndex;
+});
 
 const commands = program.commands;
 const grades = FEATURE_MATURITY.cliRoot;

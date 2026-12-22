@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/GOAL-OFFICE-HELPDESK-SELF-HEAL-RECIPE-PROOF": {
+      "expect": "green",
+      "reason": "Signed helpdesk entry and persisted receipt: PROOF",
+      "greenSince": "2026-12-21"
+    },
+    "desktop/GOAL-OFFICE-HELPDESK-SELF-HEAL-RECIPE-UNKNOWN": {
+      "expect": "green",
+      "reason": "Signed helpdesk entry and persisted receipt: UNKNOWN",
+      "greenSince": "2026-12-21"
+    },
+    "desktop/GOAL-OFFICE-HELPDESK-SELF-HEAL-RECIPE-UAC": {
+      "expect": "green",
+      "reason": "Signed helpdesk entry and persisted receipt: UAC",
+      "greenSince": "2026-12-21"
+    },
+    "desktop/GOAL-OFFICE-HELPDESK-SELF-HEAL-RECIPE-MISMATCH": {
+      "expect": "green",
+      "reason": "Signed helpdesk entry and persisted receipt: MISMATCH",
+      "greenSince": "2026-12-21"
+    },
+    "desktop/GOAL-OFFICE-HELPDESK-SELF-HEAL-RECIPE-NO-FACTS": {
+      "expect": "green",
+      "reason": "Signed helpdesk entry and persisted receipt: NO-FACTS",
+      "greenSince": "2026-12-21"
+    },
+    "desktop/GOAL-OFFICE-HELPDESK-SELF-HEAL-RECIPE-HOST-LOSS": {
+      "expect": "green",
+      "reason": "Signed helpdesk entry and persisted receipt: HOST-LOSS",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

@@ -15,6 +15,8 @@ import { elsSocketPath, startElsServer } from '../els/server.js';
 import { mockSeatPtySequence } from '../ux-sim/mock-seat-pty-sequence.js';
 
 const BIN = join(import.meta.dir, '..', '..', 'bin', 'elanous.mjs');
+// Source: els-attach-pty.test.ts SOCKET_SAFE_TMP — holder sockets need room below the platform path limit.
+const SOCKET_SAFE_TMP = tmpdir().length > 40 ? '/tmp' : tmpdir();
 const cleanups: (() => Promise<void> | void)[] = [];
 /** afterEach 정리 — cleanups 전량 실행(런너 자격 process.env 원복 포함). 이름이 env 원복을 말해
  *  정리 짝으로 인식된다(출처: r12·r13 게이트 interference-ratchet RED · RES/evidence/PREGATE-RED/39576-331ca37b35-*
@@ -33,7 +35,7 @@ function splitBytes(s: string): Uint8Array[] {
 }
 
 test('e2e: complete-syllable UTF-8 fragment reassembly + 50-char burst through els attach → zero loss, raw evidence (완성 음절 조각 복원+낱타 한정 표기 · OP #130281)', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'els-e2e-hangul-split-'));
+  const root = mkdtempSync(join(SOCKET_SAFE_TMP, 'els-e2e-hangul-split-'));
   cleanups.push(() => rmSync(root, { recursive: true, force: true }));
   const started = await startElsServer({ stateRoot: root });
   if ('exitCode' in started) throw new Error(started.message);
@@ -65,7 +67,7 @@ test('e2e: complete-syllable UTF-8 fragment reassembly + 50-char burst through e
     args: [BIN, '--test-state-dir', '{root}', 'side', 'attach', pane],
     root, rows: 20, cols: 220,  // 50자 한글 연타(너비 100) + 셸 프롬프트·에코 여유 — 줄바꿈으로 흩어짐 판정이 흐려지지 않게 충분히 넓게
     artifactPath,
-    ready: { label: 'attached', timeoutMs: 30_000, until: (screen) => screen.includes('ctrl+b q 분리') && screen.includes('$') }, // 출처: #37153 live PTY readiness bound
+    ready: { label: 'attached', timeoutMs: 30_000, until: (screen) => screen.includes('ctrl+b q detach') && screen.includes('$') }, // 출처: #37153 live PTY readiness bound
     steps: [
       {
         // E1: «ㅎ ㅏ ㄴ» 자모 + «한» — UTF-8 3바이트를 1바이트씩 분할 주입.
@@ -80,7 +82,8 @@ test('e2e: complete-syllable UTF-8 fragment reassembly + 50-char burst through e
         label: 'byte-split-enter',
         chunks: ['\r'],
         // 셸 반응(명령 실행) 원문 — «ㅎㅏㄴ» 을 명령으로 실행한 오류 메시지가 화면에 뜬다.
-        until: (screen) => screen.includes('command not found') && screen.includes('ㅎㅏㄴ'),
+        // /bin/sh diagnostics differ between dash and bash: require the same command's error on one line.
+        until: (screen) => screen.split('\n').some(line => /ㅎㅏㄴ: (?:command )?not found\s*$/.test(line)),
         timeoutMs: 10_000,
       },
       {
@@ -121,7 +124,7 @@ test('e2e: complete-syllable UTF-8 fragment reassembly + 50-char burst through e
 // 넣으면 실제 U+FFFD 가 «화면에» 생겨야 한다 — 위 (3) not.toContain(U+FFFD) 금지가 깨진 화면을 실제로 잡는다는
 // 검출 방향 증명. 조용히 사라지면(유실) 이 시험도 빨강이다. 첫 시험과 별도 우주(서버·pane)에서 돈다.
 test('e2e negative control: deliberately truncated UTF-8 → real U+FFFD visible on attach screen', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'els-e2e-hangul-ufffd-'));
+  const root = mkdtempSync(join(SOCKET_SAFE_TMP, 'els-e2e-hangul-ufffd-'));
   cleanups.push(() => rmSync(root, { recursive: true, force: true }));
   const started = await startElsServer({ stateRoot: root });
   if ('exitCode' in started) throw new Error(started.message);
@@ -145,7 +148,7 @@ test('e2e negative control: deliberately truncated UTF-8 → real U+FFFD visible
     args: [BIN, '--test-state-dir', '{root}', 'side', 'attach', pane],
     root, rows: 20, cols: 220,
     artifactPath,
-    ready: { label: 'attached', timeoutMs: 30_000, until: (screen) => screen.includes('ctrl+b q 분리') && screen.includes('$') }, // 출처: #37153 live PTY readiness bound
+    ready: { label: 'attached', timeoutMs: 30_000, until: (screen) => screen.includes('ctrl+b q detach') && screen.includes('$') }, // 출처: #37153 live PTY readiness bound
     steps: [
       {
         // 잘린 «한» 앞 2바이트(ED 95) 뒤 비지속 바이트 'B'(0x42) — 스트림 디코드가 붕괴를 실제 U+FFFD 로 드러낸다.

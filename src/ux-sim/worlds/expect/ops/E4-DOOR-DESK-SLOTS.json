@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/E4-DOOR-DESK-SLOTS": {
+      "expect": "green",
+      "reason": "A desk-reserved evidence run locks one of the slots the desk counted on that host, not one of the static two.",
+      "greenSince": "2026-12-22"
+    }
+  }
+}

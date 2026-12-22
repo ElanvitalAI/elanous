@@ -1,0 +1,8 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-M5-ORGAN-IDLE-60M-NO-STOP-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-M5-ORGAN-IDLE-60M-NO-STOP-PROOF.ts }
+  - { id: GOAL-M5-ORGAN-IDLE-60M-NO-STOP-PROOF-HOST-WAIT, module: src/ux-sim/sim-world/supervisors/GOAL-M5-ORGAN-IDLE-60M-NO-STOP-PROOF.ts }
+  - { id: GOAL-M5-ORGAN-IDLE-60M-NO-STOP-PROOF-SOURCE-OUTAGE, module: src/ux-sim/sim-world/supervisors/GOAL-M5-ORGAN-IDLE-60M-NO-STOP-PROOF.ts }
+  - { id: GOAL-M5-ORGAN-IDLE-60M-NO-STOP-PROOF-BLOCKED-HANDOFF, module: src/ux-sim/sim-world/supervisors/GOAL-M5-ORGAN-IDLE-60M-NO-STOP-PROOF.ts }
+  - { id: GOAL-M5-ORGAN-IDLE-60M-NO-STOP-PROOF-BLOCKED-LIVE-PEER, module: src/ux-sim/sim-world/supervisors/GOAL-M5-ORGAN-IDLE-60M-NO-STOP-PROOF.ts }

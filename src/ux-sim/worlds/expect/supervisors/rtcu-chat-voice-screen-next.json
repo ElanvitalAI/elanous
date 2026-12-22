@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-RTCU-CHAT-VOICE-SCREEN-NEXT-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "One completed explicit voice command enters the real consent gate and fake-brain run without Send, yielding exactly one done card. Draft, ordinary speech, missing host and declined consent do not run."
+    }
+  }
+}

@@ -61,6 +61,8 @@ export interface RollbackRx {
 
 export interface RailWatchRollbackPolicy {
   enabled: boolean;
+  /** false = a confirmed regression only raises the card. */
+  auto: boolean;
   /** Extra smoke runs on the same build that must fail again before a rollback (a flake never rolls back). */
   confirmReads: number;
   maxPerDay: number;
@@ -70,6 +72,8 @@ export interface RailWatchRollbackPolicy {
   /** The next tick must verify within this many minutes (the Rx row's verify_by). */
   verifyMin: number;
   timeoutBackoffMin?: number;
+  /** Smokes that raise a card but never roll back alone. */
+  cardOnly?: readonly string[];
 }
 
 export interface RailWatchDeps {
@@ -150,6 +154,7 @@ const MIN_MS = 60_000; // not-policy: unit conversion
 /** Why a confirmed regression is NOT rolled back (null = roll back). */
 export function rollbackRefusal(p: RailWatchRollbackPolicy, st: RailWatchState, sha: string, source: string | null, nowMs: number): string | null {
   if (!p.enabled) return 'rollback disabled (rail-watch.yaml)';
+  if (!p.auto) return 'automatic rollback is off (rail-watch.yaml rollback.auto)';
   if (source === null || !new RegExp(p.railSourcePattern).test(source)) return `not a rail install (source ${source ?? 'unreadable'}) — a person's install is never rolled back`;
   const rx = st.rx ?? [];
   if (rx.some(r => r.sha === sha)) return 'already rolled back once for this build';
@@ -228,7 +233,8 @@ export function tickRailWatch(d: RailWatchDeps): RailWatchResult {
   if (p && d.rollback) {
     if (d.railBusy?.()) return { status: 'rail-busy', sha, prev: st.sha };
     if (d.installedSha() !== sha) return { status: 'unknown-sha', sha, prev: st.sha };
-    const why = rollbackRefusal(p, st, sha, d.installSource?.() ?? null, d.now().getTime());
+    const why = failed.every(f => p.cardOnly?.includes(f.id)) ? `card only for ${failed.map(f => f.id).join(', ')} (rail-watch.yaml)`
+      : rollbackRefusal(p, st, sha, d.installSource?.() ?? null, d.now().getTime());
     if (why) rollbackSkipped = why;
     else {
       const r = d.rollback();

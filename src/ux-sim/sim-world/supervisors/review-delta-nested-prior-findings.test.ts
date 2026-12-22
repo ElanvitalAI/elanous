@@ -49,7 +49,7 @@ describe('REVIEW-DELTA-NESTED-PRIOR-FINDINGS', () => {
     const prior = base(['X 결함', 'Y 결함']);
     expect(assessDeltaReview(review(['DELTA-FINDING 1: FIXED', 'DELTA-FINDING 2: OPEN | z']), prior, true))
       .toMatchObject({ valid: true, mustFix: ['앞 지적(직전 head must #2): Y 결함 — 근거: z'] });
-    expect(assessDeltaReview(review(['DELTA-FINDING 1: FIXED']), prior, true)).toEqual({ valid: false, reason: 'delta-assessment-incomplete' });
+    expect(assessDeltaReview(review(['DELTA-FINDING 1: FIXED']), prior, true)).toEqual({ valid: false, reason: 'delta-assessment-incomplete', deltaAssessmentInvalid: [] });
   });
 
   test('scene passes across seeds and both engines', async () => {

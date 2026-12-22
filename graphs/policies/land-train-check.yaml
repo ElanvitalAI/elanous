@@ -2,6 +2,7 @@ check:
   # Hosts for the tsc preflight of the combined commit (space list · the guardian's hosts.pregate fact when empty).
   tsc_hosts: ''
   timeout_sec: 1800
+  kill_grace_sec: 10          # SIGTERM -> SIGKILL grace for child processes inside a shard deadline
   # v2 map-reduce: the combined check runs as these shards in parallel, each placed on a pool host (tsc_hosts · round robin past
   # the hosts the supervisor moved off). A shard on a spot host that is preempted = unmeasured, never red.
   shards: [ratchet, tsc, isolation]

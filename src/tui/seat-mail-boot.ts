@@ -22,7 +22,7 @@ import {
   formatSeatMailPrompt,
 } from './seat-mail-plan.js';
 
-export { readOpRolePackBootPrompt, readSeatHandoffBootPrompt } from '../seat/seat-handoff-boot.js';
+export { readOpOpsRulesBootPrompt, readOpRolePackBootPrompt, readSeatHandoffBootPrompt } from '../seat/seat-handoff-boot.js';
 // ELN-PLAN-WIRE-SEAT plan wiring lives in seat-mail-plan.ts (size-contract: 600-line module limit); importers keep this path.
 export * from './seat-mail-plan.js';
 // size-contract: src/tui 는 dashboard 모듈을 import 하지 않는다(chat 계약 import 는 허용 —

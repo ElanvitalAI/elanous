@@ -119,8 +119,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         if (o.acted.some(a => a.includes('watchers-check'))) return fail('R-acted', `seed ${seed}: ${JSON.stringify(o.acted)}`);
         if (JSON.stringify(o.watchers) !== '["loop:watchers-check:OK"]') return fail('R-beat', `seed ${seed}: ${JSON.stringify(o.watchers)}`);
         if (JSON.stringify(o.watchersBlind) !== '["loop:watchers-check:OK","watchers-check:DEAD"]') return fail('R-beat-control', `seed ${seed}: ${JSON.stringify(o.watchersBlind)}`);
-        // L — the live trigger: past SLA → one card to OP → escalated (the incident as before)
-        if (JSON.stringify(o.posts) !== '["OP:loop-exception:release-traffic:2026-11-28T02:20:00.000Z"]') return fail('L-card', `seed ${seed}: ${JSON.stringify(o.posts)}`);
+        // L — the live trigger: past SLA → one card to TC (delegated loop-exception owner) → escalated (the incident as before)
+        if (JSON.stringify(o.posts) !== '["TC:loop-exception:release-traffic:2026-11-28T02:20:00.000Z"]') return fail('L-card', `seed ${seed}: ${JSON.stringify(o.posts)}`);
         if (o.cases['loop:release-traffic@2026-11-28T02:20:00.000Z'] !== 'detected>escalated') return fail('L-case', `seed ${seed}: ${JSON.stringify(o.cases)}`);
         if (o.retries.length) return fail('L-retry', `seed ${seed}: ${JSON.stringify(o.retries)}`);
         if (o.unnormalized?.open !== 1 || JSON.stringify(o.unnormalized.ids) !== '["loop:release-traffic@2026-11-28T02:20:00.000Z"]') return fail('guardian-kpi', `seed ${seed}: ${JSON.stringify(o.unnormalized)}`);

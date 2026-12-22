@@ -20,8 +20,9 @@ import {
 import { SeatRequestError, type SeatRequestReceipt, type SeatSummary } from '@/lib/daemon-client';
 import { debugLog } from '@/lib/debug';
 import { randomId } from '@/lib/random-id';
-import { createAddresseeGate } from '../../../../../src/voice/addressee';
-import { parseScreenCommand, type ScreenChatGate } from '@/lib/chat-screen-gate';
+import { createBrowserVoiceRouter } from '@/lib/browser-voice-command';
+import { useIsDesktopApp } from './use-stage-link';
+import { parseScreenCommand, submitDictatedScreenTask, type ScreenChatGate } from '@/lib/chat-screen-gate';
 
 const INPUT_PERSIST_DEBOUNCE_MS = 300;
 const EMPTY_ATTACHMENTS: AttachmentMeta[] = [];
@@ -200,7 +201,12 @@ export function ChatInput({
 }: Props) {
   // True while the draft holds dictated text (on-device recognition first); a manual edit does not clear it.
   const voiceDraftRef = useRef(false);
-  const voiceAddressee = useRef(createAddresseeGate('mic'));
+  const desktop = useIsDesktopApp();
+  const voiceRouter = useRef(createBrowserVoiceRouter(line => {
+    debugLog('voice.browser', { action: 'expand' });
+    // The desktop's existing browser-widget transport.
+    console.info(line);
+  }));
   const { client, config, sessionId } = useDaemon();
   const [seats, setSeats] = useState<SeatSummary[]>([]);
   const [seatReceipts, setSeatReceipts] = useState<SeatRequestReceipt[]>([]);
@@ -472,10 +478,18 @@ export function ChatInput({
     let trimmed = text.trim();
     // Hosts without the optional RTCU adapter still must not turn ambient dictation into a chat action.
     if (voiceDraftRef.current && !screenGate) {
-      const decision = voiceAddressee.current.decide(trimmed);
-      if (decision.kind !== 'command') {
-        setSeatError(decision.kind === 'unknown'
-          ? 'Say “Elanous” followed by your instruction.' : 'Background conversation — no action taken.');
+      const decision = voiceRouter.current({ kind: 'final', text: trimmed }, desktop);
+      if (decision.kind === 'ignored') {
+        setSeatError(decision.message);
+        return;
+      }
+      if (decision.kind === 'browser') {
+        voiceDraftRef.current = false;
+        setValue('');
+        valueRef.current = '';
+        userEditedRef.current = false;
+        clearSnapshot(persistKey);
+        setSeatError('');
         return;
       }
       text = trimmed = decision.text;
@@ -1047,7 +1061,12 @@ export function ChatInput({
             (backup tag archive/pwa-pre-minimal-20261117). */}
         <div className="flex shrink-0 items-center gap-0.5 pb-1" data-elanous-composer-tools>
           <FileAttachButton onAttached={onAttached} chatLimits onLocalFiles={onLocalFiles} />
-          <KoreanDictation key={sessionId} disabled={disabled || seatPending} onTranscript={(text) => {
+          <KoreanDictation key={sessionId} disabled={disabled || seatPending} onTranscript={async (text) => {
+            try {
+              if (await submitDictatedScreenTask(screenGate, text, valueRef.current)) return;
+            } catch {
+              setSeatError('Screen task could not finish. Your words are kept below; check the result before retrying.');
+            }
             userEditedRef.current = true;
             voiceDraftRef.current = true;
             setValue((draft) => draft.trim() ? `${draft.trimEnd()} ${text}` : text);

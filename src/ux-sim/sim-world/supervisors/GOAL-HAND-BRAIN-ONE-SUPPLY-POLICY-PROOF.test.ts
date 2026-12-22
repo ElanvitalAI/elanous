@@ -27,11 +27,13 @@ test('Guardian convergence → catalog launch, DSP admission and one audited mix
     expect(loaded.errors).toEqual([]);
     const decision = decideLlmAccounts({ loaded, state: null, events: [], now: new Date(now) });
     const { caps, prepaidBudgets } = packPacingCaps();
-    const agy = Object.keys(loaded.pack!.acpWindows!).find(p => policy.payers['agy-hand'] === p)!;
+    const agy = Object.keys(loaded.pack!.acpWindows!).find(p => policy.payers['agy-hand']?.split(':')[0] === p)!;
     const hands = loadHandsModels(), spawnPolicy = loadHandSpawnPolicy();
     const fuel = loadClaudeHandsPolicy();
     const tick = async (out = false, handAccount: string | null = null) => {
-      const events = Object.entries(caps).map(([id, cap]) => {
+      // Separate pools require explicit usage evidence; a parent window cannot identify a model's capacity.
+      const poolCaps = Object.fromEntries(Object.values(policy.payers).filter(p => p.startsWith(agy + ':')).map(p => [p, caps[agy]]));
+      const events = Object.entries({ ...caps, ...poolCaps }).map(([id, cap]) => {
         const [provider, account = 'window'] = id.split(':');
         const burn = handAccount && provider === fuel.participation?.payer ? 0 : out ? 1 : provider === agy ? 0.05 : provider === CODEX_PROVIDER ? 0.45 : 1;
         return { provider: provider!, account, status: 'ok', usedPercent: cap === null ? null : cap * burn,

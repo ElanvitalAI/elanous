@@ -110,7 +110,7 @@ describe('tab screen at height 24: fixed header · history window · position ·
     const f = historyFrame(snap(), 100, 24, { entries: historyEntries(many, 'DSP', null, UTC), scroll: initialHistoryScroll, scale: '스케일: capsules 3', letters: true });
     // ELAN-VIEW-UX-1209: header card · KPI chips · the one blocker line · 30-minute windows (a heading each) · one icon row per fact
     expect(f.lines.length).toBe(24);
-    expect(f.lines[0]).toBe('● DSP · dispatcher [● 살아 있음]');
+    expect(f.lines[0]).toBe('● DISPATCH LEAD · dispatcher [● 살아 있음]');
     expect(f.lines[1]).toBe('  두뇌 기본 · 다음 틱 8분 뒤 · 우편 미답 1 · 공간 SUP · L0 OP · level live');
     expect(f.lines[2]).toBe('  KPI [✕ land rate 2/h]');
     expect(f.lines[3]).toBe('  ⚠ KPI 위반 · land rate 2/h');

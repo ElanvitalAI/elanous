@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-IMMUNE-LOOP-FAILURE-TO-TRIGGER-OWNER-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Synthetic failure intake and sweep persist each registered trigger owner and exactly one request; repeated evidence/count and proof closure survive. Existing supply and HEAL routing stay intact. Removing registry-owner routing makes this scene RED. Process lifecycle setsid, double-fork, sync-busy, reaper, windows and inherited-fd: n/a; this change routes ledger records and starts no processes."
+    }
+  }
+}

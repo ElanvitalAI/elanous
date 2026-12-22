@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-BROWSER-EXT-PERMISSION-REVIEW-SCREEN-PROOF": {
+      "expect": "green",
+      "reason": "Risk permissions highlighted; one confirmation before load, cancellation and dialog failure leave no installation.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

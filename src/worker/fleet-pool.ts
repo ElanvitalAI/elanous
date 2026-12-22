@@ -17,11 +17,15 @@
 // 세 얼굴: 관측 = snapshot() (live by body/host · queued · leases · delivered · notifications per task · parent tokens · re-dispatch ·
 //          reclaimed · preempted · duplicates) · 판단 근거 = graphs/policies/fleet-pool.yaml ⊕ the body facts ⊕ the account gate ·
 //          수복과 인계 = re-dispatch from checkpoint · one failure notification after max_redispatch / timeout / unserved wait.
+import { atLeast } from './work-limits.js';
 import { bodyFitScore, loadBodyHandlerPolicy, mixBodyFallback } from '../graph-runner/body-handler.js';
+import { capsulePlacementRefusal, type CapsuleCapability, type CapsuleRequirement } from './capsule-placement.js';
 import policyDoc from '../../graphs/policies/fleet-pool.yaml';
 import accountPolicyDoc from '../../graphs/policies/fleet-pool/accounts.yaml';
 import cliPolicyDoc from '../../graphs/policies/fleet-pool/cli.yaml';
 import placementPolicyDoc from '../../graphs/policies/fleet-pool/placement.yaml';
+
+import { MEMORY_LEVELS, memoryLevel, parseSubagentMemoryPolicy, subagentMemory, type MemoryAdmission, type MemoryLevel, type RssSample, type SubagentMemoryPolicy } from './fleet-memory-admit.js';
 
 // ---------- policy ----------
 
@@ -34,6 +38,7 @@ export const HETERO_CLIS = ['codex', 'claude', 'agy', 'grok'] as const;
 export type HeteroCli = typeof HETERO_CLIS[number];
 
 export interface FleetPoolPolicy {
+  readonly subagentMemory: SubagentMemoryPolicy;
   readonly cliCommands: Readonly<Record<HeteroCli, readonly string[]>>;
   readonly cliStartFailures: number;
   readonly cliCoolOffS: number;
@@ -114,6 +119,7 @@ export function parseFleetPoolPolicy(raw: unknown): FleetPoolPolicy {
     else cliCommands[cli] = args;
   }
   const p: FleetPoolPolicy = {
+    subagentMemory: parseSubagentMemoryPolicy(doc.subagent_memory ?? placementPolicyDoc.subagent_memory),
     cliCommands,
     cliStartFailures: num(supervision.consecutive_start_failures, 'cli_supervision.consecutive_start_failures', 1),
     cliCoolOffS: num(supervision.cool_off_s, 'cli_supervision.cool_off_s', 1),
@@ -163,6 +169,7 @@ export function bodyFactFromYaml(raw: unknown, path: string, errors: string[]): 
       : undefined;
   const fact: BodyFact = {
     ...(cli !== undefined ? { cli, payer } : {}),
+    ...(r.rss_by_level && typeof r.rss_by_level === 'object' ? { rssByLevel: r.rss_by_level as BodyFact['rssByLevel'] } : {}),
     id: str('id'), kind, host: str('host'), universe: typeof r.universe === 'string' ? r.universe : 'prod', online: r.online !== false,
     ...(hold !== undefined ? { newWorkHold: hold } : {}),
     ...(opt('ram_total_mb') !== undefined ? { ramTotalMb: opt('ram_total_mb') } : {}),
@@ -189,6 +196,9 @@ export function loadFleetPoolPolicy(): FleetPoolPolicy {
 
 /** One body as the world ledger states it. Joining the pool = a row appears; leaving = it disappears or goes offline. */
 export interface BodyFact {
+  readonly capsule?: CapsuleCapability;
+  /** Fresh per-level incremental RSS measurements from the host sampler (MiB, epoch ms). */
+  readonly rssByLevel?: Readonly<Partial<Record<MemoryLevel, RssSample>>>;
   /** Required for hetero-cli rows. A negative probe is diagnostic and cannot be placed. */
   readonly cli?: HeteroCli;
   readonly payer?: string;
@@ -221,6 +231,9 @@ export interface Checkpoint { readonly step: string; readonly index: number; rea
 
 /** The ONE envelope every body receives. */
 export interface PoolEnvelope {
+  readonly capsule?: CapsuleRequirement;
+  /** Isolation ladder supplies the level; legacy in-process work has no workspace (L0). */
+  readonly isolationLevel?: MemoryLevel;
   /** The work kind in copilot-goal.yaml's body fit table. */
   readonly workKind?: string;
   readonly taskId: string;
@@ -282,7 +295,8 @@ export class BodyLostError extends Error {
 }
 
 export interface PoolEvent {
-  readonly kind: 'placed' | 'skip' | 'wait' | 'refused' | 'start-failed' | 'benched';
+  readonly kind: 'placed' | 'skip' | 'wait' | 'refused' | 'start-failed' | 'benched' | 'memory-evict';
+  readonly memory?: MemoryAdmission;
   readonly taskId: string;
   readonly bodyId?: string;
   readonly reason: string;
@@ -397,6 +411,8 @@ export function newWorkHoldReason(hold: BodyFact['newWorkHold']): string | undef
 }
 
 export function placeTask(input: {
+  readonly now?: number;
+  readonly memoryEvent?: (body: BodyFact, evidence: MemoryAdmission) => void;
   readonly env: PoolEnvelope;
   readonly bodies: readonly BodyFact[];
   readonly loads: ReadonlyMap<string, HostLoad>;
@@ -437,7 +453,7 @@ export function placeTask(input: {
         const room = bodyRoom(body, input.loads.get(body.host) ?? empty, policy);
         const hold = hostHold(body);
         const reason = body.universe !== env.universe ? 'different universe'
-          : body.cliProbe?.reason ?? input.cliHold?.(body)
+          : capsulePlacementRefusal(env.capsule, body.capsule) ?? body.cliProbe?.reason ?? input.cliHold?.(body)
           ?? (!body.online ? 'offline' : body.goingAway ? 'host going away'
           : hold ? hold
           : input.avoid.has(body.host) || env.avoidHosts?.includes(body.host) ? 'host avoided'
@@ -472,14 +488,19 @@ export function placeTask(input: {
     const cands = input.bodies.flatMap((b) => {
       if (b.kind !== kind) return [];
       const room = bodyRoom(b, input.loads.get(b.host) ?? empty, policy);
+      const memory = b.kind === 'in-process' ? subagentMemory(b, env, input.loads.get(b.host)?.ramMb ?? 0, policy, input.now ?? Date.now()) : undefined;
       const hold = hostHold(b);
       const unavailable = !b.online ? 'offline' : b.goingAway ? 'host going away'
         : hold ? hold
         : b.universe !== env.universe ? 'different universe' : undefined;
       if (!unavailable) sawUniverse = true;
-      const reason = unavailable ?? (input.avoid.has(b.host) || env.avoidHosts?.includes(b.host) ? 'host avoided'
-        : room <= 0 ? 'no host room' : undefined);
+      const reason = unavailable ?? capsulePlacementRefusal(env.capsule, b.capsule) ?? (input.avoid.has(b.host) || env.avoidHosts?.includes(b.host) ? 'host avoided'
+        : memory && !memory.admitted ? 'subagent memory headroom' : room <= 0 ? 'no host room' : undefined);
       if (reason) {
+        if (reason === 'subagent memory headroom') {
+          waitReason = reason;
+          input.memoryEvent?.(b, memory!);
+        }
         input.skip?.(b, reason);
         return [];
       }
@@ -507,6 +528,8 @@ interface Attempt {
   readonly startedAt: number;
   leaseUntil: number;
   preemptAt: number | null;
+  memoryEvict?: boolean;
+  reservedRssMb?: number;
 }
 
 interface Row {
@@ -618,11 +641,18 @@ class PoolImpl implements FleetPool {
     return { accepted: true, taskId: env.taskId, placement: p };
   }
 
-  private loads(): Map<string, HostLoad> {
+  private loads(bodies = this.ports.bodies()): Map<string, HostLoad> {
     const out = new Map<string, { ramMb: number; cpu: number; byBody: Record<string, number> }>();
     for (const a of this.attempts.values()) {
       const l = out.get(a.body.host) ?? { ramMb: 0, cpu: 0, byBody: {} };
-      if (a.body.kind === 'hetero-cli' || a.body.freeSlots === undefined) { l.ramMb += this.policy.bodies[a.body.kind].rssMb; l.cpu += this.policy.bodies[a.body.kind].cpu; }
+      if (a.body.kind === 'in-process' || a.body.kind === 'hetero-cli' || a.body.freeSlots === undefined) {
+        const fact = bodies.find(b => b.id === a.body.id) ?? a.body;
+        const rss = a.body.kind === 'in-process' ? subagentMemory(fact, a.row.env, 0, this.policy, this.ports.now()).reservedRssMb : this.policy.bodies[a.body.kind].rssMb;
+        // A sample expiring must not release memory still held by a running attempt.
+        a.reservedRssMb = Math.max(a.reservedRssMb ?? 0, rss);
+        l.ramMb += a.reservedRssMb;
+        l.cpu += this.policy.bodies[a.body.kind].cpu;
+      }
       l.byBody[a.body.id] = (l.byBody[a.body.id] ?? 0) + 1;
       out.set(a.body.host, l);
     }
@@ -641,7 +671,11 @@ class PoolImpl implements FleetPool {
     const gate = row.env.payer === null ? null : this.ports.account(row.env.payer);
     const taskId = row.env.taskId;
     const placement = {
-      env: row.env, bodies, loads: this.loads(), avoid, payerLive: this.payerLive(row.env.payer), gate, policy: this.policy,
+      env: row.env, bodies, loads: this.loads(bodies), avoid,
+      now: this.ports.now(),
+      memoryEvent: (body: BodyFact, memory: MemoryAdmission) => {
+        if (!memory.admitted) this.ports.event?.({ kind: 'refused', taskId, bodyId: body.id, reason: 'subagent memory headroom', memory });
+      }, payerLive: this.payerLive(row.env.payer), gate, policy: this.policy,
       account: (payer: string) => ({ gate: this.ports.account(payer), live: this.payerLive(payer) }),
       cliHold: (body: BodyFact) => {
         const failure = this.cliFailures.get(body.id);
@@ -663,6 +697,8 @@ class PoolImpl implements FleetPool {
       const retryAllowed = this.ports.now() - row.queuedAt >= this.policy.tickS * 1000;
       const b = order.includes('in-process') ? bodies.find((x) =>
         x.kind === 'in-process' && x.online && !x.goingAway && !newWorkHoldReason(x.newWorkHold) && x.universe === row.env.universe
+        && !capsulePlacementRefusal(row.env.capsule, x.capsule)
+        && subagentMemory(x, row.env, 0, this.policy, this.ports.now()).admitted
         && !row.env.avoidHosts?.includes(x.host) && (retryAllowed || !avoid.has(x.host))) : undefined;
       if (b) p = { kind: 'run', body: b };
     }
@@ -674,7 +710,8 @@ class PoolImpl implements FleetPool {
     const id = ++attemptSeq;
     const now = this.ports.now();
     const ac = new AbortController();
-    const a: Attempt = { id, row, body, ac, startedAt: now, leaseUntil: now + this.policy.leaseTtlS * 1000, preemptAt: null };
+    const memory = body.kind === 'in-process' ? subagentMemory(body, row.env, this.loads().get(body.host)?.ramMb ?? 0, this.policy, now) : undefined;
+    const a: Attempt = { id, row, body, ac, startedAt: now, leaseUntil: now + this.policy.leaseTtlS * 1000, preemptAt: null, reservedRssMb: memory?.reservedRssMb };
     row.live = a;
     row.attempts++;
     if (row.checkpoint) { row.env = { ...row.env, resume: row.checkpoint }; this.resumed++; }
@@ -688,6 +725,7 @@ class PoolImpl implements FleetPool {
       checkpoint: (step, state) => { attemptOwner.get(id)?.saveCheckpoint(id, step, state); },
     };
     this.ports.event?.({ kind: 'placed', taskId: row.env.taskId, bodyId: body.id,
+      ...(memory ? { memory } : {}),
       reason: body.kind === 'hetero-cli' ? `work fit and fallback pace; host room; payer ${body.payer}` : 'shape order and host room' });
     let p: Promise<TaskResult>;
     try { p = this.ports.run(row.env, body, ctx); } catch (e) { p = Promise.reject(e); }
@@ -728,7 +766,7 @@ class PoolImpl implements FleetPool {
     attemptOwner.delete(id);
     if (this.ports.now() > a.leaseUntil) { this.lose(a, 'lease-expired'); this.duplicatesDropped++; this.pump(); return; }
     const row = a.row;
-    if (result === null && (err instanceof BodyLostError || a.preemptAt !== null)) { this.lose(a, err instanceof BodyLostError ? 'offline' : 'preempted'); this.pump(); return; }
+    if (a.memoryEvict || (result === null && (err instanceof BodyLostError || a.preemptAt !== null))) { this.lose(a, err instanceof BodyLostError ? 'offline' : 'preempted'); this.pump(); return; }
     this.endAttempt(a);
     if (a.body.kind === 'hetero-cli' && err instanceof CliStartError) {
       const at = this.ports.now();
@@ -834,11 +872,33 @@ class PoolImpl implements FleetPool {
       if (fact.goingAway && a.preemptAt === null) { a.preemptAt = now; a.ac.abort('preempt'); continue; }
       if (a.preemptAt !== null && now - a.preemptAt >= this.policy.preemptGraceS * 1000) { this.lose(a, 'preempted'); continue; }
       if (now > a.leaseUntil) { this.lose(a, 'lease-expired'); continue; }
-      if (now - a.startedAt > this.policy.timeoutMin[shape] * 60_000) {
+      const limitMin = atLeast(this.policy.timeoutMin[shape], 'body_wall_min');
+      if (now - a.startedAt > limitMin * 60_000) {
         a.ac.abort('timeout');
         this.endAttempt(a);
-        this.finish(a.row, { ok: false, output: `timeout after ${this.policy.timeoutMin[shape]} min on ${a.body.host}` }, a.body.host, a.body.kind);
+        this.finish(a.row, { ok: false, output: `timeout after ${limitMin} min on ${a.body.host}` }, a.body.host, a.body.kind);
       }
+    }
+    // Shed lowest isolation levels first, retaining reservations until aborted attempts settle.
+    // An abort signal alone is not evidence that the memory was released.
+    const loads = this.loads(bodies);
+    const shedding = new Map<string, number>();
+    const candidates = [...this.attempts.values()].filter(a => a.body.kind === 'in-process')
+      .sort((a, b) => MEMORY_LEVELS.indexOf(memoryLevel(a.row.env)) - MEMORY_LEVELS.indexOf(memoryLevel(b.row.env)) || a.id - b.id);
+    for (const a of candidates) if (a.memoryEvict) {
+      const fact = byId.get(a.body.id) ?? a.body;
+      shedding.set(fact.host, (shedding.get(fact.host) ?? 0) + a.reservedRssMb!);
+    }
+    for (const a of candidates) {
+      if (a.memoryEvict) continue;
+      const fact = byId.get(a.body.id) ?? a.body;
+      const held = (loads.get(fact.host)?.ramMb ?? 0) - (shedding.get(fact.host) ?? 0);
+      const memory = subagentMemory(fact, a.row.env, held, this.policy, now);
+      if (held <= memory.budgetMb) continue;
+      a.memoryEvict = true;
+      shedding.set(fact.host, (shedding.get(fact.host) ?? 0) + a.reservedRssMb!);
+      this.ports.event?.({ kind: 'memory-evict', taskId: a.row.env.taskId, bodyId: fact.id, reason: 'RSS exceeds policy headroom; lowest isolation level first', memory });
+      a.ac.abort('memory-pressure');
     }
     for (const id of [...this.queue]) {
       const row = this.rows.get(id)!;

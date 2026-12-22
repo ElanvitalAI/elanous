@@ -133,8 +133,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     check('⌘0 resets (and forgets the site)', page.webContents.zoomLevel, 0);
 
     // Downloads: names never overwrite; listed in the ⋯ menu.
-    const one = r.session.download('report.pdf', (p) => writeFileSync(p, 'a'));
-    const two = r.session.download('report.pdf', (p) => writeFileSync(p, 'b'));
+    const one = r.session.download('report.pdf', (p) => writeFileSync(p, 'a'), page.webContents);
+    const two = r.session.download('report.pdf', (p) => writeFileSync(p, 'b'), page.webContents);
     toolbarOf(r).webContents.emit('will-navigate', { preventDefault() {} }, 'elanous-browser://menu');
     const menu = r.menus.at(-1)!;
     const rows = item(menu, 'Downloads')?.submenu?.map((m) => m.label);
@@ -145,11 +145,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
 
     // Two downloads of the same name at once, and a file another program drops in between: never the same path.
     {
-      const x = r.session.startDownload('data.csv');
-      const y = r.session.startDownload('data.csv');
+      const x = r.session.startDownload('data.csv', page.webContents);
+      const y = r.session.startDownload('data.csv', page.webContents);
       const dir = x.path.slice(0, x.path.length - 'data.csv'.length);
       writeFileSync(`${dir}data (2).csv`, 'someone else');
-      const z = r.session.startDownload('data.csv');
+      const z = r.session.startDownload('data.csv', page.webContents);
       x.finish((p) => writeFileSync(p, 'x'));
       y.finish((p) => writeFileSync(p, 'y'));
       z.finish((p) => writeFileSync(p, 'z'));

@@ -1,4 +1,4 @@
-import { budget, createPhaseClock, tickHasTime, withTickBudget, TickBudgetExpired, type TickBudget } from '../kit/tick-clock/index.js';
+import { budget, createPhaseClock, tickHasTime, tickTimeoutMs, withOwnTickBudget, withTickBudget, TickBudgetExpired, type TickBudget } from '../kit/tick-clock/index.js';
 import { cardLabel, postedMsgRef } from './posted-ref.js';
 // LOOP-AGENT v2 generic shell — the runtime: body tick (L1) ⊕ voice turn ⊕ L0 escalation ⊕ heartbeat ⊕ audit ⊕ self-learning.
 //
@@ -166,6 +166,8 @@ interface TickRun {
   readonly smart: ShellSmart | null; planOut: ShellPlan | null; smartRows: ActionRow[]; learned: { created: string[]; promoted: string[] } | null; retro: RetroEntry | null;
   readonly budget: TickBudget<string[]> | null;
   readonly budgetDeferred: Set<string>;
+  /** tick_act_reserve_sec: the time promised to the planned actions, whatever observe or the ledger pass spent. */
+  readonly actReserveMs: number;
   judged: boolean;
   obs: Observation | null; ok: boolean | null; err: string | null; subjectLost: boolean;
   /** ORGAN-TARGET-FROM-PHASE-LEDGER r1e: the flow KPI line when it missed its target in force (ports.flowKpi) · null = met / unmeasured / no port. */
@@ -313,13 +315,23 @@ const STEP: Readonly<Record<TickStep, (r: TickRun) => Promise<StepOutcome>>> = {
     // a failure streak older than the pattern window is forgotten (its target is long gone or long fixed)
     for (const [k, v] of Object.entries(state.failStreak ?? {})) if (now.getTime() - Date.parse(v.since) > PARK_KEEP_DAYS * 86_400_000) delete state.failStreak![k];
     const pending: string[] = [];
+    // RUN-DOCTOR-RULES-ACT-WHEN-LATE (12-22: 26 h with 0 actions): observe took 93 s and the ledger pass 90 s of a 120 s tick, so every
+    // rule-planned action was deferred and the judge turn got the 4 s left over. The act reserve now starts at the first action.
+    // It is a floor, not a second allowance: the step ends when the later of the two clocks does (the tick's own share, or the reserve
+    // counted from the first action). What did not start by then waits for the next tick.
+    let own: TickBudget | null = null;
+    const act = <T>(run: () => T): T => {
+      if (!r.actReserveMs || !r.budget) return run();
+      own ??= budget('act', { act: r.actReserveMs / 1000 }, { clock: r.clock }); // not-policy: unit conversion
+      return tickTimeoutMs(Infinity) >= own.remainingMs() ? run() : withOwnTickBudget(own, run);
+    };
     for (const pa of r.plan) {
-      if (!tickHasTime()) {
+      if (!act(tickHasTime)) {
         r.budgetDeferred.add('act');
         pending.push(keyOf(pa));
         continue;
       }
-      const res = await steps.action(`${pa.action}:${pa.target}`, () => runAction(card, r.body, ports, ctx, obs, pa, card.address));
+      const res = await steps.action(`${pa.action}:${pa.target}`, () => act(() => runAction(card, r.body, ports, ctx, obs, pa, card.address)));
       if (res.status === 'deferred' && r.budget) {
         r.budgetDeferred.add('act');
         pending.push(keyOf(pa));
@@ -619,7 +631,7 @@ export async function tickAgent(baseCard: AgentCard, body: AgentBody, ports: Age
     const finishReserveMs = (policies.tick_finish_reserve_sec ?? 0) * 1000; // not-policy: unit conversion
     const actReserveMs = (policies.tick_act_reserve_sec ?? 0) * 1000; // not-policy: unit conversion
     const maintenanceReserveMs = (policies.tick_maintenance_reserve_sec ?? 0) * 1000; // not-policy: unit conversion
-    const r: TickRun = { card, body, ports, now, at, lvl: levelOf(card, mem).level, state, budget: wall, budgetDeferred: new Set(), judged: false, ctx: null, obs: null, ok: null, flowMiss: null, flowUnmeasured: false, err: null, subjectLost: false,
+    const r: TickRun = { card, body, ports, now, at, lvl: levelOf(card, mem).level, state, budget: wall, budgetDeferred: new Set(), actReserveMs, judged: false, ctx: null, obs: null, ok: null, flowMiss: null, flowUnmeasured: false, err: null, subjectLost: false,
       plan: [], actionSlotsUsed: 0, acted: [], refused: [], failed: [], candidates: [], promoted: [], journal: [], breach: null, escalated: false, walked: [], deferred: [],
       smart: opts.smart ?? null, planOut: null, smartRows: [], learned: null, retro: null, readback: null, clock, actSteps: null, v2: opts.v2 ?? null, v2MemoryWrite: null };
     const g = opts.graph ?? DEFAULT_TICK_GRAPH;
@@ -658,8 +670,9 @@ export async function tickAgent(baseCard: AgentCard, body: AgentBody, ports: Age
     if (r.lvl === 'off') return { ...base, subjects: 0, planned: 0, acted: [], refused: [], failed: [], kpi: null, kpiOk: null, kpiLine: kpiLine(card.kpi, null), breach: null, escalated: false };
     if (r.err !== null) return { ...base, subjects: 0, planned: 0, acted: [], refused: [], failed: [], kpi: null, kpiOk: null, kpiLine: kpiLine(card.kpi, null), breach: null, escalated: false, error: r.err, ...(r.subjectLost ? { subjectLost: true } : {}) };
     const kpi = r.obs?.kpi ?? null;
-    const line = tickKpiLine(r, kpi);
-    return { ...base, ...(r.obs?.phaseMs ? { phaseMs: { ...r.obs.phaseMs } } : {}), ...(r.budgetDeferred.size ? { partial: true as const } : {}), ...(wall ? { budget: { phases: phases.phases(), deferred: [...r.budgetDeferred], ...(r.actSteps ? { actSteps: r.actSteps } : {}) } } : {}), kpi, kpiOk: provisionalKpi(r) ? null : r.ok, kpiLine: r.obs?.summary ? `${line} · ${r.obs.summary}` : line, subjects: r.obs?.subjects.length ?? 0, planned: r.plan.length, acted: r.acted, refused: r.refused, failed: r.failed, ...(r.deferred.length ? { deferred: r.deferred } : {}),
+    const starved = card.id === 'run-doctor' && r.plan.length > 0 && !r.acted.length && r.budgetDeferred.has('act');
+    const line = starved ? 'RED: act budget exhausted before any planned repair ran' : tickKpiLine(r, kpi);
+    return { ...base, ...(r.obs?.phaseMs ? { phaseMs: { ...r.obs.phaseMs } } : {}), ...(r.budgetDeferred.size ? { partial: true as const } : {}), ...(wall ? { budget: { phases: phases.phases(), deferred: [...r.budgetDeferred], ...(r.actSteps ? { actSteps: r.actSteps } : {}) } } : {}), kpi, kpiOk: starved ? false : provisionalKpi(r) ? null : r.ok, kpiLine: r.obs?.summary ? `${line} · ${r.obs.summary}` : line, subjects: r.obs?.subjects.length ?? 0, planned: r.plan.length, acted: r.acted, refused: r.refused, failed: r.failed, ...(r.deferred.length ? { deferred: r.deferred } : {}),
       breach: r.breach, escalated: r.escalated, ...(r.subjectLost ? { subjectLost: true } : {}),
       ...(r.planOut ? { plan: r.planOut } : {}), ...(r.learned && (r.learned.created.length || r.learned.promoted.length) ? { learned: r.learned } : {}), ...(r.retro ? { retro: retroLine(r.retro) } : {}), ...(r.readback ? { readback: r.readback } : {}),
       ...(r.v2MemoryWrite ? { v2MemoryWrite: r.v2MemoryWrite } : {}) };

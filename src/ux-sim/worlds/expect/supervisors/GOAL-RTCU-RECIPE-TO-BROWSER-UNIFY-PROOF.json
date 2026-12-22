@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-RTCU-RECIPE-TO-BROWSER-UNIFY-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21 RTCU-RECIPE-TO-BROWSER-UNIFY",
+      "reason": "Mixed signed web/screen replay reaches the native gate, preserves order and stops on denied approval or mismatch. No process spawning: setsid, double-fork, sync-busy, reaper, Windows process lifecycle and inherited-fd are not applicable."
+    }
+  }
+}

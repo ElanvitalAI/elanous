@@ -1,0 +1,12 @@
+schema: 1
+world: browser
+scenarios:
+  - id: BROWSER-RUN-TO-SIMKIT-AUTO-ON-CHANGE
+    module: src/ux-sim/sim-world/browser/BROWSER-RUN-TO-SIMKIT-AUTO-ON-CHANGE.ts
+    packages: [apps/desktop]
+  - id: BROWSER-RECIPE-BASELINE-MISSING
+    module: src/ux-sim/sim-world/browser/BROWSER-RUN-TO-SIMKIT-AUTO-ON-CHANGE.ts
+    packages: [apps/desktop]
+  - id: BROWSER-RECIPE-BASELINE-INVALID
+    module: src/ux-sim/sim-world/browser/BROWSER-RUN-TO-SIMKIT-AUTO-ON-CHANGE.ts
+    packages: [apps/desktop]

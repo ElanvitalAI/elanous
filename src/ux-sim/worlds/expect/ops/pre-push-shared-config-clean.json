@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/PRE-PUSH-SHARED-CONFIG-CLEAN": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A push whose hook runs a test that makes its own repository leaves the shared git config unchanged. Readiness refuses a shared config with a tree's own setting and names the key."
+    }
+  }
+}

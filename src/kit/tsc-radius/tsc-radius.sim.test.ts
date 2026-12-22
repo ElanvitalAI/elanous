@@ -109,12 +109,10 @@ test('scene 6: two runners race for the last slot (real file ledger) — exactly
     const d = acquireSlot('affected', { pid: process.pid, owner: 'd' }, ports, slots);
     expect(d).toEqual({ ok: false, why: 'no-free-slot: ledger lock busy', waitedMs: d.waitedMs });
     rmSync(join(dir, 'ledger.lock'));
-    // A lock whose holder died is NEVER broken automatically: live ports require fenced operator
-    // recovery (live.ts «Never break it automatically; an operator must fence admissions before recovery»).
+    // A lock whose holder died is moved aside, so the next attempt gets the ledger.
     writeFileSync(join(dir, 'ledger.lock'), '999999999');
     expect(ports.lock()).toBe(false);
-    expect(logs.some((l) => l.startsWith('TSC_SLOT broke-stale-lock'))).toBe(false);
-    rmSync(join(dir, 'ledger.lock'));
+    expect(logs.some((l) => l.startsWith('TSC_SLOT dead ledger lock'))).toBe(true);
     expect(ports.lock()).toBe(true); ports.unlock();
     // Release frees the slot.
     const entries = JSON.parse(readFileSync(join(dir, 'ledger.json'), 'utf8')) as SlotEntry[];

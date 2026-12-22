@@ -5,6 +5,11 @@
       "expect": "green",
       "greenSince": "2026-12-18 WIN-PWSH7-BUNDLED-DOCTOR-VERIFY",
       "reason": "Doctor verifies the desktop tree and Microsoft signatures, skips damaged, invalid or wrong-architecture bundles and repairs the native user runtime."
+    },
+    "desktop/WIN-PWSH7-BUNDLED-UNRECORDED-REJECTION": {
+      "expect": "green",
+      "greenSince": "WIN-PWSH7-BUNDLED-DOCTOR-VERIFY",
+      "reason": "A bundle the doctor rejected is not used when the rejection flag cannot be written or read, or when there is no user folder to hold it."
     }
   }
 }

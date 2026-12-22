@@ -102,7 +102,7 @@ test('release HITL approval waits inside the live orchestration and continues th
     expect(done.runId).toBe(pending.runId);
     expect(done.path.slice(done.path.indexOf('approve-publish'))).toEqual([
       'approve-publish', 'publish', 'npm-publish', 'traffic-npm-published', 'release-post-publish-join',
-      'verify', 'desktop-build', 'desktop-win-sign', 'desktop-assets-upload', 'desktop-feed-release', 'traffic-verify-complete', 'pwa-formal-update', 'vault-note', 'release-story', 'ops-upgrade', 'release-showcase', 'done',
+      'verify', 'desktop-build', 'desktop-win-sign', 'desktop-assets-upload', 'desktop-feed-release', 'traffic-verify-complete', 'pwa-formal-update', 'vault-note', 'release-story', 'ops-upgrade', 'release-showcase', 'desktop-win-verdict', 'done',
     ]);
     expect(events.filter((event) => event === `publish:${pending.runId}`)).toHaveLength(1);
     expect(events.indexOf('approval-pending')).toBeLessThan(events.findIndex((event) => event.startsWith(`answer:${pending.runId}:`)));

@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/CHEAP-CHECK-WORK-ITEM-REVIEWED": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A PR that changes a rule source and carries its review record is green on a detached checkout."
+    },
+    "land/CHEAP-CHECK-WORK-ITEM-UNREVIEWED": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Without a review record, or with one for an older source, the same PR stays red."
+    },
+    "land/CHEAP-CHECK-WORK-ITEM-AMBIGUOUS": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Two review records name no single work item, so the PR stays red."
+    }
+  }
+}

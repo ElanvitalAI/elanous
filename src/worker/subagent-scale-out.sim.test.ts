@@ -5,7 +5,7 @@
 // remote budget cap · a duplicate result dropped · throughput vs the old fixed 11. Expectations are independent literals (규칙 11).
 import { describe, expect, test } from 'bun:test';
 import {
-  createSubagentScaleOut, formatScaleOutKpiLine, HostOfflineError, loadSubagentScaleOutPolicy, localSubagentCeiling,
+  createSubagentScaleOut, formatScaleOutKpiLine, HostOfflineError, liveScaleOutHost, liveSubagentCeiling, loadSubagentScaleOutPolicy, localSubagentCeiling,
   parseSubagentScaleOutPolicy, placeSubagent, type ChildResult, type OverflowHost, type OverflowTarget, type SubagentEnvelope,
   type SubagentNotification, type SubagentScaleOutPolicy,
 } from './subagent-scale-out.js';
@@ -232,4 +232,9 @@ describe('scene — one session fans out over in-process slots, worker hosts and
     expect(out.so.snapshot().peakConcurrent).toBe(30);
     expect(formatScaleOutKpiLine(out.so.snapshot())).toBe('subagents: 0 running (local 0/11 · remote 0) · queued 0 · peak 30 · outputs/h 30 · delivered 30 · failed 0 · redispatched 0 · duplicates dropped 0');
   });
+});
+
+test('a test process sizes itself from the fixed idle host, whatever the load of the machine', () => {
+  expect(liveScaleOutHost()).toEqual({ totalRamMb: 16_384, freeRamMb: 16_000, cpus: 4, load1: 0 });
+  expect(liveSubagentCeiling()).toEqual({ ceiling: 16, ramSlots: 76, cpuSlots: 16, limitedBy: 'cpu' });
 });

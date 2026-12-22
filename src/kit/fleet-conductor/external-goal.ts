@@ -146,7 +146,9 @@ export function retireContractlessRepairRows(goals: Readonly<Record<string, Repa
  *  and the host's launch lint refuse a contractless goal — 12-11 16:38Z → 12-12 04:34Z every Elan goal was `goal-rejected`). Same
  *  shape as a repair cell's: core ⊕ edge ⊕ synthetic event all name the goal's planned proof scene (status new — the capsule writes it). */
 export function elanGoalContract(id: string, done: string): GoalContract {
-  const scene = { kind: 'sim' as const, ref: `supervisors/GOAL-${id}-PROOF`, status: 'new' as const };
+  // Scene ids are upper case. A union names its units `make-1`, and the launch lint refused every one of them.
+  const name = id.toUpperCase().replace(/[^A-Z0-9]+/gu, '-').replace(/^-+|-+$/gu, '') || 'UNIT';
+  const scene = { kind: 'sim' as const, ref: `supervisors/GOAL-${name}-PROOF`, status: 'new' as const };
   return {
     contract: 'goal-contract@1',
     core: [{ id: 'C1', claim: done, security4: 'none', proof: scene }],

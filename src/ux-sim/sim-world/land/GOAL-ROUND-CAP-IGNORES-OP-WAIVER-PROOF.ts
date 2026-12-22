@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { REVIEW_CAP_R5_LIMIT } from '../../../agent-substrate/review-cap-policy.js';
 import { greenIntakeRoundCapRelease } from '../../../agent-substrate/self-review-cli.js';
 import { liveReviewHoldFor } from '../../../cli/land-graph-cli.js';
@@ -25,6 +25,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=Sim', '-c', 'user.email=sim@example.invalid', ...args],
       { cwd: repo, encoding: 'utf8' }).trim();
     const commit = (file: string, text: string) => {
+      mkdirSync(dirname(join(repo, file)), { recursive: true });
       writeFileSync(join(repo, file), text);
       git('add', file);
       git('commit', '-qm', text);
@@ -34,14 +35,14 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     commit('base', 'initial');
     git('checkout', '-qb', 'topic');
     // More distinct diffs than the cap, even when the merged head is already reviewed.
-    const rounds = Array.from({ length: REVIEW_CAP_R5_LIMIT + 1 }, (_, i) => commit('change.ts', 'revision' + i));
+    const rounds = Array.from({ length: REVIEW_CAP_R5_LIMIT + 1 }, (_, i) => commit('src/auth/token.ts', 'revision' + i));
     const a = rounds.at(-1)!;
     git('checkout', '-q', 'main');
     git('update-ref', 'refs/remotes/origin/main', commit('base', 'upstream'));
     git('checkout', '-q', 'topic');
     git('merge', '-q', '--no-edit', 'main');
     const b = git('rev-parse', 'HEAD');
-    const c = commit('change.ts', 'changed');
+    const c = commit('src/auth/token.ts', 'changed');
     const paths: LivePaths = { repo, stateRoot, seatState: stateRoot, tools: repo, ledgerFile: join(stateRoot, 'train.jsonl'),
       landLock: join(stateRoot, 'land.lock'), predictorFile: join(stateRoot, 'predictor.json'), knowhowFile: join(stateRoot, 'knowhow.md') };
     const policy = loadReviewHoldPolicy();
@@ -75,7 +76,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       else stamp(a, rounds.length + 1, kind !== 'newer-invalid');
       if (kind === 'late') fail(b, rounds.length + 2);
       if (kind.startsWith('newer')) stamp(b, rounds.length, kind === 'newer-invalid');
-      return { number, head, title: kind, state: 'OPEN', draft: false, files: ['src/land-graph/train/live.ts'],
+      return { number, head, title: kind, state: 'OPEN', draft: false, files: ['src/auth/token.ts'],
         labels: kind === 'held' ? [policy.heldLabels[0]!] : [] };
     });
     const get = (n: number) => prs.find(p => p.number === n)!;

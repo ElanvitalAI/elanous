@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-UNION-SPEC-SCHEMA-LINT-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Typed defaults; Windows BOM/CRLF parity. Pure parse: no lifecycle or fd effects."
+    },
+    "supervisors/UNION-SPEC-OVERSIZED": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Oversized members and shards clamp with observable rows."
+    },
+    "supervisors/UNION-SPEC-INVALID": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Malformed input, unsafe scope, unknown body and model literals refuse; lint-off mutation fails."
+    }
+  }
+}

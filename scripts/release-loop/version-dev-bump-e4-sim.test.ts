@@ -264,12 +264,19 @@ describe('RELEASE-VERSION-DEV-BUMP-1795986088959-37594-E4 simulation universe', 
     expect(gitExec(lockMismatch.repo, 'rev-parse', 'origin/main')).toBe(lockBefore);
     expect(lockMismatch.readState().merges).toBe(0);
 
-    // (b) Unrelated origin/main version refuses to bump and makes zero writes.
-    const wrongLine = setupGitUniverse({ pkgVersion: '0.3.38-dev.0' });
+    // A stranded older dev line is healed forward after the release is tagged.
+    const staleLine = setupGitUniverse({ pkgVersion: '0.3.38-dev.0' });
+    const staleRes = staleLine.runDevBump('0.3.40');
+    expect(staleRes).toMatchObject({ outcome: 'ok', version: '0.4.1-dev.0' });
+    expect(JSON.parse(gitExec(staleLine.repo, 'show', 'origin/main:package.json')).version).toBe('0.4.1-dev.0');
+    expect(staleLine.readState().merges).toBe(1);
+
+    // (b) A newer unrelated dev line refuses to bump and makes zero writes.
+    const wrongLine = setupGitUniverse({ pkgVersion: '0.3.41-dev.0' });
     const wrongBefore = gitExec(wrongLine.repo, 'rev-parse', 'origin/main');
     const wrongRes = wrongLine.runDevBump('0.3.40');
     expect(wrongRes.outcome).toBe('error');
-    expect(wrongRes.error).toContain('origin/main version 0.3.38-dev.0 is not 0.3.40 (target 0.4.1-dev.0)');
+    expect(wrongRes.error).toContain('origin/main version 0.3.41-dev.0 is not 0.3.40 (target 0.4.1-dev.0)');
     expect(gitExec(wrongLine.repo, 'rev-parse', 'origin/main')).toBe(wrongBefore);
 
     // (c) pr-land merge failure leaves origin/main preserved at 0.3.40-dev.0.

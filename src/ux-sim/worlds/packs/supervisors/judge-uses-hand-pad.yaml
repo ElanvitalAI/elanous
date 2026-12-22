@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: JUDGE-USES-HAND-PAD, module: src/ux-sim/sim-world/supervisors/JUDGE-USES-HAND-PAD.ts }

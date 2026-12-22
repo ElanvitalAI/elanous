@@ -4,7 +4,7 @@ import { loadOpsWorkPolicy } from '../ops-work/index.js';
 import { parse } from 'yaml';
 import { canaryLedger, queueCanary } from '../../worker/fleet-canary-ledger.js';
 import { canaryPolicy } from '../pr-steward/fleet-canary.js';
-import { projectRail, readRailRows } from '../stage-ledger/rail.js';
+import { hqInstalledSha, projectRail, readRailRows } from '../stage-ledger/rail.js';
 import { RAIL_LOCK_FILENAME } from '../stage-ledger/rail-desired.js';
 import type { ConductorDeps, Ledger } from './graph-nodes.js';
 import type { BoardItem } from './index.js';
@@ -47,9 +47,13 @@ export async function supervise(d: ConductorDeps, l: Ledger, board: Map<string, 
   const rows = readRailRows(root);
   const verified = new Set(rows.filter(r => r.phase === 'result' && r.meta?.rc === 0 &&
     /^[a-f0-9]{40}$/.test(String(r.meta.target))).map(r => r.id));
-  const installs = projectRail(rows).entries.filter(e => e.kind === 'rail' && e.outcome === 'ok' && e.endedAt && verified.has(e.id));
+  const rails = projectRail(rows);
+  const installs = rails.entries.filter(e => e.kind === 'rail' && e.outcome === 'ok' && e.endedAt && verified.has(e.id));
   const install = installs.sort((a,b) => Date.parse(b.endedAt!) - Date.parse(a.endedAt!))[0];
   const sha = install?.target ?? '';
+  // FLEET-LEAD-INSTALLED-SHA: what still needs an install is read from the build HQ runs. `sha` is the last rail where every host
+  // succeeded: on 12-22 it stayed 4 builds behind HQ (each rail lost a host), so cells that were already installed asked for rails.
+  const here = hqInstalledSha(rails) ?? sha;
   const ops = loadOpsWorkPolicy().step;
   const graphLock = join(ops.lockDir.replace('{stateRoot}', root), 'rail');
   const cliLock = join(ports.railDir ?? join(root, 'rail'), RAIL_LOCK_FILENAME);
@@ -97,7 +101,7 @@ export async function supervise(d: ConductorDeps, l: Ledger, board: Map<string, 
     const rule = canaryPolicy();
     const passed = !!db.query('SELECT 1 FROM decisions WHERE installSha=?').get(sha) || rule.gates.filter(i => results.some(r =>
       r.goal === identities[i] && r.stage === probe.pass.stage && r.reason === probe.pass.reason && r.sha && r.pr)).length >= rule.required;
-    const subjects = sha && !locked ? ports.sinceInstall(sha) : [];
+    const subjects = here && !locked ? ports.sinceInstall(here) : [];
     // The main fetch can outlast a concurrent rail start.
     locked ||= railBusy();
     if (!subjects) errors.push('Main history unavailable');
@@ -116,7 +120,7 @@ export async function supervise(d: ConductorDeps, l: Ledger, board: Map<string, 
     })), failed, actions, errors };
     const summary = () => JSON.stringify(chain);
     if (installed) {
-      const fact = passed ? 'fleet-canary-open' : 'fleet-bulk-hold';
+      const fact = passed ? 'fleet-canary-open' : 'fleet-canary-pending';
       if (installed.fact !== fact || prev?.fact !== fact || prev?.sha !== sha || (failed && !prev?.failed))
         await pull(passed ? 'fleet-bulk-open' : 'fleet-bulk-hold', 1, () => db.transaction(() => {
           const current = read();
@@ -127,7 +131,7 @@ export async function supervise(d: ConductorDeps, l: Ledger, board: Map<string, 
         const to = failed.owner === lead ? 'TC' : failed.owner ?? 'TC';
         if (!d.ports.mail('fleet-autopsy:' + sha, lead, to, summary())) errors.push('autopsy refused');
       }
-      if (!locked && !fix && !installed.started && !results.length && install)
+      if (!locked && !fix && sha.startsWith(here) && !installed.started && !results.length && install)
         await pull('fleet-canary-run', 1, async () => { await ports.canary(install.id); return true; });
     }
     if (!locked && (fix || cell) && (!same || !prev.pushed || now - prev.pushed >= stall * minute))
@@ -141,6 +145,8 @@ export async function supervise(d: ConductorDeps, l: Ledger, board: Map<string, 
     const heldSince = held ? prev?.heldSince ?? Date.parse(install!.endedAt!) : null;
     const health = { ...throughput(l, now), bulk_hold_hours: held ? Math.max(0, now - heldSince) / (60 * minute) : 0,
       canary_pass_ratio: installed ? results.filter(r => r.stage === probe.pass.stage && r.reason === probe.pass.reason).length / expected : null,
+      // FLEET-CANARY-OPEN-DECIDED: the fleet is open for this install by an audited decision. The ratio stays what was measured.
+      canary_decided_open: fact === 'fleet-canary-open',
       repair_chain_stall_min: age };
     const row = { ...chain, health, fact, heldSince, pushed: ok('fleet-chain-push') ? now : same && prev.pushed,
       escalated: ok('fleet-escalate') || (same && prev.escalated) };

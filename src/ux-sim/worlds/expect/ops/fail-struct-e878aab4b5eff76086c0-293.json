@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FAIL-STRUCT-E878AAB4B5EFF76086C0-293": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Stale-base GREEN no longer triggers host-environment pregate failure against a newer-base RED, while same-base host disagreement still triggers retryHost."
+    }
+  }
+}

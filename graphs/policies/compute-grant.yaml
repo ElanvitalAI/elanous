@@ -225,6 +225,30 @@ display:
   expiry_utc_offset_minutes: 540 # `--expires YYYY-MM-DD` on a key grant = 23:59:59 KST of that day
 
 # HQ supplies the account from STS and the pool from the launch offer.
+worker:
+  identity_kinds: { spot: imds, owned: device-ed25519 }
+  enrollment_tags: [os:windows, billing:owned]
+  task_name: ElanousPullWorker
+  key_file: device-key.dpapi
+  token_file: brain-token
+  run_dirs: { linux: /run/elanous, win32: 'Elanous\run' }
+  bodies: [codex, claude, agy]
+  max_capabilities: 32
+  capability_chars: 64
+  legacy_capabilities: [posix, review-relay, argv, mission]
+  default_requirements: [posix]
+  required_capabilities:
+    pregate: [posix]
+    judge: [posix]
+    heal-recipe: [posix]
+    fleet-goal: [posix]
+    land-repair: [posix]
+    rail-canary: [posix]
+    test-shard: [argv]
+    mission: [mission]
+    # The enrolled Windows desktop (browser-member.ts) is the only browser body.
+    browser: ['os:windows', 'body:browser']
+
 spot:
   nonce_s: 60
   expected_s: 900

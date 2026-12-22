@@ -54,6 +54,20 @@ test('config write from another cwd cannot reach the inherited repository; local
       { cwd: elsewhere, encoding: 'utf8' }).stdout.trim()).toBe('x@y');
   } finally { rmSync(local, { recursive: true, force: true }); }
 });
+
+// The rules-contract fixture: git init and git config through Bun.spawnSync with no env of its own, run by a pre-push hook.
+test('Bun.spawn and Bun.spawnSync without env do not carry the inherited Git location', async () => {
+  const local = mkdtempSync(join(tmpdir(), 'elanous-preload-bun-'));
+  try {
+    const git = (...args: string[]) => Bun.spawnSync(['git', '-C', local, ...args]).stdout.toString().trim();
+    git('init', '-q');
+    git('config', 'user.name', 'rules-review-sim');
+    expect(git('config', '--file', join(local, '.git', 'config'), '--get', 'user.name')).toBe('rules-review-sim');
+    const seen = Bun.spawn(['sh', '-c', 'env'], { stdout: 'pipe' });
+    const names = (await new Response(seen.stdout).text()).split('\\n').map((line) => line.split('=')[0]);
+    for (const key of ${JSON.stringify(GIT_LOCATION_ENV_KEYS)}) expect(names).not.toContain(key);
+  } finally { rmSync(local, { recursive: true, force: true }); }
+});
 `);
     const inherited = Object.fromEntries(GIT_LOCATION_ENV_KEYS.map((key) => [key, join(shared, '.git')]));
     const child = spawnSync(process.execPath, ['test', fixture], {
@@ -63,7 +77,7 @@ test('config write from another cwd cannot reach the inherited repository; local
       timeout: 30_000,
     });
     expect(child.status, child.stderr).toBe(0);
-    expect(child.stderr).toContain('2 pass');
+    expect(child.stderr).toContain('3 pass');
     expect(readFileSync(sharedConfig, 'utf8')).toBe(originalConfig);
   } finally {
     rmSync(root, { recursive: true, force: true });

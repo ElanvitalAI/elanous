@@ -31,7 +31,7 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 SSHCFG=$HOME/.ssh/config
 j() { jq -r "$1 // empty" <<<"$offer"; }
 prov=$(j .provider); zone=$(j .zone); type=$(j .type); market=$(j .market); family=$(j .imageFamily)
-fixed_name() { [[ $(j .fixed) == true && $market == on-demand && $prov =~ ^(aws|gcp)$ && ( $host =~ ^${prov}[1-9][0-9]*$ || $host =~ ^fixed-${prov}-[a-z0-9-]{3,40}$ ) ]]; }
+fixed_name() { [[ $(j .fixed) == true && $market == on-demand && $prov =~ ^(aws|gcp|azure)$ && ( $host =~ ^${prov}[1-9][0-9]*$ || $host =~ ^fixed-${prov}-[a-z0-9-]{3,40}$ ) ]]; }
 region=$(j .region); gproj=$(j .project); gsa=$(j .impersonate); user=$(j .user)
 [[ -n $user ]] || user=ubuntu
 KEY=$(j .sshKey); KEY=${KEY/#\~/$HOME}; [[ -n $KEY ]] || KEY=$HOME/.ssh/id_ed25519   # the HQ key the workers already trust (policy providers.ssh_key)
@@ -151,6 +151,11 @@ if [[ $transport == gateway ]]; then
   esac
 elif [[ $transport != tailnet ]]; then die 2 "unknown transport"; fi
 
+if [[ $prov == azure ]]; then
+  source "$HERE/spot-azure.sh" || die 2 'Azure adapter missing'
+  case $step in price|score|quota|cloud|list) az_step "$step"; exit $? ;; esac
+fi
+
 case $step in
   price)
     [[ $market == spot ]] || { jq -nc '{usd:null}'; exit 0; }
@@ -158,6 +163,10 @@ case $step in
       p=$(timeout 40 aws ec2 describe-spot-price-history --region "$region" --instance-types "$type" --availability-zone "$zone" \
             --product-descriptions Linux/UNIX --start-time "$(date -u +%Y-%m-%dT%H:%M:%S)" --query 'SpotPriceHistory[0].SpotPrice' --output text 2>/dev/null)
       [[ $p =~ ^[0-9.]+$ ]] && jq -nc --argjson u "$p" '{usd:$u}' || jq -nc '{usd:null}'
+    elif [[ $prov == gcp || $prov == azure ]]; then
+      [[ $prov != gcp ]] || gcp_keyless_init
+      [[ $GCP_AUTH_MODE != wif ]] || offer=$(jq 'del(.impersonate)' <<<"$offer")
+      bun "$HERE/spot-prices.ts" <<<"$offer"
     else jq -nc '{usd:null}'; fi ;;
 
   score)
@@ -243,7 +252,34 @@ case $step in
       printf 'chown "$U:$U" "$HD/.ssh/authorized_keys"; chmod 600 "$HD/.ssh/authorized_keys"\n'
       # SPOT-APT-PACKAGES: tools the gates call that the golden image may lack (policy providers.apt_packages · package names only)
       pk=$(j '.aptPackages // [] | map(select(test("^[a-z0-9][a-z0-9.+-]*$"))) | join(" ")')
-      [[ -n $pk ]] && printf 'command -v apt-get >/dev/null && { apt-get update -qq || true; DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -y -qq %s || true; }\n' "$pk"
+      # SPOT-BOOT-NO-APT-WAIT: this is the only chance to install. The spot firewall below closes port 80, where Ubuntu's packages are.
+      if [[ $market == spot ]]; then
+        cat <<'UPGRADE_BOOT'
+# BEGIN spot-upgrade
+# Ubuntu starts its daily upgrade at a random moment in the first hour and holds the package lock for minutes (12-22: a spot lost for it).
+# Ask a running one to stop after its current package, as Ubuntu's own shutdown does. Never kill it.
+systemctl mask --now apt-daily.timer apt-daily-upgrade.timer
+for i in $(seq 1 36); do
+  busy=; for unit in apt-daily apt-daily-upgrade; do [ "$(systemctl show -p ActiveState --value $unit.service)" != activating ] || busy=$unit; done
+  [ -n "$busy" ] || break
+  [ ! -s /run/unattended-upgrades.pid ] || kill -TERM "$(cat /run/unattended-upgrades.pid)" 2>/dev/null
+  sleep 5
+done
+# END spot-upgrade
+UPGRADE_BOOT
+      fi
+      if [[ -n $pk ]]; then
+        printf 'PK=%q\n' "$pk"
+        # A missing package is written down here. The catch-up step reads it and fails by name: a later install cannot reach the server.
+        cat <<'PACKAGE_BOOT'
+if command -v apt-get >/dev/null; then
+  apt-get update -qq || true
+  why=$(DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 -o Acquire::Retries=3 install -y -qq $PK 2>&1 >/dev/null) || true
+  gone=; for p in $PK; do dpkg -s "$p" >/dev/null 2>&1 || gone="$gone $p"; done
+  [ -z "$gone" ] || { echo "spot-packages missing:$gone · $(printf %s "$why" | grep -m1 '^E: ')" | tee "$HD/.elanous/spot/packages-missing"; }
+fi
+PACKAGE_BOOT
+      fi
       # SPOT-IMAGE-NO-NODE: install only the verified binary. A failed boot cannot join or take a gate.
       printf '# BEGIN spot-node\nNODE=%q\ncase $(uname -m) in\n' "$(j .node.target)"
       for arch in x64 arm64; do
@@ -254,32 +290,41 @@ case $step in
       printf '  *) echo "spot-node unsupported architecture" >&2; exit 1 ;;\nesac\n'
       cat <<'NODE_BOOT'
 [[ -n $NV && -n $URL && $SUM =~ ^[a-f0-9]{64}$ ]] || { echo 'spot-node missing policy pin' >&2; exit 1; }
-if [[ $("$NODE" --version 2>/dev/null) != "$NV" || $("$NODE" -p process.arch 2>/dev/null) != "$ARCH" ]]; then
+# node-gyp fetches the headers from nodejs.org, which the spot firewall closes: they come with the binary, from the same verified archive.
+INC=${NODE%/bin/node}/include/node
+if [[ $("$NODE" --version 2>/dev/null) != "$NV" || $("$NODE" -p process.arch 2>/dev/null) != "$ARCH" || $(cat "$INC/.version" 2>/dev/null) != "$NV" ]]; then
   echo "spot-node install $NV linux-$ARCH"
   (
     set -e
     work=$(mktemp -d)
     trap 'rm -rf "$work"' EXIT
-    curl -fsSL "$URL" > "$work/node.tar.xz"
+    curl -fsSL --retry 4 --retry-all-errors "$URL" > "$work/node.tar.xz"
     echo "$SUM  $work/node.tar.xz" | sha256sum -c -
-    tar -xJf "$work/node.tar.xz" -C "$work" --strip-components=2 "node-$NV-linux-$ARCH/bin/node"
-    [[ $("$work/node" --version) == "$NV" && $("$work/node" -p process.arch) == "$ARCH" ]]
-    install -m 755 "$work/node" "$NODE"
+    tar -xJf "$work/node.tar.xz" -C "$work" --strip-components=1 "node-$NV-linux-$ARCH/bin/node" "node-$NV-linux-$ARCH/include/node"
+    [[ $("$work/bin/node" --version) == "$NV" && $("$work/bin/node" -p process.arch) == "$ARCH" ]]
+    install -m 755 "$work/bin/node" "$NODE"
+    mkdir -p "${INC%/node}"; rm -rf "$INC"; cp -r "$work/include/node" "$INC"; echo "$NV" > "$INC/.version"
   )
   if (( $? != 0 )); then echo 'spot-node install failed' >&2; exit 1; fi
 else
   echo "spot-node reuse $NV linux-$ARCH"
 fi
+grep -q ^npm_config_nodedir= "${ENVF:=/etc/environment}" 2>/dev/null || echo "npm_config_nodedir=${INC%/include/node}" >> "$ENVF"
 # END spot-node
 NODE_BOOT
       # SPOT-SIM-USERNS (12-07 P0 · judge queue 21): Ubuntu 24.04 blocks unprivileged user namespaces (AppArmor) — the sim world's
       # network-zero sandbox (unshare -rn / bwrap --unshare-net · src/ux-sim/world.ts) then refuses and every sim-scene / E4 run on a
       # Linux worker reads infra-error (no measurement · the judge cannot sign). A throwaway test worker allows them.
       printf 'sysctl -qw kernel.apparmor_restrict_unprivileged_userns=0 2>/dev/null; [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ] && echo kernel.apparmor_restrict_unprivileged_userns=0 > /etc/sysctl.d/60-elanous-sim-userns.conf\n'
+      if [[ $prov == azure ]]; then
+        tsInstall=$(j .azure.tailscaleInstallUrl)
+        [[ $tsInstall == https://* ]] || die 2 'Azure tailnet bootstrap policy missing'
+        printf 'if ! command -v tailscale >/dev/null; then t=$(mktemp) || exit 1; curl -fsSL %q -o "$t" && sh "$t"; rc=$?; rm -f "$t"; [ "$rc" = 0 ] || exit 1; fi\n' "$tsInstall"
+      fi
       printf 'systemctl stop tailscaled; rm -f /var/lib/tailscale/tailscaled.state; systemctl start tailscaled\n'
       printf 'umask 077; for i in $(seq 1 20); do curl -fsS --max-time 20 %q -o /root/.ts.key && break; sleep 6; done\n' "$url"
       if [[ $market == spot ]]; then
-        printf 'command -v nft >/dev/null || apt-get install -y -qq nftables || exit 1\n'
+        printf 'command -v nft >/dev/null || apt-get -o DPkg::Lock::Timeout=120 install -y -qq nftables || { echo "spot-egress: nft missing"; exit 1; }\n'
         spot_egress
         printf 'mkdir -p /etc/systemd/system/tailscaled.service.d\nprintf "[Unit]\\nRequires=spot-egress.service\\nAfter=spot-egress.service\\n" >/etc/systemd/system/tailscaled.service.d/egress.conf\n'
       fi
@@ -316,7 +361,7 @@ NODE_BOOT
         if [[ $transport == gateway ]]; then gateway_expect; fi
         timeout 300 aws ec2 wait instance-running --region "$region" --instance-ids "$iid" 2>/dev/null || die 1 "instance $iid not running in 300 s"
         ip=$(aws ec2 describe-instances --region "$region" --instance-ids "$iid" --query 'Reservations[0].Instances[0].PublicIpAddress' --output text 2>/dev/null)
-        jq -nc --arg i "$iid" --arg ip "$ip" --arg z "$zone" --arg t "$type" --arg m "$market" --arg im "$image" '{instanceId:$i,publicIp:$ip,zone:$z,type:$t,market:$m,image:$im}' ;;
+        jq -nc --arg i "$iid" --arg ip "$ip" --arg z "$zone" --arg t "$type" --arg m "$market" --arg im "$image" --arg rl "${RELAYS:-none}" '{instanceId:$i,publicIp:$ip,zone:$z,type:$t,market:$m,image:$im,relays:$rl}' ;;
       gcp)
         pm=(); [[ $market == spot ]] && pm=(--provisioning-model=SPOT --instance-termination-action=DELETE)
         out=$(timeout 300 gcloud compute instances create "elanous-$host" --zone "$zone" --machine-type "$type" --image-family "$family" --image-project "$gproj" \
@@ -325,7 +370,8 @@ NODE_BOOT
               --project "$gproj" ${gsa:+--impersonate-service-account=$gsa} --quiet --format='value(id,networkInterfaces[0].accessConfigs[0].natIP)' 2>&1); rc=$?
         if (( rc != 0 )); then launch_error "$out"; fi
         ip=$(tail -1 <<<"$out" | awk '{print $2}')
-        jq -nc --arg i "elanous-$host" --arg ip "$ip" --arg z "$zone" --arg t "$type" --arg m "$market" '{instanceId:$i,publicIp:$ip,zone:$z,type:$t,market:$m}' ;;
+        jq -nc --arg i "elanous-$host" --arg ip "$ip" --arg z "$zone" --arg t "$type" --arg m "$market" --arg rl "${RELAYS:-none}" '{instanceId:$i,publicIp:$ip,zone:$z,type:$t,market:$m,relays:$rl}' ;;
+      azure) az_step launch ;;
       *) die 2 "provider $prov not supported for spot" ;;
     esac ;;
 
@@ -352,6 +398,9 @@ NODE_BOOT
     jq -nc --arg t "$tip" --arg p "${pip:-}" '{tailnetIp:$t,publicIp:$p}' ;;
 
   version)
+    # SPOT-BOOT-NO-APT-WAIT: what the boot could not install stays missing behind the spot firewall. Say so before anything else runs.
+    lost=$(ssh -o BatchMode=yes -o ConnectTimeout=10 "$host" 'cat ~/.elanous/spot/packages-missing 2>/dev/null; true') || die 1 "unreachable: $host"
+    [[ -z $lost ]] || die 1 "${lost:0:300}"
     # Managed spot and on-demand workers can still boot a previous AMI during rollout.
     if [[ -n $(j .checkoutScript) && -n $(j .gitIdentity.name) ]]; then
       source "$HERE/../dr/golden-worker.sh"
@@ -372,7 +421,7 @@ NODE_BOOT
       # guardian-spot (this graph) · an unshaped value falls through. The refusal tail now reaches the onboarding reason (was hidden).
       actor=guardian-spot
       for a in "${ELANOUS_ACTOR:-}" "${ELANOUS_TRACK:-}"; do [[ $a =~ ^[A-Za-z0-9._:@-]{1,64}$ ]] && { actor=$a; break; }; done
-      cu=$(ssh -o BatchMode=yes -o ConnectTimeout=10 "$host" "cd ~/$src && git fetch -q origin main && git checkout -q --detach $want && bun install --frozen-lockfile >/dev/null 2>&1 && { ELANOUS_INSTALL_INTERACTIVE=1 ELANOUS_INSTALL_ANSWER=y ELANOUS_INSTALL_SETUP_EXEC=/usr/bin/true ELANOUS_ACTOR=$actor eln self-update --from ~/$src --dev >/tmp/elanous-spot-catchup.log 2>&1 || { tail -n 3 /tmp/elanous-spot-catchup.log; exit 1; }; }" 2>&1) \
+      cu=$(ssh -o BatchMode=yes -o ConnectTimeout=10 "$host" "cd ~/$src && git fetch -q origin main && git checkout -q --detach $want && bun install --frozen-lockfile && { ELANOUS_INSTALL_INTERACTIVE=1 ELANOUS_INSTALL_ANSWER=y ELANOUS_INSTALL_SETUP_EXEC=/usr/bin/true ELANOUS_ACTOR=$actor eln self-update --from ~/$src --dev >/tmp/elanous-spot-catchup.log 2>&1 || { tail -n 3 /tmp/elanous-spot-catchup.log; exit 1; }; }" 2>&1) \
         || die 1 "catch-up to ${want:0:12} failed on $host: $(tail -n 3 <<<"$cu" | tr '\n' ' ' | cut -c1-300)"
       v=$(ssh -o BatchMode=yes -o ConnectTimeout=10 "$host" 'eln --version' 2>/dev/null | tail -1)
       [[ $v == *"$want"* ]] || die 1 "catch-up left eln at ${v:0:80} (want ${want:0:12})"
@@ -426,6 +475,14 @@ NODE_BOOT
       [[ $gm =~ ^(~/|/)[A-Za-z0-9._/-]+$ && $gm != *..* ]] || die 2 "bad gate mirror path: $gm"
       target="$host:${gm#\~/}"
       [[ $gm == "~/"* ]] && gm="\$HOME/${gm#\~/}"
+      # The disk check measures the work folder. On a new spot nobody has made it yet, so gate and test read «data_disk failed» and the desk
+      # gives the spot no work at all (12-22: ready 7 to 170 min with none).
+      wd=$(j '.workDir // empty')
+      if [[ -n $wd ]]; then
+        [[ $wd =~ ^(~/|/)[A-Za-z0-9._/-]+$ && $wd != *..* ]] || die 2 "bad work folder path: $wd"
+        [[ $wd == "~/"* ]] && wd="\$HOME/${wd#\~/}"
+        ssh -o BatchMode=yes -o ConnectTimeout=10 "$host" "mkdir -p \"$wd\"" || die 1 "work folder could not be made on $host"
+      fi
       # an existing path must already be a bare repository — checked before anything is written; then HEAD=main (as node-setup
       # linux_mirror) · objects and refs are never touched
       ssh -o BatchMode=yes -o ConnectTimeout=10 "$host" "m=$gm; if [ -e \"\$m\" ]; then [ \"\$(git --git-dir=\"\$m\" rev-parse --is-bare-repository 2>/dev/null)\" = true ] && git --git-dir=\"\$m\" symbolic-ref HEAD refs/heads/main; else mkdir -p \"\$(dirname \"\$m\")\" && git init -q --bare -b main \"\$m\"; fi" \
@@ -481,13 +538,19 @@ NODE_BOOT
     # phase clocks = policy onboard.task_budget_s (the caller waits their sum ⊕ margin) — no budget, no run
     t_fetch=$(j .budget.fetchS); t_install=$(j .budget.installS); t_test=$(j .budget.testS)
     [[ $t_fetch =~ ^[0-9]+$ && $t_install =~ ^[0-9]+$ && $t_test =~ ^[0-9]+$ ]] || die 2 "no task budget given (policy onboard.task_budget_s)"
+    if [[ $step == smoke && $market == spot ]]; then
+      ssh -o BatchMode=yes -o ConnectTimeout=10 "$host" "timeout 10 bash ~/.elanous/spot/spot-notice-watch.sh $host $prov locate" >&2 \
+        || die 1 "reclaim notifier missing on $host"
+    fi
     id=$(date +%s)-$RANDOM
     out=$(ssh -o BatchMode=yes -o ConnectTimeout=10 "$host" "bash -s" 2>&1 <<EOS
 set -e; cd $repo; timeout $t_fetch git fetch -q origin main
-w=/tmp/elanous-spot-$step-$id; git worktree add -q --detach \$w FETCH_HEAD; cd \$w
-s=\$(date +%s); timeout $t_install bun install --frozen-lockfile >/dev/null 2>&1 || true
+w=/tmp/elanous-spot-$step-$id; git worktree add -q --detach \$w FETCH_HEAD
+trap 'cd $repo; git worktree remove --force \$w' EXIT
+cd \$w
+s=\$(date +%s); timeout $t_install bun install --frozen-lockfile
 set +e; timeout $t_test bun test $tests > /tmp/elanous-spot-$id.log 2>&1; rc=\$?; tail -4 /tmp/elanous-spot-$id.log
-sha=\$(git rev-parse HEAD); cd $repo; git worktree remove --force \$w
+sha=\$(git rev-parse HEAD)
 echo "SPOT_TASK sha=\$sha secs=\$((\$(date +%s)-s)) rc=\$rc"; exit \$rc
 EOS
 ); rc=$?
@@ -551,6 +614,7 @@ EOS
              tailnet_drop
              gc compute instances delete "elanous-$host" --zone "$zone" >/dev/null || die 1 "delete failed"
            fi ;;
+      azure) az_step terminate >/dev/null || die 1 "Azure cleanup pending" ;;
       *) die 2 "provider $prov" ;;
     esac
     if [[ $transport != gateway ]]; then

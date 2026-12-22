@@ -1,3 +1,6 @@
+import { treeBodyUsage } from '../resource-ledger/body-usage.js';
+import { bodyCostRecorder } from '../resource-ledger/body-cost-recorder.js';
+import { bodyManifest, pickBody, loadBodyPickPolicy, type BodyCapability, type BodyNeeds, type BodyPickRow } from './body-picker.js';
 // WORKER-UNIFY-V2 core — one worker contract (spawn · observe · send · steer · collect · stop) over hand tabs and TA.
 //
 // S: the registry is one (src/nexus/worker-registry · els panes live in it since #42027), and each device already has an
@@ -11,6 +14,7 @@
 //    ref), writes the one registry (register or adopt · state · steer/output/tool/result/stopped watch events), and refuses
 //    an operation a driver does not declare with the policy's line. Which driver answers and why is
 //    graphs/policies/worker-fleet.yaml; which driver a `kind: auto` request goes to is the selector's answer (a port).
+import { bodyResidence, type ResidenceReceipt } from './residence.js';
 import type { WorkerRegistryStore } from '../nexus/worker-registry/store.js';
 import type { WorkerRow } from '../nexus/worker-registry/types.js';
 import {
@@ -69,11 +73,12 @@ export interface FleetDriverCollect {
   readonly phaseTimings?: CapsulePhaseTimings;
   readonly graph?: FleetGraphCollect;
   readonly tail?: string;
-  readonly result?: { readonly ok: boolean; readonly summary: string; readonly outputPr?: string };
+  readonly result?: { readonly ok: boolean; readonly summary: string; /** The body's whole last answer. */ readonly reply?: string; readonly brains?: readonly import('../agent/types.js').AnsweredBrain[]; readonly outputPr?: string; readonly code?: import('./code-deliverable.js').CodeDeliverable; readonly pid?: number };
 }
 
 /** One worker family. Optional operations are the ones the policy may leave out; the fleet refuses before calling. */
 export interface FleetDriver {
+  readonly capabilities?: () => BodyCapability;
   readonly id: string;
   spawn(input: FleetSpawnInput, policy: FleetDriverPolicy, emit: (event: WorkerOwnEvent) => void, fleetPolicy?: WorkerFleetPolicy, onPid?: (pid: number) => void): Promise<FleetDriverSpawned>;
   send?(ref: string, envelope: MessageEnvelope): Promise<string>;
@@ -85,8 +90,11 @@ export interface FleetDriver {
   adoptRow?(row: WorkerRow): string | null;
   /** The capsule's last stage after it ended (WORKER-UNIFY §18-3): salvage what has no remote, then remove its workspace. */
   cleanup?(ref: string, policy: FleetDriverPolicy): Promise<FleetCleanup>;
-  /** Resident memory of the capsule now (bytes) · null = not measurable (in-process subagent: shared with the parent). */
+  /** The home this driver gave the body (a resident process, a person's tab) · absent = the family's only home (bodyResidence). */
+  residence?(ref: string): ResidenceReceipt | null;
+  /** Resident memory of the capsule now (bytes). A subagent shares the batch process, so that driver reports the process RSS. */
   rss?(ref: string): Promise<number | null>;
+  scratchGib?(ref: string): number | null;
 }
 
 /** What the capsule's cleanup did. `left` non-empty = it could not clean (the KPI «worktrees left per capsule»). */
@@ -95,7 +103,7 @@ export interface FleetCleanup {
   readonly removed: readonly string[];
   readonly left: readonly { readonly path: string; readonly reason: string }[];
   /** Worktrees kept ON PURPOSE for autopsy (ELAN-WORKDIR-CONTRACT · a body that failed by itself) — not residue, swept after max age. */
-  readonly kept?: readonly { readonly path: string; readonly reason: string }[];
+  readonly kept?: readonly { readonly path: string; readonly reason: string; readonly expiresAt?: string }[];
 }
 
 // ---------- fleet ----------
@@ -103,6 +111,7 @@ export interface FleetCleanup {
 export type FleetTarget = string | 'auto';
 
 export interface FleetSpawnRequest extends FleetSpawnInput {
+  readonly needs?: BodyNeeds;
   readonly target: FleetTarget;
 }
 
@@ -142,10 +151,12 @@ export interface FleetCollect {
   readonly workerId: string;
   readonly state: WorkerState;
   readonly final: boolean;
-  readonly result: { readonly ok: boolean; readonly summary: string; readonly outputPr?: string } | null;
+  readonly result: { readonly ok: boolean; readonly summary: string; readonly reply?: string; readonly brains?: readonly import('../agent/types.js').AnsweredBrain[]; readonly outputPr?: string; readonly code?: import('./code-deliverable.js').CodeDeliverable; readonly pid?: number } | null;
   readonly tail: string | null;
   /** Set once the capsule ended and its cleanup ran (null = still running or the driver has no workspace). */
   readonly cleanup: FleetCleanup | null;
+  /** Where the body lived, on its final collect. */
+  readonly residence?: ResidenceReceipt;
   readonly measurement?: { readonly driver: string; readonly rss_mb: number | null; readonly minutes: number; readonly source: string };
 }
 
@@ -185,6 +196,7 @@ export interface WorkerFleetOpts {
   readonly policy?: WorkerFleetPolicy;
   readonly select?: FleetSelect;
   readonly now?: () => Date;
+  readonly bodyPicks?: { read(): readonly BodyPickRow[]; append(row: BodyPickRow): void };
   /** WORKER-UNIFY-ONE-DOOR — the one assignment door (src/worker/assign.ts fleetDoor). Absent = the pre-door fleet. */
   readonly door?: FleetDoor;
 }
@@ -202,6 +214,9 @@ export interface FleetDoor {
 }
 
 interface Binding {
+  cost?: ReturnType<typeof bodyCostRecorder>;
+  costPid?: number;
+  sharedStart?: { rss: number; cpu: NodeJS.CpuUsage };
   readonly workerId: string;
   readonly driver: FleetDriver;
   readonly policy: FleetDriverPolicy;
@@ -316,10 +331,19 @@ export function createWorkerFleet(opts: WorkerFleetOpts): WorkerFleet {
 
   /** One rss sample (peak kept) — a driver without `rss` leaves the capsule unmeasured. */
   const sample = async (b: Binding): Promise<void> => {
-    if (!b.driver.rss || b.endedAtMs !== null) return;
+    if (b.endedAtMs !== null) return;
+    if (b.sharedStart) {
+      const cpu = process.cpuUsage(b.sharedStart.cpu);
+      b.cost?.observe({ gib: null,
+        cpuSeconds: (cpu.user + cpu.system) / 1e6, scratchGib: null });
+    }
+    if (b.costPid) { const usage = treeBodyUsage(b.costPid); if (usage) b.cost?.observe(usage); }
+    if (!b.driver.rss) return;
     try {
       const v = await b.driver.rss(b.ref);
       if (v === null || !Number.isFinite(v) || v < 0) return;
+      // A shared process: only the growth since this body started is its own.
+      if (!b.costPid) b.cost?.observe({ gib: Math.max(0, v - (b.sharedStart?.rss ?? 0)) / GB, cpuSeconds: null, scratchGib: null });
       b.lastRss = v;
       b.peakRss = Math.max(b.peakRss ?? 0, v);
     } catch { /* unmeasured this time */ }
@@ -327,7 +351,11 @@ export function createWorkerFleet(opts: WorkerFleetOpts): WorkerFleet {
 
   /** The capsule ended: stamp the end once and run its cleanup once (collect → salvage → remove · §18-3). */
   const finish = (b: Binding): Promise<FleetCleanup | null> => {
-    if (b.endedAtMs === null) b.endedAtMs = now().getTime();
+    if (b.endedAtMs === null) {
+      void sample(b);
+      b.endedAtMs = now().getTime();
+      ledger(() => { b.cost?.observe({ gib: null, cpuSeconds: null, scratchGib: b.driver.scratchGib?.(b.ref) ?? null }); b.cost?.end(b.result?.ok ? 'completed' : 'failed'); });
+    }
     if (!b.cleaning) {
       b.cleaning = !b.driver.cleanup ? Promise.resolve(null) : b.driver.cleanup(b.ref, b.policy).then(
         (report) => report,
@@ -361,6 +389,19 @@ export function createWorkerFleet(opts: WorkerFleetOpts): WorkerFleet {
     async spawn(request) {
       let selection: FleetSelection | null = null;
       let target = request.target;
+      if (request.needs) {
+        if (!opts.bodyPicks) return { ok: false, refused: 'Body pick ledger is required', selection };
+        try {
+          const manifest = bodyManifest(policy, opts.drivers).filter(r => target === 'auto' || r.body === target);
+          const pick = pickBody(manifest, request.needs, loadBodyPickPolicy(), opts.bodyPicks.read(), (opts.now?.() ?? new Date()).getTime());
+          if ((request.params?.model && request.params.model !== pick.brain) || (request.params?.host && request.params.host !== pick.host))
+            throw new Error('Body pick conflicts with an explicit brain or host');
+          opts.bodyPicks.append(pick);
+          target = pick.body;
+          selection = { target, reason: pick.reason };
+          request = { ...request, params: { ...request.params, model: pick.brain, host: pick.host, bodyPick: pick } };
+        } catch (error) { return { ok: false, refused: String(error), selection }; }
+      }
       if (target === 'auto') {
         if (!opts.select) return { ok: false, refused: refusalLine(policy, 'auto-without-selector', {}), selection };
         const answer = opts.select(request);
@@ -407,6 +448,7 @@ export function createWorkerFleet(opts: WorkerFleetOpts): WorkerFleet {
         const row = registered;
         if (row) ledger(() => opts.store.recordWorkerPid(row.id, row.generation, next));
       };
+      const sharedStart = driver.id === 'subagent' ? { rss: process.memoryUsage().rss, cpu: process.cpuUsage() } : undefined;
       let spawned: FleetDriverSpawned;
       try {
         spawned = await driver.spawn(request, dp, emit, policy, onPid);
@@ -455,6 +497,12 @@ export function createWorkerFleet(opts: WorkerFleetOpts): WorkerFleet {
       }
       const b: Binding = { workerId: spawned.registryId, driver, policy: dp, ref: spawned.ref, adopted, log: [], lastState: adopted ? existing!.actualState : 'working', result: null,
         startedAtMs: now().getTime(), endedAtMs: null, lastRss: null, peakRss: null, cleanup: null, cleaning: null };
+      ledger(() => {
+        b.sharedStart = sharedStart;
+        b.costPid = driver.id === 'child-harness' ? pid : undefined;
+        b.cost = bodyCostRecorder({ id: b.workerId, kind: driver.id, verb: 'work', platform: process.platform,
+          brain: brainId ?? 'unknown', hostClass: process.arch, coverage: sharedStart ? 'shared-increment' : driver.rss ? 'process-tree' : 'unmeasured' }, { now: () => now().getTime() });
+      });
       bindings.set(b.workerId, b);
       // RSS is sampled here and on every observe · collect · stop — the batch polls collect each poll_ms,
       // so the peak follows that cadence with no resident timer of its own (SETINTERVAL ratchet).
@@ -504,9 +552,10 @@ export function createWorkerFleet(opts: WorkerFleetOpts): WorkerFleet {
       const measurement = final && b.endedAtMs !== null ? {
         driver: b.driver.id, rss_mb: b.peakRss === null ? null : b.peakRss / (1024 ** 2),
         minutes: Math.max(0, b.endedAtMs - b.startedAtMs) / 60_000,
-        source: b.peakRss === null ? 'unmeasured' : `${b.driver.id} driver rss`,
+        source: b.peakRss === null ? 'unmeasured' : b.driver.id === 'subagent' ? 'shared process' : `${b.driver.id} driver rss`,
       } : undefined;
-      return { workerId, state, final, result: b.result && got.result?.outputPr ? { ...b.result, outputPr: got.result.outputPr } : b.result, tail: got.tail ?? null, cleanup, ...(got.graph ? { graph: got.graph } : {}), ...(got.phaseTimings ? { phaseTimings: got.phaseTimings } : {}), ...(measurement ? { measurement } : {}) };
+      const residence = final ? bodyResidence(b.driver.id, workerId, b.driver.residence?.(b.ref)) : undefined;
+      return { workerId, state, final, ...(residence ? { residence } : {}), result: b.result ? { ...got.result, ...b.result } : null, tail: got.tail ?? null, cleanup, ...(got.graph ? { graph: got.graph } : {}), ...(got.phaseTimings ? { phaseTimings: got.phaseTimings } : {}), ...(measurement ? { measurement } : {}) };
     },
 
     async stop(workerId, reason) {

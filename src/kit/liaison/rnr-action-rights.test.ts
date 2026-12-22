@@ -36,6 +36,10 @@ function parseEdited(edit: (y: Y) => void): { map: LiaisonMap | null; errors: st
   return parseLiaisonMap(stringify(y));
 }
 
+/** Give one domain its own rights. A domain written as a YAML alias (stale_owned_cells: *dispatch) is one object with its anchor, so an
+ *  edit in place changes both. */
+const setRights = (y: Y, id: string, action_rights: unknown): void => { y.rnr.domains[id] = { ...y.rnr.domains[id], action_rights }; };
+
 async function runRnrShow(map: LiaisonMap, args: string[]): Promise<{ out: string[]; errs: string[]; code: number }> {
   const out: string[] = [];
   const errs: string[] = [];
@@ -135,17 +139,17 @@ describe('RNR-ACTION-RIGHTS — E4 synthetic universe & real map contract', () =
     expect(summaryMissing.out.find(l => l.startsWith('레일 — '))).toContain('행동권 결손!');
 
     // Declared empty object without non_executing: true.
-    const empty = parseEdited(y => { y.rnr.domains['배정'].action_rights = { commands: [], ledgers: [], policies: [] }; });
+    const empty = parseEdited(y => { setRights(y, '배정', { commands: [], ledgers: [], policies: [] }); });
     expect(empty.errors).toEqual([]);
     const emptyErrors = lintRnr({ map: empty.map!, loopKpis, org: ORG, defaultOrg: DEFAULT_ORG }).filter(f => f.level === 'error');
     expect(emptyErrors.map(f => f.code)).toEqual(['rnr-action-rights-missing']);
 
     // Partial declaration (missing ledgers) emits warning identifying the gap.
     const partial = parseEdited(y => {
-      y.rnr.domains['배정'].action_rights = {
+      setRights(y, '배정', {
         commands: ['eln work next'],
         policies: ['graphs/policies/dispatch.yaml'],
-      };
+      });
     });
     expect(partial.errors).toEqual([]);
     const partialFindings = lintRnr({ map: partial.map!, loopKpis, org: ORG, defaultOrg: DEFAULT_ORG });

@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { runSimWorlds } from '../kernel.js';
 
-test('release cut continues with both advisories in normal and quick-surgery', async () => {
+test('release cut continues with the rehearsal advisory in normal and quick-surgery', async () => {
   const stateRoot = mkdtempSync('/tmp/sim-release-waivers-');
   try {
     const result = await runSimWorlds({

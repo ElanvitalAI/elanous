@@ -1,0 +1,11 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-SUBAGENT-CONTEXT-COMPACTION-PROOF
+    module: src/ux-sim/sim-world/supervisors/subagent-context-compaction.ts
+  - id: SUBAGENT-CONTEXT-OVERSIZED-STATE
+    module: src/ux-sim/sim-world/supervisors/subagent-context-compaction.ts
+  - id: SUBAGENT-CONTEXT-OUTPUT-RECOVERY
+    module: src/ux-sim/sim-world/supervisors/subagent-context-compaction.ts
+  - id: SUBAGENT-CONTEXT-ABORT-AFTER-COMPACT
+    module: src/ux-sim/sim-world/supervisors/subagent-context-compaction.ts

@@ -30,7 +30,8 @@ for (const [cols, rows] of [[120, 36], [80, 24]] as const) {
       // scroll to the very end with an explicit offset; the scrollbar thumb moves to the bottom, clicks follow the drawn rows
       const end = layoutSpaceList(all, 'p0', SIDEBAR, height, undefined, 0, [], undefined, 'status', undefined, 100000)  // flat order: grouped folds to fit (main);
       expect(end.scroll).toBeDefined();
-      const bar = end.lines.slice(1, -1).map((line) => [...plain(line)].at(-1));
+      const scroll = end.scroll!;
+      const bar = end.lines.slice(scroll.y - 1, scroll.y - 1 + scroll.room).map((line) => [...plain(line)].at(-1));
       expect(bar.at(-1)).toBe('┃');
       expect(bar[0]).toBe('│');
       const layout: MouseLayout = { cols, rows, sidebarWidth: SIDEBAR, sidebar: end.spaces, tabs: [], sidebarScroll: end.scroll! };
@@ -41,8 +42,8 @@ for (const [cols, rows] of [[120, 36], [80, 24]] as const) {
       }
       expect(interpretMouse(press(5, 4, 64), layout)).toEqual({ kind: 'list-scroll', delta: -3 });
       expect(interpretMouse(press(5, 4, 65), layout)).toEqual({ kind: 'list-scroll', delta: 3 });
-      expect(interpretMouse(press(SIDEBAR, 2), layout)).toEqual({ kind: 'list-jump', start: 0 });
-      expect(interpretMouse(press(SIDEBAR, 2 + end.scroll!.room - 1), layout)).toEqual({ kind: 'list-jump', start: end.scroll!.total - end.scroll!.room });
+      expect(interpretMouse(press(SIDEBAR, scroll.y), layout)).toEqual({ kind: 'list-jump', start: 0 });
+      expect(interpretMouse(press(SIDEBAR, scroll.y + scroll.room - 1), layout)).toEqual({ kind: 'list-jump', start: scroll.total - scroll.room });
     });
   }
   for (const count of [3, 15, 60]) {

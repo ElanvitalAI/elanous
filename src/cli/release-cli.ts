@@ -906,7 +906,7 @@ export function formatResumeGatePlan(mode: 'not-run' | 'partial' | 'full', reaso
 /** Build the notes artifact consumed by prepare and publish from the recorded Git cut. */
 export async function stageReleaseNotes(
   options: { version: string; to: string; out: string; from?: string },
-  deps: { cwd?: string; root?: string; ledgerRoot?: string; redactionsPath?: string; callLLM?: (prompt: string) => Promise<string> } = {},
+  deps: { cwd?: string; root?: string; ledgerRoot?: string; redactionsPath?: string; callLLM?: (prompt: string) => Promise<string>; brain?: import('../release-loop/release-notes-brain.js').NotesBrainDeps } = {},
 ): Promise<{ from: string; to: string; commits: number; graphRunId?: string; notesWarning?: string }> {
   const { draftReleaseNotes, readLandedCommits, renderReleaseNotes } = await import('../../scripts/release-notes.js');
   const { configuredSecretCanaries, homeUserPattern, LEAK_MARKERS, loadPrivateRedactions,
@@ -963,27 +963,28 @@ export async function stageReleaseNotes(
   if (changes.length) {
     const repoSource = resolve(import.meta.dir, '../..');
     const policy = (parseYaml(readFileSync(join(repoSource, 'graphs/policies/release-proof.yaml'), 'utf8')) as {
-      notes?: { what_you_get?: unknown; brain?: unknown; timeout_ms?: unknown };
+      notes?: { what_you_get?: unknown; timeout_ms?: unknown; fallback?: unknown; not_yet?: unknown };
     }).notes;
     const mode = policy?.what_you_get ?? 'hard';
     if (mode !== 'hard' && mode !== 'advisory') throw new Error('release notes: invalid what_you_get policy');
+    const timeoutMs = policy?.timeout_ms;
+    if (typeof timeoutMs !== 'number' || !(timeoutMs > 0)) throw new Error('release notes: invalid summary timeout policy');
+    const { releaseNotesTurn } = await import('../release-loop/release-notes-brain.js');
+    const { dropNotYet, notYetInput, parseNotYet } = await import('../release-loop/not-yet-claims.js');
+    const notYet = parseNotYet(policy?.not_yet);
     const callLLM = deps.callLLM ?? (async (prompt: string) => {
-      const { agentVoiceLlm } = await import('../loop-agent/role-llm.js');
-      if (typeof policy?.brain !== 'string' || typeof policy.timeout_ms !== 'number' || !(policy.timeout_ms > 0)) {
-        throw new Error('release notes: invalid summary brain policy');
-      }
-      const { llm } = agentVoiceLlm({ id: 'release-notes', voice: { role: 'summarizer', model: policy.brain } },
-        { site: 'release-notes', timeoutMs: policy.timeout_ms, declaredModelOnly: true, purpose: 'brain' });
-      if (!llm) throw new Error('release notes: summary brain unavailable');
-      return (await llm.complete('Write public release notes from the supplied changes.', prompt)).text;
+      const turn = await releaseNotesTurn(prompt, timeoutMs, deps.brain);
+      console.error(`release notes: summary by ${turn.model}${turn.tried.length ? ` after ${redactSecretText(turn.tried.join(' · '))}` : ''}`);
+      return turn.text;
     });
     const { runGraph } = await import('../graph-runner/runner.js');
-    const input = renderReleaseNotes(draftReleaseNotes(changes.filter(commit => !leaks(commit.subject)), from, to));
+    const input = notYetInput(renderReleaseNotes(draftReleaseNotes(changes.filter(commit => !leaks(commit.subject)), from, to)), notYet);
     let rejectedOutput = false;
+    let brainFailure = '';
     const run = await runGraph(join(repoSource, 'graphs/release-notes/graph.yaml'), {
       input, quiet: true, routeGraphEvents: false,
       deps: { root: deps.root ?? effectiveInstanceRoot(), callLLM: async prompt => {
-        const output = await callLLM(prompt);
+        const output = await callLLM(prompt).catch(error => { brainFailure = redactSecretText(error instanceof Error ? error.message : String(error)); throw error; });
         if (leaks(output)) {
           rejectedOutput = true;
           throw new Error('release notes: summary failed public leak check');
@@ -993,9 +994,19 @@ export async function stageReleaseNotes(
     });
     const [node] = run.nodes;
     if (rejectedOutput) throw new Error('release notes: summary failed public leak check');
-    if (!node?.ok || typeof node.output !== 'string') throw new Error('release notes: summary graph failed');
     graphRunId = run.runId;
-    const body = node.output.replace(/ \(#\d+\)/g, '').trim();
+    let summary = node?.ok && typeof node.output === 'string' ? node.output : '';
+    if (!node?.ok || typeof node.output !== 'string') {
+      const neutral = brainFailure && typeof policy?.fallback === 'string' ? policy.fallback.trim() : '';
+      if (!neutral) throw new Error(`release notes: summary graph failed${brainFailure ? `: ${brainFailure}` : ''}`);
+      summary = `- ${neutral}`;
+      notesWarning = `A person must edit the release notes before publish (${options.out}): no brain could summarize, so What you get has only a neutral sentence — ${brainFailure}`;
+      console.error(`release notes: ${notesWarning}`);
+    }
+    const checked = dropNotYet(summary.replace(/ \(#\d+\)/g, '').trim(), notYet);
+    if (checked.dropped.length) debug.log('release-notes', 'not-yet-dropped', { version, dropped: checked.dropped }, { level: 'warn' });
+    // Every sentence dropped must not stop the release at the cut: the same neutral line as «no brain» stands in.
+    const body = checked.body || (checked.dropped.length && typeof policy?.fallback === 'string' ? `- ${policy.fallback.trim()}` : '');
     const heading = `## What you get\n\n${body}\n\n`;
     candidate = section.test(draft) ? draft.replace(section, () => heading) : `${draft.trimEnd()}\n\n${heading}`;
     const actual = section.exec(candidate)?.[1]?.replace(/<!--[\s\S]*?(?:-->|$)/g, '');
@@ -1029,6 +1040,12 @@ export function registerReleaseCommands(program: Command, releaseRunDeps: Unatte
       const result = reconcileRoster(options);
       await writeStdoutJson(JSON.stringify(result, null, options.json ? undefined : 2) + '\n');
     });
+  // MAC-UPDATE-FEED-PUBLISH: the feed check pulls release-only modules, so it loads only when the command runs.
+  release.command('feed').command('check').option('--version <version>').action(async (o: { version?: string }) => {
+    const { checkReleaseFeed } = await import('../../scripts/release-loop/release-feed-check.js');
+    try { console.log(JSON.stringify(await checkReleaseFeed(o.version))); }
+    catch (e) { console.error(e instanceof Error ? e.message : String(e)); process.exitCode = 1; }
+  });
   registerReleaseRunStatusCommand(release);
   registerReleaseCritpathCommand(release);
   registerReleaseGraphCommands(release);

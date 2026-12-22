@@ -4,7 +4,7 @@ import { infraRedOf, type Car, type LandTrainPolicy } from './plan.js';
 
 export type TrainCheckPorts = Pick<TrainPorts, 'check' | 'shards' | 'shardCarry' | 'ledger' | 'now' | 'history'>;
 
-export function createTrainCheck(ports: TrainCheckPorts, policy: LandTrainPolicy, signal?: AbortSignal) {
+export function createTrainCheck(ports: TrainCheckPorts, policySource: LandTrainPolicy | (() => LandTrainPolicy), signal?: AbortSignal) {
   const cancelled: CheckResult & ShardResult = { verdict: 'unmeasured', detail: 'DR drill drain stopped the check' };
   const head = (cars: readonly Car[]) => cars.map((car) => car.pr);
   /** Map-reduce check: one shard per policy check.shards kind (isolation off for an all-scene train), each placed round robin
@@ -36,6 +36,8 @@ export function createTrainCheck(ports: TrainCheckPorts, policy: LandTrainPolicy
   }
   const runCheck = async (commit: string, main: string, cars: readonly Car[], isolation: boolean, offset = 0, allowCarry = true): Promise<CheckResult> => {
     if (signal?.aborted) return cancelled;
+    // Adaptation replaces the policy after handler construction. Snapshot it per check, keeping retry history across calls.
+    const policy = typeof policySource === 'function' ? policySource() : policySource;
     if (!ports.shards) return ports.check(commit, main, cars, { isolation, ...(signal ? { signal } : {}) });
     if (cars.some(c => c.receipt.startsWith('opwaiver-'))) allowCarry = false;
     const kinds = policy.check.shards.filter((k) => k !== 'isolation' || isolation);

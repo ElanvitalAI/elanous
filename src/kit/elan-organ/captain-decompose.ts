@@ -147,13 +147,13 @@ export function decomposePrompt(mission: string, spec: OrganSpec, context: reado
       ...(staged ? ['Plan exactly one unit for every listed task role. Each downstream role will be given its predecessors’ artifacts, so do not guess their results.'] : []),
       'Read ONLY the project files shown. Cite what you used as "file:line" exactly as numbered. Do not invent facts the files do not state.',
       'Answer with ONE JSON object and nothing else:',
-      '{"units":[{"id":"kebab-id","role":"<one of the roles>","title":"short name","goal":"what this Elan must produce, with the facts it needs","doneWhen":["probe:…"]?,"checks":[{"id":"…","kind":"file","path":"relative/path","contains":"…"}]?}],"cites":["file:line", …],"why":"one line"}',
+      '{"units":[{"id":"kebab-id","role":"<one of the roles>","title":"short name","goal":"what this Elan must produce, with the facts it needs","files":["relative/path"]?,"doneWhen":["probe:…"]?,"checks":[{"id":"…","kind":"file","path":"relative/path","contains":"…"}]?}],"cites":["file:line", …],"why":"one line"}',
     ].join('\n'),
     user: `Mission: ${mission}\n\nRoles (role: duty):\n${roles.join('\n')}\n\nProject files:\n${ctx || '(none)'}`,
   };
 }
 
-export interface DecomposedUnit { readonly id: string; readonly role: string; readonly title: string; readonly goal: string; readonly doneWhen?: readonly string[]; readonly checks?: readonly CopilotCheck[] }
+export interface DecomposedUnit { readonly files?: readonly string[]; readonly id: string; readonly role: string; readonly title: string; readonly goal: string; readonly doneWhen?: readonly string[]; readonly checks?: readonly CopilotCheck[] }
 export interface Decomposition { readonly units: DecomposedUnit[]; readonly cites: string[]; readonly refusedCites: string[]; readonly refused: string[]; readonly why: string }
 
 /** Parse ⊕ verify the captain's answer against the organ and what was shown (pure). */
@@ -177,8 +177,9 @@ export function parseDecomposition(text: string, spec: OrganSpec, context: reado
     if (checks.some(c => !c || (c.kind === 'file' && (c.path.startsWith('/') || c.path.split('/').includes('..'))))) { refused.push(`unit ${id}: a check is not a safe copilot check`); continue; }
     const asked = Array.isArray(o.doneWhen) ? o.doneWhen.filter((x): x is string => typeof x === 'string' && /^probe:[a-z][a-z0-9-]*$/u.test(x)) : [];
     const doneWhen = asked.length ? asked : [...(policy.defaultDoneWhen[deliverableOf(role)] ?? [])];
+    if (o.files !== undefined && (!Array.isArray(o.files) || o.files.some(f => typeof f !== 'string' || !f.trim()))) { refused.push(`unit ${id}: files must be explicit paths`); continue; }
     ids.add(id);
-    units.push({ id, role, title: typeof o.title === 'string' ? o.title.slice(0, 120) : id, goal, ...(doneWhen.length ? { doneWhen } : {}), ...(checks.length ? { checks: checks as CopilotCheck[] } : {}) });
+    units.push({ id, role, ...(o.files ? { files: o.files as string[] } : {}), title: typeof o.title === 'string' ? o.title.slice(0, 120) : id, goal, ...(doneWhen.length ? { doneWhen } : {}), ...(checks.length ? { checks: checks as CopilotCheck[] } : {}) });
   }
   if (!units.length && !refused.length) refused.push('no units in the answer');
   const shown = new Map(context.map(c => [c.file, new Set(c.lines.map((_, i) => c.lineNumbers?.[i] ?? i + 1))]));

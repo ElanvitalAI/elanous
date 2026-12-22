@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { simWorldScenarios } from '../ops/pr-inventory-kpi.js';
 
-test('PR-LEAD receives the measured inventory breach and missing inventory prescriptions', async () => {
+test('RUN-DOCTOR receives the measured inventory breach and missing inventory prescriptions', async () => {
   const universeRoot = mkdtempSync(join(tmpdir(), 'pr-lead-'));
   try {
     const ctx = { universeRoot, recorder: { event() {} } };

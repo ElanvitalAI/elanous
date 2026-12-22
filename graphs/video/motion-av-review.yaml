@@ -1,0 +1,21 @@
+# The caller supplies decoded-export/renderer ports and the shared perceive.av adapter.
+graph_id: motion-av-review
+version: 1
+entry_node: review
+terminal_nodes: [reviewed, needs-human]
+nodes:
+  - node_id: review
+    kind: gate
+    recipe: review.video
+    max_visits: 1
+    contract: { inputs: [review_shots, review_ports], tools: read-and-run, outputs: [critique, regenerations, costUsd, autopsy] }
+  - node_id: reviewed
+    kind: judge
+    recipe: terminal-delivered
+    max_visits: 1
+  - node_id: needs-human
+    kind: judge
+    recipe: terminal-needs-human
+    max_visits: 1
+edges:
+  - { from: review, on: outcome, map: { pass: reviewed, needs-human: needs-human } }

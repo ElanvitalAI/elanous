@@ -5,7 +5,8 @@ import { requestDesignApply, type DesignApplyAction, type DesignApplyClient, typ
 
 const buttonStyle = 'rounded-md border border-border px-2 py-1 text-sm disabled:opacity-50';
 
-export function DesignApplyCard({ client, boardId, dataEl, properties, disabled }: {
+export function DesignApplyCard({ client, boardId, dataEl, properties, disabled, preview }: {
+  preview?: () => Promise<boolean>;
   client: DesignApplyClient;
   boardId: string;
   dataEl: string;
@@ -72,6 +73,14 @@ export function DesignApplyCard({ client, boardId, dataEl, properties, disabled 
     setBusy(true);
     setOutcome(null);
     try {
+      if (action.action === 'preview' && preview) {
+        const shown = await preview().catch(() => false);
+        if (current.current.version !== version) return;
+        if (!shown) {
+          setOutcome({ version, result: null, error: 'Browser preview unavailable. Open the linked local page and retry.' });
+          return;
+        }
+      }
       let reply = await requestDesignApply(client, boardId, action);
       if (current.current.version !== version) return;
       // A closed card after an approval may mean its success response was lost.
@@ -126,7 +135,7 @@ export function DesignApplyCard({ client, boardId, dataEl, properties, disabled 
         </section>
       ) : (
         <button type="button" className={buttonStyle} disabled={disabled || busy || !Object.keys(properties).length}
-          data-el="design.canvas.apply.preview" onClick={() => void send({ action: 'preview', dataEl, properties })}>코드로 반영</button>
+          data-el="design.canvas.apply.preview" onClick={() => void send({ action: 'preview', dataEl, properties })}>{preview ? 'Preview on site and draft diff' : 'Review code diff'}</button>
       )}
       {result?.status === 'approved' && <p className="break-all text-xs" role="status">하니스 골 생성됨 <code>{result.goalFile}</code> · {applied ? 'CSS 적용 확인됨. 변경된 화면을 확인하세요.' : 'CSS는 아직 적용되지 않았습니다. 적용이 확인되면 브라우저가 새로고침됩니다.'}</p>}
       {result?.status === 'approved' && approvedId?.version === version && applied && <button type="button" className={buttonStyle} disabled={busy || disabled}

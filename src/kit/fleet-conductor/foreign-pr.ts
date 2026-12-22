@@ -177,6 +177,8 @@ export interface OpenProposal {
 }
 export interface ProposalSweepPorts extends ProposalPorts {
   /** `branch` · `title` · `labels` = FLEET-NO-PUSH-FOREIGN-PR: who owns the PR (a view without them is never pushed to) */
+  /** why the last prView could not read GitHub (null = it could, or no fault is known) */
+  prViewFault?(): string | null;
   prView(pr: number, timeoutMs?: number): { state: string; isDraft: boolean; head: string; changedFiles?: number; createdAt?: string; branch?: string; base?: string; title?: string; body?: string; updatedAt?: string; isCrossRepository?: boolean; labels?: readonly string[] } | null;
   /** FLEET-NO-PUSH-FOREIGN-PR: the train's hq-lane queue text (policy foreign_pr.hq_lane_queue) · null = unreadable · absent = no lane */
   hqLaneText?(): string | null;

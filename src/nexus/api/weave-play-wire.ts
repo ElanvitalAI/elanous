@@ -153,7 +153,17 @@ export interface EdgeRow {
   readonly error?: string;
 }
 
+export interface EdgeRepairProposal {
+  readonly scenario: string;
+  readonly target: string;
+  readonly playId: string;
+  readonly suggestion: string;
+}
+
 export interface EdgeReport {
+  /** Completion robustness differs from the invariant pass rate (a safe stop can pass). */
+  readonly robustness?: { readonly completed: number; readonly total: number; readonly label: string };
+  readonly repairs?: readonly EdgeRepairProposal[];
   readonly count: number;
   readonly seed: number;
   readonly passed: number;
@@ -172,6 +182,7 @@ export type PlayResponse =
  *  PUT  /v1/graphs/<id>/play/assumptions     body PlayAssumptionsDoc → { ok: true } (validated · stored beside the graph)
  *  GET  /v1/graphs/<id>/play/<playId>        → PlayResponse (a past Play — replay / partial-play source) */
 export const WEAVE_PLAY_ROUTES = {
+  compareAv: (id: string) => `/v1/graphs/${encodeURIComponent(id)}/play/compare-av`,
   play: (id: string) => `/v1/graphs/${encodeURIComponent(id)}/play`,
   assumptions: (id: string) => `/v1/graphs/${encodeURIComponent(id)}/play/assumptions`,
   get: (id: string, playId: string) => `/v1/graphs/${encodeURIComponent(id)}/play/${encodeURIComponent(playId)}`,

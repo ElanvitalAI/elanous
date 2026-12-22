@@ -68,8 +68,10 @@ kinds:
     install_pwa: false
   cheap-check:
     <<: *pregate
+    lane: cheap-check
     dedupe: [pr, head, main]
   pr-facts:
+    supersede_queued_facts: true # same PR/version: keep only the latest queued generation
     dedupe: [pr, head, old, policy] # policy token includes the code build and the main ref used by prDelta
     lane: test-run
     slots: 1
@@ -181,6 +183,12 @@ kinds:
     max_attempts: 1            # the caller sees the rc · it re-runs by itself if it wants
     infra_requeue: true        # HQ-GIT-FETCH-OFFLOAD: host push rc=128 / runner loss retries another healthy host (params.avoid_hosts) instead of returning rc 75 on the first broken host
 desk:
+  cancel_grace_sec: 2         # TERM, then exact-group escalation while the subreaper stays alive
+  admission:                  # DESK-LANE-CAP-LAND-FINISHER: applies even to requester-owned room.
+    lane_cap: 32              # hard ceiling per lane, including restored running jobs
+    kind_caps: { land-finisher: 4 }
+    new_per_tick: 4           # per host (HQ's own work counts as HQ): a restart backlog is drained across bounded passes; lane_cap bounds the total
+    load_per_core: 2          # work that runs on HQ itself (room: requester) waits above this; remote work never does (DESK-LOAD-GUARD-LOCAL-ONLY)
   overrun_multiplier: 1.5      # a declared kind is overdue only past this multiple of its timeout
   lost_grace_min: 2            # fallback grace for a kind unknown to this desk
   keep_done_min: 1440          # collected terminal jobs and their receipts are removed after a day (no leak)

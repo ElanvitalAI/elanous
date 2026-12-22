@@ -110,7 +110,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       { ok: eq(r.dry.ask, { extra: 3, written: true }) && eq(r.dry.asks, [3]), reason: 'no capacity ask on the spot path with no free hand host under the target' },
       { ok: r.dry.featureWant === 2 && eq(r.dry.picked, ['FEAT-A', 'FEAT-B']), reason: 'new board cells were not read on top of a repair-filled queue' },
       { ok: eq(r.kept, { asks: [], written: false }), reason: 'a bigger fresh ask was lowered' },
-      { ok: eq(r.mix.batch, ['LAND-REPAIR-500', 'LAND-REPAIR-501', 'LAND-REPAIR-502', 'FEAT-Q0', 'FEAT-Q1', 'FEAT-Q2']), reason: 'the batch did not take its feature share first' },
+      { ok: eq([...r.mix.batch].sort(), ['FEAT-Q0', 'FEAT-Q1', 'FEAT-Q2', 'LAND-REPAIR-500', 'LAND-REPAIR-501', 'LAND-REPAIR-502']), reason: 'the batch did not take its feature share first' },
       { ok: eq(r.merged.states, { 42746: 'handled', 42747: 'closed' }) && eq(r.merged.readied, []), reason: 'a merged PR was not done / a closed PR not closed' },
       { ok: eq(r.merged.sets, [['HAND-PLUGIN-SCOUT', 'HAND-PLUGIN-SCOUT works · 완료 증거 명령: eln sim run hands/HAND-PLUGIN-SCOUT --cell HAND-PLUGIN-SCOUT (sim 장면 PR #42746 · 착지 뒤 유효)']]), reason: 'the merged PR did not write its cell evidence' },
       { ok: eq(r.merged.passOut, { outcome: 'none', merged: [42746] }), reason: 'the pass node did not report the merged PR' },

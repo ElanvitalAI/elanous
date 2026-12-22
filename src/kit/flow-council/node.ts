@@ -1,3 +1,4 @@
+import { jointKpi } from '../fleet-spot-kpi/index.js';
 import { latest as supplyTick } from '../supply-refill/depth.js';
 import { watchNumbers } from '../director-catch/axes.js';
 import { tune } from './levers.js';
@@ -137,7 +138,7 @@ export function gather(root: string, now: number, live = reservations(root, now)
     return { ...d, status: !due ? 'pending' : d.error || same ? 'unfulfilled' : 'cleared', misses: !due ? misses : same || d.error ? misses + 1 : 0 };
   });
   const overdue = prior.filter(d => d.misses >= limit(p.misses)).length;
-  const agenda = { recipe, ...reviewNumbers(root, now), numbers: watchNumbers(root,now), prior, options, participants:p.participants,
+  const agenda = { fleetSpot: jointKpi(root, now), recipe, ...reviewNumbers(root, now), numbers: watchNumbers(root,now), prior, options, participants:p.participants,
     blocked:refusals.slice(0,top).map(({pr,cls,why}) => ({pr,cls,why})), overlap, waiting, failures, queue, pending, hits,
     capabilityDemand: readCapabilityDemand(root, now), pipeline, stages:capacity?.stages, reviewers:capacity?.reviewers, slots:capacity?.aux, demand,
     rate, lowLlmSuccess:latch.lowLlmSuccess, probes:latch.probes, unmeasured:[...unmeasured,...reviews.ok ? [] : ['reviews']] };

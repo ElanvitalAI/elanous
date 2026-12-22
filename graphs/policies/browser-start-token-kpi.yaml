@@ -1,0 +1,6 @@
+# Historical reference from ELANOUS-BROWSER-SOTA-PLAN §2 (not a live benchmark).
+baseline:
+  name: Playwright MCP
+  start_tokens: 3940
+  source: ELANOUS-BROWSER-SOTA-PLAN §2
+  measurement: reported-reference

@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: OFFICE-HELPDESK-UAC-NEEDS-HUMAN-CARD
+    module: src/ux-sim/sim-world/ops/office-helpdesk-uac-needs-human-card.ts

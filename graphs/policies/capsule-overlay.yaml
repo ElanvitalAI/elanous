@@ -1,0 +1,6 @@
+# Ordered capability probes; no machine identity or operating values.
+darwin: [clonefile]
+# No hardlink fallback: a body owns the shared inodes and could make them writable.
+# copy = a private full copy, for hosts whose filesystem and permissions offer nothing cheaper.
+linux: [overlay, reflink, fuse-overlayfs, copy]
+# Windows belongs to CAPSULE-WORKSPACE-WINDOWS.

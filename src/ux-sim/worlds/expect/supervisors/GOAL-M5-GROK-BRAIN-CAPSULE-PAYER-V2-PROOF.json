@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-M5-GROK-BRAIN-CAPSULE-PAYER-V2-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21 M5 repair",
+      "reason": "Synthetic worker-local curve drives liveCapsuleDraw cutoff and reset. Removing fixture injection fails the same scene; operating values remain unchanged."
+    },
+    "supervisors/GOAL-M5-GROK-BRAIN-CAPSULE-PAYER-V2-PROOF-CLOSED": {
+      "expect": "green",
+      "greenSince": "2026-12-21 M5 repair",
+      "reason": "Synthetic worker-local curve drives liveCapsuleDraw cutoff and reset. Removing fixture injection fails the same scene; operating values remain unchanged."
+    },
+    "supervisors/GOAL-M5-GROK-BRAIN-CAPSULE-PAYER-V2-PROOF-RESET": {
+      "expect": "green",
+      "greenSince": "2026-12-21 M5 repair",
+      "reason": "Synthetic worker-local curve drives liveCapsuleDraw cutoff and reset. Removing fixture injection fails the same scene; operating values remain unchanged."
+    }
+  }
+}

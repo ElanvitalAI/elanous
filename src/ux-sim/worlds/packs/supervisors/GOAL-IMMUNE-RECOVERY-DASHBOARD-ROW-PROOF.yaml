@@ -1,0 +1,9 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-IMMUNE-RECOVERY-DASHBOARD-ROW-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-IMMUNE-RECOVERY-DASHBOARD-ROW-PROOF.ts
+  - id: GOAL-IMMUNE-RECOVERY-DASHBOARD-ROW-PROOF-REPEAT
+    module: src/ux-sim/sim-world/supervisors/GOAL-IMMUNE-RECOVERY-DASHBOARD-ROW-PROOF.ts
+  - id: GOAL-IMMUNE-RECOVERY-DASHBOARD-ROW-PROOF-TORN
+    module: src/ux-sim/sim-world/supervisors/GOAL-IMMUNE-RECOVERY-DASHBOARD-ROW-PROOF.ts

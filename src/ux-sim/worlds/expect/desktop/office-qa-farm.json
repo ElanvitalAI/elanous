@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/GOAL-OFFICE-QA-FARM-DAILY-PROOF": {
+      "expect": "green",
+      "reason": "Synthetic daily and landed events exercise the farm scheduler with predecessor ports; no live machine claim.",
+      "greenSince": "2026-12-21 OFFICE-QA-FARM-DAILY scheduler proof"
+    },
+    "desktop/OFFICE-QA-FARM-BOOT-LOSS": {
+      "expect": "green",
+      "reason": "Synthetic daily and landed events exercise the farm scheduler with predecessor ports; no live machine claim.",
+      "greenSince": "2026-12-21 OFFICE-QA-FARM-DAILY scheduler proof"
+    },
+    "desktop/OFFICE-QA-FARM-STALE-BASE": {
+      "expect": "green",
+      "reason": "Synthetic daily and landed events exercise the farm scheduler with predecessor ports; no live machine claim.",
+      "greenSince": "2026-12-21 OFFICE-QA-FARM-DAILY scheduler proof"
+    },
+    "desktop/OFFICE-QA-FARM-MISSING-BUILD": {
+      "expect": "green",
+      "reason": "Synthetic daily and landed events exercise the farm scheduler with predecessor ports; no live machine claim.",
+      "greenSince": "2026-12-21 OFFICE-QA-FARM-DAILY scheduler proof"
+    }
+  }
+}

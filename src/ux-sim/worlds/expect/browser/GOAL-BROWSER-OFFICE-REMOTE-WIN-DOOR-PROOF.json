@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "browser/GOAL-BROWSER-OFFICE-REMOTE-WIN-DOOR-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Five pull receipts equal local CLI receipts."
+    },
+    "browser/BROWSER-OFFICE-WIN-OFFLINE": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Offline ledger health prevents enqueue."
+    },
+    "browser/BROWSER-OFFICE-WIN-NO-BODY": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A missing browser body blocks the lease."
+    }
+  }
+}

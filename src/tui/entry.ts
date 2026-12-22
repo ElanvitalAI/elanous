@@ -1,6 +1,6 @@
 import { recordHandActivity, recordTurnStart } from '../fed-state/turn-writer.js';
 import { createDefunctReaper } from './defunct-reaper.js';
-import { createIdleSidetabTickGate } from '../kit/tui-idle-cpu/index.js';
+import { createIdleSidetabTickGate, loadTuiIdleCpuPolicy } from '../kit/tui-idle-cpu/index.js';
 import { updateToolActivity, toolActivityLines, interleavedTurnLines, runningToolLabel, isToolRunLine, isToolActivityLine, TOOL_RUNNING_GLYPH, type ToolActivityRow } from './chat/tool-activity.js';
 import { isDelegationTool, sanitizeCapsuleTaskLabel, settledCapsuleHintLine, type TurnProgressStep } from './chat/turn-progress-capsule.js';
 import { keepBottomStatus } from './core/bottom-status.js';
@@ -105,7 +105,7 @@ import { ledgerDelegationFacts } from '../msg/delegation-facts.js';
 import { dropLapsedHeld } from './held-expiry.js';
 import { createMailTriageWire } from './triage/mail-triage-wire.js';
 import { senderAboveOnLadder } from './seat-mail-turn-policy.js';
-import { offerSeatMailSteer, type SeatMailMidTurnEvent } from './seat-mail-midturn-steer.js';
+import { offerSeatMailSteer } from './seat-mail-midturn-steer.js';
 import { isNextTuiSlashCommandDraft } from './slash/during-turn.js'; // TUI-SLASH-DURING-TURN
 import { enqueueMidTurnEvent } from '../session/mid-turn-events.js';
 // OP-EVENT-WATCH-WAKE: event-watch-runner 는 동적 import (entry 는 훅만).
@@ -686,6 +686,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
   let workspaceBroadcast: ReturnType<typeof import('./sidetab/workspace-broadcast.js').createWorkspaceBroadcast> | null = null;
   let pendingSidetabSwitch: string | null = null;
   const sidetabIdleGate = createIdleSidetabTickGate();
+  const { subagentStatusMs } = loadTuiIdleCpuPolicy().busyTurn;
   let sidetabRefreshTimer: ReturnType<typeof setInterval> | null = null;
   let paintingCoordinatorFrame = false;
   const mouseResidue = new MouseResidueGuard();
@@ -2560,7 +2561,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
       getActiveAgentWorkerBridge(),
       [id, session?.meta?.id, process.env.ELS_PANE_ID],
       localActiveChildren,
-      { maxLines: subagentMaxLines },
+      { maxLines: subagentMaxLines, maxAgeMs: subagentStatusMs },
     );
     const statusRowCount = (statusRowsActive && rows >= STATUS_TWO_ROWS_MIN_HEIGHT ? (accountsRow ? 3 : 2) : 1) + capsuleLines.length + subagentStatus.footerLines.length + (backgroundLine ? 1 : 0) + (staleInstallLine ? 1 : 0);
     const attachmentRowLimit = Math.max(1, Math.min(6, rows - header.length - statusRowCount - 1));
@@ -4249,6 +4250,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
         getActiveAgentWorkerBridge(),
         [turnSessionId, session?.meta?.id, process.env.ELS_PANE_ID],
         agents.filter((agent) => agent.status === 'running').length,
+        { maxAgeMs: subagentStatusMs },
       ).runningChildrenCount;
       const verdict = turnStallWatch.check({ running: activeShellCalls.size + activeToolCalls.size + registryRunningChildren });
       if (verdict.stalled && !turnStallHandled && turnAbort && !turnAbort.signal.aborted) {

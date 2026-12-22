@@ -3,6 +3,7 @@
 // DESKTOP-AGENTS-ROUTE · the Agents screen. Asks once on open and on «Refresh» or after a stop — no poller.
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useDaemon } from '@/components/providers/DaemonProvider';
+import { CapsuleDetailPanel } from './capsule-detail';
 import { ElanCards } from './elan-cards';
 import { answerAgent, fetchAgents, stopAgent } from './agents-api';
 import { STOP_FAILED, STOP_SENT, agentsViewItems, answerNotice, type AgentsRowItem, type AgentsViewItems } from './agents-list-view-items';
@@ -16,6 +17,7 @@ export function AgentsList({ onSpectate }: AgentsListProps = {}): React.ReactEle
   const [items, setItems] = useState<AgentsViewItems | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [capsule, setCapsule] = useState<{ workerId: string; spectatorPaneId: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [elanRefresh, setElanRefresh] = useState(0);
   const loadSeqRef = useRef(0);
@@ -136,7 +138,7 @@ export function AgentsList({ onSpectate }: AgentsListProps = {}): React.ReactEle
                               ? 'text-amber-600'
                               : 'text-muted-foreground'
                       }`}
-                      onClick={() => spectate(sub.spectatorPaneId, sub.workerId)}
+                      onClick={() => setCapsule(sub)}
                     >
                       ↳ {sub.line}
                     </button>
@@ -147,6 +149,8 @@ export function AgentsList({ onSpectate }: AgentsListProps = {}): React.ReactEle
           </li>
         ))}
       </ul>
+      {capsule && <CapsuleDetailPanel key={capsule.workerId} workerId={capsule.workerId}
+        onClose={() => setCapsule(null)} onWatch={() => spectate(capsule.spectatorPaneId, capsule.workerId)} />}
       <ElanCards refresh={elanRefresh} />
     </div>
   );

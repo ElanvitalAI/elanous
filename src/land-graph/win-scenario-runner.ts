@@ -127,6 +127,8 @@ export function validateScenario(doc: unknown): Step[] {
 }
 
 export interface ScenarioTransport {
+  /** Read-only preflight. A failure may select another host before any deployment. */
+  probe?(): Promise<void>;
   deploy(steps: Step[], settings: DeploySettings): Promise<void>;
   run(): AsyncIterable<string>;
   fetch(artifacts: string[]): Promise<void>;
@@ -274,6 +276,25 @@ async function collectTimeline(dir: string, transport: ScenarioTransport, rows: 
     if (complete && timeline.reason === 'recording-truncated') return timeline.reason;
     if (complete && raw.complete !== true) throw Error('incomplete timeline');
     timeline.complete = complete;
+    if (complete && !timeline.reason) {
+      const skipped = rows.some(row => row.result === 'skip');
+      const lines = ['# Windows capture', '',
+        'Status: ' + (skipped ? 'Partial (skipped steps).' : 'Complete.'), '',
+        'Source: [validated timeline](timeline.json) · [step evidence](steps.json).', '',
+        'Recording: masked PNG sequence in `frames/`; this is not an encoded video.',
+        'Review the images before sharing. Mask metadata does not certify that every secret was detected.', '',
+        '| Step | Result | Start (ms) | End (ms) | Frames |',
+        '| --- | --- | --- | --- | --- |'];
+      for (const clip of timeline.steps) {
+        const frameLink = (n: number) => {
+          const name = String(n).padStart(5, '0') + '.png';
+          return '[' + name + '](frames/' + name + ')';
+        };
+        lines.push('| ' + [clip.id, clip.result, clip.start_ms, clip.end_ms,
+          clip.frames ? clip.frames.map(frameLink).join(' – ') : 'None'].join(' | ') + ' |');
+      }
+      writeFileSync(join(dir, 'capture.md'), lines.join('\n') + '\n', { mode: 0o600 });
+    }
     const last = timeline.steps.at(-1);
     const vision = raw.steps.at(-1)?.vision;
     if (last?.snapshot_source === 'window' && vision)
@@ -290,6 +311,7 @@ type ScenarioResult = {
   steps?: Step[]; installer?: string; capture?: Policy['capture'];
   skipped?: { id: string; reason: string }[];
   plan?: VisionPlan;
+  planLog?: string;
   receipt?: ReturnType<Input['store']['write']>;
 };
 
@@ -300,8 +322,9 @@ export async function runScenario(o: Input): Promise<ScenarioResult> {
   const loaded = validateScenario(parse(readFileSync(resolve(import.meta.dir, '../../graphs/policies/win-scenarios',
     o.scenario + '.yaml'), 'utf8')));
   const hosts = o.hosts ?? (o.dryRun ? [] : resourceFacts({ fresh: true }).hosts);
-  const host = o.target ?? eligibleWinHosts(hosts)[0];
-  const steps = applyInstallCeiling(loaded, scenarioArch(host, hosts));
+  const candidates = o.target ? [o.target] : eligibleWinHosts(hosts);
+  let host = candidates[0];
+  let steps = applyInstallCeiling(loaded, scenarioArch(host, hosts));
   const key = o.installer ?? 'atelier';
   const capture: Capture | undefined = o.guardianVision || o.capture ? { ...cfg.capture, vision: 'uia-v1' } : undefined;
   const settings = deploySettings(o.head, key, capture);
@@ -319,7 +342,10 @@ export async function runScenario(o: Input): Promise<ScenarioResult> {
   const relative = join(String(o.pr), o.head, randomUUID());
   const dir = join(o.root, winPolicy().receipt_dir, relative);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const transport = o.transport?.(host, dir) ?? sshTransport(host, dir);
+  let transport: ScenarioTransport | undefined;
+  const attempts: { host: string; status: 'ready' | 'unavailable'; reason?: 'unreachable' }[] = [];
+  // Reachability receipt of the one failover loop below (slot order = candidate order).
+  const preflight: Array<{ slot: number; reachable: boolean }> = [];
   const rows: Evidence[] = [];
   let reason = 'deploy';
   let lastFrame: string | undefined;
@@ -327,7 +353,37 @@ export async function runScenario(o: Input): Promise<ScenarioResult> {
   let snapshot: VisionSnapshot | undefined;
   let complete = false;
   try {
-    await transport.deploy(steps, settings);
+    // Preparation only: deployment stages files, while run() starts device input.
+    // Never fail over after run() begins, even if it produced no evidence yet.
+    for (const [slot, candidate] of candidates.entries()) {
+      host = candidate;
+      steps = applyInstallCeiling(loaded, scenarioArch(host, hosts));
+      for (const skip of skipped) steps.find(step => step.id === skip.id)!.skip = skip.reason;
+      let reachable = false;
+      try {
+        transport = o.transport?.(host, dir) ?? sshTransport(host, dir);
+        // Reachability check inside the single failover loop, before any deployment side effect.
+        await transport.probe?.();
+        reachable = true;
+        await transport.deploy(steps, settings);
+        attempts.push({ host, status: 'ready' });
+        break;
+      } catch (error) {
+        // An unreachable probe is recorded as the existing failover reason for this candidate.
+        attempts.push({ host, status: 'unavailable', ...(reachable ? {} : { reason: 'unreachable' as const }) });
+        transport = undefined;
+        if (candidate === candidates.at(-1)) {
+          preflight.push({ slot, reachable });
+          writeFileSync(join(dir, 'preflight.json'), JSON.stringify(preflight), { mode: 0o600 });
+          if (preflight.every(p => !p.reachable)) return { result: 'needs-human', reason: 'no reachable Windows test host' };
+          throw error;
+        }
+      } finally {
+        if (preflight.length === slot) preflight.push({ slot, reachable });
+      }
+    }
+    writeFileSync(join(dir, 'preflight.json'), JSON.stringify(preflight), { mode: 0o600 });
+    if (!transport) throw Error('no prepared Windows test host');
     reason = 'invalid-evidence';
     for await (const line of transport.run()) {
       const row = parseStep(line, steps[rows.length]);
@@ -350,7 +406,7 @@ export async function runScenario(o: Input): Promise<ScenarioResult> {
     if (files.length) {
       const original = reason;
       reason = 'frame';
-      await transport.fetch(files);
+      await transport!.fetch(files);
       for (const [i, file] of files.entries()) {
         const path = join(dir, file);
         const bytes = readFileSync(path);
@@ -364,7 +420,7 @@ export async function runScenario(o: Input): Promise<ScenarioResult> {
     if ((error as NodeJS.ErrnoException)?.code === 'ETIMEDOUT') reason = 'timeout';
   }
   let recording: string | undefined;
-  if (capture) {
+  if (capture && transport) {
     let timelineFailed = false;
     try { recording = await collectTimeline(dir, transport, rows, reason === 'pass', value => { snapshot = value; }); }
     catch { timelineFailed = true; if (reason === 'pass') reason = 'timeline'; }
@@ -380,7 +436,7 @@ export async function runScenario(o: Input): Promise<ScenarioResult> {
   const summary = rows.map(r => [r.id, r.result, r.sha256?.slice(0, cfg.hash_prefix) ?? '-', r.ms + 'ms',
     ...(r.new_only === false ? ['new_only=false'] : []), ...(r.result === 'skip' ? [r.reason] : [])].join(' '));
   const log = join(dir, 'steps.json');
-  writeFileSync(log, JSON.stringify({ rows, summary, reason, lastFrame, recording }), { mode: 0o600 });
+  writeFileSync(log, JSON.stringify({ rows, summary, reason, lastFrame, recording, attempts }), { mode: 0o600 });
   const details = { reason, summary, recording, log: join(relative, 'steps.json'),
     lastFrame: lastFrame && join(relative, lastFrame) };
   if (skipped.length) return { result: 'partial', skipped, ...details };
@@ -392,7 +448,11 @@ export async function runScenario(o: Input): Promise<ScenarioResult> {
   if (failed && steps[rows.length - 1]?.action === 'expect' && (failed.result === 'fail' || failed.result === 'timeout')) {
     const brain = o.guardianVision ?? (snapshot && await configuredGuardianVision());
     const plan = await draftVisionPlan(brain, dir, failed.id, verified, snapshot, cfg.capture.stop_timeout_sec * 1000);
-    return { result, receipt, ...details, plan };
+    // Keep the receipt-bound steps log immutable; planning is a separate, non-executing row.
+    const planLog = join(relative, 'vision-plan.json');
+    writeFileSync(join(dir, 'vision-plan.json'), JSON.stringify({ after: failed.id, dryRun: true,
+      executed: 0, ...plan }), { mode: 0o600, flag: 'wx' });
+    return { result, receipt, ...details, plan, planLog };
   }
   return { result, receipt, ...details };
 }
@@ -424,6 +484,7 @@ function sshTransport(host: string, dir: string): ScenarioTransport {
   }
   let outputs: string[] = [];
   return {
+    async probe() { call('ssh', command("if ($env:OS -ne 'Windows_NT') { exit 1 }; exit 0")); },
     async deploy(steps, settings) {
       outputs = steps.map(step => remote + '/' + step.id + '.step.json');
       const file = join(dir, 'scenario.json');

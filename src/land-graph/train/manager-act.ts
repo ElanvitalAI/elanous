@@ -6,6 +6,8 @@ import { parse } from 'yaml';
 import { appendJsonl, readJson, writeJsonAtomic } from '../../kit/homeostasis/ledger.js';
 import { opsNumber, policiesDir } from '../../kit/ops-values/reader.js';
 import { tryAdvisoryFileLock } from '../../storage/advisory-file-lock.js';
+import { readTailRows } from '../../kit/pipeline-check/probes.js';
+import { tickHasTime } from '../../kit/tick-clock/index.js';
 import { superviseRefusals, type SuperviseAct } from './refusals.js';
 
 type Route = { door: string; owner: string };
@@ -29,6 +31,8 @@ export function managerPolicy(root: string) {
   return { route, up: (id: string): string | undefined => actors[id]?.up,
     period: n('period_min') * 60_000, top: n('top_n'), cap: n('per_tick'), timeout: n('door_timeout_sec') * 1000, ratio: n('spike_ratio'), spike: n('spike_min') };
 }
+export const managerTailBytes = (root: string) => opsNumber('train-manager-act.yaml#ledger_tail_bytes', root);
+
 export async function managerAct(root: string, acts: readonly SuperviseAct[], counts: readonly { code: string; count: number }[],
   now: Date, doors = liveManagerDoors(root, now)) {
   const file = join(root, 'land-graph', 'manager-act.json');
@@ -37,7 +41,7 @@ export async function managerAct(root: string, acts: readonly SuperviseAct[], co
   try {
     const p = managerPolicy(root), at = +now;
     const ledger = join(root, 'land-graph', 'manager-prescriptions.jsonl');
-    const recorded = existsSync(ledger) ? readFileSync(ledger, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line)) : [];
+    const recorded = existsSync(ledger) ? readTailRows(ledger, managerTailBytes(root)) : [];
     const log = (row: { id?: string; [key: string]: unknown }) => {
       if (!row.id || !recorded.some(r => r.id === row.id)) appendJsonl(ledger, { at: now.toISOString(), ...row });
     };
@@ -69,9 +73,10 @@ export async function managerAct(root: string, acts: readonly SuperviseAct[], co
     }
     if (!state) return;
     for (const task of state.pending.slice(0, p.cap)) {
+      if (!tickHasTime()) break;
       try {
         const requestId = recorded.find(r => r.id === task.id)?.requestId ?? await doors.execute(task);
-        if (!requestId) throw Error('Door returned no receipt');
+        if (typeof requestId !== 'string' || !requestId) throw Error('Door returned no receipt');
         log({ id: task.id, event: 'prescription', reason: task.reason, count: task.count, door: task.door, owner: task.owner, requestId, deadline: task.deadline });
         if (state.leader?.id === task.id) state.leader.requestId = requestId;
         state.pending = state.pending.filter(t => t.id !== task.id);
@@ -160,9 +165,10 @@ export function liveManagerDoors(root: string, now: Date, headFor?: (pr: number)
     const { liveReviewIo } = await import('../../kit/stage-ledger/review-live.js');
     const { requestReview } = await import('../../kit/stage-ledger/review.js');
     const ids: string[] = [];
+    const unreadable: number[] = [];
     for (const pr of task.act.prIds ?? []) {
       const head = await headOf(pr);
-      if (!head) throw Error('Unmeasured PR head: ' + pr);
+      if (!head) { unreadable.push(pr); continue; }
       if (task.door === 're-pregate') ids.push(mail(task.id + ':' + pr, task.owner, `pregate PR #${pr} head=${head}. ${evidence}`));
       else {
         const io = liveReviewIo(root);
@@ -172,6 +178,7 @@ export function liveManagerDoors(root: string, now: Date, headFor?: (pr: number)
         ids.push(String(r.id));
       }
     }
+    if (unreadable.length) throw Error('Unmeasured PR heads: ' + unreadable.join(', '));
     if (!ids.length) throw Error('No PR identity for request');
     return ids.join(',');
   } };
@@ -183,8 +190,9 @@ export async function managerLedgerTick(root: string, now: Date, doors?: Manager
   const t = parseTrainSituations(readFileSync(join(policiesDir(), '../land/train-situations.yaml'), 'utf8')).refusals!;
   const rows = ['ledger.jsonl', 'train.jsonl'].flatMap(name => {
     const file = join(root, 'land-graph', name);
-    return existsSync(file) ? readFileSync(file, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line)) : [];
+    return existsSync(file) ? readTailRows(file, managerTailBytes(root)) : [];
   });
   const s = superviseRefusals({ rows, history: [], t, nowMs: +now, accountable: 'TRAIN-MANAGER', upOf: id => managerPolicy(root).up(id) ?? null });
   await managerAct(root, s.remedies, s.now.top, now, doors);
+  return { decisions: s.remedies, counts: s.now.top, waits: s.now.waits };
 }

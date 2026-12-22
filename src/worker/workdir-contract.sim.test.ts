@@ -1,3 +1,5 @@
+import { openWorkspaceStore } from './capsule-workspace-store.js';
+import { sweepWorkspaceGc, workspaceGcPolicy } from './capsule-workspace-gc.js';
 // ELAN-WORKDIR-CONTRACT sims (대표 12-03 21:09 «엘란 워크트리당 디렉토리 계약 · 우주 고려»). Test universe (preload tmp root).
 // Expectations are literals (paths built from the test's own dirs, codes and names written out) — never read from the YAML.
 //   W1 test-universe parent → the child harness runs the parent's TREE eln, not the installed one first on PATH (12-03 gcp4
@@ -12,7 +14,7 @@
 import { afterEach, expect, test } from 'bun:test';
 import { execFileSync, type ChildProcess } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
 import { prependElanousBinToPath } from '../instance/cli-bin.js';
 import { createChildHarnessFleetDriver, realChildHarnessHost, type ChildHarnessHost } from './fleet-child-harness.js';
@@ -107,13 +109,14 @@ test('W2 two bodies never share a worktree — a live body\'s path or an existin
 });
 
 test('W3 prod parent → the body stays prod · universe mismatches are refused', () => {
-  const prod = resolveElanWorkdirContract(facts({ universe: 'prod', stateRoot: '/home/sim/.elanous', configDir: '/home/sim/.elanous', installed: true,
+  const root = realpathSync(tmp('wd-prod-')); // the operating root must be a folder that can be read
+  const prod = resolveElanWorkdirContract(facts({ universe: 'prod', prodRoot: root, stateRoot: root, configDir: root, installed: true,
     installedEln: '/home/sim/.local/share/elanous/bin/eln', runtimeRoot: '/home/sim/.local/share/elanous/current/node_modules/elanous' }), POLICY);
   expect(prod.eln.argv).toEqual(['/home/sim/.local/share/elanous/bin/eln']);
   expect(prod.eln.source).toBe('installed');
-  expect(prod.env.ELANOUS_STATE_DIR).toBe('/home/sim/.elanous');
+  expect(prod.env.ELANOUS_STATE_DIR).toBe(root);
   expect(prod.env.PATH!.split(delimiter)[0]).toBe(prod.eln.binDir);
-  expect(prod.eln.binDir.startsWith('/home/sim/.elanous/elans/bin/')).toBe(true);
+  expect(prod.eln.binDir.startsWith(`${root}/elans/bin/`)).toBe(true);
   expect(validateElanWorkdirContract(elanWorkdirBody(prod, 'p1'), { scope: 'body', policy: POLICY, exists: () => false })).toEqual({ ok: true });
   // prod on a non-operating root · test on the installed eln
   const prodElsewhere = resolveElanWorkdirContract(facts({ universe: 'prod' }), POLICY);
@@ -174,10 +177,12 @@ test('W5 a capsule that failed by itself keeps its worktree for autopsy · swept
   expect(greenClean.removed).toEqual([join(repo, '.worktrees', 'capsule', green.ref)]);
   expect(greenClean.kept ?? []).toEqual([]);
   expect(existsSync(redWt)).toBe(true); // younger than max age — still there for autopsy
-  // past the max age: the next spawn's sweep removes it (the salvage stays)
+  // Past the max age, the shared readiness sweeper removes it (the salvage stays).
   clock += (marker.maxAgeH + 1) * 3_600_000;
   const next = await d.spawn({ goal: 'green', owner: 'TC', params: { repo, runtime: 'green' } }, CH_POLICY(runtimes, 'green'), () => {});
   await d.cleanup!(next.ref, CH_POLICY(runtimes, 'green'));
+  const store = openWorkspaceStore();
+  try { sweepWorkspaceGc(store.port, workspaceGcPolicy(), clock); } finally { store.close(); }
   expect(existsSync(redWt)).toBe(false);
   expect(existsSync(join(repo, '.worktrees', 'capsule-salvage', red.ref, 'uncommitted.diff'))).toBe(true);
   expect(existsSync(join(repo, '.worktrees', 'capsule-salvage', red.ref, 'autopsy-swept.json'))).toBe(true);

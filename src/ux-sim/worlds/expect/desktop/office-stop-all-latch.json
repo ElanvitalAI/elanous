@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/GOAL-OFFICE-STOP-ALL-LATCH-PROOF": {
+      "expect": "green",
+      "greenSince": "OFFICE-STOP-ALL-LATCH",
+      "reason": "One Windows hotkey stops four active hands and jobs"
+    },
+    "desktop/OFFICE-STOP-ALL-LATCH-RECONNECT": {
+      "expect": "green",
+      "greenSince": "OFFICE-STOP-ALL-LATCH",
+      "reason": "One unreachable target remains pending until reconnect"
+    },
+    "desktop/OFFICE-STOP-ALL-LATCH-OWNER": {
+      "expect": "green",
+      "greenSince": "OFFICE-STOP-ALL-LATCH",
+      "reason": "Tray stop survives a non-owner resume attempt"
+    }
+  }
+}

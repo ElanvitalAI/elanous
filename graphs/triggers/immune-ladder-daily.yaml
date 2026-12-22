@@ -1,0 +1,27 @@
+graph_id: immune-ladder-daily
+version: 1
+supervisors:
+  - { ref: 'loop:run-doctor@1', role: primary, scope: run, authority: [repair, hitl] }
+loop:
+  title: Daily immune ladder L1 through L5
+  root: 수호자
+  owner: OP
+  managed_by: trigger-registry
+  description: Runs existing chaos injectors in disposable simulation state; retains all five results and the chaos timeline.
+  trigger:
+    cron: '20 6 * * *'
+  goal:
+    kind: file-mtime
+    path: '{stateRoot}/chaos/immune-ladder.json'
+  failure:
+    goal_deadline_min: 30
+    max_attempts: 1
+    backoff_sec: [60]
+entry_node: drill
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: drill, kind: 'kit:chaos-drill', recipe: none, max_visits: 1, input: { action: daily } }
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+edges:
+  - { from: drill, on: outcome, map: { ok: done, fail: failed, error: failed } }

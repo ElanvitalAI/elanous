@@ -121,6 +121,8 @@ routes:
   - { id: work, argv: [work], argv0: true, module: src/cli/work-cli.ts, register: registerWorkCommands, mount: root }
   - { id: loop-dump, argv: [loop], subs: [dump, probe], argv0: true, special: true }
   - { id: loop-trigger-tick, argv: [loop, trigger, tick], special: true, module: src/loops/trigger-cli.ts, register: registerTriggerCommands, mount: loop }
+  # RUN-LAUNCH-LIGHT: the detached wrapper of every trigger run (12-22 HQ: ~410 an hour, 5 CPU seconds each, 2 of them the full tree)
+  - { id: loop-trigger-launch, argv: [loop, trigger, run-launch], special: true, module: src/loops/trigger-cli.ts, register: registerTriggerCommands, mount: loop }
   - { id: loop-agent, argv: [loop], subs: [agent, body], argv0: true, module: src/loop-agent/cli.ts, register: registerAgentCommands, mount: loop, description: 'Inspect and control graph-backed loop agents (light lane: agent · body)' }
   - { id: hq-fence, argv: [hq, fence], argv0: true, module: src/hq/hq-fence-cli.ts, register: registerHqFenceCommand, mount: hq, description: 본부 임대 — 하트비트·중재·단일 작성자 래퍼 }
   - { id: fed, argv: [fed], subs: [record, kpi, show, backfill, health], argv0: true, module: src/fed-state/fed-ledger-commands.ts, register: registerFedLedgerCommands, mount: fed, description: Federation state ledger (fed-state) — state answers without mail }

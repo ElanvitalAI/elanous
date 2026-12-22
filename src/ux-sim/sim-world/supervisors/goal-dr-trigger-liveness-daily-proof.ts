@@ -28,7 +28,7 @@ function world(home: string, b: Break = {}) {
   ].join('\n') + '\n');
   const calls: string[][] = []; const receipts: { messageId: number; text: string }[] = [];
   const peers = (b.tailnetPeers ?? [`${lp.promotion.cloudTarget}`, `${lp.promotion.cloudTarget}-w1`, 'office-hq'])
-    .reduce<Record<string, unknown>>((acc, n, i) => { acc[`k${i}`] = { HostName: n, DNSName: `${n}.tn.example.`, Online: false }; return acc; }, {});
+    .reduce<Record<string, unknown>>((acc, n, i) => { acc[`k${i}`] = { HostName: n, DNSName: `${n}.tn.example.`, Online: false, Created: new Date(Date.UTC(2026, 11, 1 + i)).toISOString() }; return acc; }, {});
   const ports: DoorPorts = {
     now: () => T, home, env: {},
     readText: (path) => {

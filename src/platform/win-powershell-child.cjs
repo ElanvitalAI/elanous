@@ -54,6 +54,35 @@ function legacyPowerShell(parent = process.env) {
   return win32.join(root && win32.isAbsolute(root) ? root : powershell_child.system_root, location.path);
 }
 
+// WIN-PWSH7-BUNDLED-DOCTOR-VERIFY — the desktop bundle is used only where the doctor could also say «rejected». The doctor writes
+// that flag in the user runtime folder. A folder it cannot write (or a flag that cannot be read) hides a rejection, so there the
+// bundle is skipped and the user's own runtime, the system pwsh 7 or 5.1 answers instead.
+const refusedBundles = new Set();
+/** The doctor's last answer for this bundle, kept in this process: a rejection holds here even when the flag could not be written. */
+function refuseBundledPowerShell(dir, refused = true) {
+  const key = win32.normalize(dir).toLowerCase();
+  if (refused) refusedBundles.add(key); else refusedBundles.delete(key);
+}
+const recordable = new Map();
+function canRecordRejection(root) {
+  if (process.platform !== 'win32') return true; // no Windows folder to try here
+  if (!recordable.has(root)) {
+    const fs = require('node:fs');
+    const probe = win32.join(root, `.record-check-${process.pid}`);
+    let ok = false;
+    try { fs.mkdirSync(root, { recursive: true }); fs.writeFileSync(probe, ''); ok = true; } catch { /* not writable */ }
+    try { fs.rmSync(probe, { force: true }); } catch { /* an empty file stays behind */ }
+    recordable.set(root, ok);
+  }
+  return recordable.get(root);
+}
+/** False only when the flag is known to be absent. existsSync alone also says «absent» for a folder this user may not read. */
+function flagMayExist(fs, flag) {
+  if (fs.existsSync(flag)) return true;
+  if (!fs.statSync) return false;
+  try { fs.statSync(flag); return true; } catch (error) { return error?.code !== 'ENOENT' && error?.code !== 'ENOTDIR'; }
+}
+
 function resolvePowerShell(parent = process.env, options = {}) {
   const { powershell_child: config, profiles: shells } = getPolicy();
   // WIN-PWSH7-CHILD-FIRST — the Elanous-owned pwsh 7 first: desktop bundle (`bundled_env`) → user scope. A folder counts
@@ -67,7 +96,8 @@ function resolvePowerShell(parent = process.env, options = {}) {
   const userRoot = parent.LOCALAPPDATA && win32.isAbsolute(parent.LOCALAPPDATA) && lock?.dir
     ? win32.join(parent.LOCALAPPDATA, 'Elanous', 'runtime', lock.dir) : undefined;
   const bundle = config.bundled_env && parent[config.bundled_env];
-  const rejected = bundle && userRoot && fs.existsSync(win32.join(userRoot, config.bundled_skip));
+  const rejected = bundle && (!userRoot || refusedBundles.has(win32.normalize(bundle).toLowerCase())
+    || flagMayExist(fs, win32.join(userRoot, config.bundled_skip)) || !(options.canRecord ?? canRecordRejection)(userRoot));
   const own = typeof lock?.version === 'string' && typeof lock.dir === 'string' && typeof zipSha256 === 'string' ? [
     rejected ? undefined : bundle,
     userRoot && win32.join(userRoot, lock.version),
@@ -102,4 +132,4 @@ function spawnWindowsPowerShell(run, args, parent = process.env, file, options) 
   return run(file, flags, windowsPowerShellEnv(file, parent));
 }
 
-module.exports = { spawnWindowsPowerShell, windowsPowerShellEnv, resolvePowerShell, legacyPowerShell };
+module.exports = { spawnWindowsPowerShell, windowsPowerShellEnv, resolvePowerShell, legacyPowerShell, refuseBundledPowerShell };

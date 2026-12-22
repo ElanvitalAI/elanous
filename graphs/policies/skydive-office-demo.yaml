@@ -1,0 +1,18 @@
+schema: 1
+id: skydive-office-demo
+request: "Prepare the briefing app on the three office PCs and verify its first screen."
+memberCount: 3
+selector: "role:win-test os:windows experiment:allowed"
+plan:
+  - "L0/L1: resolve the request and select ready members from world facts"
+  - "Windows sub-captain: prepare the app through PS/COM/CIM in parallel"
+  - "Skydive: verify each first screen under supervisor verdict and stop latch"
+  - "Return one result card and redacted capture references"
+transport:
+  protocol: "PowerShell Remoting over HTTPS or Kerberos with JEA"
+  powershell: "Doctor-installed private PS7 7.6 LTS; 5.1 fallback"
+  secureDesktop: needs-human
+capture:
+  layout: three-panels
+  destination: Atelier Motion
+runbook: graphs/policies/skydive-office-demo.md

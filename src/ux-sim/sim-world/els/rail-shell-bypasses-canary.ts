@@ -39,8 +39,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         ? rc === 78 && calls === 0 && !held && !rows.length && !launches.length
         : calls === 1 && fenced && (mode === 'failed'
           ? rc === 7 && !held && !rows.length && !launches.length
-          : rc === 0 && held && !!request && rows.length === 1
-            && rows[0]?.request === request && rows[0]?.installSha === sha && rows[0]?.fact === 'fleet-bulk-hold'
+          : rc === 0 && !held && !!request && rows.length === 1
+            && rows[0]?.request === request && rows[0]?.installSha === sha && rows[0]?.fact === 'fleet-canary-pending'
             && (mode === 'graph' ? !launches.length && output.includes('rail-request=' + request)
               : launches.length === 1 && launches[0] === request));
       if (!ok) return simWorldFailure('shell canary contract: ' + mode, JSON.stringify(evidence));

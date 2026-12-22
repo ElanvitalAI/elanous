@@ -1,8 +1,8 @@
-import { existsSync, mkdirSync, realpathSync, statSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import {
-  createScreenLedger, runLedgeredAction, type Rect, type ScreenFrame, type LedgeredActResult,
-} from '../../apps/desktop/src/computer-use-ledger.js';
+import type { Rect, ScreenFrame, LedgeredActResult } from '../../apps/desktop/src/computer-use-ledger.js';
+import { desktopOnly } from '../platform/desktop-only.js';
 import policy from '../../graphs/policies/computer-use.yaml';
 import { runWithRecipe, type RecipeStore, type RecipeDriver, type ScreenView } from '../graph-runner/capability-providers/computer-use-recipe.js';
 import type { Shot } from '../kit/atelier-storyboard/shotlist.js';
@@ -50,6 +50,7 @@ export async function shootRecipe(shot: Shot, store: RecipeStore, host: ShootHos
     if (statSync(join(p, '.git'), { throwIfNoEntry: false })?.isFile() || existsSync(join(p, '.git', 'HEAD'))) throw Error('Record outside the checkout');
     if (dirname(p) === p) break;
   }
+  const { createScreenLedger, runLedgeredAction } = await desktopOnly(() => import('../../apps/desktop/src/computer-use-ledger.js'));
   const dir = join(parent, runId);
   mkdirSync(dir, { mode: 0o700 });
   const ledger = createScreenLedger({ dir, runId, allowedApps: [recipe.target_app] });
@@ -85,7 +86,9 @@ export async function shootRecipe(shot: Shot, store: RecipeStore, host: ShootHos
         const row = action.row;
         for (const miss of misses) ledger.proposeMask(row.seq, miss.rect);
         steps.push({ start_ms: time(i), end_ms: time(i + 1), frame: action.row.frameFile,
-          width: frame.width, height: frame.height, sourceSeq: row.seq, reason: row.reason! });
+          width: frame.width, height: frame.height, sourceSeq: row.seq, reason: row.reason!,
+          // Compare the stored, masked RGBA region, not private pixels or run metadata.
+          frameSha256: createHash('sha256').update(readFileSync(join(dir, action.row.frameFile))).digest('hex') });
       },
     };
     drivers.add(driver);

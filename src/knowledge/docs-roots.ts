@@ -40,7 +40,7 @@ interface ResolveKnowledgeDocsRootsOpts {
    * 환경 변수 — 좌석 상태 뿌리(`ELANOUS_STATE_DIR`) 해석용. 기본 `process.env`.
    * 시험은 격리 값을 주입한다(src/memory.ts `seatHandoffStateRoot` 와 같은 규약).
    */
-  env?: NodeJS.ProcessEnv;
+  env?: SeatStateEnv;
   exists?: (path: string) => boolean;
   readPackageName?: (packageJsonPath: string) => string | undefined;
   gitRoot?: (cwd: string) => string | undefined;
@@ -81,11 +81,19 @@ function dedupe(roots: KnowledgeDocsRoot[]): KnowledgeDocsRoot[] {
   return out;
 }
 
+/** 좌석 상태 뿌리 해석이 실제로 읽는 환경 키 — 호출자는 격리 값만 담은 부분 env 를 줄 수 있다(기본 `process.env`). */
+export type SeatStateEnv = {
+  [key: string]: string | undefined;
+  ELANOUS_STATE_DIR?: string | undefined;
+};
+
 /**
  * 좌석 상태 뿌리 — `ELANOUS_STATE_DIR` 이면 `<isol>/seat-state`, 아니면 `~/elanous-hq/seat-state`.
  * src/memory.ts `seatHandoffStateRoot` 와 같은 규약(격리 우선).
+ * (WORK-RELEASE-SEAT-PATH-ENOENT — `NodeJS.ProcessEnv` 는 bun-types 에서 `NODE_ENV` 가 필수라
+ * `{ ELANOUS_STATE_DIR }` 부분 env 를 거부했다. 이 함수가 읽는 키만 구조 타입으로 받는다.)
  */
-export function defaultSeatStateRoot(env: NodeJS.ProcessEnv = process.env): string {
+export function defaultSeatStateRoot(env: SeatStateEnv = process.env): string {
   const isolated = env.ELANOUS_STATE_DIR?.trim();
   return isolated ? join(isolated, 'seat-state') : join(homedir(), 'elanous-hq', 'seat-state');
 }

@@ -111,6 +111,8 @@ describe('catalog drift — 파생 핀이 catalog SSoT 와 정합(2026-07-15)', 
       // OpenGateway provider descriptor is present, but the DeepSeek model has no static catalog facts yet.
       // Keep the explicit gap visible until its model record is grounded independently.
       opengateway: ['opengateway/deepseek/deepseek-v4.1-flash-ultrafast'],
+      // TimelyRouter deliberately requires a configured model; this sentinel has no model facts.
+      timelyrouter: ['timelyrouter/(configure-model)'],
     });
 
     // ⭐ 그리고 ***닿는 쪽은 「전부」 닿아야 한다*** — 이 줄이 본래 목적(회귀 방어)이다.

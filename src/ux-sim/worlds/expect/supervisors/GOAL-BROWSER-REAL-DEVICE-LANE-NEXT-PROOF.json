@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-BROWSER-REAL-DEVICE-LANE-NEXT-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21 BROWSER-REAL-DEVICE-LANE",
+      "reason": "Daily A-D receipts seal once and automatically create failure cells for failed or missing evidence."
+    }
+  }
+}

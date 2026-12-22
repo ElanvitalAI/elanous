@@ -1,0 +1,10 @@
+# QC limits and license policy; spend values remain in the ops-value ledger.
+lufs: [-15, -14]
+truePeakBelow: -1
+regenerations: 2
+regenerationCeiling: 2
+filmBudgetKey: motion.review.per_film_usd
+monthlyBudgetKey: perceive.av.monthly_usd
+allowedEngines: [manim, three.js, chatterbox]
+allowedLicense: MIT
+deniedEngines: [remotion, fish-speech, audiocraft, audiocraft-weights]

@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"supervisors/GOAL-RTCU-ERROR-DIALOG-AUTOCLOSE-PROOF":{"expect":"green","greenSince":"RTCU-ERROR-DIALOG-AUTOCLOSE","reason":"One exact allowlisted error dialog closes through live native execution; unknown, ambiguous, credential and out-of-scope screens receive no input. Recovery stops the stale plan."}}}

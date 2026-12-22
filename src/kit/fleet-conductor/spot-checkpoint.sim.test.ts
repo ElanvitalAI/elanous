@@ -9,6 +9,7 @@ import { parse } from 'yaml';
 import { simWorldScenarios } from '../../ux-sim/sim-world/fleet/spot-work-checkpoint';
 import type { SimWorldScenarioContext } from '../../ux-sim/sim-world/types';
 import { checkpointMessage, parseCheckpointMessage, snapshotCheckpoint, parseInstanceAction, parseSpotCheckpointPolicy, pollInterruption, startCapsuleCheckpointer } from '../../worker/spot-checkpoint';
+import { conductorTestDir } from './conductor-test-dir.js';
 import { checkpointPass, emptyCheckpointState, hostsDue, liveFetchCheckpoints, pruneCheckpoints, resumeFor, resumeGoalText, resumeRefOf } from './spot-checkpoint-hq';
 
 const dirs: string[] = [];
@@ -101,7 +102,7 @@ test('HQ pull: due hosts (notice first) · only goals still placed there · fail
 });
 
 test('snapshot (real git): same tree on a new HEAD is a new checkpoint · back at base drops the ref · the agent index is untouched', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'spot-ckpt-snap-')); dirs.push(dir);
+  const dir = conductorTestDir('spot-ckpt-snap-'); dirs.push(dir);
   const g = (args: readonly string[], env: Record<string, string> = {}) => execFileSync('git', [...args], { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, ...G, ...env } });
   g(['init', '-q', '-b', 'main']); writeFileSync(join(dir, 'r.md'), 'r\n'); g(['add', '-A']); g(['commit', '-q', '-m', 'base']);
   const base = g(['rev-parse', 'HEAD']).trim();

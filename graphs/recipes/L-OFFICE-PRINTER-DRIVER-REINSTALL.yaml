@@ -1,0 +1,22 @@
+schema: recipe/1
+id: L-OFFICE-PRINTER-DRIVER-REINSTALL
+title: "Printer driver reinstall with verified recovery"
+signals:
+  - { source: incident, match: "printer-driver-unhealthy" }
+words: [printer, driver, spooler, reinstall, helpdesk]
+check:
+  - "eln recipe show L-OFFICE-PRINTER-DRIVER-REINSTALL"
+device:
+  state: present
+  name: "Desktop recipe step printer-driver-reinstall (trusted host port required)"
+  evidence: "src/office/printer-driver-reinstall.ts"
+  cell: WIN-PS-FANOUT-SUBCAPTAIN
+manual:
+  - "Submit recipe step printer-driver-reinstall with an org-scoped packageHandle through the authenticated desktop bridge."
+  - "Review pre/post rows and the recovery card; missing packages use the org share port."
+  - "If the host port is absent, wait for WIN-PS-FANOUT-SUBCAPTAIN integration; secure desktop requires a person."
+owner: desktop
+lesson: "A successful command is insufficient: verify the driver and spooler, or restore the snapshot and hand over."
+source:
+  date: "2026-12-22"
+  refs: [OFFICE-HELPDESK-DRIVER-REINSTALL, OFFICE-HELPDESK-SELF-HEAL-RECIPE]

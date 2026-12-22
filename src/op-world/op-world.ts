@@ -349,21 +349,13 @@ export function readSituationMeta(dir?: string, policyText?: string): NonNullabl
   } catch { return null; }
 }
 
-/** RECIPE-BOOK — the live signals (saved fed snapshot top kind ⊕ anomaly rules ⊕ the pulse's last throughput verdict) → recipe lines. */
-function readRecipes(instanceRoot: string | null): string[] | null {
+/** RECIPE-BOOK — the live signals (saved fed snapshot top kind ⊕ anomaly rules — the pulse's verdict row left with its writer, retired 2026-12-18) → recipe lines. */
+function readRecipes(): string[] | null {
   try {
     const { snapshotDir } = req<typeof import('../fed-observe/fed-observe-cli.js')>('../fed-observe/fed-observe-cli.js');
     const { recipeContextLines, snapshotSignals } = req<typeof import('../kit/recipe-book/index.js')>('../kit/recipe-book/index.js');
     // RECIPE-REACH — one snapshot reader for every door (kit/recipe-book snapshotSignals).
     const live = snapshotSignals(snapshotDir());
-    if (instanceRoot) {
-      try {
-        const text = readFileSync(join(instanceRoot, 'loops', 'throughput-controller.jsonl'), 'utf8');
-        const last = text.slice(-65_536 /* not-policy: tail bytes of the verdict ledger */).trim().split('\n').reverse().flatMap(l => { try { return [JSON.parse(l) as { verdict?: string; lever?: string }]; } catch { return []; } }).find(r => typeof r.verdict === 'string');
-        if (last?.verdict) live.push({ source: 'pulse', value: last.verdict });
-        if (last?.lever) live.push({ source: 'pulse', value: last.lever });
-      } catch { /* no verdict ledger */ }
-    }
     return live.length ? recipeContextLines(live) : [];
   } catch { return null; }
 }
@@ -395,7 +387,7 @@ export function collectWorldFacts(deps: WorldDeps = {}): WorldFacts {
     org: readOrg(hqRoot),
     rate: landed1h === null && green1h === null ? null : { landed1h, green1h },
     handsOpen: readHandsOpen(now),
-    ...(deps.instanceRoot === undefined && deps.hqRoot === undefined ? { waitingMissing: readWaitingMissing(), openBlocks: readOpenBlocks(), top: readTop(now), recipes: readRecipes(instanceRoot) } : {}),
+    ...(deps.instanceRoot === undefined && deps.hqRoot === undefined ? { waitingMissing: readWaitingMissing(), openBlocks: readOpenBlocks(), top: readTop(now), recipes: readRecipes() } : {}),
     ...(deps.situationDir !== undefined || (deps.instanceRoot === undefined && deps.hqRoot === undefined) ? { situation: readSituation(deps.situationDir), situationMeta: readSituationMeta(deps.situationDir) } : {}),
     coach: readCoach(instanceRoot, deps.seat ?? 'OP', deps.advanceCursor ?? false, deps.coachCap ?? 5),
     ...(lens !== undefined ? { lens } : {}),

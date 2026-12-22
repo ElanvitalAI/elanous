@@ -28,6 +28,11 @@ on_demand_requires_justification: true
 
 # Autoscale pressure (guardian-vm-autoscale) still counts as one more worker; spot no longer waits for the on-demand pool.
 # Stop awaiting probes in time to persist watch-last.json within the run deadline.
+retire_check:                # asked of the guest before a spot is terminated (src/res-graphs/spot-retire-guard.ts)
+  max_checkpoint_mb: 32      # unsaved work copied to the HQ; larger = the machine is kept. 12-22 live hosts: 0.15 to 0.45 MB
+  timeout_s: 420             # git status over up to 240 work trees took 8 to 66 s
+  overload_notice_min: 120   # an overloaded HQ keeps every spot; after this long the guardian says so once
+
 watch:
   reclaim_failures: 3  # consecutive lease transport failures before cloud confirmation
   concurrency: 8
@@ -50,6 +55,10 @@ demand:
   reservation_lead_min: 15         # warm before scheduled pregates
   reservation_grace_min: 6         # two steward ticks for desk handoff
   relay_status_timeout_ms: 8000  # same probe window as brain relay status
+  # FLEET-DEMAND-ONE-COUNT: over this HQ load per core only NEW work that thinks through the HQ relay stops; a cloud host on its own
+  # login is not held. 12-22: relay requests kept succeeding at 2.7-3.4, one costs about 0.2 CPU-s · the 12-19 incident ran at 9.4.
+  # A starting value: each spot-forecast event records load, relay failures and response time, and the line is set again from them.
+  relay_hq_load_per_cpu_max: 5
   wait_per_slot_target: 2
   # With impl on, outstanding fleet repairs keep one spot warm until ta-launch has a spot.
   # Then use slots_per_worker for the queue. A hand-proof request expires at launch_when.max_fact_age_min.
@@ -116,6 +125,12 @@ spot:
   max_price: on_demand
   spread_pools: 3
 price:
+  sources:
+    request_timeout_s: 30 # Reader clamps each request to 1..60 seconds.
+    max_pages: 20 # Reader caps catalog pagination to 1..100 pages.
+    gcp: https://cloudbilling.googleapis.com/v1/services/6F81-5844-456A/skus
+    azure: https://prices.azure.com/api/retail/prices
+  history_h: 720 # Own worker lifetime window; reader clamps to 1..2160 hours.
   spike_ratio: 0.8
   # A zone whose spot worker was reclaimed by the cloud within this many hours goes after every other usable zone; among the rest
   # the zone holding fewer live workers goes first (12-04 08:0x live: both pilots in 2c were reclaimed together ~12 min in).
@@ -125,6 +140,7 @@ price:
 # Both spot admission paths use the same daily share of the live VM ceiling.
 budget:
   daily_divisor: 30
+  stage_daily_cap_usd: 0             # 0 = follow the daily share above · a person sets another day's ceiling with eln ops-value set
   monthly_krw: vm-budget.yaml#monthly_cap_krw
   krw_per_usd: 1400                  # 출처: guardian-vm-autoscale.yaml budget.krw_per_usd (12-01 환율 근사)
   horizon_h: 4
@@ -168,6 +184,8 @@ offers:
   - { id: aws-spot-c7i-2xl-b, provider: aws, market: spot, region: ap-northeast-2, zone: ap-northeast-2b, type: c7i.2xlarge, mem_gb: 16, image_family: elanous-fixed-golden-amd64, subnet: subnet-0c975fc29560ddeb1, max_hourly_usd: 0.25 }
   - { id: gcp-spot-c2d-16-b, provider: gcp, market: spot, region: asia-northeast3, zone: asia-northeast3-b, type: c2d-standard-16, mem_gb: 32, image_family: elanous-hq-golden, max_hourly_usd: 0.40 }
   - { id: gcp-spot-c2d-16-c, provider: gcp, market: spot, region: asia-northeast3, zone: asia-northeast3-c, type: c2d-standard-16, mem_gb: 32, image_family: elanous-hq-golden, max_hourly_usd: 0.40 }
+  - { id: azure-spot-linux, provider: azure, market: spot, type: Standard_D4s_v5, mem_gb: 16 }
+  - { id: azure-fixed-linux, provider: azure, market: on-demand, type: Standard_D4s_v5, mem_gb: 16 }
   - { id: aws-od-r8g-2xl-b, provider: aws, market: on-demand, region: ap-northeast-2, zone: ap-northeast-2b, type: r8g.2xlarge, mem_gb: 64, image_family: golden-aws, subnet: subnet-0c975fc29560ddeb1, max_hourly_usd: 0.60 }
 # The small offer of the live drill (one worker · 3 small fleet goals · simulated notice · stop).
 drill_offer: { id: aws-spot-r8g-xl-a, provider: aws, market: spot, region: ap-northeast-2, zone: ap-northeast-2a, type: r8g.xlarge, mem_gb: 32, image_family: golden-aws, subnet: subnet-071eb94fb5fccf84c, max_hourly_usd: 0.15 }

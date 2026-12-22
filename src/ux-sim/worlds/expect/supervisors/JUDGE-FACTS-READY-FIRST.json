@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/JUDGE-FACTS-READY-FIRST": {
+      "expect": "green",
+      "greenSince": "JUDGE-FACTS-LOCAL-BATCH",
+      "reason": "One bounded pass reads the PRs of a cell that lacks only its facts before newer PRs of cells that lack more; every PR is still asked once."
+    }
+  }
+}

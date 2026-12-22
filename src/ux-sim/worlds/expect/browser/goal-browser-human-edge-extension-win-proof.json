@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "entries": {
+    "browser/GOAL-BROWSER-HUMAN-EDGE-EXTENSION-WIN-PROOF": {
+      "expect": "green",
+      "reason": "Real browser CLI and synthetic extension hub events: shared recipe receipts or readiness refusal before CDP. Bypassing readiness makes edge scenes fail.",
+      "greenSince": "2026-12-21"
+    },
+    "browser/GOAL-BROWSER-HUMAN-EDGE-EXTENSION-WIN-PROOF-missing-extension": {
+      "expect": "green",
+      "reason": "Real browser CLI and synthetic extension hub events: shared recipe receipts or readiness refusal before CDP. Bypassing readiness makes edge scenes fail.",
+      "greenSince": "2026-12-21"
+    },
+    "browser/GOAL-BROWSER-HUMAN-EDGE-EXTENSION-WIN-PROOF-managed-install": {
+      "expect": "green",
+      "reason": "Real browser CLI and synthetic extension hub events: shared recipe receipts or readiness refusal before CDP. Bypassing readiness makes edge scenes fail.",
+      "greenSince": "2026-12-21"
+    },
+    "browser/GOAL-BROWSER-HUMAN-EDGE-EXTENSION-WIN-PROOF-old-version": {
+      "expect": "green",
+      "reason": "Real browser CLI and synthetic extension hub events: shared recipe receipts or readiness refusal before CDP. Bypassing readiness makes edge scenes fail.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

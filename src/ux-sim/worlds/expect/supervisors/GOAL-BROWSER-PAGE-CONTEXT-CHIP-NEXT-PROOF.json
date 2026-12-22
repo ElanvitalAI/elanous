@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-BROWSER-PAGE-CONTEXT-CHIP-NEXT-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Native selection action extracts only selected table cells into one replaceable local chip; password and stale-document guards remain active. No process lifecycle changes (setsid, double-fork, sync-busy, reaper, Windows, inherited-fd: n/a)."
+    }
+  }
+}

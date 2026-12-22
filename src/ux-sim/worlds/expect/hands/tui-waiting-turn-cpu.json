@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "hands/TUI-WAITING-TURN-CPU": {
+      "expect": "green",
+      "greenSince": "2026-12-22 TUI-WAITING-TURN-CPU",
+      "reason": "A real TUI process waiting for its model over HQ-sized ledgers stays under the policy's CPU limit."
+    }
+  }
+}

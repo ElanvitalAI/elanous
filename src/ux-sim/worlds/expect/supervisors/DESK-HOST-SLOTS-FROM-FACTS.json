@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/DESK-HOST-SLOTS-FROM-FACTS": {
+      "expect": "green",
+      "greenSince": "2026-12-22 DESK-HOST-SLOTS-FROM-FACTS",
+      "reason": "liveRoom sizes unlisted hosts from guardian CPU and RAM. A cap can only reduce room. Missing measurements emit host-slots-defaulted."
+    }
+  }
+}

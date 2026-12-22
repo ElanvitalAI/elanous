@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-M5-HARNESS-CHILD-LOCAL-TAB-PROOF": {
+      "expect": "green",
+      "reason": "A synthetic PTY at the real harness driver creates exactly one immediate local child tab, reports success or failure and reclaims the tab; failed spawn creates none. Removing child.start makes the scene fail.",
+      "greenSince": "2026-12-21 M5-HARNESS-CHILD-LOCAL-TAB"
+    }
+  }
+}

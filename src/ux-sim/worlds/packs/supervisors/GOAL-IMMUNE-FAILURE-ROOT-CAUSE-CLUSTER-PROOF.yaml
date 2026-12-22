@@ -1,0 +1,6 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-IMMUNE-FAILURE-ROOT-CAUSE-CLUSTER-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-IMMUNE-FAILURE-ROOT-CAUSE-CLUSTER-PROOF.ts }
+  - { id: GOAL-IMMUNE-FAILURE-ROOT-CAUSE-CLUSTER-PROOF-unsigned, module: src/ux-sim/sim-world/supervisors/GOAL-IMMUNE-FAILURE-ROOT-CAUSE-CLUSTER-PROOF.ts }
+  - { id: GOAL-IMMUNE-FAILURE-ROOT-CAUSE-CLUSTER-PROOF-closure, module: src/ux-sim/sim-world/supervisors/GOAL-IMMUNE-FAILURE-ROOT-CAUSE-CLUSTER-PROOF.ts }

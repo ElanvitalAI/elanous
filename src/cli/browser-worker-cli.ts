@@ -6,6 +6,7 @@
 // (test universe only).
 
 import type { Command } from 'commander';
+import { registerBrowserCompletionKpi } from '../browser-world/completion-kpi.js';
 import { join } from 'node:path';
 import { getElanousConfigDir, getElanousConfigDirOverride } from '../elanous-config-dir.js';
 
@@ -228,6 +229,7 @@ export function registerBrowserWorkerCommands(workCmd: Command): void {
   // ELANOUS-BROWSER-WORLD-BRIDGE ⊕ STEP-RECEIPTS — «one window = one world» from the terminal: the same verbs the desktop drawer
   // and the extension side panel run, the step receipts every body writes, the step cards any surface answers, and promotion.
   const world = browser.command('world').description('Call Elanous back from a page (memory · HWP · sheet · command · build · Elan) — verbs, step receipts, step cards, promotion to graph nodes');
+  registerBrowserCompletionKpi(world);
   const playbook = world.command('playbook').description('Read and learn replay-verified browser playbook facts');
   playbook.command('read <actorId> <url>')
     .description('Read the promoted site playbook as a world fact')
@@ -248,7 +250,10 @@ export function registerBrowserWorkerCommands(workCmd: Command): void {
       if (!playbookSite(url) || !browserRunContext({ actorId, runId })) {
         throw new Error('Supply a browser actor ID, run ID, and an HTTP or HTTPS page URL.');
       }
-      new StepLedger(getElanousConfigDir(), parseWorldPolicy()).completeRun(runId, actorId, new URL(url).origin);
+      const ledger = new StepLedger(getElanousConfigDir(), parseWorldPolicy());
+      ledger.completeRun(runId, actorId, new URL(url).origin);
+      const { browserRunResultCard } = await import('../browser-world/run-result-card.js');
+      console.log(JSON.stringify({ card: browserRunResultCard(ledger, runId, actorId) }));
     });
   playbook.command('learn <actorId> <runId> <url>')
     .description('Hand off a completed browser run for simulated replay and person review')

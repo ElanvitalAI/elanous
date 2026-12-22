@@ -260,10 +260,25 @@ export function snapshotOpenNumbers(read: () => { readonly prs: ReadonlyArray<{ 
 
 /** Positive squash evidence only. A miss still needs the snapshot or a governed read. */
 export function mergedOnMain(stateRoot: string, git: GitRun) {
+  const index = localIndex(stateRoot, git);
+  return (pr: number) => index()?.merges.has(pr) ?? false;
+}
+
+/** Files a landed PR changed, from its squash commit on local origin/main · null = not landed there or unreadable. */
+export function mergedFiles(stateRoot: string, git: GitRun): (pr: number) => string[] | null {
+  const index = localIndex(stateRoot, git);
+  return pr => {
+    const sha = index()?.merges.get(pr)?.sha;
+    if (!sha) return null;
+    const r = git(['show', '--name-only', '--format=', sha]);
+    return r.status === 0 ? (r.stdout ?? '').split('\n').filter(Boolean) : null;
+  };
+}
+
+function localIndex(stateRoot: string, git: GitRun): () => MainMergedIndex | null {
   const policy = liveLandedReadPolicy();
-  const index = memoMainMergedIndex(git, {
+  return memoMainMergedIndex(git, {
     file: mainMergedIndexPath(stateRoot), maxCommits: policy.mainLogMaxCommits,
     retryAfterMs: policy.budgetWindowSec * 1000,
   });
-  return (pr: number) => index()?.merges.has(pr) ?? false;
 }

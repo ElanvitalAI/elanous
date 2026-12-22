@@ -1,0 +1,9 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: GOAL-SUBAGENT-CAPSULE-SNAPSHOT-TOOLS-PROOF
+    module: src/ux-sim/sim-world/fleet/subagent-snapshot-tools.ts
+  - id: SUBAGENT-CAPSULE-SNAPSHOT-REFUSALS
+    module: src/ux-sim/sim-world/fleet/subagent-snapshot-tools.ts
+  - id: SUBAGENT-CAPSULE-SNAPSHOT-NO-LOCKFILE
+    module: src/ux-sim/sim-world/fleet/subagent-snapshot-tools.ts

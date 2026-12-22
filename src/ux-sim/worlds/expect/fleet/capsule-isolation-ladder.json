@@ -1,0 +1,9 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/GOAL-CAPSULE-ISOLATION-LADDER-V2-PROOF": { "expect": "green", "greenSince": "2026-12-21", "reason": "Twenty mixed items enter the real fleet batch; only five writable items provision worktrees, and L3 never reaches a subagent." },
+    "fleet/CAPSULE-ISOLATION-LADDER-CONCURRENT": { "expect": "green", "greenSince": "2026-12-21", "reason": "Overlapping L2b writers enter the same batch lane and keep independent worktrees." },
+    "fleet/CAPSULE-ISOLATION-LADDER-MISSING-VALUES": { "expect": "green", "greenSince": "2026-12-21", "reason": "Missing and below-range operating values cannot downgrade a source-code writer below L2b." },
+    "fleet/CAPSULE-ISOLATION-LADDER-UNKNOWN": { "expect": "green", "greenSince": "2026-12-21", "reason": "Empty and unknown tags fail closed before any subagent or workspace is created." }
+  }
+}

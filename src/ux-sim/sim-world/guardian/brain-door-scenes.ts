@@ -11,6 +11,7 @@
 import { mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { accountPinFor, loadFleetConductorPolicy } from '../../../kit/fleet-conductor/graph-nodes.js';
+import { missionBrainFor } from '../../../kit/fleet-conductor/mission-brain.js';
 import { loadRelayPolicy } from '../../../llm/brain-relay/policy.js';
 import { readRelayUrl, relayPinFacts } from '../../../llm/brain-relay/serve-facts.js';
 import { BrainDoor, catalogCandidate, type DoorIo } from '../../../kit/brain-door/live.js';
@@ -254,12 +255,16 @@ export const brainDoorScenarios: readonly SimWorldScenario[] = [
       const pick: Parameters<typeof accountPinFor>[2] = (provider) => provider === acc.preemptible.fallbackProvider
         ? { verdict: 'credits', provider, account: null, model: 'fixture/fallback', why: 'credits open' }
         : { verdict: 'subscription', provider, account: 'fixture-account', model: null, why: 'window open' };
-      const draw = { order: [acc.provider], hostRefusal: () => null };
+      // The capsule host has no vendor login: an HQ relay session, else the mirrored codex account.
+      const r = rig(ctx, 'capsule-relay');
+      for (const p of policy.order) r.door.signin('hq', p, true, 'sim');
       const url = 'http://100.64.0.8:7841';
       const place = (onHq: boolean, alive: boolean, hasToken = true) => {
         const serving = readRelayUrl(`${url}\n1234\n`, () => alive);
         const relay = relayPinFacts(serving.url, policy, serving.why, { kind: 'fleet-capsule', onHq }, () => hasToken);
-        return accountPinFor(false, acc, pick, draw, relay);
+        return accountPinFor(false, acc, pick, relay, missionBrainFor(r.door, { backends: policy.order.map(id => ({ id, provider: id })), hqHost: 'hq',
+          probe: () => 'not signed in', account: (_h, _p, account) => account === 'team' ? null : 'not mirrored', relay: () => relay.url ? { url: relay.url } : { why: relay.why } },
+        { host: 'hand-a', native: true, relay: true, capsule: true }));
       };
       const remote = place(false, true);
       const hq = place(true, true);
@@ -270,12 +275,12 @@ export const brainDoorScenarios: readonly SimWorldScenario[] = [
           // the first enabled backend of the live hq_relay.order (HQ-RELAY-SESSIONS-AGY-FIRST 12-11: agy, was claude) — read, not pinned
           && remote.env?.ELANOUS_LLM_MODEL === `hq:${policy.order.find(id => policy.backends[id]?.enabled)}` && remote.env.ELANOUS_BRAIN_RELAY_URL === url
           && remote.env.ELANOUS_BRAIN_RELAY_FALLBACK_MODEL === 'fixture/fallback' },
-        { reason: 'the HQ capsule lost its existing draw', ok: hq.account === 'fixture-account' && !hq.env
+        { reason: 'the HQ capsule lost its existing draw', ok: hq.account === 'team' && !hq.env?.ELANOUS_BRAIN_RELAY_URL
           && hq.why.includes('this body runs on HQ') },
-        { reason: 'the stale relay did not fall back to the draw with a reason', ok: dead.account === 'fixture-account'
-          && !dead.env && dead.why.includes('relay process 1234 is gone') },
-        { reason: 'the capsule without a relay token lost its existing draw', ok: noToken.account === 'fixture-account'
-          && !noToken.env && noToken.why.includes('no usable brain-relay token') },
+        { reason: 'the stale relay did not fall back to the draw with a reason', ok: dead.account === 'team'
+          && !dead.env?.ELANOUS_BRAIN_RELAY_URL && dead.why.includes('relay process 1234 is gone') },
+        { reason: 'the capsule without a relay token lost its existing draw', ok: noToken.account === 'team'
+          && !noToken.env?.ELANOUS_BRAIN_RELAY_URL && noToken.why.includes('no usable brain-relay token') },
       ]);
     },
   },

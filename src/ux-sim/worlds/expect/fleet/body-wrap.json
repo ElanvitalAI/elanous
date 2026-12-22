@@ -1,0 +1,40 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/BODY-WRAP-NINE-STOPS": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "The nine stops of 12-22: how many the graph can carry on without ARG, with it, and when the refusal names its error."
+    },
+    "fleet/BODY-WRAP-CLEAN": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A body nothing stops walks every step once and repairs nothing."
+    },
+    "fleet/BODY-WRAP-NEVER": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A refused security file is not repaired even though a body could; an unknown stop goes up with its words."
+    },
+    "fleet/BODY-WRAP-NO-EFFECT": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A repair that removes no error is undone, the next one is told, and the third is not made."
+    },
+    "fleet/BODY-WRAP-ONE-GOAL": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "The walk is on for one named goal, also next to another goal in one batch; the other one does not walk."
+    },
+    "fleet/BODY-WRAP-TWO-STOPS": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A folder repair before the work and a type repair after it both fit in one goal, each at its own step."
+    },
+    "fleet/BODY-WRAP-FOLDER-BACK": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "An undone repair leaves the files as they were, unfinished ones too, and keeps what it wrote under a ref."
+    }
+  }
+}

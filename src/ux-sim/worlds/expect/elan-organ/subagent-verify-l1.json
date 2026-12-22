@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/GOAL-SUBAGENT-VERB-VERIFY-L1-PROOF": {
+      "expect": "green",
+      "reason": "Real subagent consumer with synthetic snapshot port; pool materialization and live sharing remain blocked on CAPSULE-SNAPSHOT-POOL.",
+      "greenSince": "2026-12-21"
+    },
+    "elan-organ/SUBAGENT-VERIFY-L1-WRITE-REFUSED": {
+      "expect": "green",
+      "reason": "Real subagent consumer with synthetic snapshot port; pool materialization and live sharing remain blocked on CAPSULE-SNAPSHOT-POOL.",
+      "greenSince": "2026-12-21"
+    },
+    "elan-organ/SUBAGENT-VERIFY-L1-STALE-SNAPSHOT": {
+      "expect": "green",
+      "reason": "Real subagent consumer with synthetic snapshot port; pool materialization and live sharing remain blocked on CAPSULE-SNAPSHOT-POOL.",
+      "greenSince": "2026-12-21"
+    },
+    "elan-organ/SUBAGENT-VERIFY-L1-MISSING-POOL": {
+      "expect": "green",
+      "reason": "Real subagent consumer with synthetic snapshot port; pool materialization and live sharing remain blocked on CAPSULE-SNAPSHOT-POOL.",
+      "greenSince": "2026-12-21"
+    },
+    "elan-organ/SUBAGENT-VERIFY-L1-COLD-WAIT": {
+      "expect": "green",
+      "reason": "Real subagent consumer with synthetic snapshot port; pool materialization and live sharing remain blocked on CAPSULE-SNAPSHOT-POOL.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

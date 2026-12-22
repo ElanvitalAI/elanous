@@ -1,6 +1,7 @@
 {
   "schema": 1,
   "entries": {
+    "supervisors/GOAL-M5-ARG-DECISION-LEDGER-PROOF": {"expect": "green", "greenSince": "M5-ARG-DECISION-LEDGER", "reason": "Real ARG tick records basis and expected gain before verification, retains measured gain/no-gain and the restored revision; removing adjustment fields makes this scene fail. Process lifecycle edges: n/a, in-process handlers."},
     "supervisors/GOAL-JUDGE-SCENE-AUTHOR-SUPPLY-PROOF": {"expect":"green","greenSince":"JUDGE-SCENE-AUTHOR-SUPPLY","reason":"A refused contract produces one capped board implementation. The landed module gets a desk request and only a passing receipt signs."},
     "supervisors/ELAN-MEMORY-RECALL-FIRST": {"expect":"green", "greenSince":"ELAN-MEMORY-RECALL-FIRST-1", "reason":"real recallForSignature over a recordMemory ledger with shipped immune.yaml: empty → miss · verified success then same signature on a new target → hit auto with success rate and last success · same antigen other cause → partial · other zone → miss · b-memory/treg-rule/hitl-answer rows, failure-only memory, memory idle past idle_dormant_d (control inside the window hits) and same cause in another zone → miss"},
     "supervisors/ELAN-MEMORY-WRITE-HOOK": {"expect":"green", "greenSince":"ELAN-MEMORY-WRITE-HOOK-1", "reason":"matching synthetic event writes a lesson and lowers reinjection MTTR; non-v2 and non-closed inputs retain main behavior"},

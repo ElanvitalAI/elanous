@@ -1,8 +1,4 @@
-// MAC-UPDATER-FEED-MANIFEST (part) — no GitHub release carries latest-mac.yml yet, so a Mac app's update check gets HTTP 404.
-// That is «no newer Mac release», not a failed check: the Elanous menu shows no «Update check failed · Try again» line.
-// Real parts: startDesktopAutoUpdater (apps/desktop/src/auto-update.ts) and the menu slot (features/updates) with a fake
-// electron-updater that answers 404 the way electron-updater's GitHub provider does. Windows keeps the 404 failure line
-// (its generic feed must exist). A Mac network failure and a Mac 404 that is not latest-mac.yml still show the line. No shadow mode — the shipped path is the one run.
+import feedPolicy from '../../../../graphs/policies/desktop-update-feed.yaml';
 import { EventEmitter } from 'node:events';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -27,7 +23,7 @@ async function check(platform: 'darwin' | 'win32', message: string): Promise<{ s
   const warnings: string[] = [];
   try {
     const handle = startDesktopAutoUpdater({
-      platform, currentVersion: '0.4.17', isPackaged: true, updater, userDataDir,
+      feed: feedPolicy.public_feed_base, platform, currentVersion: '0.4.17', isPackaged: true, updater, userDataDir,
       log: () => {}, warn: line => warnings.push(line),
       setIntervalImpl: () => ({ unref() {} } as unknown as ReturnType<typeof setInterval>),
       clearIntervalImpl: () => {},
@@ -45,10 +41,10 @@ async function check(platform: 'darwin' | 'win32', message: string): Promise<{ s
 export const simWorldScenarios: readonly SimWorldScenario[] = [
   {
     id: 'MAC-UPDATER-FEED-404-UPTODATE',
-    title: 'Mac app with no latest-mac.yml on the feed reports up to date (no failure line) · Windows 404 still fails',
+    title: 'Mac and Windows missing manifests report a failed update check',
     async run(ctx) {
       const cases = [
-        { name: 'mac feed 404', platform: 'darwin' as const, message: GITHUB_404, ok: true, menu: [] as string[], warned: 0 },
+        { name: 'mac feed 404', platform: 'darwin' as const, message: GITHUB_404, ok: false, menu: [UPDATE_CHECK_FAILED_LABEL], warned: 1 },
         { name: 'mac offline', platform: 'darwin' as const, message: OFFLINE, ok: false, menu: [UPDATE_CHECK_FAILED_LABEL], warned: 1 },
         { name: 'mac zip 404 (not the manifest)', platform: 'darwin' as const, message: ZIP_404, ok: false, menu: [UPDATE_CHECK_FAILED_LABEL], warned: 1 },
         { name: 'windows feed 404', platform: 'win32' as const, message: GITHUB_404, ok: false, menu: [UPDATE_CHECK_FAILED_LABEL], warned: 1 },

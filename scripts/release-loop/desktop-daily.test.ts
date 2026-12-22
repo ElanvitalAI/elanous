@@ -3,7 +3,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { desktopReleasePolicy } from './desktop-build-node.js';
-import { isSignedWindowsBuilder, runDailyDesktop, runDailyDesktopCli, sanitizeDailyError } from './desktop-daily.js';
+import { runDailyDesktop, runDailyDesktopCli, sanitizeDailyError } from './desktop-daily.js';
+import { isSignedWindowsBuilder } from './desktop-win-sign-node.js';
 import { loadFeedPolicy } from './desktop-feed-publish.js';
 import { stageWindowsFeed, type WinReceipt } from './desktop-win-feed-stage.js';
 import { fixtureFeedKey } from './desktop-win-feed-key.fixture.js';

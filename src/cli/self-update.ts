@@ -1,3 +1,4 @@
+import { directoryLease } from '../version/directory-lease.js';
 import { writePs1File } from '../platform/win-ps1-write.js';
 import { mkdtempSync, cpSync, existsSync, mkdirSync, readFileSync, realpathSync, readlinkSync, readdirSync, rmdirSync, statSync, rmSync, symlinkSync, renameSync, unlinkSync, writeFileSync, lstatSync } from 'node:fs';
 import { resolve, join, basename, dirname, sep, win32 } from 'node:path';
@@ -685,16 +686,35 @@ export function ensureDevInstallPwa(root: string, versionName: string, previousN
   return { kind: 'carried', from: previousName, generation: join('.pwa-generations', name) };
 }
 
-export function installDevBuild(checkout: string, commit: string, deps: Pick<SelfUpdateDeps, 'installRoot' | 'packageVersion' | 'relinkCurrent'> & { writeRestoreRecord?: (path: string, data: string) => void; runInstaller?: () => { status: number | null; stderr: string }; carryPreviousPwa?: boolean } = {}): { versionName: string; versionDir: string; previous: string; record: InstallRecord; pwa: DevPwaOutcome } {
+type DevInstallDeps = Pick<SelfUpdateDeps, 'installRoot' | 'packageVersion' | 'relinkCurrent'> & { writeRestoreRecord?: (path: string, data: string) => void; runInstaller?: (stage: string) => { status: number | null; stderr: string }; expectedCurrent?: string; carryPreviousPwa?: boolean };
+
+export function installDevBuild(_checkout: string, commit: string, deps: DevInstallDeps = {}): { versionName: string; versionDir: string; previous: string; record: InstallRecord; pwa: DevPwaOutcome } {
+  const root = deps.installRoot ?? defaultInstallRoot();
+  mkdirSync(root, { recursive: true });
+  const unlock = platform() === 'win32' ? () => {} : directoryLease(root, true);
+  if (!unlock) throw Error('Another host update is in progress');
+  const stage = crypto.randomUUID();
+  const receipt = join(root, '.stage-' + stage + '.json');
+  try {
+    if (deps.expectedCurrent !== undefined && (readInstallRecord(root)?.versionDir ?? '') !== deps.expectedCurrent)
+      throw Error('Another host update already switched current');
+    return installLocked(root, commit, deps, receipt, stage);
+  } finally {
+    unlock();
+    rmSync(receipt, { force: true });
+  }
+}
+
+function installLocked(root: string, commit: string, deps: DevInstallDeps, receipt: string, stage: string) {
   const sha12 = commit.trim().toLowerCase().slice(0, 12);
   if (!/^[0-9a-f]{12}$/.test(sha12)) throw new Error(`dev 설치 커밋이 12자가 아님: ${commit}`);
-  const root = deps.installRoot ?? defaultInstallRoot();
   const prior = readInstallRecord(root);
   const previous = versionDirName(prior?.versionDir) ? prior!.versionDir! : (typeof prior?.previous === 'string' ? prior.previous : '');
   // EDGE-RAIL-VERIFY: 빈 디렉터리를 만들고 current 만 옮기던 길(10-06 05:30 사고)을 버리고, 정식 길과 같은 설치기로 내용을 깐다.
   if (!deps.runInstaller) throw new Error('dev 설치기 없음 — 빈 판을 깔지 않는다');
   // install.sh 는 current 를 «먼저» 옮기고 뒤에서 실패할 수 있다 — 실패·빈 판 어느 쪽이든 이전 판·install.json 으로 되돌린다.
   const restore = (why: string, versionName: string | null): never => {
+    if (existsSync(receipt)) throw Error(why);
     const previousName = versionDirName(previous);
     let relinkError: string | null = null;
     let recordError: string | null = null;
@@ -739,9 +759,12 @@ export function installDevBuild(checkout: string, commit: string, deps: Pick<Sel
     throw new Error(`${why}: ${versionName ?? '?'}${kept}`);
   };
   let result: { status: number | null; stderr: string };
-  try { result = deps.runInstaller(); }
+  try { result = deps.runInstaller(stage); }
   catch (error) { return restore(`설치기 예외(${String(error).slice(0, 200)})`, null); }
-  const after = readInstallRecord(root);
+  // Older checkout installers publish directly and still need the restore path.
+  const staged = existsSync(receipt);
+  const after: InstallRecord | null = staged ? JSON.parse(readFileSync(receipt, 'utf8')) : readInstallRecord(root);
+  if (staged && after?.commit !== commit.trim()) throw Error('Staged commit mismatch');
   const versionName = versionDirName(after?.versionDir);
   if (result.status !== 0) return restore(`Installer failed (exit code ${result.status}): ${selfUpdateReasonTail(result.stderr.trimEnd())}`, versionName);
   if (!versionName || !installEntryExists(root, versionName)) return restore('빈 판(진입 파일 없음)', versionName);
@@ -763,8 +786,9 @@ export function installDevBuild(checkout: string, commit: string, deps: Pick<Sel
   };
   // ps1-encoding: not-ps1 version install JSON
   writeFileSync(join(root, versionDir, 'install.json'), `${JSON.stringify(record, null, 2)}\n`);
-  // ps1-encoding: not-ps1 active install JSON
-  writeFileSync(join(root, 'install.json'), `${JSON.stringify(record, null, 2)}\n`);
+  writeFileSync(receipt, JSON.stringify(record, null, 2) + '\n');
+  if (staged) relinkInstallCurrent(root, versionName);
+  renameSync(receipt, join(root, 'install.json'));
   return { versionName, versionDir, previous, record, pwa };
 }
 
@@ -1135,8 +1159,19 @@ function pruneUnusedVersions(dir: string, outcome: VersionPruneOutcome, listProc
       kept.push(candidate.name);
       console.error(`self-update: prune kept ${candidate.name} — ${ref ? `live pid=${ref.pid} ${ref.kind}` : `process scan unavailable: ${scanError}`}`);
     } else {
-      rmSync(join(dir, candidate.name), { recursive: true, force: true });
-      removed.push(candidate.name);
+      // Serialize with staging and recheck current after the process snapshot.
+      const unlock = directoryLease(dirname(dir), true);
+      if (!unlock) { kept.push(candidate.name); continue; }
+      try {
+        const current = join(dirname(dir), 'current');
+        const release = directoryLease(literal, true);
+        if (!release) { kept.push(candidate.name); continue; }
+        try {
+          if (existsSync(current) && realpathSync(current) === candidate.path) { kept.push(candidate.name); continue; }
+          rmSync(literal, { recursive: true, force: true });
+          removed.push(candidate.name);
+        } finally { release(); }
+      } finally { unlock(); }
     }
   }
   if (uninspected.size) console.error(`self-update: prune removed ${removed.join(', ') || 'none'} — ${uninspected.size} other-UID process(es) not inspectable without privilege (argv unreadable too)`);
@@ -2238,6 +2273,7 @@ async function runSelfUpdateCore(options: SelfUpdateOptions, deps: SelfUpdateDep
     if (dirty.status !== 0) return reject(dirty.status === 1 ? '추적 파일 변경: 체크아웃이 더러움' : `git diff 실패: ${dirty.stderr}`);
 
     if (options.dev) {
+      const expectedCurrent = readInstallRecord(deps.installRoot ?? defaultInstallRoot())?.versionDir ?? '';
       const rail = options.restart ? liveRailIo(deps.railSeams) : undefined;
       if (rail && !rail.io) return reject(rail.errors.join(' · '));
       if (rail && railRestartBlocked(deps))
@@ -2251,15 +2287,16 @@ async function runSelfUpdateCore(options: SelfUpdateOptions, deps: SelfUpdateDep
       // installed copy never builds in place (~750MB apps/pwa/node_modules).
       // An out whose build marker names another commit is rebuilt here, not
       // only a missing one — rail edges packed a days-old PWA. An out without
-      // a marker predates markers: kept as before (the installed copy then
-      // falls back to its in-place build, reason=marker-missing).
+      // a marker predates markers (every build writes one): on 12-22 HQ still
+      // packed the 11-16 screen because it was kept. It is rebuilt too.
       const pwaOut = join(checkout, 'apps/pwa/out');
       const presentPwaOut = existsSync(join(pwaOut, 'index.html'));
       const pwaMarker = presentPwaOut ? readPwaBuildMarkerCommit(pwaOut) : '';
-      const stalePwaOut = presentPwaOut && pwaMarker !== '' && pwaMarker !== head.stdout.trim();
       // Only a servable export may be shipped as the stale fallback; a stub
       // (no _next, error shell) counts as missing.
-      const hadPwaOut = stalePwaOut && staticExportProblem(pwaOut) === undefined;
+      const servablePwaOut = presentPwaOut && staticExportProblem(pwaOut) === undefined;
+      const stalePwaOut = presentPwaOut && pwaMarker !== head.stdout.trim() && (pwaMarker !== '' || servablePwaOut);
+      const hadPwaOut = stalePwaOut && servablePwaOut;
       if (!options.skipPwaBuild && (!presentPwaOut || stalePwaOut)) {
         const commit = head.stdout.trim().slice(0, 12);
         const started = Date.now();
@@ -2328,11 +2365,12 @@ async function runSelfUpdateCore(options: SelfUpdateOptions, deps: SelfUpdateDep
         const installed = installDevBuild(checkout, head.stdout.trim(), {
           ...deps,
           carryPreviousPwa: options.skipPwaBuild === true,
-          runInstaller: () => run(
+          expectedCurrent,
+          runInstaller: stage => run(
             'bash',
             [join(checkout, 'scripts/install.sh'), '--no-modify-path', '--yes', ...(deps.installRoot ? ['--prefix', deps.installRoot] : [])],
             checkout,
-            Object.keys(installerEnv).length ? { env: installerEnv } : undefined,
+            { env: { ...installerEnv, ELANOUS_DEV_STAGE: stage } },
           ),
         });
         const nexusHosted = rail?.io ? railNexusHosted(deps) : true;

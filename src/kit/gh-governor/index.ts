@@ -10,18 +10,20 @@
 // 세 얼굴: 관측 = <stateRoot>/gh-governor/{cooldown.json · ledger/<yyyymmdd>.jsonl} ⊕ debug `gh.governor` events /
 // 판단 근거 = the YAML (cooldown · budget) ⊕ the answer text GitHub gave (secondary / rate limit · Retry-After) /
 // 수복과 인계 = the cooldown expires by itself (escalating on repeat hits) · a refusal names the git alternative.
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parse } from 'yaml';
 import { resolveCallerIdentity, type AllocEnv } from '../../allocation/identity.js';
 import { effectiveInstanceRoot } from '../../instance/resolve.js';
 import { withFileLockSync } from '../../storage/file-lock.js';
-import { currentRateWindow, liveRateLimitFetch, markExhausted, rateGate, readRateWindowFile, type RateWindow, type RateWindowPolicy } from './rate-window.js';
+import { recordMemory, rememberTreatment } from '../immune/memory-ledger.js';
+import { bucketOf, currentRateWindow, liveRateLimitFetch, markExhausted, rateGate, readRateWindowFile, restRoute, spentRestCounter, type RateWindow, type RateWindowPolicy } from './rate-window.js';
 
 export interface GhGovernorPolicy {
+  readonly landing?: { readonly spacingSec: number };
   readonly snapshot: {
     readonly ttlSec: number; readonly staleMaxSec: number; readonly waitForRefresherSec: number;
-    readonly lockStaleSec: number; readonly listLimit: number; readonly filesBatch: number;
+    readonly lockStaleSec: number; readonly failedRetrySec: number; readonly listLimit: number; readonly filesBatch: number; readonly mergeBatch: number; readonly mergeTimeoutSec: number;
     /** WORK-NEXT-STALE-PR-SNAPSHOT-CLAIMABLE-ZERO: the work pull's last-file fallback age (0 / absent = off). */
     readonly workPullUnverifiedMaxSec?: number;
   };
@@ -58,6 +60,12 @@ export interface GhGovernorPolicy {
 export interface GhBudgetLane { readonly name: string; readonly actors: readonly string[]; readonly graphqlPerHour: number }
 
 export const ghGovernorPolicyPath = (root = resolve(import.meta.dir, '../../..')): string => join(root, 'graphs', 'policies', 'gh-governor.yaml');
+
+/** GH-SECOND-REST-BUCKET: the route patterns of the second REST counter · a list of valid regular expressions, else the policy is invalid. */
+function secondRoutes(v: unknown): RegExp[] {
+  if (!Array.isArray(v) || !v.length || v.some(s => typeof s !== 'string')) throw new Error('gh-governor policy: invalid rate_window.second_rest_routes');
+  return v.map(s => new RegExp(s as string));
+}
 
 /** Parse the policy text. A missing / non-positive number throws (the caller decides what an unreadable policy means). */
 export function parseGhGovernorPolicy(text: string): GhGovernorPolicy {
@@ -142,10 +150,12 @@ export function parseGhGovernorPolicy(text: string): GhGovernorPolicy {
     };
   };
   return {
+    ...(v?.landing ? { landing: { spacingSec: Math.min(3600, Math.max(1, num('landing', 'spacing_sec', 0))) } } : {}),
     snapshot: {
       ttlSec: num('open_pr_snapshot', 'ttl_sec'), staleMaxSec: num('open_pr_snapshot', 'stale_max_sec'),
-      waitForRefresherSec: num('open_pr_snapshot', 'wait_for_refresher_sec', 0), lockStaleSec: num('open_pr_snapshot', 'lock_stale_sec'),
+      waitForRefresherSec: num('open_pr_snapshot', 'wait_for_refresher_sec', 0), lockStaleSec: num('open_pr_snapshot', 'lock_stale_sec'), failedRetrySec: num('open_pr_snapshot', 'failed_retry_sec', 0),
       listLimit: num('open_pr_snapshot', 'list_limit'), filesBatch: num('open_pr_snapshot', 'files_batch'),
+      mergeBatch: num('open_pr_snapshot', 'merge_batch'), mergeTimeoutSec: num('open_pr_snapshot', 'merge_timeout_sec'),
       ...(v?.open_pr_snapshot?.work_pull_unverified_max_sec === undefined ? {} : { workPullUnverifiedMaxSec: num('open_pr_snapshot', 'work_pull_unverified_max_sec', 0) }),
     },
     cooldown: {
@@ -166,6 +176,8 @@ export function parseGhGovernorPolicy(text: string): GhGovernorPolicy {
       refreshSec: num('rate_window', 'refresh_sec'), restReadFloor: num('rate_window', 'rest_read_floor', 0),
       graphqlReadFloor: num('rate_window', 'graphql_read_floor', 0),
       ...(v?.rate_window?.rest_pace_burst !== undefined ? { restPaceBurst: num('rate_window', 'rest_pace_burst', 0) } : {}),
+      ...(v?.rate_window?.second_rest_routes !== undefined ? { secondRestRoutes: secondRoutes(v.rate_window.second_rest_routes) } : {}),
+      ...(v?.rate_window?.second_rest_read_floor !== undefined ? { secondRestReadFloor: num('rate_window', 'second_rest_read_floor', 0) } : {}),
     } } : {}),
   };
 }
@@ -186,7 +198,9 @@ export function liveGhGovernorPolicy(path = ghGovernorPolicyPath()): GhGovernorP
 // ── Call classification ──────────────────────────────────────────────────────────────────────────────────────────────
 
 export type GhCallKind = 'graphql' | 'rest' | 'meta';
-export interface GhCallClass { readonly kind: GhCallKind; readonly write: boolean; readonly label: string }
+export interface GhCallClass { readonly kind: GhCallKind; readonly write: boolean; readonly label: string;
+  /** REST only: the normalized route (rate-window.ts restRoute) — it decides which of the two REST counters the call spends. */
+  readonly route?: string }
 
 /** gh subcommands that never reach the API (or only the free rate_limit endpoint). */
 const META_TOP = new Set(['auth', 'config', 'alias', 'completion', 'help', 'version', '--version', 'extension']);
@@ -217,9 +231,11 @@ export function classifyGhCall(args: readonly string[]): GhCallClass {
       const query = args.find(a => /^query=/.test(a)) ?? '';
       return { kind: 'graphql', write: /^query=\s*mutation\b/.test(query), label: 'api graphql' };
     }
+    // The endpoint as written, wherever the flags stand (`-X POST <endpoint>` · `--method GET -f a=b <endpoint>`).
+    const path = args.slice(1).find(a => /^(https?:\/\/[^/]+)?\/?(repos\/|user$)/.test(a));
     const m = methodOf(args);
     const write = m !== undefined ? m !== 'GET' && m !== 'HEAD' : hasField(args);
-    return { kind: 'rest', write, label: 'api rest' };
+    return { kind: 'rest', write, label: 'api rest', ...(path ? { route: restRoute(path) } : {}) };
   }
   const sub = args[1] && !args[1].startsWith('-') ? args[1] : '';
   // GH-QUOTA-BURN-1204: `gh pr diff` is REST (GET /repos/…/pulls/N with a diff media type), not GraphQL — measured with GH_DEBUG=api.
@@ -325,8 +341,11 @@ export function noteRateLimit(d: GovernorDeps, hit: RateLimitHit, label: string,
   }, { breakDeadHolder: true });
 }
 
-/** `cache` = the gh-proxy door answered an identical read from its shared cache (kit/gh-proxy/door.ts) — no GitHub call, never budgeted. */
-export type LedgerOutcome = 'ok' | 'fail' | 'rate-limited' | 'cooldown' | 'budget' | 'cache';
+/** `local` = gh stopped on this machine before any request (no checkout to name the repository · gh missing) — never budgeted.
+ *  `cache` = the gh-proxy door answered an identical read from its shared cache (kit/gh-proxy/door.ts) — no GitHub call, never budgeted. */
+export type LedgerOutcome = 'ok' | 'fail' | 'rate-limited' | 'cooldown' | 'budget' | 'cache' | 'local';
+/** gh's own words for a stop before any request. Anything else (a network error, a timeout) may have reached GitHub and counts. */
+const STOPPED_LOCALLY = /^(?:failed to run git: |no git remotes found|none of the git remotes configured for this repository point to a known GitHub host)|\bspawn(?:Sync)? \S*gh ENOENT\b/mu;
 /** s = seat (outer ceiling) · a = actor (budget key · GH-BUDGET-PER-ACTOR · rows before it carry none = the seat) · ln = the
  *  reserved lane the actor belongs to (its rows never count against the seat). */
 export interface LedgerRow {
@@ -334,6 +353,8 @@ export interface LedgerRow {
   readonly event?: 'gh-budget-refused';
   readonly t: number; readonly s: string; readonly a?: string; readonly ln?: string;
   readonly k: GhCallKind; readonly w: 0 | 1; readonly l: string; readonly o: LedgerOutcome;
+  /** REST rows: the normalized route · b = the call spent the second REST counter (GH-SECOND-REST-BUCKET). */
+  readonly rt?: string; readonly b?: 'core2';
 }
 
 export function appendLedger(d: Pick<GovernorDeps, 'stateRoot' | 'now' | 'requireLedger'>, row: Omit<LedgerRow, 't'>): void {
@@ -344,12 +365,37 @@ export function appendLedger(d: Pick<GovernorDeps, 'stateRoot' | 'now' | 'requir
   }
 }
 
+const LEDGER_CHUNK = 1024 * 1024; // not-policy: read unit
+const LEDGER_ORDER_SLACK_MS = 60_000; // not-policy: concurrent writers take their time stamp just before the append
+
+/** The lines of an append-only day file that may be at or after `fromMs`, read back from its end (WORK-NEXT-LIGHT: a day file
+ *  reaches 17 MB, and every governed call asks for the last hour only). */
+function ledgerLinesFrom(path: string, fromMs: number): string[] {
+  const fd = openSync(path, 'r');
+  try {
+    const parts: Buffer[] = [];
+    for (let at = fstatSync(fd).size; at > 0;) {
+      const n = Math.min(LEDGER_CHUNK, at);
+      const buf = Buffer.alloc(n);
+      let got = 0;
+      while (got < n) { const r = readSync(fd, buf, got, n - got, at - n + got); if (r <= 0) break; got += r; }
+      parts.unshift(buf.subarray(0, got));
+      at -= n;
+      // the first whole row of this part is already older than the window → everything before it is too
+      const nl = buf.indexOf(10); const end = buf.indexOf(10, nl + 1); // not-policy: 10 = line feed
+      if (nl < 0 || end < 0) continue;
+      try { if ((JSON.parse(buf.toString('utf8', nl + 1, end)) as LedgerRow).t < fromMs - LEDGER_ORDER_SLACK_MS) break; } catch { /* torn line: read further back */ }
+    }
+    return Buffer.concat(parts).toString('utf8').split('\n');
+  } finally { closeSync(fd); }
+}
+
 export function readLedgerWindow(stateRoot: string, fromMs: number, toMs: number): LedgerRow[] {
   const days = [...new Set([ledgerPath(stateRoot, fromMs), ledgerPath(stateRoot, toMs)])];
   const rows: LedgerRow[] = [];
   for (const p of days) {
     if (!existsSync(p)) continue;
-    for (const line of readFileSync(p, 'utf8').split('\n')) {
+    for (const line of ledgerLinesFrom(p, fromMs)) {
       if (!line) continue;
       try { const r = JSON.parse(line) as LedgerRow; if (r.t >= fromMs && r.t <= toMs) rows.push(r); } catch { /* torn line */ }
     }
@@ -369,7 +415,7 @@ function quotaGap(d: GovernorDeps, kind: 'rest' | 'graphql', now: number): strin
     if (reset <= now || sample.at < start || sample.at > now) return unavailable;
 
     const sum = readLedgerWindow(d.stateRoot, start, sample.at)
-      .filter(r => reachedGitHub(r, kind)).length;
+      .filter(r => reachedGitHub(r, kind) && r.b !== 'core2').length;
     const gap = Math.max(0, bucket.limit - bucket.remaining - sum);
     return ` · possible raw-gh bypass gap: ${gap} (ledger sum ${sum}, remaining ${bucket.remaining}/${bucket.limit})`;
   } catch { return unavailable; }
@@ -544,6 +590,40 @@ export function preflightGhCall(d: GovernorDeps, c: GhCallClass): Preflight {
   return gate.allow ? reserveCallerRead(d, c) : gate;
 }
 
+// A shared reset is one treatment even when many seats encounter the hold.
+// Memory is advisory: a broken receipt must never reopen the exhausted bucket.
+function recordGraphqlHold(d: GovernorDeps, reset: number): void {
+  const path = join(governorHome(d.stateRoot), 'graphql-hold.json');
+  try {
+    mkdirSync(governorHome(d.stateRoot), { recursive: true });
+    withFileLockSync(path + '.lock', () => {
+      if (existsSync(path) && readFileSync(path, 'utf8').trim() === String(reset)) return;
+      const antigen = 'gh.graphql-quota';
+      const target = 'graphql';
+      recordMemory(rememberTreatment({
+        signature: { zone: 'pr', antigen, cause: 'exhausted', target },
+        treatment: { action: 'defer-graphql', undo: 'resume-at-reset', target },
+        reason: `GraphQL quota exhausted until ${new Date(reset * 1000).toISOString()}`,
+      }, { at: new Date(d.now()).toISOString(), eventId: `${antigen}:${reset}`, result: 'success' }), d.stateRoot);
+      writeJsonAtomic(path, reset);
+    }, { breakDeadHolder: true });
+  } catch { /* The governor ledger still records the hold. */ }
+}
+
+function graphqlRateError(output: string): RateLimitHit | null {
+  // gh joins stderr and stdout. Only trust an error envelope, never quoted PR content.
+  for (const line of output.split(/\r?\n/)) {
+    if (!line.includes('RATE_LIMITED')) continue;
+    try {
+      const { errors } = JSON.parse(line);
+      if (Array.isArray(errors) && errors.some(e => e?.type === 'RATE_LIMITED' || e?.extensions?.code === 'RATE_LIMITED')) {
+        return { secondary: false, text: 'GraphQL RATE_LIMITED' };
+      }
+    } catch { /* ordinary stderr */ }
+  }
+  return null;
+}
+
 /** Proxy cache hits pay no caller budget. The proxy reserves only at a cache miss. */
 export function checkGhLimits(d: GovernorDeps, c: GhCallClass): Preflight {
   if (c.kind === 'meta') return { allow: true };
@@ -557,10 +637,11 @@ export function checkGhLimits(d: GovernorDeps, c: GhCallClass): Preflight {
   if (d.rateWindow && d.policy.rateWindow) {
     let w: RateWindow | null = null;
     try { w = d.rateWindow(); } catch { w = null; }
-    const gate = rateGate(w, c.kind, c.write, d.now(), d.policy.rateWindow);
+    const gate = rateGate(w, c.kind, c.write, d.now(), d.policy.rateWindow, c.route);
     if (gate.hold) {
+      if (c.kind === 'graphql' && w?.graphql && gate.outcome === 'cooldown') recordGraphqlHold(d, w.graphql.reset);
       appendLedger(d, { ...ledgerWho(d), k: c.kind, w: c.write ? 1 : 0, l: c.label, o: gate.outcome });
-      return { allow: false, outcome: gate.outcome, message: `[gh-governor] HOLD ${c.label} · ${gate.what} · 대안: ${GIT_ALTERNATIVES}` };
+      return { allow: false, outcome: gate.outcome, message: `[gh-governor] HOLD ${c.label} · ${gate.what} · alternatives: ${GIT_ALTERNATIVES}` };
     }
   }
   // An unattributed caller (daemon · no seat) is metered, never refused — the allocation identity rule (allocation/identity.ts) —
@@ -610,8 +691,14 @@ export function writeBudgetSnapshot(d: Pick<GovernorDeps, 'stateRoot' | 'now' | 
 /** After one gh call that reached GitHub: the ledger row, and a limit hit → the global cooldown. Returns the hit, if any. */
 export function observeGhCall(d: GovernorDeps, c: GhCallClass, r: { readonly exitCode: number; readonly output: string }): Cooldown | null {
   if (c.kind === 'meta') return null;
-  const hit = r.exitCode === 0 ? null : detectRateLimit(r.output);
-  appendLedger(d, { ...ledgerWho(d), k: c.kind, w: c.write ? 1 : 0, l: c.label, o: hit ? 'rate-limited' : r.exitCode === 0 ? 'ok' : 'fail' });
+  const hit = r.exitCode === 0 ? null : detectRateLimit(r.output)
+    ?? (c.kind === 'graphql' ? graphqlRateError(r.output) : null);
+  let which = bucketOf(c.kind, c.route, d.policy.rateWindow);
+  try { which = bucketOf(c.kind, c.route, d.policy.rateWindow, d.rateWindow?.()); } catch { /* the policy list alone */ }
+  const row = (b: string): void => appendLedger(d, { ...ledgerWho(d), k: c.kind, w: c.write ? 1 : 0, l: c.label, ...(c.route !== undefined ? { rt: c.route } : {}), ...(b === 'core2' ? { b } : {}),
+    o: hit ? 'rate-limited' : r.exitCode === 0 ? 'ok' : STOPPED_LOCALLY.test(r.output) ? 'local' : 'fail' });
+  const attributed = !!hit && !hit.secondary && c.kind === 'rest' && !!d.rateWindow && !!d.policy.rateWindow;
+  if (!attributed) row(which); // a refused REST call is written below, with the counter that refused it
   if (c.kind === 'graphql') {
     try { writeBudgetSnapshot(d); } catch { /* snapshot must never fail a gh call */ }
   }
@@ -622,9 +709,19 @@ export function observeGhCall(d: GovernorDeps, c: GhCallClass, r: { readonly exi
       // The GraphQL incident uses primary-looking wording even when the account still has quota.
       // Refresh before marking it empty: a positive counter means a burst limit needs the global cooldown.
       try { d.refreshRateWindow?.(); } catch { /* use the last known counter */ }
-      const bucket = d.rateWindow()?.[c.kind === 'rest' ? 'core' : 'graphql'];
+      let win: RateWindow | null = null;
+      try { win = d.rateWindow(); } finally { if (c.kind === 'rest') row(spentRestCounter(win, c.route, d.now(), d.policy.rateWindow) ?? which); }
+      if (c.kind === 'rest') {
+        // GH-SECOND-REST-BUCKET: hold the counter that refused (and remember the route), never the whole door — unless both have calls left.
+        const spent = spentRestCounter(win, c.route, d.now(), d.policy.rateWindow);
+        if (!spent) return noteRateLimit(d, hit, c.label, c.kind);
+        markExhausted(d.stateRoot, spent, d.now(), spent === 'core2' ? c.route : undefined);
+        return null;
+      }
+      const bucket = win?.graphql;
       if (bucket && bucket.remaining > 0 && bucket.reset * 1000 > d.now()) return noteRateLimit(d, hit, c.label, c.kind);
-      markExhausted(d.stateRoot, c.kind === 'rest' ? 'core' : 'graphql', d.now());
+      const marked = markExhausted(d.stateRoot, 'graphql', d.now());
+      if (marked.graphql) recordGraphqlHold(d, marked.graphql.reset);
       return null;
     } catch { /* fall back to the cooldown */ }
   }

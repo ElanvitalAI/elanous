@@ -23,3 +23,7 @@ agents:
     start_min_per_tick: 2       # eligible detached starts protected even when pre-start work overruns
     settle_min_per_tick: 1      # reserve up to this many actions for settle after the minimum starts
     settle_min_remaining_ms: 1000  # local settle needs time to commit state and record its result
+    # REVIEW-SETTLE-OWN-BUDGET (12-22): the brain answers between observe and the actions and spent the rest of budget_sec, so every
+    # settle was «budget exhausted»: 25 settles/h at 09 KST → 0 at 12 KST, 23 of 23 runs dead but still holding their slots, and
+    # review starts fell 16/h → 1/h. Settles only read local files; their time starts at the first settle of the tick.
+    settle_reserve_ms: 20000

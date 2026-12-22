@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/CAPSULE-WORKSPACE-GC": {
+      "expect": "green",
+      "greenSince": "CAPSULE-WORKSPACE-GC",
+      "reason": "Single sweeper handles harvested/dead-past-TTL/3-root orphans/mounts, disk-pressure eviction ladder (LRU refcount-0 snapshots -> harvested -> autopsy with upper kept), red cow refusal, virtual allowance, and GUARDIAN prescription."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-RTCU-MULTI-MONITOR-COORD-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "The real macOS input gate maps monitor 2 native pixels through fresh origin and scale, including negative origins and drag endpoints; unknown displays and invalid mappings apply nothing. Process lifecycle edges are n/a: no processes are launched."
+    }
+  }
+}

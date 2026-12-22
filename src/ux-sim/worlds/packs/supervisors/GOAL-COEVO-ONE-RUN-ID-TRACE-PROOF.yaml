@@ -1,0 +1,9 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-COEVO-ONE-RUN-ID-TRACE-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-COEVO-ONE-RUN-ID-TRACE-PROOF.ts
+  - id: GOAL-COEVO-ONE-RUN-ID-TRACE-PROOF-INTERLEAVED
+    module: src/ux-sim/sim-world/supervisors/GOAL-COEVO-ONE-RUN-ID-TRACE-PROOF.ts
+  - id: GOAL-COEVO-ONE-RUN-ID-TRACE-PROOF-MISSING
+    module: src/ux-sim/sim-world/supervisors/GOAL-COEVO-ONE-RUN-ID-TRACE-PROOF.ts

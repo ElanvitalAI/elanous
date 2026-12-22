@@ -3,9 +3,10 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { runSimKit } from '../../ux-sim/simkit/run.js';
 import { simWorldScenarios } from '../../ux-sim/sim-world/fleet/host-self-heal-act.js';
 import type { SimWorldScenarioContext } from '../../ux-sim/sim-world/types.js';
-import { loadHostHealPolicy } from './host-heal-act.js';
+import { loadHostHealPolicy, planHostHeal } from './host-heal-act.js';
 
 for (const scene of simWorldScenarios) test(scene.id + (scene.id.endsWith('EDGES') ? ' S6 reconnect does not restore · route re-apply does' : ''), async () => {
   const universeRoot = mkdtempSync(join(tmpdir(), 'host-heal-'));
@@ -14,6 +15,21 @@ for (const scene of simWorldScenarios) test(scene.id + (scene.id.endsWith('EDGES
     expect(result).toEqual({ ok: true });
   } finally { rmSync(universeRoot, { recursive: true, force: true }); }
 });
+
+test('SimKit supervisors/GOAL-LAND-REPAIR-49032-PROOF checks RES ownership and same-head admission on both engines', async () => {
+  const parent = mkdtempSync(join(tmpdir(), 'sim-land-repair-49032-'));
+  try {
+    const { receipt } = await runSimKit({
+      ref: 'supervisors/GOAL-LAND-REPAIR-49032-PROOF', seeds: [1], engine: 'both',
+      isolate: 'inline', isolationDeps: { lockParent: parent, portFree: async () => true },
+      parent, publish: () => null, sourceHead: null,
+    });
+    expect(receipt.why).toEqual([]);
+    expect(receipt.verdict).toBe('green');
+    expect(receipt.scenes).toEqual(['GOAL-LAND-REPAIR-49032-PROOF']);
+    expect(receipt.totals).toMatchObject({ runs: 1, pass: 1, failures: 0 });
+  } finally { rmSync(parent, { recursive: true, force: true }); }
+}, 300_000);
 
 test('S6 policy selects only the utun owning the tailnet address and skips an intact route', () => {
   const run = (via: string, os = 'Darwin', ip = '100.70.1.9') => spawnSync('/bin/sh', ['-c', `
@@ -140,4 +156,15 @@ exit 0
     expect(healHistory(events, 'a').map(row => row.step)).toEqual(['reup']);
     expect(healHistory(events, 'b')).toEqual([]);
   } finally { process.env.PATH = old; rmSync(f.stateRoot, { recursive: true, force: true }); }
+});
+
+test('a LAN path discovered during RES delegation stays with super-cover', () => {
+  const history = [{ step: 'delegate' as const, ok: true, darwin: false, at: now.toISOString(), due: '2026-12-18T00:30:00.000Z' }];
+  const plans = ['2026-12-18T00:29:59Z', '2026-12-18T00:30:00Z'].map(at => planHostHeal({
+    host: 'host-a', health: 'down', downSince: now.toISOString(), lanAddress: '192.168.1.9',
+    evidence: { class: 'tailnet-tcp-blocked', alt: null, at },
+  }, history, loadHostHealPolicy(), 'down', new Date(at)));
+  expect(plans.map(p => p.step)).toEqual([null, null]);
+  expect(plans[0]!.why).toContain('RES owns it until 2026-12-18T00:30:00.000Z');
+  expect(plans[1]!.why).toContain('super-cover');
 });

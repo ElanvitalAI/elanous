@@ -1,3 +1,4 @@
+import type { SpotSubagentPort } from './spot-subagent.js';
 import { loadSpotCheckpointPolicy, spotCheckpointPolicyPath } from '../../worker/spot-checkpoint.js';
 import { join } from 'node:path';
 import { runAssignment, type Assignment } from './spot-run.js';
@@ -5,7 +6,7 @@ import type { WorkerHooks } from './spot-fleet.js';
 
 // The seat heartbeat stays independent of long polls, uploads and the child process.
 export function pullLoop(base: string, token: string, send: (url: string, init: RequestInit) => Promise<Response>,
-  execute = runAssignment) {
+  execute = runAssignment, subagent?: SpotSubagentPort, lane?: { reviewBackend: string }) {
   let current: { id: string; lease: string } | undefined;
   let running: Promise<void> | undefined;
   let stop = false, retired = false, nextSave = 0;
@@ -19,7 +20,7 @@ export function pullLoop(base: string, token: string, send: (url: string, init: 
     return r.json();
   }
   let partial: { id: string; kind: string; head: string; completed: number[] } | undefined;
-  const hooks: WorkerHooks = { base, step: rc => partial?.completed.push(rc), save: async data => {
+  const hooks: WorkerHooks = { base, subagent, step: rc => partial?.completed.push(rc), save: async data => {
     const receipt = partial && 'park' in data && data.park
       ? { ...partial, partial: true, outcome: 'infra-retry' } : undefined;
     await call('checkpoint', { ...current, ...data, receipt });
@@ -32,7 +33,7 @@ export function pullLoop(base: string, token: string, send: (url: string, init: 
     } finally { controller.abort(); }
   }
   async function pull() {
-    const job = await call('lease') as Assignment | null;
+    const job = await call(lane ? 'lease?' + new URLSearchParams(lane) : 'lease') as Assignment | null;
     if (!job || stop) return;
     current = { id: job.id, lease: job.lease };
     if (job.kind) partial = { id: job.id, kind: job.kind, head: job.head, completed: [] };
@@ -61,7 +62,8 @@ export function pullLoop(base: string, token: string, send: (url: string, init: 
   }
   return {
     retired: () => retired,
-    ticket: () => current,
+    busy: () => !!running,
+    ticket: () => stop ? undefined : current,
     async tick(notice: unknown, acceptWork = true) {
       if (stop) return;
       if (notice) return park();

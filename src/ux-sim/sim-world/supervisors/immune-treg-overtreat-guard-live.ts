@@ -46,18 +46,23 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     writeFileSync(queueFile, '');
     // Obstruct the actual atomic write, then remove the obstruction before the fourth patrol.
     mkdirSync(`${queueFile}.intake`);
+    // A failure takes the recipe off automatic, so the next patrol waits. A success seen elsewhere puts it back.
     for (let i = 1; i <= 3; i++) {
-      const attempt = patrol(start + i);
+      const at = start + i * 10;
+      const attempt = patrol(at);
       if (attempt.refused[0]?.reason !== 'requeue-unverified') return simWorldFailure(`Expected failed write ${i}, got ${JSON.stringify(attempt)}`);
+      const held = patrol(at + 1);
+      if (held.refused[0]?.reason !== 'memory-not-auto') return simWorldFailure(`Expected no second write after failure ${i}, got ${JSON.stringify(held)}`);
+      recordMemory(reinforce(signatureKey(signature), { at: new Date(at + 2).toISOString(), eventId: `elsewhere-${i}`, result: 'success' }, treatment), stateRoot);
     }
     rmdirSync(`${queueFile}.intake`);
-    const blocked = patrol(start + 4);
+    const blocked = patrol(start + 40);
     const cases = readCases(stateRoot, 'immune-queue');
     const stops = cases.filter(c => c.meta.reason === 'repeat-limit');
     const signal = stops[0]?.meta.signal as { kind?: string; owner?: string } | undefined;
     if (blocked.refused.length !== 1 || blocked.refused[0]?.reason !== 'repeat-limit' ||
         readFileSync(queueFile, 'utf8') !== '' || stops.length !== 1 || signal?.kind !== 'immune-storm' ||
-        alerts.length !== 2 || alerts[0] !== 'OP' || alerts[1] !== signal.owner || grade(start + 4) !== 'auto') {
+        alerts.length !== 2 || alerts[0] !== 'OP' || alerts[1] !== signal.owner || grade(start + 40) !== 'auto') {
       return simWorldFailure(`Expected one Treg stop and no write, got ${JSON.stringify({ blocked, alerts, signal })}`);
     }
     // A fresh observation after the lookback expires can be treated again.

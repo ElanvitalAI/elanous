@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/VAULT-BACKUP-RECOVER-RETRY": {
+      "expect": "green",
+      "reason": "Runs the shipped push, status and restore behind `eln secret backup` against the real member backup route. RED when a name conflict or an empty backup leaves an identity behind, when an interrupted recovery cannot be repeated, or when a recovery key replaces an identity that already holds a backup.",
+      "greenSince": "2026-12-22 VAULT-BACKUP-RECOVER-RETRY"
+    }
+  }
+}

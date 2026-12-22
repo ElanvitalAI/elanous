@@ -209,8 +209,13 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       ctx.recorder.step('thread-backlog');
       workStepMs = 100;
       hands = [];
-      cells = [{ id: 'CELL-AGED', title: 'Aged unhinted ready cell', status: 'yellow', priority: 'P0', paths: ['src/aged.ts'] }];
+      cells = Array.from({ length: 4 }, (_, i) => ({
+        id: `CELL-AGED-${i}`, title: 'Aged unhinted ready cell', status: 'yellow', priority: 'P0', paths: [`src/aged-${i}.ts`],
+      }));
       await tickDsp(1);
+      // #44680 measures pairing lag. Keep the aged cell waiting alongside an idle hand
+      // even as the progress floor assigns one of the other ready cells each tick.
+      hands = [{ seat: 'HAND-AGED', state: 'idle', since: T0 + MIN }];
       await tickDsp(17);
       await tickDsp(18);
       await tickDsp(19);

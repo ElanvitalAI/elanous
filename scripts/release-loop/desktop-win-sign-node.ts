@@ -2,13 +2,14 @@
 // DESKTOP-WIN-SIGN-RAIL: release graph node that signs the Windows installer on a world-ledger host,
 // streams secrets ONLY from `eln secret env` stdout -> base64 lines -> ssh stdin (0 argv/file/log values),
 // supports DPAPI-less SSH via win-sign-logon-child.ps1, verifies Authenticode+timestamp+SHA-256,
-// stages signed assets separately for crown approval gating, and falls back to unsigned on failure.
+// stages signed assets separately for crown approval gating, and skips Windows on failure.
+// An unsigned installer never reaches a release asset or a feed: the last signed version stays live (DESKTOP-WIN-SIGN-LEASE-WAIT).
 //
 // 세 얼굴:
 // - 관측: 호스트 선택(role 태그)·preflight(dpapi)·windows.installer.verified·마스크된 요약·fallback 사유 원장.
 // - 판단 근거: desktop-release-assets.yaml windows_sign 정책(클램프) ⊕ 세계 원장 active/ready 호스트 ⊕ 서명 검증 영수 ⊕ 대표 승인 결과.
-// - 수복과 인계: 호스트 없음 → Windows VM 임대·회수. 임대·비밀 실패·서명/검증 실패 시 unverified 산출물 삭제 + 원격 정리 + unsigned_fallback(발행 비차단) · 공개 업로드는 approve-win-signed-upload 승인 뒤만.
-import { leasePolicy, withSigningLease } from './desktop-sign-lease.js';
+// - 수복과 인계: 호스트 없음 → Windows VM 임대·회수. 임대 거절·시간 초과 → 이름 붙은 실패(outcome fail · 재개 가능 · 무서명 산출물 0). 비밀 실패·서명/검증 실패 시 unverified 산출물 삭제 + 원격 정리 + skip_windows(발행 비차단) · 공개 업로드는 approve-win-signed-upload 승인 뒤만.
+import { leasePolicy, SigningLeaseError, withSigningLease, type LeaseWait } from './desktop-sign-lease.js';
 import { randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -45,6 +46,11 @@ export interface WindowsSignPolicy {
   readonly ssh_connect_timeout_sec: number;
   readonly ssh_connect_timeout_min_sec: number;
   readonly ssh_connect_timeout_max_sec: number;
+  /** A connection silent for alive_interval_sec × alive_count is dead: ssh ends instead of waiting for the build timeout. */
+  readonly ssh_alive_interval_sec: number;
+  readonly ssh_alive_count: number;
+  /** After a lost connection: ask the host again this often whether the build has ended. */
+  readonly resume_poll_ms: number;
   readonly logon_child_requires_disposable: boolean;
   readonly disposable_host_tag: string;
   readonly child_max_output_bytes: number;
@@ -53,7 +59,7 @@ export interface WindowsSignPolicy {
   readonly pipe_drain_timeout_ms: number;
   readonly pipe_drain_timeout_min_ms: number;
   readonly pipe_drain_timeout_max_ms: number;
-  readonly on_failure: 'unsigned_fallback';
+  readonly on_failure: 'skip_windows';
   readonly notice_signed: string;
 }
 
@@ -112,7 +118,7 @@ export interface DesktopWinSignResult {
   readonly assets: readonly DesktopAssetDigest[];
   readonly unsignedAssets: readonly DesktopAssetDigest[];
   readonly verification?: InstallerVerificationEvidence;
-  readonly fallback?: 'unsigned_fallback';
+  readonly fallback?: 'skip_windows';
   readonly fallbackReason?: string;
   readonly warning?: boolean;
   readonly cleanup?: LogonChildCleanupReport;
@@ -128,6 +134,9 @@ export interface DesktopWinSignDeps {
   readonly policy?: WindowsSignPolicy;
   readonly repoRoot?: string;
   readonly elnBin?: string;
+  readonly leaseWait?: LeaseWait;
+  /** Wait between two questions to the host after a lost connection. */
+  readonly resumeSleep?: (ms: number) => Promise<void>;
 }
 
 export interface DesktopUploadPlan {
@@ -139,6 +148,20 @@ export interface DesktopUploadPlan {
 
 const ENV_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const SAFE_ASSET_RE = /^[\w.+-]+$/;
+const SIGNED_WINDOWS_BUILDER_RE = /(?:^|\/)windows-signed$/;
+
+export function isSignedWindowsBuilder(signing: unknown): signing is string {
+  return typeof signing === 'string' && SIGNED_WINDOWS_BUILDER_RE.test(signing.trim());
+}
+
+/** The one rule both release paths use before a Windows installer may be published. */
+export function hasVerifiedWindowsSignature(result: { signed?: unknown; signing?: unknown; verification?: unknown; assets?: unknown }): boolean {
+  const proof = result.verification as Partial<InstallerVerificationEvidence> | undefined;
+  return result.signed === true && isSignedWindowsBuilder(result.signing)
+    && proof?.signature === 'valid' && proof.timestamped === true && !!proof.publisherCn && SHA256_HEX_RE.test(proof.sha256 ?? '')
+    && Array.isArray(result.assets) && (result.assets as DesktopAssetDigest[]).some(asset =>
+      asset.name.endsWith('.exe') && asset.sha256.toLowerCase() === proof.sha256!.toLowerCase());
+}
 const SHA256_HEX_RE = /^[a-f0-9]{64}$/i;
 const AZURE_ENDPOINT_HOST_RE = /[A-Za-z0-9.-]+\.codesigning\.azure\.net/gi;
 const TIMEOUT_EXIT_CODE = 124; // not-policy: POSIX/Windows timeout exit status convention
@@ -219,8 +242,11 @@ export function windowsSignPolicy(): WindowsSignPolicy {
   if (typeof ws.logon_child_requires_disposable !== 'boolean' || !ws.disposable_host_tag?.trim()) {
     throw new Error('windows_sign policy requires logon_child_requires_disposable and disposable_host_tag');
   }
-  if (ws.on_failure !== 'unsigned_fallback') {
+  if (ws.on_failure !== 'skip_windows') {
     throw new Error(`Unsupported windows_sign.on_failure policy: ${String(ws.on_failure)}`);
+  }
+  for (const key of ['ssh_alive_interval_sec', 'ssh_alive_count', 'resume_poll_ms'] as const) {
+    if (!Number.isInteger(ws[key]) || ws[key] <= 0) throw new Error(`windows_sign policy requires a positive ${key}`);
   }
   return clampWindowsSignPolicy(ws);
 }
@@ -482,6 +508,58 @@ export function buildRemotePreflightCommand(remoteWorkDir: string, preflightRelP
   ].join('\n');
 }
 
+/** The kept answer of the build, its last part only: evidence and errors come last, and ssh output over maxBytes ends the question.
+ *  One character of a PowerShell string takes at most 3 bytes in UTF-8: an eighth for each of the two streams stays under maxBytes together. */
+const printBuild = (maxBytes: number): string[] => [
+  `$tail = { param($file) if (Test-Path -LiteralPath $file) { $text = "" + (Get-Content -Raw -LiteralPath $file); $text.Substring([Math]::Max(0, $text.Length - ${Math.floor(maxBytes / 8)})) } }`,
+  '[Console]::Error.Write((& $tail $err))',
+  '& $tail $out',
+];
+
+/** Has the build whose connection was lost ended? «done» prints what it would have answered; «gone» = it stopped without an end. */
+export function buildRemoteResumeCommand(remoteWorkDir: string, maxOutputBytes: number): string {
+  return [
+    '# ELANOUS_WIN_SIGN_PHASE=resume',
+    `$work = ${psSingleQuote(remoteWorkDir)}`,
+    '$out = Join-Path $work "build.out"; $err = Join-Path $work "build.err"; $exit = Join-Path $work "build.exit"',
+    '$id = Get-Content -LiteralPath (Join-Path $work "build.pid") -ErrorAction SilentlyContinue',
+    // The process first: a build that ends between the two questions has written its exit code by then.
+    '$alive = $id -and (Get-Process -Id $id -ErrorAction SilentlyContinue)',
+    'if (Test-Path -LiteralPath $exit) {',
+    '  $code = [int](Get-Content -LiteralPath $exit)',
+    '  @{ event = "windows.sign.resume"; state = "done"; exit = $code } | ConvertTo-Json -Compress',
+    ...printBuild(maxOutputBytes).map(line => '  ' + line),
+    '  exit 0',
+    '}',
+    '@{ event = "windows.sign.resume"; state = $(if ($alive) { "running" } else { "gone" }) } | ConvertTo-Json -Compress',
+    'exit 0',
+  ].join('\n');
+}
+
+const SSH_CONNECTION_LOST = 255;
+
+/** The connection of a running build was lost: ask the host over new connections until the build ends or its time is over. */
+export async function resumeRemoteBuild(lost: CommandResult, ask: (timeoutMs: number) => CommandResult, opts: { readonly deadline: number; readonly pollMs: number; readonly askMs: number;
+  readonly now?: () => number; readonly sleep?: (ms: number) => Promise<void> }): Promise<CommandResult> {
+  const now = opts.now ?? Date.now, sleep = opts.sleep ?? (ms => Bun.sleep(ms));
+  const over = (): CommandResult => ({ status: TIMEOUT_EXIT_CODE, stdout: lost.stdout, stderr: `${lost.stderr}\nConnectionLost: no end of the build before its time limit` });
+  let gone = 0;
+  for (;;) {
+    const left = opts.deadline - now();
+    if (left <= 0) return over();
+    const answer = ask(Math.min(opts.askMs, left));
+    if (now() >= opts.deadline) return over();
+    const line = answer.status === 0 ? answer.stdout.split(/\r?\n/).find(text => text.includes('"windows.sign.resume"')) : undefined;
+    let seen: { state?: string; exit?: number } = {};
+    try { if (line) seen = JSON.parse(line.replace(/^\uFEFF/, '')); } catch { /* an unreadable answer: ask again */ }
+    if (seen.state === 'done') return { status: seen.exit ?? 1, stdout: answer.stdout, stderr: answer.stderr };
+    // Twice in a row: the first question can come before the build has written its process id.
+    gone = seen.state === 'gone' ? gone + 1 : 0;
+    if (gone > 1) return { ...lost, stderr: `${lost.stderr}\nConnectionLost: the build stopped on the host when its connection was lost` };
+    await sleep(Math.max(0, Math.min(opts.pollMs, opts.deadline - now())));
+  }
+}
+
 export function buildRemoteSignCommand(opts: {
   remoteWorkDir: string;
   version: string;
@@ -521,26 +599,43 @@ export function buildRemoteSignCommand(opts: {
     '}',
   ].join('\n');
   const checkExit = 'if (-not $?) { if ($LASTEXITCODE) { exit $LASTEXITCODE }; exit 1 }; if ($LASTEXITCODE) { exit $LASTEXITCODE }';
-  const install = `bun install --no-save; ${checkExit}`;
+  // The desktop bundle takes modules from src/, whose packages live in the repository's own node_modules (the Mac build links it).
+  // Installing apps/desktop alone left «yaml» unresolved on the leased host (12-22 rehearsal).
+  const installSteps = (check: string): string => `Push-Location (Join-Path ".." ".."); bun install --no-save --production --ignore-scripts; ${check}; Pop-Location; bun install --no-save; ${check}`;
+  const install = installSteps(checkExit);
   const innerBuild = `$env:ELANOUS_RELEASE_VERSION = ${ver}; ${install}; bun run dist:win:signed`;
+  // 12-22 the build ended signed, but its silent connection had been dropped on the way: HQ waited for an answer that could not
+  // come. Output and exit code are written on the host first, so a new connection can read them (buildRemoteResumeCommand).
+  const keepResult = (command: string): string[] => [
+    '$out = Join-Path $work "build.out"; $err = Join-Path $work "build.err"; $exit = Join-Path $work "build.exit"',
+    'try {',
+    withSigner(`${command} 2> $err`) + ' | Set-Content -LiteralPath $out -Encoding utf8',
+    '$ok = $?; $code = $LASTEXITCODE; if (-not $code) { $code = if ($ok) { 0 } else { 1 } }',
+    '} catch { Add-Content -LiteralPath $err -Value ([string]$_); $code = 1 }',
+    'Set-Content -LiteralPath "$exit.tmp" -Value $code; Move-Item -LiteralPath "$exit.tmp" -Destination $exit -Force',
+    ...printBuild(opts.maxOutputBytes),
+    'exit $code',
+  ];
+  const started = 'Remove-Item -LiteralPath (Join-Path $work "build.exit") -Force -ErrorAction SilentlyContinue; Set-Content -LiteralPath (Join-Path $work "build.pid") -Value $PID';
   if (!opts.dpapi) {
     const disposableFlag = opts.disposableHost ? ' -DisposableHost' : '';
     return [
       '# ELANOUS_WIN_SIGN_PHASE=build',
       '$ErrorActionPreference = "Stop"',
       `$work = ${work}`,
+      started,
       '$app = Join-Path (Join-Path $work "src") (Join-Path "apps" "desktop")',
       `$childRel = (${logonChild} -replace '[/\\\\]', [System.IO.Path]::DirectorySeparatorChar)`,
       '$childScript = Join-Path (Join-Path $work "src") $childRel',
       `$innerCmd = ${psSingleQuote(innerBuild)}`,
-      withSigner(`& powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $childScript -WorkDir $app -Command $innerCmd -TempPasswordLength ${opts.tempPasswordLength} -TimeoutMs ${opts.buildTimeoutMs} -MaxOutputBytes ${opts.maxOutputBytes} -PipeDrainTimeoutMs ${opts.pipeDrainTimeoutMs}${disposableFlag}`),
-      checkExit,
+      ...keepResult(`& powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $childScript -WorkDir $app -Command $innerCmd -TempPasswordLength ${opts.tempPasswordLength} -TimeoutMs ${opts.buildTimeoutMs} -MaxOutputBytes ${opts.maxOutputBytes} -PipeDrainTimeoutMs ${opts.pipeDrainTimeoutMs}${disposableFlag}`),
     ].join('\n');
   }
   return [
     '# ELANOUS_WIN_SIGN_PHASE=build',
     '$ErrorActionPreference = "Stop"',
     `$work = ${work}`,
+    started,
     '$app = Join-Path (Join-Path $work "src") (Join-Path "apps" "desktop")',
     'while ($null -ne ($line = [Console]::In.ReadLine())) {',
     '  $t = $line.Trim()',
@@ -553,9 +648,8 @@ export function buildRemoteSignCommand(opts: {
     '}',
     'Set-Location -LiteralPath $app',
     `$env:ELANOUS_RELEASE_VERSION = ${ver}`,
-    install,
-    withSigner('bun run dist:win:signed'),
-    checkExit,
+    // The install is inside: its failure is kept for a new connection like that of the build itself.
+    ...keepResult(`& { ${installSteps('if (-not $? -or $LASTEXITCODE) { if (-not $LASTEXITCODE) { throw "bun install did not run" }; return }')}; bun run dist:win:signed }`),
   ].join('\n');
 }
 
@@ -682,10 +776,11 @@ export function parseVerifiedEvidence(stdout: string, expectedPublisher: string)
   return null;
 }
 
-export function sshArgs(host: string, connectTimeoutSec: number, remoteScript: string): string[] {
+export function sshArgs(host: string, connectTimeoutSec: number, remoteScript: string, alive: readonly string[] = []): string[] {
   return [
     '-o', 'BatchMode=yes',
     '-o', `ConnectTimeout=${connectTimeoutSec}`,
+    ...alive,
     host,
     'pwsh', '-NoProfile', '-NonInteractive', '-EncodedCommand', encodePowerShellCommand(remoteScript),
   ];
@@ -730,15 +825,22 @@ export async function runDesktopWinSign(context: GraphContext, deps: DesktopWinS
   const scratch = mkdtempSync(join(dirname(input.buildAssetsDir), leasePolicy.work_prefix));
   try {
     return await withSigningLease(run, deps.elnBin ?? 'eln', scratch,
-      (host, transport) => signOnHost(input, transport, host, true),
-      (reason, detail) => signOnHost(input, run, null, false, { reason, detail }));
+      (host, transport) => signOnHost(input, transport, host, true), deps.leaseWait);
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
 }
 
+/** The named errors first, then the end: the last 400 characters alone were stack frames and hid «EPERM … symlink» (12-22).
+ *  electron-builder prints its signing errors to stdout, so the caller passes both streams, stdout last. */
+export function buildFailureDetail(output: string): string {
+  const tail = output.slice(-400);
+  const named = output.split(/\r?\n/).filter((line) => /\b(?:E[A-Z]{3,}|\w*(?:Error|Exception))\b\s*:/.test(line) && !tail.includes(line)).slice(0, 3).map((line) => line.trim().slice(0, 300));
+  return [...named, tail].join('\n');
+}
+
 async function signOnHost(input: ReturnType<typeof signingInput>, run: WinSignCommandRunner,
-  host: string | null, leased: boolean, refusal?: { reason: string; detail: string }): Promise<DesktopWinSignResult> {
+  host: string, leased: boolean): Promise<DesktopWinSignResult> {
   const { context, deps, releasePolicy, wsPolicy, manifest, build, unsignedAssets, exeAsset, dmgAsset, buildAssetsDir } = input;
   const elnBin = deps.elnBin ?? 'eln';
   let secrets: Record<string, string> = {};
@@ -790,7 +892,7 @@ async function signOnHost(input: ReturnType<typeof signingInput>, run: WinSignCo
   ): DesktopWinSignResult => {
     cleanupRemote();
     const meta = cleanupMeta();
-    const baseSummary = `Windows signing fallback (${reason}): ${detail}`;
+    const baseSummary = `Windows signing failed (${reason}): ${detail}`;
     return {
       outcome: 'partial',
       verdict: 'flaky',
@@ -819,8 +921,6 @@ async function signOnHost(input: ReturnType<typeof signingInput>, run: WinSignCo
       ),
     };
   };
-
-  if (!host) return fallback(null, refusal!.reason, refusal!.detail);
 
   const secretRes = run(elnBin, ['secret', 'env', '--names', wsPolicy.secret_names.join(',')], undefined, wsPolicy.command_timeout_ms, undefined, wsPolicy.child_max_output_bytes);
   if (secretRes.status !== 0) {
@@ -916,14 +1016,22 @@ async function signOnHost(input: ReturnType<typeof signingInput>, run: WinSignCo
       pipeDrainTimeoutMs: wsPolicy.pipe_drain_timeout_ms,
       disposableHost: hostIsDisposable,
     });
-    const buildRes = run(
+    const alive = ['-o', `ServerAliveInterval=${wsPolicy.ssh_alive_interval_sec}`, '-o', `ServerAliveCountMax=${wsPolicy.ssh_alive_count}`];
+    const buildDeadline = Date.now() + wsPolicy.build_timeout_ms;
+    let buildRes = run(
       'ssh',
-      sshArgs(host, wsPolicy.ssh_connect_timeout_sec, signCmd),
+      sshArgs(host, wsPolicy.ssh_connect_timeout_sec, signCmd, alive),
       undefined,
       wsPolicy.build_timeout_ms,
       stdinSecrets,
       wsPolicy.child_max_output_bytes,
     );
+    if (buildRes.status === SSH_CONNECTION_LOST) {
+      console.error(`[desktop-win-sign] connection to ${host} lost during the build: asking the host for its result`);
+      buildRes = await resumeRemoteBuild(buildRes, askMs => run('ssh', sshArgs(host, wsPolicy.ssh_connect_timeout_sec, buildRemoteResumeCommand(remoteWorkDir, wsPolicy.child_max_output_bytes), alive),
+        undefined, askMs, undefined, wsPolicy.child_max_output_bytes),
+        { deadline: buildDeadline, pollMs: wsPolicy.resume_poll_ms, askMs: wsPolicy.command_timeout_ms, sleep: deps.resumeSleep });
+    }
     const boundedBuildOut = capOutputBytes(buildRes.stdout, wsPolicy.child_max_output_bytes);
     const boundedBuildErr = capOutputBytes(buildRes.stderr, wsPolicy.child_max_output_bytes);
     const maskedBuildOut = maskSensitiveOutput(boundedBuildOut, secrets);
@@ -934,7 +1042,7 @@ async function signOnHost(input: ReturnType<typeof signingInput>, run: WinSignCo
     }
     logonChildCleanup = parseLogonChildCleanup(maskedBuildOut, maskedBuildErr);
     logonChildOrphanSweep = parseLogonChildOrphanSweep(maskedBuildOut);
-    const buildTail = (maskedBuildErr.trim() || maskedBuildOut.trim()).slice(-400);
+    const buildTail = buildFailureDetail(`${maskedBuildErr.trim()}\n${maskedBuildOut.trim()}`);
     if (isTimeoutCommandResult(buildRes)) {
       return fallback(host, 'build-timeout', `dist:win:signed timed out after ${wsPolicy.build_timeout_ms}ms: ${buildTail}`, dpapiMode, preflightReport);
     }
@@ -1030,7 +1138,8 @@ async function signOnHost(input: ReturnType<typeof signingInput>, run: WinSignCo
  * Determine which staged desktop assets `desktop-assets-upload` may publish:
  * - Signed assets ONLY when `desktop-win-sign` succeeded with verified signed assets AND
  *   `approve-win-signed-upload` recorded crown approval (`outcome === 'ok'`).
- * - Unsigned assets (original `desktop-build` output) on rejection, timeout, fallback, or absent sign receipt.
+ * - Mac only on rejection, timeout, signing failure, or absent sign receipt. The Windows installer and the notice that describes
+ *   it are left out, so a resumed signing visit can add them without conflicting with bytes that are already public.
  */
 export async function resolveDesktopUploadPlan(context: GraphContext): Promise<DesktopUploadPlan> {
   const releasePolicy = desktopReleasePolicy();
@@ -1067,7 +1176,7 @@ export async function resolveDesktopUploadPlan(context: GraphContext): Promise<D
   if (
     approved
     && signOut?.outcome === 'ok'
-    && signOut.signed === true
+    && hasVerifiedWindowsSignature(signOut)
     && signOut.version === manifest.version
     && signOut.commit === manifest.sourceCommit
     && typeof signOut.assetsDir === 'string'
@@ -1088,21 +1197,41 @@ export async function resolveDesktopUploadPlan(context: GraphContext): Promise<D
     throw new Error('Desktop build must contain both installers and the signing notice');
   }
   if (!(await verifyDir(buildDir, buildAssets))) {
-    throw new Error('Desktop unsigned asset changed after build');
+    throw new Error('Desktop asset changed after build');
   }
   const reason = approval?.outcome === 'rejected' || approval?.outcome === 'fail'
     ? 'crown-approval-rejected'
     : approval?.outcome === 'error' || approval?.outcome === 'timeout'
       ? 'crown-approval-timeout-or-error'
       : signOut?.fallbackReason
-        ? `win-sign-fallback:${String(signOut.fallbackReason)}`
-        : 'unsigned-default';
+        ? `win-sign-failed:${String(signOut.fallbackReason)}`
+        : signOut?.causeKind ? String(signOut.causeKind) : 'no-signed-windows-installer';
   return {
     signed: false,
     assetsDir: buildDir,
-    assets: buildAssets,
+    assets: buildAssets.filter(asset => asset.name.endsWith('.dmg')),
     reason,
   };
+}
+
+/** Written once the rest of the release has finished without a signed Windows installer. */
+export function windowsPendingPath(context: GraphContext): string {
+  return join(nodeOutput(context, 'prepare', 'out'), 'desktop-win-pending.json');
+}
+
+/** Last release visit: name the missing Windows signature and leave the run resumable for Windows only. */
+export function runDesktopWinVerdict(context: GraphContext) {
+  if (context.nodeId !== 'desktop-win-verdict') throw new Error('Wrong desktop-win-verdict graph visit');
+  const upload = context.outputs['desktop-assets-upload'], pending = windowsPendingPath(context);
+  const causeKind = String(upload?.uploadReason ?? 'no-signed-windows-installer');
+  if (upload?.signed === true || causeKind === 'crown-approval-rejected') {
+    rmSync(pending, { force: true });
+    return { outcome: 'ok' as const, verdict: 'pass' as const, signed: upload?.signed === true,
+      summary: upload?.signed === true ? 'Signed Windows installer published' : 'Windows installer upload was rejected; Windows skipped' };
+  }
+  writeFileSync(pending, JSON.stringify({ runId: context.runId, causeKind }));
+  return { outcome: 'fail' as const, verdict: 'fail' as const, signed: false, causeKind,
+    summary: `Windows held (${causeKind}). The rest of the release finished and the last signed Windows version stays live. Resume Windows only: eln release resume --run ${context.runId} --from desktop-win-sign` };
 }
 
 if (import.meta.main) {
@@ -1112,8 +1241,10 @@ if (import.meta.main) {
     if (context.nodeId === 'desktop-win-feed-stage' || context.nodeId === 'desktop-feed-publish') {
       const { runWindowsFeedNode } = await import('./desktop-win-feed-stage.js');
       process.exitCode = await runWindowsFeedNode(context);
-    } else process.exitCode = finishNode('desktop-win-sign', context.input.version, await runDesktopWinSign(context) as unknown as Record<string, unknown> & { outcome: NodeOutcome; verdict: NodeVerdict; summary: string });
+    } else if (context.nodeId === 'desktop-win-verdict') process.exitCode = finishNode('desktop-win-verdict', context.input.version, runDesktopWinVerdict(context));
+    else process.exitCode = finishNode('desktop-win-sign', context.input.version, await runDesktopWinSign(context) as unknown as Record<string, unknown> & { outcome: NodeOutcome; verdict: NodeVerdict; summary: string });
   } catch (error) {
-    process.exitCode = finishNode('desktop-win-sign', '', errorResult(error));
+    process.exitCode = finishNode('desktop-win-sign', '', error instanceof SigningLeaseError
+      ? { outcome: 'fail', verdict: 'fail', signed: false, causeKind: error.causeKind, summary: error.message } : errorResult(error));
   }
 }

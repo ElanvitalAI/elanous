@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "memory/IMMUNE-MEMORY-LLM-ZERO-REINJECT": {
+      "expect": "green",
+      "greenSince": "IMMUNE-MEMORY-LLM-ZERO-REINJECT",
+      "reason": "Installed immune-memory reinjection hits with zero LLM calls and reduced MTTR without .git."
+    }
+  }
+}

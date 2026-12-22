@@ -6,42 +6,12 @@
 // to a file. A guard that grows an import outside the list (or one that does not resolve) fails here (pregate), not at the merge.
 import { expect, test } from 'bun:test';
 import { existsSync, readFileSync } from 'node:fs';
-import { dirname, join, normalize, resolve } from 'node:path';
+import { join, resolve } from 'node:path';
+import { archivedPaths, mainSrcEntries, relativeClosure, outside, type Files } from './archive-deps.js';
 
 const ROOT = resolve(import.meta.dir, '../..');
 const graph = readFileSync(join(ROOT, 'graphs/ops/direct-land.yaml'), 'utf8');
-const scanner = new Bun.Transpiler({ loader: 'ts' });
-
-/** The pathspecs fetch-main unpacks (`git archive "$M" <paths…> | tar`). */
-function archivedPaths(text: string): string[] {
-  const m = /git archive "\$M" ([^|]+)\|/.exec(text);
-  return m ? m[1]!.trim().split(/\s+/) : [];
-}
-/** The entry modules later nodes run from the unpacked main (`$OPS_RUN_DIR/main-src/<path>`). */
-function mainSrcEntries(text: string): string[] {
-  return [...new Set([...text.matchAll(/main-src\/([A-Za-z0-9_./-]+\.ts)/g)].map(m => m[1]!))];
-}
-
-type Files = { exists(path: string): boolean; read(path: string): string };
 const disk: Files = { exists: p => existsSync(join(ROOT, p)), read: p => readFileSync(join(ROOT, p), 'utf8') };
-
-/** Repo-relative files reachable from `entry` through every relative import kind · relative specifiers that resolve to no file. */
-function relativeClosure(files: Files, entry: string): { files: string[]; unresolved: string[] } {
-  const seen = new Set<string>(); const unresolved: string[] = []; const stack = [entry];
-  while (stack.length) {
-    const file = stack.pop()!;
-    if (seen.has(file)) continue;
-    seen.add(file);
-    for (const { path: spec } of scanner.scanImports(files.read(file))) {
-      if (!spec.startsWith('./') && !spec.startsWith('../')) continue;
-      const base = normalize(join(dirname(file), spec));
-      const hit = [base.replace(/\.js$/, '.ts'), base.replace(/\.js$/, '.tsx'), base, `${base}.ts`, join(base, 'index.ts')].find(p => files.exists(p));
-      if (hit) stack.push(hit); else unresolved.push(`${file} → ${spec}`);
-    }
-  }
-  return { files: [...seen].sort(), unresolved };
-}
-const outside = (paths: readonly string[], fs: readonly string[]) => fs.filter(f => !paths.some(p => f === p || f.startsWith(`${p}/`)));
 
 test('direct-land fetch-main archives every module its main-src guards import · every relative import resolves (LAND-GUARD-ARCHIVE-DEPS)', () => {
   const paths = archivedPaths(graph);

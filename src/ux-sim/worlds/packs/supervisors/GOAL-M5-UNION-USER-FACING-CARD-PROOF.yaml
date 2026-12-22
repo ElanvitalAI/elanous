@@ -1,0 +1,9 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-M5-UNION-USER-FACING-CARD-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-M5-UNION-USER-FACING-CARD-PROOF.ts
+  - id: M5-UNION-CARD-SINGLE-HOST
+    module: src/ux-sim/sim-world/supervisors/GOAL-M5-UNION-USER-FACING-CARD-PROOF.ts
+  - id: M5-UNION-CARD-STALE
+    module: src/ux-sim/sim-world/supervisors/GOAL-M5-UNION-USER-FACING-CARD-PROOF.ts

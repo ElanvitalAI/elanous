@@ -2,9 +2,10 @@
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse } from 'yaml';
+import { policiesDir, withOpsValuesText } from '../kit/ops-values/reader.js';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
 import { acquireLockSync } from '../storage/file-lock.js';
-import { failures, isHealFailure, recordHealResult } from '../kit/failure-inbox/index.js';
+import { failures, failureHandoff, isHealFailure, recordHealResult } from '../kit/failure-inbox/index.js';
 import { resourceFacts } from '../kit/resource-facts/facts.js';
 import { capabilityView } from '../kit/host-readiness/capability.js';
 import { liveReadinessGate, loadReadinessPolicy } from '../kit/host-readiness/index.js';
@@ -14,15 +15,24 @@ import { openMsgStore } from '../msg/msg-store.js';
 import { appendOnce } from '../msg/append-once.js';
 
 export async function healTick(root: string, deps: SweepDeps, facts = () => deps.hosts) {
-  const p = parse(readFileSync(join(import.meta.dir, '../../graphs/policies/heal-loop.yaml'), 'utf8'));
-  if (![p.intake_max, p.kpi_window_min].every(Number.isFinite)) throw Error('HEAL policy is unmeasured');
+  const dir = join(root, 'loop-agents/heal'); mkdirSync(dir, { recursive: true });
+  let p;
+  try {
+    p = parse(withOpsValuesText('heal-loop.yaml', readFileSync(join(policiesDir(), 'heal-loop.yaml'), 'utf8')));
+    if (![p?.intake_max, p?.kpi_window_min].every(Number.isFinite)) throw Error('intake_max and kpi_window_min must be finite numbers');
+  } catch (e) {
+    const row = { at: deps.now().toISOString(), outcome: 'error', processed: 0, resolved: 0,
+      error: `HEAL policy heal-loop.yaml unavailable or invalid: ${e instanceof Error ? e.message : String(e)}` };
+    appendFileSync(join(dir, 'heal-actions.jsonl'), JSON.stringify(row) + '\n');
+    writeFileSync(join(dir, 'last-tick.json'), JSON.stringify(row) + '\n');
+    return row;
+  }
   const window = Math.max(1, Math.min(10080, p.kpi_window_min)) * 60000;
   const cap = Math.max(1, Math.min(64, Math.floor(p.intake_max)));
-  const dir = join(root, 'loop-agents/heal'); mkdirSync(dir, { recursive: true });
   const unlock = acquireLockSync(join(dir, '.tick.lock'), { maxTries: 1, breakDeadHolder: true });
   try {
     const now = +deps.now();
-    const queue = failures(root).filter(r => r.closed === undefined && isHealFailure(r))
+    const queue = failures(root).filter(r => r.closed === undefined && !failureHandoff(r) && isHealFailure(r))
       .sort((a, b) => (a.quick ?? a.submitted) - (b.quick ?? b.submitted)).slice(0, cap);
     const hosts = deps.hosts.filter(h => queue.some(r => r.ref === h.host));
     const report = await sweepReadiness({ ...deps, hosts: hosts.map(h => ({ ...h, readiness: undefined })), inboxRoot: root });
@@ -37,13 +47,16 @@ export async function healTick(root: string, deps: SweepDeps, facts = () => deps
           !result.checks.some(c => !c.ok && (c.required || hosts.find(h => h.host === result.host)?.roles.some(role => deps.policy.roleChecks?.[role]?.includes(c.id)))) &&
           (row.kind !== 'brain-login' || result.brainAuth === 'ok') && !result.actions?.some(a => a.endsWith(':failed')) &&
           report.changed.includes(result.host);
-        const detail = result ? JSON.stringify({ actions: result.actions ?? [], failed: result.failed, why: result.why }) : 'No eligible world host for intake reference';
-        const proof = ready ? `host ready ${result.host} ${result.measuredAt}` : undefined;
+        let detail = result ? JSON.stringify({ actions: result.actions ?? [], failed: result.failed, why: result.why }) : 'No eligible world host for intake reference';
+        const candidateProof = ready ? `host ready ${result.host} ${result.measuredAt}` : undefined;
+        // A repeat arriving during repair invalidates this attempt. Only the inbox can accept a restore.
+        const restored = recordHealResult(root, row.id, +deps.now(), candidateProof, detail, row.count, row.observationRevision ?? 0);
+        const proof = restored ? candidateProof : undefined;
+        if (ready && !restored) detail = 'Inbox changed during repair; restore not accepted. ' + detail;
         const action = { at: deps.now().toISOString(), by: 'HEAL', failure: row.id, host: row.ref,
-          kind: row.kind, actions: result?.actions ?? [], ready: !!ready, proof, detail };
+          kind: row.kind, actions: result?.actions ?? [], ready: restored, proof, detail };
         appendFileSync(join(dir, 'heal-actions.jsonl'), JSON.stringify(action) + '\n');
-        recordHealResult(root, row.id, +deps.now(), proof, detail, row.count);
-        if (ready) resolved.push(Math.max(0, (+deps.now() - row.submitted) / 60000));
+        if (restored) resolved.push(Math.max(0, (+deps.now() - row.submitted) / 60000));
         else appendOnce(mail, 'heal-handoff:' + row.id, () => ({ from: 'HEAL', to: 'GUARDIAN', intent: 'request',
           refs: ['failure:' + row.id], body: `Capability restore remains open: ${row.id}. ${detail}` }));
       }
@@ -53,13 +66,21 @@ export async function healTick(root: string, deps: SweepDeps, facts = () => deps
     } finally { mail.close(); }
     const bundles = new Map([...(liveReadinessGate().contract?.bundles?.keys() ?? [])].map(b => [b, 0]));
     for (const host of facts().filter(h => h.state === 'active' && h.health === 'healthy' && !h.hq)) for (const b of capabilityView(host, now).bundles) bundles.set(b, (bundles.get(b) ?? 0) + 1);
-    const sample = failures(root).filter(r => isHealFailure(r) && r.owner === 'HEAL' &&
+    const sample = failures(root).filter(r => isHealFailure(r) && !failureHandoff(r) && r.owner === 'HEAL' &&
       (r.closed === undefined || r.closed >= now - window));
     const closed = sample.filter(r => r.closed !== undefined && r.proof?.startsWith('host ready '));
     const ages = closed.map(r => Math.max(0, (r.closed! - r.submitted) / 60000)).sort((a, b) => a - b);
     const attemptedHosts = new Set(sample.map(r => r.ref));
     const returnedHosts = new Set(closed.map(r => r.ref));
+    // Count incidents, not reports; legacy closures lack evidence of autonomy.
+    const completed = failures(root).filter(r => isHealFailure(r) && r.submitted <= now &&
+      r.closed !== undefined && r.closed >= now - window && r.closed <= now);
+    const autonomous = completed.filter(r => r.closureSource === 'automatic' && r.proof?.startsWith('host ready '));
     const metrics = { at: deps.now().toISOString(), processed: queue.length, resolved: resolved.length,
+      immune_self_heal_rate: completed.length ? autonomous.length / completed.length : null,
+      immune_closed_incidents: completed.length, immune_self_healed_incidents: autonomous.length,
+      immune_unattributed_closures: completed.filter(r => !r.closureSource).length,
+      immune_window_start: new Date(now - window).toISOString(),
       cap_gap_resolve_ratio: sample.length ? closed.length / sample.length : null,
       cap_gap_age_p50_min: ages.length ? ages[Math.floor(ages.length / 2)] : null,
       host_recovery_minutes: ages.length ? Math.max(...ages) : null,

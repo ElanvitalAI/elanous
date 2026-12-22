@@ -377,7 +377,18 @@ describe('새 TUI REPL 시스템 프롬프트 — 자리 부트 카드(TUI-SESSI
       });
 
       expect(cardOnly).toBeDefined();
-      expect(seated).toBe(plain === undefined ? cardOnly! : `${plain}\n\n${cardOnly!}`);
+      // The hand-seat operating contract is inserted into the generic preamble.
+      // Every original paragraph must survive in order, followed by the complete boot card.
+      expect(plain).toBeDefined();
+      let after = 0;
+      for (const paragraph of plain!.split('\n\n')) {
+        const at = seated!.indexOf(paragraph, after);
+        expect(at).toBeGreaterThanOrEqual(after);
+        after = at + paragraph.length;
+      }
+      expect(seated!.indexOf(cardOnly!, after)).toBeGreaterThanOrEqual(after);
+      expect(seated).toContain('## Seat operating contract (every elanous seat)');
+      expect(seated!.split(cardOnly!)).toHaveLength(2);
     } finally {
       f.store.close();
       rmSync(f.home, { recursive: true, force: true });

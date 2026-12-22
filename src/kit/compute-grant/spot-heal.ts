@@ -32,7 +32,7 @@ export function createSpotHeal(options: {
   const root = options.root ?? join(elanousStateRoot(), 'spot');
   const home = options.home ?? homedir();
   const policy = healPolicy();
-  const jobs = join(root, 'jobs'), target = join(home, '.bun/bin/bun');
+  const jobs = join(root, 'jobs'), target = process.platform === 'win32' ? process.execPath : join(home, '.bun/bin/bun');
   const bundled = join(home, '.local/share/elanous/spot-heal/bun');
   mkdirSync(jobs, { recursive: true, mode: 0o700 });
   const used = options.used ?? (() => {

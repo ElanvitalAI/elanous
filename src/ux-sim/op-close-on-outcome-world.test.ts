@@ -50,9 +50,9 @@ function world() {
 describe('OP-CLOSE-ON-OUTCOME sim (fake clock)', () => {
   test('edge: an OP request without a done-when is refused before storing; with watch it records done-when · check-at · assignee', async () => {
     const w = world();
-    await expect(dispatchMsgPost({ from: 'OP', to: 'TC', body: 'please land A1', intent: 'request' }, { openStore: w.store, followUp: w.followUp }))
+    await expect(dispatchMsgPost({ from: 'OP', to: 'TC', refs: ['act:rail-now'], body: 'please land A1', intent: 'request' }, { openStore: w.store, followUp: w.followUp }))
       .rejects.toThrow("OP request needs 'watch' (the done-when outcome: cell-status:<id>=<status> · pr-merged:<n> · pregate-receipt:<n> · seat-idle:<SEAT> · file-exists:<path>) — a sent request or a reply is not the outcome");
-    const ok = await dispatchMsgPost({ from: 'OP', to: 'TC', body: 'please land A1', intent: 'request', watch: 'cell-status:A1=green' }, { openStore: w.store, followUp: w.followUp });
+    const ok = await dispatchMsgPost({ from: 'OP', to: 'TC', refs: ['act:rail-now'], body: 'please land A1', intent: 'request', watch: 'cell-status:A1=green' }, { openStore: w.store, followUp: w.followUp });
     expect(ok.output).toContain('watch cell-status:A1=green');
     const [entry] = w.ledger.list('OP');
     expect(entry?.doneWhen).toBe('cell-status:A1=green');
@@ -62,10 +62,10 @@ describe('OP-CLOSE-ON-OUTCOME sim (fake clock)', () => {
 
   test('edge #40202: waitForPr alone is not the outcome — OP request with waitForPr but no watch is refused before storing', async () => {
     const w = world();
-    await expect(dispatchMsgPost({ from: 'OP', to: 'TC', body: 'please land #77', intent: 'request', waitForPr: 77 }, { openStore: w.store, followUp: w.followUp }))
+    await expect(dispatchMsgPost({ from: 'OP', to: 'TC', refs: ['act:rail-now'], body: 'please land #77', intent: 'request', waitForPr: 77 }, { openStore: w.store, followUp: w.followUp }))
       .rejects.toThrow("OP request needs 'watch' (the done-when outcome: cell-status:<id>=<status> · pr-merged:<n> · pregate-receipt:<n> · seat-idle:<SEAT> · file-exists:<path>) — a sent request or a reply is not the outcome");
     // waitForPr with an explicit watch (the supported spelling) still passes and records the done-when.
-    const ok = await dispatchMsgPost({ from: 'OP', to: 'TC', body: 'please land #77', intent: 'request', waitForPr: 77, watch: 'pr-merged:77' }, { openStore: w.store, followUp: w.followUp });
+    const ok = await dispatchMsgPost({ from: 'OP', to: 'TC', refs: ['act:rail-now'], body: 'please land #77', intent: 'request', waitForPr: 77, watch: 'pr-merged:77' }, { openStore: w.store, followUp: w.followUp });
     expect(ok.output).toContain('watch pr-merged:77');
     const [entry] = w.ledger.list('OP');
     expect(entry?.doneWhen).toBe('pr-merged:77');
@@ -82,7 +82,7 @@ describe('OP-CLOSE-ON-OUTCOME sim (fake clock)', () => {
         const cell = `C${i}`;
         w.cells.set(cell, { status: fate === 'holds' ? 'green' : 'yellow' });
         if (fate === 'missing') w.missing.add(cell);
-        await dispatchMsgPost({ from: 'OP', to: i % 2 ? 'TC' : 'UX', body: `land ${cell}`, intent: 'request', watch: `cell-status:${cell}=green` }, { openStore: w.store, followUp: w.followUp });
+        await dispatchMsgPost({ from: 'OP', to: i % 2 ? 'TC' : 'UX', ...(i % 2 ? { refs: ['act:rail-now'] } : {}), body: `land ${cell}`, intent: 'request', watch: `cell-status:${cell}=green` }, { openStore: w.store, followUp: w.followUp });
       }
       const results: string[] = [];
       for (const [i, e] of w.ledger.list('OP').entries()) {
@@ -111,7 +111,7 @@ describe('OP-CLOSE-ON-OUTCOME sim (fake clock)', () => {
   test('edge: check-at wake carries the predicate result from facts and the assignee pane', async () => {
     const w = world();
     w.cells.set('B7', { status: 'yellow', owner: 'TC' });
-    await dispatchMsgPost({ from: 'OP', to: 'TC', body: 'land B7', intent: 'request', watch: 'cell-status:B7=green' }, { openStore: w.store, followUp: w.followUp });
+    await dispatchMsgPost({ from: 'OP', to: 'TC', refs: ['act:rail-now'], body: 'land B7', intent: 'request', watch: 'cell-status:B7=green' }, { openStore: w.store, followUp: w.followUp });
     const [waker] = listWakers('OP', w.timer);
     w.advance(2 * 60 * 60_000 + 1);
     const tick = await evaluateWaker('OP', waker!.id, w.timer);
@@ -124,7 +124,7 @@ describe('OP-CLOSE-ON-OUTCOME sim (fake clock)', () => {
   test('edge: a watch that fired satisfied lets done through even when the probe later flips', async () => {
     const w = world();
     w.cells.set('D1', { status: 'green' });
-    await dispatchMsgPost({ from: 'OP', to: 'TC', body: 'land D1', intent: 'request', watch: 'cell-status:D1=green' }, { openStore: w.store, followUp: w.followUp });
+    await dispatchMsgPost({ from: 'OP', to: 'TC', refs: ['act:rail-now'], body: 'land D1', intent: 'request', watch: 'cell-status:D1=green' }, { openStore: w.store, followUp: w.followUp });
     const [waker] = listWakers('OP', w.timer);
     const tick = await evaluateWaker('OP', waker!.id, w.timer);
     expect(tick.outcome).toBe('fired');

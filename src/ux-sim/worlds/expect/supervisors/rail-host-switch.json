@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-RAIL-HOST-SWITCH-WITHOUT-FENCE-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Place on the installing host before publication"
+    },
+    "supervisors/RAIL-HOST-KILLED": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "SIGKILL before publication leaves old entry and releases writer"
+    },
+    "supervisors/RAIL-HOST-RACE": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Overlapping writers publish one verified tree"
+    },
+    "supervisors/RAIL-HOST-LEASE": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Old CLI lease protects its tree until exit"
+    }
+  }
+}

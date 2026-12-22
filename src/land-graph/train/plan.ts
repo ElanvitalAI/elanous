@@ -4,12 +4,15 @@
 import { readFileSync } from 'node:fs';
 // Policy = graphs/policies/land-train.yaml · graph = graphs/land/train.yaml.
 import { parseStaleEvictPolicy, type StaleEvictPolicy } from './stale-evict.js';
+import { SHARE_KEY } from './system-share.js';
 import { clampOpsNumber } from '../../kit/ops-values/reader.js';
 import { parse } from 'yaml';
 import { planTrain, type TrainCandidate } from '../../self-implement/merge-train.js';
 
 export interface FreshnessPolicy {
   maxBehind: number;
+  /** GREEN-OUTLIVES-MAIN: a cheap-check GREEN older than this never carries. */
+  maxGreenAgeMs: number;
   maxBaseAgeH: number;
   pretscBehind: number;
   pretscHosts: string;
@@ -42,8 +45,15 @@ export interface LandDecidePolicy {
 }
 
 export interface LandTrainPolicy {
+  missionLandingMinutes?: number[];
+  /** Percent of PR numbers the system lands (system-share.ts). */
+  systemSharePct: number;
+  /** LAND-HAND-SYSTEM-COMPARE: percent of hand GREEN verdicts the system re-checks (hand-compare.ts) · absent = only hand REDs. */
+  handCompareSamplePct?: number;
   individual?: { stallMs: number; recoveryMs: number; trainOnly: RegExp };
   destructiveMigration?: RegExp;
+  /** During a pinned release cut, only these paths gain a pre-land review requirement. */
+  releaseCriticalPaths?: RegExp[];
   freshness: FreshnessPolicy;
   /** TRAIN-BATCH-COMPOSE (12-08 18:55 실측: 12h compose 137 중 1칸 96 · 70%): `minCars` = when at least `minCarsBacklog` free cars wait,
    *  a train takes up to this many cars even past Π p < targetGreen (prefix isolation lands the longest GREEN prefix of a red train) ·
@@ -53,7 +63,7 @@ export interface LandTrainPolicy {
   /** TRAIN-BUNDLE-FIRST: `prefix` = a red train of ≥ prefixMinCars checks its prefixes N/2, N/4 … 1 at once on pool hosts and lands
    *  the longest GREEN prefix · `split` = the v1 eject / halves search only. */
   isolate: { maxEjects: number; mode?: 'prefix' | 'split'; prefixMinCars?: number };
-  check: { tscHosts: string; timeoutSec: number; shards: ShardKind[]; spotHosts: string[]; /** runtime only — hosts the train manager moved placement off (train-situations.yaml) */ avoidHosts: string[];
+  check: { tscHosts: string; timeoutSec: number; killGraceSec?: number; shards: ShardKind[]; spotHosts: string[]; /** runtime only — hosts the train manager moved placement off (train-situations.yaml) */ avoidHosts: string[];
     /** TRAIN-BUNDLE-FIRST: a red shard whose output matches one of these is a host / infra fact → unmeasured (re-hosted), never red */
     infraRed?: RegExp[];
     /** a red shard on a host whose last N shards of that kind were all red is confirmed on another host before it counts (0 = off) */
@@ -181,7 +191,8 @@ function pretscHostFitOf(v: unknown): NonNullable<FreshnessPolicy['pretscHostFit
   };
   const fitRatio = need(o.fit_ratio, 'freshness.pretsc_host_fit.fit_ratio');
   if (fitRatio <= 0 || fitRatio > 1) throw new Error('land-train policy: freshness.pretsc_host_fit.fit_ratio must be in (0, 1]');
-  return { windowMin: int('window_min', 1), minSamples: int('min_samples', 1), fitRatio, benchAfter: int('bench_after', 0), benchMin: int('bench_min', 1), repick: int('repick', 0) };
+  return { windowMin: int('window_min', 1), minSamples: int('min_samples', 1), fitRatio, benchAfter: int('bench_after', 0), benchMin: int('bench_min', 1), repick: int('repick', 0),
+    ...(o.per_host === undefined ? {} : { perHost: int('per_host', 1), waitPollSec: int('wait_poll_sec', 1) }) };
 }
 
 export function parseLandTrainPolicy(source: string): LandTrainPolicy {
@@ -210,14 +221,23 @@ export function parseLandTrainPolicy(source: string): LandTrainPolicy {
   const bounded = (value: unknown, key: string, min = 0, max = Number.MAX_SAFE_INTEGER): number =>
     Math.min(max, Math.max(min, need(value, 'freshness.' + key, -Infinity)));
   const maxBehind = Math.floor(bounded(f.max_behind, 'max_behind'));
+  const minutes = d.mission_landing_minutes;
+  if (minutes !== undefined && (!Array.isArray(minutes) || !minutes.length || minutes.some((v: unknown) => typeof v !== 'number' || !Number.isFinite(v))))
+    throw new Error('land-train policy: mission_landing_minutes must be a nonempty numeric list');
   const p: LandTrainPolicy = {
+    systemSharePct: clampOpsNumber(SHARE_KEY, need(d.system_share_pct ?? 0, 'system_share_pct', 0)),
+    ...(d.hand_compare_sample_pct !== undefined && { handCompareSamplePct: clampOpsNumber('land-train.yaml#hand_compare_sample_pct', need(d.hand_compare_sample_pct, 'hand_compare_sample_pct', 0)) }),
+    ...(minutes && { missionLandingMinutes: [...new Set<number>(minutes.map((v: number) => Math.min(59, Math.max(0, Math.floor(v)))))].sort((a, b) => a - b) }),
     ...(d.individual && { individual: {
       stallMs: clampOpsNumber('land-train.yaml#individual.stall_min', d.individual.stall_min) * 60_000,
       recoveryMs: clampOpsNumber('land-train.yaml#individual.recovery_min', d.individual.recovery_min) * 60_000,
       trainOnly: regexCi(d.individual.train_only, 'individual.train_only'),
     } }),
     ...(d.land?.destructive_migration === undefined ? {} : { destructiveMigration: regexCi(d.land.destructive_migration, 'land.destructive_migration') }),
+    ...(d.land?.release_critical_paths === undefined ? {} : { releaseCriticalPaths:
+      list(d.land.release_critical_paths, 'land.release_critical_paths').map(path => regexCi(path, 'land.release_critical_paths')) }),
     freshness: {
+      maxGreenAgeMs: clampOpsNumber('land-train.yaml#freshness.max_green_age_min', need(f.max_green_age_min ?? 360, 'freshness.max_green_age_min')) * 60_000,
       maxBehind,
       maxBaseAgeH: bounded(f.max_base_age_h, 'max_base_age_h'),
       pretscBehind: Math.floor(bounded(f.pretsc_behind, 'pretsc_behind', 0, maxBehind)),
@@ -254,6 +274,7 @@ export function parseLandTrainPolicy(source: string): LandTrainPolicy {
         timeoutSec: need(d.intake.resolve.timeout_sec, 'intake.resolve.timeout_sec', 1) } }),
       ...(d.intake?.stale_evict === undefined ? {} : { staleEvict: parseStaleEvictPolicy(d.intake.stale_evict) }) },
     check: { tscHosts: typeof d.check?.tsc_hosts === 'string' ? d.check.tsc_hosts : '', timeoutSec: need(d.check?.timeout_sec, 'check.timeout_sec', 1),
+      ...(d.check?.kill_grace_sec === undefined ? {} : { killGraceSec: need(d.check.kill_grace_sec, 'check.kill_grace_sec', 1) }),
       shards: list(d.check?.shards, 'check.shards').map((k) => { if (!SHARD_KINDS.includes(k as ShardKind)) throw new Error(`land-train policy: check.shards: unknown shard ${k}`); return k as ShardKind; }),
       spotHosts: (typeof d.check?.spot_hosts === 'string' ? d.check.spot_hosts : '').split(/\s+/).filter(Boolean), avoidHosts: [],
       infraRed: (d.check?.infra_red === undefined ? [] : list(d.check?.infra_red, 'check.infra_red')).map((x, i) => regex(x, `check.infra_red[${i}]`)),
@@ -299,6 +320,10 @@ export type TrainBoardingEnvelope = { readonly fingerprint: string } & (
 );
 
 export interface Car {
+  /** Measured producer attribution; never inferred from the PR author or title. */
+  workerBody?: string;
+  missionCell?: string;
+  cheapJob?: string;
   repo?: string;
   leverage?: { score: number; reasons: string[]; p0: boolean };
   pr: number;

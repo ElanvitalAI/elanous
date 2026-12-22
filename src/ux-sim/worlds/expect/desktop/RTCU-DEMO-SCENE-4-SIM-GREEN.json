@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/RTCU-DEMO-SCENE-4-SIM-GREEN": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Synthetic voice reaches the chat gate and computer-use provider; unreachable deployment advances to the next world host; execution never retries; unexpected screens produce dry-run plans without input; remote-support authorization denies missing consent."
+    }
+  }
+}

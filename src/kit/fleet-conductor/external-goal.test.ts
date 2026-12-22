@@ -1,18 +1,18 @@
 // ELAN-CODE-BODY-PLACEMENT — a code Elan's organ on a host with no slot rides the conductor ledger (12-06 dev-mission rehearsal:
 // «no organ capacity on world host (cpu: 0 slots)» on the HQ).
 import { afterAll, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { withObservedPlaces } from '../../loop-agent/v5/elan-cli';
 import { loadFleetConductorPolicy, nodePlace, nodeVerify, nodeWrite, readLedger, type BatchGoalRow, type ConductorPorts } from './graph-nodes.js';
+import { conductorTestDir } from './conductor-test-dir.js';
 import { conductorOverflowFleet, elanGoalId, existingLandRepair, goalOutcome, withConductorLock } from './external-goal';
 
 import { formLandRepairUnits } from '../elan-organ/form-source.js';
 import { loadOrgans } from '../elan-organ/spec.js';
 import { repairCellContract } from '../../land-graph/repair-cell.js';
 
-const dir = mkdtempSync(join(tmpdir(), 'conductor-overflow-'));
+const dir = conductorTestDir('conductor-overflow-');
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 const now = new Date('2026-12-06T12:00:00Z');
 const ledger = () => JSON.parse(readFileSync(join(dir, 'ledger.json'), 'utf8')) as { goals: Record<string, { status: string; priority: string; goal: string; why: string; pr?: number; host?: string }> };
@@ -64,7 +64,7 @@ test('a code Elan\'s world names the gate the guide declares and the land train 
 });
 
 test('overflow goals respect measured one-slot capacity', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'overflow-slots-'));
+  const root = conductorTestDir('overflow-slots-');
   try {
     const fleet = conductorOverflowFleet({ dir: root, staleMin: 30, policy: {} as never, world: 'ops', version: 'elan', now: () => now, runId: 'overflow' });
     await fleet.spawn({ target: 'child-harness', goal: 'first', owner: 'e', params: { elan: 'e' } } as never);
@@ -118,7 +118,7 @@ test('a conductor goal with recent progress owns the repair even beside an idle 
 });
 
 test('formation adopts an idle cell and the conductor places its replacement goal', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'stalled-repair-'));
+  const root = conductorTestDir('stalled-repair-');
   try {
     const spec = loadOrgans().find(organ => organ.name === 'land-repair')!.spec!;
     const id = 'LAND-REPAIR-51';
@@ -187,7 +187,7 @@ test('formation adopts an idle cell and the conductor places its replacement goa
 });
 
 test('a settled repair is queued again on the same head and retains its attempts', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'repair-head-'));
+  const root = conductorTestDir('repair-head-');
   try {
     const fleet = conductorOverflowFleet({
       dir: root, staleMin: 30, policy: {} as never, world: 'ops', version: 'elan', now: () => now,

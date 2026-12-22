@@ -2,3 +2,5 @@
 missing_feature_minimum: 3
 report_path: browser-friction/partner-report.md
 drafts_path: browser-friction/draft-checklist.jsonl
+# Relative to the trusted desktop recipe ledger root. Each row owns its draft candidate.
+recipe_ledger: recipe-friction.jsonl

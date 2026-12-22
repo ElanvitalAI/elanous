@@ -146,12 +146,16 @@ export interface FrameVerification {
   readonly recipeId: string;
   readonly cards: readonly ScreenDifference[];
   readonly outside: readonly string[];
+  /** PNG captured from the browser during this verification run. */
+  readonly screenshot?: string;
 }
 
 function isVerification(value: unknown): value is FrameVerification {
   return isObj(value) && isNonEmpty(value.runId) && isNonEmpty(value.recipeId)
     && Array.isArray(value.cards) && value.cards.every(c => isObj(c) && isNonEmpty(c.dataEl) && isNonEmpty(c.detail))
-    && Array.isArray(value.outside) && value.outside.every(isNonEmpty);
+    && Array.isArray(value.outside) && value.outside.every(isNonEmpty)
+    && (value.screenshot === undefined || (typeof value.screenshot === 'string'
+      && /^data:image\/png;base64,[A-Za-z0-9+/]+={0,2}$/.test(value.screenshot)));
 }
 
 export interface DesignFrame {

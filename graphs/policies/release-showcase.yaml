@@ -1,5 +1,5 @@
 # ATELIER-MOTION §9, release highlights. Local cards and audio only.
 max_features: 5
-seconds_per_feature: 4
-max_seconds: 20
+film_seconds: 30
+max_seconds: 30
 link_seconds: 3600

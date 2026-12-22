@@ -24,6 +24,7 @@ import { debugLog } from '@/lib/debug';
 export type VoicePhase =
   | 'idle'
   | 'connecting'
+  | 'standby'
   | 'listening'
   | 'processing'
   | 'speaking'
@@ -37,12 +38,9 @@ export interface UseVoiceControllerOpts {
   /** STT final transcript callback. Phase 1 wires this to ChatLayout's
    *  `handleSubmit` for auto-send (Q2=B2). */
   onTranscript?: (text: string) => void;
-  /** Phase 2 barge-in — fires when the RMS activity detector crosses
-   *  threshold + sustain band. The host typically wires this to the
-   *  layout-level TTS hook's `cancelInFlight()`. The detector runs
-   *  whenever capture is active; gate the side-effect on the host
-   *  side (e.g., only react while TTS is speaking). */
-  onSpeechActivity?: () => void;
+  /** Host TTS activity and cancellation, after an addressed final transcript. */
+  isSpeaking?: () => boolean;
+  onInterrupt?: () => void;
 }
 
 export interface UseVoiceControllerResult {
@@ -74,7 +72,7 @@ export interface UseVoiceControllerResult {
 export function mapServerState(s: string): VoicePhase {
   switch (s) {
     case 'connecting': return 'connecting';
-    case 'streaming':  return 'listening';
+    case 'streaming':  return 'standby';
     case 'closing':    return 'idle';
     case 'closed':     return 'idle';
     default:           return 'idle';
@@ -108,6 +106,7 @@ export function useVoiceController(opts: UseVoiceControllerOpts): UseVoiceContro
   const captureRef = useRef<VoiceCaptureHandle | null>(null);
   const playbackRef = useRef<VoicePlaybackHandle | null>(null);
   const socketRef = useRef<VoiceSocketHandle | null>(null);
+  const transcriptRef = useRef<ReturnType<typeof createVoiceTranscriptHandler> | null>(null);
   // BI-2 — speaking-aware threshold flip on every phase transition.
   // useEffect would re-run after render; we want this synchronous on
   // phase change so the next pushed frame already sees the new band.
@@ -123,10 +122,12 @@ export function useVoiceController(opts: UseVoiceControllerOpts): UseVoiceContro
   // Phase 2 — RMS activity detector lives across start/stop cycles so
   // the cooldown state survives a brief mic re-arm. The detector is
   // reset on stop so the next session begins armed.
-  const onSpeechActivityRef = useRef(opts.onSpeechActivity);
+  const onInterruptRef = useRef(opts.onInterrupt);
   useEffect(() => {
-    onSpeechActivityRef.current = opts.onSpeechActivity;
-  }, [opts.onSpeechActivity]);
+    onInterruptRef.current = opts.onInterrupt;
+  }, [opts.onInterrupt]);
+  const isSpeakingRef = useRef(opts.isSpeaking);
+  isSpeakingRef.current = opts.isSpeaking;
   const rmsDetectorRef = useRef<RmsActivityDetector | null>(null);
   if (rmsDetectorRef.current === null) {
     // C2 (PWA pre-iOS round 2 follow-up · 2026-05-11):
@@ -166,6 +167,8 @@ export function useVoiceController(opts: UseVoiceControllerOpts): UseVoiceContro
   }, []);
 
   const teardown = useCallback(async (): Promise<void> => {
+    transcriptRef.current?.close();
+    transcriptRef.current = null;
     try { socketRef.current?.close(); } catch { /* ignore */ }
     try { await captureRef.current?.stop(); } catch { /* ignore */ }
     try { await playbackRef.current?.close(); } catch { /* ignore */ }
@@ -189,6 +192,25 @@ export function useVoiceController(opts: UseVoiceControllerOpts): UseVoiceContro
       });
       playbackRef.current = playback;
 
+      const transcript = createVoiceTranscriptHandler({
+        submit: text => onTranscriptRef.current?.(text),
+        notify: text => toast(text),
+        onWakeState: state => {
+          debugLog('voice.wake-state', { state });
+          setPhaseSync(state);
+        },
+        bargeIn: {
+          speaking: () => playback.isPlaying() || !!isSpeakingRef.current?.(),
+          interrupt: () => {
+            playback.cancel();
+            socketRef.current?.sendInterrupt();
+            onInterruptRef.current?.();
+            setPhaseSync('listening');
+          },
+          observe: (branch, reason) => debugLog('voice.barge-in.decision', { branch, reason }),
+        },
+      });
+      transcriptRef.current = transcript;
       const socket = createVoiceSocket({
         url: opts.wsUrl,
         ...(opts.token ? { token: opts.token } : {}),
@@ -197,16 +219,18 @@ export function useVoiceController(opts: UseVoiceControllerOpts): UseVoiceContro
           playback.enqueue(pcm);
           setPhaseSync('speaking');
         },
-        onState: (s) => setPhaseSync(mapServerState(s)),
-        onTranscript: createVoiceTranscriptHandler({
-          submit: text => onTranscriptRef.current?.(text),
-          notify: text => toast(text),
-        }),
+        onState: (s) => {
+          if (s === 'closing' || s === 'closed') transcript.close();
+          setPhaseSync(s === 'streaming' ? transcript.state() : mapServerState(s));
+        },
+        onTranscript: transcript,
         onError: (e) => {
+          transcript.close();
           setPhaseSync('error');
           setErrorMsg(e.error);
         },
         onSocketState: (s) => {
+          if (s === 'closed' || s === 'error') transcript.close();
           const mapped = mapSocketState(s);
           if (mapped) setPhaseSync(mapped);
         },
@@ -216,30 +240,9 @@ export function useVoiceController(opts: UseVoiceControllerOpts): UseVoiceContro
       const capture = await startVoiceCapture({
         onFrame: (pcm) => {
           socket.sendUpstreamPcm(pcm);
-          // Phase 2 barge-in (BI-1) — host-side callback fires on RMS
-          // rising edge so consumers can cancel their local TTS / UI.
-          // BI-2 (Phase 2 · 2026-05-10) — the controller itself ALSO
-          // fires the BI-1 server-side cancel transport
-          // (UPSTREAM_INTERRUPT) when the detector activates *while
-          // TTS is playing*. Combined effect:
-          //   - host TTS cancel via onSpeechActivity (legacy)
-          //   - server STT abort via interrupt() (auto · NEW in BI-2)
-          //   - phase 'speaking' → 'listening' so UI flips out of cut-in
-          //     button mode
-          // Detector itself is speaking-aware (raised threshold during
-          // playback) so self-echo from TTS doesn't false-trigger.
-          const detector = rmsDetectorRef.current;
-          if (detector && detector.push(pcm)) {
-            debugLog('voice.barge-in.rms-fire');
-            const cb = onSpeechActivityRef.current;
-            try { cb?.(); } catch { /* host callback isolation */ }
-            if (phaseRef.current === 'speaking') {
-              try { playbackRef.current?.cancel(); } catch { /* swallow */ }
-              try { socketRef.current?.sendInterrupt(); } catch { /* swallow */ }
-              setPhaseSync('listening');
-              debugLog('voice.barge-in.auto-fire');
-            }
-          }
+          // Activity alone is not an instruction. Keep STT alive until the
+          // final transcript distinguishes stop, revision and unrelated speech.
+          if (rmsDetectorRef.current?.push(pcm)) debugLog('voice.barge-in.rms-fire');
         },
         onError: (err) => {
           setPhaseSync('error');
@@ -248,7 +251,7 @@ export function useVoiceController(opts: UseVoiceControllerOpts): UseVoiceContro
       });
       captureRef.current = capture;
       setActive(true);
-      setPhaseSync('listening');
+      setPhaseSync(transcript.state());
     } catch (err) {
       setPhaseSync('error');
       setErrorMsg(err instanceof Error ? err.message : String(err));

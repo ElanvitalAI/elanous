@@ -1,0 +1,19 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: GOAL-WIN-REVERSIBLE-SANDBOX-PREFLIGHT-PROOF
+    module: src/ux-sim/sim-world/desktop/win-reversible-sandbox-preflight.ts
+  - id: WIN-PREFLIGHT-RED
+    module: src/ux-sim/sim-world/desktop/win-reversible-sandbox-preflight.ts
+  - id: WIN-PREFLIGHT-NO-TARGET
+    module: src/ux-sim/sim-world/desktop/win-reversible-sandbox-preflight.ts
+  - id: WIN-PREFLIGHT-REVERT-FAIL
+    module: src/ux-sim/sim-world/desktop/win-reversible-sandbox-preflight.ts
+  - id: WIN-PREFLIGHT-CLONE
+    module: src/ux-sim/sim-world/desktop/win-reversible-sandbox-preflight.ts
+  - id: WIN-PREFLIGHT-TRANSPORT-LOSS
+    module: src/ux-sim/sim-world/desktop/win-reversible-sandbox-preflight.ts
+  - id: WIN-PREFLIGHT-STALE-RECEIPT
+    module: src/ux-sim/sim-world/desktop/win-reversible-sandbox-preflight.ts
+  - id: WIN-PREFLIGHT-SECURE-DESKTOP
+    module: src/ux-sim/sim-world/desktop/win-reversible-sandbox-preflight.ts

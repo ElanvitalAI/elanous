@@ -24,7 +24,7 @@ test('normal mode also reaps published clones and linked trees, preserving unshi
     git(homeDir, 'init', repo);
     const commit = (cwd: string) => git(cwd, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '--allow-empty', '-m', 'test');
     commit(repo);
-    git(repo, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+    git(homeDir, 'clone', '--bare', repo, 'origin.git'); git(repo, 'remote', 'add', 'origin', join(homeDir, 'origin.git'));
     for (const name of ['clone', 'linked', 'pending', 'dirty']) {
       const tree = join(batch, name);
       if (name === 'linked') git(repo, 'worktree', 'add', '--detach', tree);

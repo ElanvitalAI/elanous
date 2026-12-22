@@ -1,0 +1,16 @@
+# Full implementation cells: read and clamp in src/agent/heavy-make.ts.
+wall_ms: 7200000
+tool_ms: 600000
+test_ms: 600000
+tool_calls: 1600
+tokens: 2000000
+repairs: 8
+output_chars: 16000
+limits:
+  wall_ms: 10800000
+  tool_ms: 3600000
+  test_ms: 3600000
+  tool_calls: 10000
+  tokens: 10000000
+  repairs: 100
+  output_chars: 65536

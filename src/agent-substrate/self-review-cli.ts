@@ -1,7 +1,10 @@
+import { budgetRefusal, prViewOverRest } from './pr-view-rest.js';
 import { resolveWriterSeat } from '../kit/writer-seat/index.js';
 import { fullRequestOf } from '../kit/review-loop/full-request.js';
 import { liveWriterRules } from '../kit/writer-seat/live.js';
 import { reviewGoal, reviewGoalProof } from '../kit/review-loop/goal-edges.js';
+import { chosenScenes, findingSceneIntent, prScenes, unprovenCores } from '../kit/review-loop/finding-scene.js';
+import { simSceneIndex } from '../kit/requirement-judge/sim-evidence-scenes.js';
 import { addsRecipeScene, coreProofSettled, edgeRecipes, legacyReviewSecurity, openCore, readReviewProof, reviewScenePass } from '../kit/review-loop/proof.js';
 // ── `elanous self review` 액션 seam (2026-07-27) ────────────────────────────────
 //
@@ -614,7 +617,7 @@ function reviewInputCharacterCount(input: ReviewInput): number {
     + (input.reviewerContext ?? []).reduce((sum, item) => sum + item.label.length + item.body.length, 0);
 }
 
-function readDeltaDiffAtHead(pr: string, base: string, deps: SelfReviewCliDeps):
+function readDeltaDiffAtHead(pr: string, base: string, deps: SelfReviewCliDeps, mergeHead?: string):
   | { read: DiffRead }
   | { error: string; headCommit?: string } {
   if (!COMMIT_OID.test(base)) return { error: 'saved-review-head-malformed' };
@@ -648,7 +651,8 @@ function readDeltaDiffAtHead(pr: string, base: string, deps: SelfReviewCliDeps):
   const after = prHeadCommit(pr, deps);
   if (after.state !== 'known' || after.value !== before.value) return { error: 'current-pr-head-moved', headCommit: before.value };
   // A complete linear compare graph proves there is no merge to exclude, even when these SHAs are absent locally.
-  const authoredDelta = comparisonHasCompleteLinearHistory(base, before.value, comparisonMeta)
+  if (mergeHead && before.value !== mergeHead) return { error: 'current-pr-head-moved', headCommit: before.value };
+  const authoredDelta = mergeHead || comparisonHasCompleteLinearHistory(base, before.value, comparisonMeta)
     ? { excludedFiles: 0 }
     : deltaDiffWithoutMainMerges(pr, base, before.value, deps);
   if ('error' in authoredDelta) return { error: authoredDelta.error, headCommit: before.value };
@@ -3758,8 +3762,9 @@ function placementReviewOpts(opts: SelfReviewCliOpts, pr: number): SelfReviewCli
 export async function runSelfReviewCliCommand(
   prArgs: string[],
   opts: SelfReviewCliOpts,
-  deps: SelfReviewCliDeps,
+  given: SelfReviewCliDeps,
 ): Promise<SelfReviewCliOutcome> {
+  const deps: SelfReviewCliDeps = { ...given, gh: prViewOverRest((args, timeoutMs) => given.gh(args, timeoutMs), (event, data) => given.log(event, data, { level: 'info' })) };
   const pins: ReviewWorktree[] = [];
   const capAttempt: ReviewCapAttempt = {};
   try {
@@ -3845,9 +3850,10 @@ export async function runSelfReviewCliCommand(
           continue;
         }
         if (initialHead.state !== 'known') {
+          const refused = budgetRefusal(deps.gh);
           deps.log('review.lane-head-unknown', { pr, headState: initialHead.state }, { level: 'warn' });
-          results.push({ pr, reviewed: false, refusal: 'reviewer-mix-head-unknown',
-            failureReason: 'PR head could not be pinned before review', reviewerMixPrimaryLane: lanes[0] });
+          results.push({ pr, reviewed: false, refusal: refused === undefined ? 'reviewer-mix-head-unknown' : 'github-budget-refused',
+            failureReason: refused === undefined ? 'PR head could not be pinned before review' : `github-budget-refused: ${refused.slice(0, 240)}`, reviewerMixPrimaryLane: lanes[0] });
           failed += 1;
           continue;
         }
@@ -4431,6 +4437,7 @@ async function runSelfReviewCliCommandPinned(
       failed += 1;
       continue;
     }
+    let requestedMerge: { base: string; head: string } | undefined;
     let deltaBase: SavedReviewForDelta | undefined;
     let fullDiffForContextualDelta = false;
     let resolutionEvidence = '';
@@ -4440,6 +4447,15 @@ async function runSelfReviewCliCommandPinned(
     // the reviewer sees the PR's whole change, the verdict is the delta verdict (review-inter-round.yaml delta_from_r2).
     const deltaFromR2 = !fullAfterMainMerge && opts.sinceReview === undefined && reviewDeltaFromR2();
     let assessFullDiff: string | undefined;
+    // REVIEW-FINDING-SCENE: the saved round's core findings without a registered scene ⊕ the scenes this PR has (read once, only when needed).
+    const findingScenes = (base: SavedReviewForDelta): { rows: string[]; scenes: string[] } => {
+      const found = readReviewProof(base.result).findings, index = simSceneIndex();
+      if (!unprovenCores(found, [], index).length) return { rows: [], scenes: [] };
+      const read = readDiffAtHead(pr, deps);
+      const scenes = read.diff.status === 0 ? prScenes(read.diff.stdout, index) : [];
+      return { rows: scenes.length ? unprovenCores(found, scenes, index) : [], scenes };
+    };
+    let sceneAsk: { rows: string[]; scenes: string[] } = { rows: [], scenes: [] };
     // REVIEW-SAME-HEAD-SCOPED-NO-OVERWRITE: the door chose a fresh review over this head's own FAIL (its base is undetermined) — the save may replace it.
     let sameHeadFresh: string | undefined;
     // REVIEW-DELTA-PR-OWN-DIFF FU ②: --full = merge-base(head, origin/main)..head read in the review repository (readDiffViaGit) — a
@@ -4462,7 +4478,9 @@ async function runSelfReviewCliCommandPinned(
         if (read.ok) {
           const subject = reviewSubject(Number(pr), capPreflightHead);
           const request = read.rows.slice().reverse().find(row => row.subject === subject && row.meta?.state === 'requested');
-          if (request?.actor === 'FLEET-CONDUCTOR' && request.reason === 'proposal adopted' && typeof request.meta?.since === 'string' && COMMIT_OID.test(request.meta.since)) {
+          if (((request?.actor === 'FLEET-CONDUCTOR' && request.reason === 'proposal adopted') ||
+              (request?.actor === 'LAND-GRAPH' && request.reason === 'Smart merge delta')) && typeof request.meta?.since === 'string' && COMMIT_OID.test(request.meta.since)) {
+            if (request.actor === 'LAND-GRAPH') requestedMerge = { base: request.meta.since.toLowerCase(), head: capPreflightHead };
             const entries = projectReviewLedger(read.rows).entries;
             const current = entries.get(subject);
             if (current && ['requested', 'assigned', 'running'].includes(current.state) &&
@@ -4509,7 +4527,10 @@ async function runSelfReviewCliCommandPinned(
           const openHere = sameHead && !carriedHere && !opts.scope && !isCarriedForwardRow(deltaBase.result)
             && String(deltaBase.result.verdict).toLowerCase() === 'fail' && !savedReviewCountUnknown(deltaBase.result)
             && sameHeadOpenMusts(deltaBase.result).length > 0;
-          if (sameHead && !carriedHere && !openHere) deltaBase = undefined;
+          // A re-review of a passing head keeps the base while a fixed core has no scene: a fresh review would drop that finding unproven.
+          if (sameHead && !carriedHere && !openHere && !opts.scope) sceneAsk = findingScenes(deltaBase);
+          if (sceneAsk.rows.length) assessFullDiff = 'finding-scene';
+          else if (sameHead && !carriedHere && !openHere) deltaBase = undefined;
           else if (openHere) {
             const scopeGit = deps.reviewGitRun ?? (deps.reviewRepositoryPath ? gitAt(resolve(deps.reviewRepositoryPath), { timeoutMs: 30_000 }) : null);
             if (scopeGit && reviewShownBeyondOwnDiff(deltaBase.result, scopeGit)) {
@@ -4537,8 +4558,10 @@ async function runSelfReviewCliCommandPinned(
       }
     }
     if (opts.full && !assessFullDiff) deltaBase = undefined;
+    // The graph verified this merge. Review the exact two trees, including resolution edits and overlapping main changes.
+    const mergeHead = requestedMerge && requestedMerge.base === deltaBase?.headCommit ? requestedMerge.head : undefined;
     let diffResult = deltaBase
-      ? fullDiffForContextualDelta || assessFullDiff ? { read: readDiffAtHead(pr, deps) } : readDeltaDiffAtHead(pr, deltaBase.headCommit, deps)
+      ? fullDiffForContextualDelta || assessFullDiff ? { read: readDiffAtHead(pr, deps) } : readDeltaDiffAtHead(pr, deltaBase.headCommit, deps, mergeHead)
       : { read: readDiffAtHead(pr, deps) };
     if (deltaBase && 'error' in diffResult && (diffResult.error === 'saved-review-head-missing'
       || diffResult.error === 'saved-review-head-not-ancestor')) {
@@ -4552,11 +4575,15 @@ async function runSelfReviewCliCommandPinned(
     if (deps.git && ('error' in diffResult
       ? ['current-pr-head-unavailable', 'current-pr-head-moved'].includes(diffResult.error)
       : diffResult.read.headCommitState !== 'known' || diffResult.read.currentHeadCommitState !== 'known')) {
-      const reason = 'error' in diffResult ? diffResult.error : 'current-pr-head-unavailable';
-      const message = `PR ${pr}: Could not confirm the current head. Retry when the PR and source branch agree.`;
+      // Our own GitHub budget refused the read: nothing is known about the head, so do not blame the branch.
+      const refused = budgetRefusal(deps.gh);
+      const reason = refused !== undefined ? 'github-budget-refused'
+        : 'error' in diffResult ? diffResult.error : 'current-pr-head-unavailable';
+      const message = refused !== undefined ? `PR ${pr}: GitHub reads are refused, so the head was not read. ${refused.slice(0, 240)}`
+        : `PR ${pr}: Could not confirm the current head. Retry when the PR and source branch agree.`;
       deps.error(message);
       if (opts.json || opts.save !== undefined) results.push({ pr, error: message, reviewed: false, verdict: null,
-        refusal: 'stale-head', retryable: true, failureReason: reason,
+        refusal: refused === undefined ? 'stale-head' : reason, retryable: true, failureReason: reason,
         ...(deltaBase ? { deltaOutcome: 'refused', deltaRefusal: reason } : {}) });
       failed += 1;
       continue;
@@ -4566,7 +4593,7 @@ async function runSelfReviewCliCommandPinned(
     // delta size or trigger false budget refusals.
     let ownDiffReuseMeta: { oldPatchId?: string | null; newPatchId?: string | null; reusedFromHead: string; reusedReviewFile: string } | undefined;
     if (deltaBase && !assessFullDiff && opts.sinceReview === undefined && 'read' in diffResult
-      && (deps.reviewGitRun || deps.reviewRepositoryPath)) {
+      && !mergeHead && (deps.reviewGitRun || deps.reviewRepositoryPath)) {
       const rd = reviewRangeDelta(deltaBase.headCommit, diffResult.read.headCommit, deps);
       if (rd) {
         const wasOverBudget = diffResult.read.diff.stdout.length > defaultOwnDeltaCharCap;
@@ -4586,7 +4613,7 @@ async function runSelfReviewCliCommandPinned(
         }
       }
     }
-    if (deltaBase && !assessFullDiff && deltaFromR2 && 'read' in diffResult && diffResult.read.diff.stdout.length > defaultOwnDeltaCharCap) {
+    if (!mergeHead && deltaBase && !assessFullDiff && deltaFromR2 && 'read' in diffResult && diffResult.read.diff.stdout.length > defaultOwnDeltaCharCap) {
       assessFullDiff = 'delta-diff-over-20562-chars';
       diffResult = { read: readDiffAtHead(pr, deps) };
     }
@@ -5193,6 +5220,9 @@ async function runSelfReviewCliCommandPinned(
     if (deltaBase) {
       intent = deltaReviewIntent(deltaBase, opts.sinceReview === undefined, assessFullDiff !== undefined,
         deltaBase.headCommit.toLowerCase() === diffRead.headCommit.toLowerCase());
+      if (!sceneAsk.rows.length) sceneAsk = findingScenes(deltaBase);
+      const sceneIntent = findingSceneIntent(sceneAsk.rows, sceneAsk.scenes);
+      if (sceneIntent) intent += `\n\n${sceneIntent}`;
       intentTruncation = {};
       intentSource = 'fallback';
     } else if (opts.intent !== undefined) {
@@ -6012,6 +6042,10 @@ async function runSelfReviewCliCommandPinned(
       if (!fixedNow && f.fixed !== true && currentCore.some(t => sameDeltaWording(t, f.text))) continue;
       const fixed = f.fixed === true || fixedNow || fixedEarlier;
       findings.set(f.text, fixed ? { ...f, fixed: true } : f);
+    }
+    for (const [text, scene] of chosenScenes(review.requirements, sceneAsk.rows, sceneAsk.scenes)) {
+      const f = findings.get(text);
+      if (f?.class === 'core') findings.set(text, { ...f, scene });
     }
     // REVIEW-DELTA-RESOLVE-PRIOR: a closed edge re-printed by this round's own structured findings is the closed row, not a new edge.
     if (deltaEdgesClosed.length) for (const [text, f] of [...findings]) {

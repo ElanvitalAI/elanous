@@ -442,6 +442,12 @@ async function journalCmd(target: string | undefined, o: AgentOpts): Promise<voi
       ...(rows.length ? [] : ['  (이 창에 교정 없음)'])].join('\n'));
 }
 
+/** TICK-ENDS-WITH-ITS-REPORT: a finished command leaves no idle brain worker. The pool keeps one ten minutes for a next turn, and a live
+ *  child keeps this process up: 12-22 DSP wrote its report after five minutes and was then killed at ten, counted as failed. */
+async function releaseBrains(): Promise<void> {
+  try { await (await import('../llm/acp-llm/route.js')).disposeAcpBrainPools(); } catch { /* the exit hook reaps what is left */ }
+}
+
 export function registerAgentCommands(loop: Command): void {
   // LOOP-AGENT-DEMOTE: the one door of every demoted graph body (graphs/triggers/<graph>.yaml body: · src/loop-agent/v3/graph-body.ts)
   loop.command('body <graph> [verb]')
@@ -460,7 +466,7 @@ export function registerAgentCommands(loop: Command): void {
         const { report: r } = await gbm.graphBodyTick(graph);
         print(r, o.json, `${graph} ${r.level} · ${r.kpiLine} · 대상 ${r.subjects} · 행동 ${r.acted.length}/${r.planned}${r.failed.length ? ` · 실패 ${r.failed.join(',')}` : ''}${r.breach ? ` · breach ${r.breach}` : ''}${r.escalated ? ' · → owner' : ''}${r.error ? ` · error ${r.error}` : ''}`);
         if (r.error) process.exitCode = 1;
-      } catch (e) { console.error(`loop body: ${e instanceof Error ? e.message : String(e)}`); process.exitCode = 1; }
+      } catch (e) { console.error(`loop body: ${e instanceof Error ? e.message : String(e)}`); process.exitCode = 1; } finally { await releaseBrains(); }
     });
   loop.command('agent <id> [verb] [args...]')
     .description('LOOP-AGENT v2 (generic): `list` · `lint [<id>]` (v3 agent.yaml) · `gen [<id>]` (goal.yaml ← agent.yaml) · `room` (voices ⊕ ws:supervisors) · `journal <id> [--since 2h|ISO|today] | journal --all --today` (교정 일지 · rollup ⊕ KPI) · `<id> card|status|tick|voice|inbox [undo <run>]|retro [ls] [--since 6h]|memory [--grep q]|knowhow ls|show|add|lesson ls|approve|reject|add|level <l>|policy [key value]|overlay show|diff|rm <key>|proposal ls|measure|approve|edit|reply|ignore`')
@@ -519,6 +525,6 @@ export function registerAgentCommands(loop: Command): void {
           return;
         }
         await agentVerb(id, verb ?? 'status', args, o);
-      } catch (e) { console.error(`loop agent: ${e instanceof Error ? e.message : String(e)}`); process.exitCode = 1; }
+      } catch (e) { console.error(`loop agent: ${e instanceof Error ? e.message : String(e)}`); process.exitCode = 1; } finally { await releaseBrains(); }
     });
 }

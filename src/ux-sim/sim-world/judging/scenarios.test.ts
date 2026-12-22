@@ -26,7 +26,10 @@ describe('SIM-WORLD-JUDGING pack registration & J1~J10 across seeds 1..5', () =>
     };
     expect(pack.schema).toBe(1);
     expect(pack.world).toBe('judging');
-    expect(pack.scenarios.map((s) => s.id)).toEqual(['J1', 'J2', 'J3', 'J4', 'J5', 'J6', 'J7', 'J8', 'J9', 'J10', 'J-GOAL-SPEC-CORRECTION', 'J-JUD-GREEN-CREDENTIAL', 'J-QA-SIGN-REFUSED-AGG', 'JUD-RETIRED-SECURITY4-SIGN-ROUTE']);
+    const requiredIds = ['J1', 'J2', 'J3', 'J4', 'J5', 'J6', 'J7', 'J8', 'J9', 'J10', 'J-GOAL-SPEC-CORRECTION', 'J-JUD-GREEN-CREDENTIAL', 'J-QA-SIGN-REFUSED-AGG', 'JUD-RETIRED-SECURITY4-SIGN-ROUTE'];
+    const packIds = pack.scenarios.map((s) => s.id);
+    expect(packIds.filter((id) => requiredIds.includes(id))).toEqual(requiredIds);
+    expect(new Set(packIds).size).toBe(packIds.length);
     expect(simWorldScenarios.map((s) => s.id)).toEqual(['J1', 'J2', 'J3', 'J4', 'J5', 'J6', 'J7', 'J8', 'J9', 'J10']);
 
     const table = parseSimWorldExpectTable(readFileSync(join(REPO, 'src/ux-sim/worlds/expect/judging.json'), 'utf8'));
@@ -56,7 +59,11 @@ describe('SIM-WORLD-JUDGING pack registration & J1~J10 across seeds 1..5', () =>
       });
       const failed = summary.scenarios.filter((s) => s.verdict !== 'pass');
       expect(summary.ok, JSON.stringify(failed)).toBe(true);
-      expect(summary.counts.pass).toBe(28); // 14 scenarios x 2 engines (13 + J-QA-SIGN-REFUSED-AGG from main)
+      const pack = parseYaml(readFileSync(join(packsDir, 'sim-world-judging.yaml'), 'utf8')) as { scenarios: Array<{ id: string }> };
+      expect(summary.counts.pass).toBe(pack.scenarios.length * 2);
+      expect(summary.scenarios.map((s) => `${s.scenario}@${s.engine}`).sort()).toEqual(
+        pack.scenarios.flatMap((s) => [`${s.id}@legacy`, `${s.id}@graph`]).sort(),
+      );
       expect(summary.counts.regression).toBe(0);
       expect(summary.counts['infra-error']).toBe(0);
       expect(summary.scenarios.every((s) => s.verdict === 'pass')).toBe(true);

@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "entries": {
+    "worker/GOAL-CAPSULE-COW-OVERLAY-PATCH-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Two real catalog writers produce disjoint commits; write-through mutation is RED."
+    },
+    "worker/CAPSULE-COW-PREEMPT": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Owner loss after shell promotion recovers durable shell changes."
+    },
+    "worker/CAPSULE-COW-BINARY-ESCAPE": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Binary bytes, deletion and executable mode survive; upper symlink and traversal are refused."
+    },
+    "worker/CAPSULE-COW-REPOSITORY": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "This repository's committed links and dependency link work for read, search, shell and commit; a link leaving the tree is refused."
+    }
+  }
+}

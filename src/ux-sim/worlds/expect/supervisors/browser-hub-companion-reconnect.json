@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-BROWSER-HUB-COMPANION-RECONNECT-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Hub loss automatically reconnects once using its saved pairing."
+    },
+    "supervisors/GOAL-BROWSER-HUB-COMPANION-RECONNECT-REPEATED-LOSS": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A failed retry schedules one successor; explicit disconnect cancels it."
+    },
+    "supervisors/GOAL-BROWSER-HUB-COMPANION-RECONNECT-PROFILE-HANDOFF": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Hub recovery then explicit profile handoff does not trigger competing retries."
+    },
+    "supervisors/GOAL-BROWSER-HUB-COMPANION-RECONNECT-RETRY-AFTER-HANDOFF": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A waiting retry never takes over from the profile the person connected."
+    },
+    "supervisors/GOAL-BROWSER-HUB-COMPANION-RECONNECT-STALE-WELCOME": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A welcome that finishes after disconnect does not revive the connection."
+    },
+    "supervisors/GOAL-BROWSER-HUB-COMPANION-RECONNECT-DENIED": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A refused pairing keeps its message and is not retried."
+    }
+  }
+}

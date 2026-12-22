@@ -8,6 +8,8 @@ import { tickDeps, TRIGGER_TICK_LOOP_ID } from '../../../loops/trigger-cli.js';
 import { loadRunTimeoutPolicy } from '../../../loops/trigger-launch.js';
 import { openTriggerRegistry, readTriggerDecl, registerTrigger, requestFire, tickTriggers } from '../../../loops/trigger-registry.js';
 
+// The shipped ordinary limit: max_children less the slots its from_ordinary shares take.
+const { max: FLOOR, ceiling: CEILING } = tickLoadPolicy(undefined, { stateRoot: '/nonexistent' });
 const cleanup: (() => void)[] = [];
 afterEach(() => { for (const close of cleanup.splice(0)) close(); });
 
@@ -49,42 +51,42 @@ function scene() {
 
 test('15 deferred think loops recover on a cool pass and overload restores the floor', async () => {
   const { queue, pass, rows, starts } = scene();
-  for (let i = 0; i < 6; i++) queue('holder-' + i);
+  for (let i = 0; i < FLOOR; i++) queue('holder-' + i);
   await pass(0);
-  expect(starts).toHaveLength(6);
+  expect(starts).toHaveLength(FLOOR);
   queue('ordinary');
   queue('pr-triage');
   for (let i = 0; i < 13; i++) queue('waiting-' + i);
   const blocked = await pass(12);
-  expect(blocked.filter(e => e.event === 'deferred' && e.detail?.includes('tick_spawn: 6/6'))).toHaveLength(15);
+  expect(blocked.filter(e => e.event === 'deferred' && e.detail?.includes(`tick_spawn: ${FLOOR}/${FLOOR}`))).toHaveLength(15);
   await pass(1);
   expect(starts).toContain('ordinary');
   expect(starts).toContain('pr-triage');
-  expect(starts).toHaveLength(21);
+  expect(starts).toHaveLength(FLOOR + 15);
   queue('next');
-  expect((await pass(12)).some(e => e.detail?.includes('tick_spawn: 21/6'))).toBe(true);
+  expect((await pass(12)).some(e => e.detail?.includes(`tick_spawn: ${FLOOR + 15}/${FLOOR}`))).toBe(true);
   expect(rows()).toHaveLength(4);
   expect(rows()[2]).toMatchObject({ waiting: 15, load1: 1, ncpu: 8 });
-  expect(rows()[2].cap).toBe(21);
+  expect(rows()[2].cap).toBe(FLOOR + 15);
   expect(rows()[3]).toMatchObject({ reason: 'load-limited' });
-  expect(rows()[3].cap).toBe(6);
+  expect(rows()[3].cap).toBe(FLOOR);
 });
 
 test('unreadable load fails closed, then spare capacity scales up to the policy ceiling', async () => {
   const { queue, pass, rows, starts } = scene();
   for (let i = 0; i < 40; i++) queue('burst-' + i);
   await pass(null);
-  expect(starts).toHaveLength(6);
+  expect(starts).toHaveLength(FLOOR);
   expect(rows()).toHaveLength(1);
   expect(rows()[0]).toMatchObject({ waiting: 40, reason: 'load-unreadable' });
-  expect(rows()[0].cap).toBe(6);
+  expect(rows()[0].cap).toBe(FLOOR);
   await pass(4);
-  expect(starts).toHaveLength(15);
+  expect(starts).toHaveLength(FLOOR + (CEILING - FLOOR) / 2);
   await pass(0);
-  expect(starts).toHaveLength(24);
-  expect(rows()[2].ceiling).toBe(24);
+  expect(starts).toHaveLength(CEILING);
+  expect(rows()[2].ceiling).toBe(CEILING);
   expect(rows()[2].reason).toBe('ceiling');
-  expect(rows()[2].cap).toBe(24);
+  expect(rows()[2].cap).toBe(CEILING);
 });
 
 test('--only sees all waiting think loops and excludes stage owners and reflex demand', async () => {
@@ -96,7 +98,7 @@ test('--only sees all waiting think loops and excludes stage owners and reflex d
   queue('two');
   await pass(0, 'one');
   expect(rows()[0]).toMatchObject({ waiting: 2 });
-  expect(rows()[0].cap).toBe(8);
+  expect(rows()[0].cap).toBe(FLOOR + 2);
 });
 
 test('ceiling is bounded on read and missing or invalid values retain the floor', () => {

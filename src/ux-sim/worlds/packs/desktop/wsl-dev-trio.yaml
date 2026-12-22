@@ -3,3 +3,4 @@ world: desktop
 scenarios:
   - id: WSL-DEV-TRIO
     module: src/ux-sim/sim-world/desktop/wsl-dev-trio.ts
+    tools: [pwsh]

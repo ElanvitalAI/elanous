@@ -1,6 +1,13 @@
 import { expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { probeHost } from './hosts.js';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { hostname, tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { hostFactsEvents, probeHost } from './hosts.js';
+import { loadCapacityPolicy } from '../kit/resource-facts/capacity.js';
+import { resolveFacts } from '../kit/resource-facts/facts.js';
+import { foldWorld } from '../resource-ledger/world-registry.js';
+import type { WorldActorEvent } from '../resource-ledger/world-ledger-events.js';
 import * as ob from '../kit/host-liveness/observations.js';
 
 // Run the actual remote command through a local shell with deterministic system-command fixtures.
@@ -99,4 +106,41 @@ test('scene: a dark host (255 · empty stderr or client_loop) is still downed af
   const ready = (host: string) => ({ host, health: 'ready', reason: null, hq: false });
   const j = ob.judgeHostHealth(['dark', 'win', 'win255', 'gone', 'dropped', 'slow'].map(ready), [...dark, ...win, ...win255, ...gone, ...dropped, ...slow], policy, now);
   expect(j.transitions.map(t => `${t.host}→${t.to}`).sort()).toEqual(['dark→down', 'dropped→down', 'gone→down']);
+});
+
+// BUSY-CORES-NOT-LOAD: the real remote command over totals of a server up for months. awk's own `print` turns these into 1.32861e+10.
+test('the CPU totals of a long-running server arrive as whole numbers', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'proc-stat-'));
+  try {
+    const stat = join(dir, 'stat');
+    writeFileSync(stat, 'cpu  1234567891 0 1000000007 9876543210 1000000003 0 175000001 0 0 0\ncpu0 1 0 1 1 1 0 1 0 0 0\n');
+    const ssh = ((_cmd: string, args: string[]) => spawnSync('sh', ['-c', `sysctl() { if [ "$2" = hw.ncpu ]; then echo 8; else echo '{ 1.25 2 3 }'; fi; }
+cat() { return 1; }
+awk() { case "$*" in *meminfo*) printf '%s' 1048576;; */proc/stat*) command awk "$1" '${stat}';; *) command awk "$@";; esac; }
+df() { printf 'Filesystem 1024-blocks Used Available Capacity Mounted\nfixture 50000000 1000 2048 1%% /\n'; }
+${args[args.length - 1]}`], { encoding: 'utf8' })) as typeof spawnSync;
+    expect(probeHost('test-remote-not-local', { ssh, tailnetPresence: () => 'unknown' }).cpuTicks).toMatchObject({ total: 13286111112, idle: 9876543210 });
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+test('this machine is read too, not only the ones over ssh', () => {
+  const ticks = { total: 10, idle: 4, at: '2026-12-22T11:00:00.000Z' };
+  expect(probeHost(hostname().split('.')[0]!.toLowerCase(), { localTicks: () => ticks }).cpuTicks).toEqual(ticks);
+});
+// The real local path, twice, on the machine that runs this test: the first has no answer yet, the second is judged by the cores in use.
+test.skipIf(process.platform !== 'linux')('two probes of this machine are judged by its cores in use', async () => {
+  const me = hostname().split('.')[0]!.toLowerCase(), policy = { ...loadCapacityPolicy(), cpuSpanMinSec: 0 };
+  const events: WorldActorEvent[] = [{ event: 'world-actor', at: new Date(Date.now() - 1_000).toISOString(), by: 'test',
+    actor: { id: `host:${me}`, kind: 'host', mode: 'owner', host: me, registered: true, meta: { roles: ['gate'], capacity: { cpu_by_use: 1 } } } } as WorldActorEvent];
+  const step = () => {
+    const now = new Date();
+    events.push(...hostFactsEvents([{ ...probeHost(me), paid: false }], [...foldWorld(events, now).actors], {}, now, 'loop:guardian/lease', undefined, false, policy));
+    return resolveFacts({ actors: [...foldWorld(events, new Date()).actors], now: new Date(), policy: null, ledger: null, hqHost: null }).hosts.find(h => h.host === me)!;
+  };
+  expect(step().loadAverage ?? null).toBeNull();
+  await Bun.sleep(400);
+  const second = step();
+  expect(second.loadAverage).toBeNumber();
+  const used = foldWorld(events, new Date()).actors.find(a => a.id === `host:${me}`)!.meta.cpuUsed;
+  expect(used).toBeNumber();
+  expect(second.load1).toBe(used as number);
 });

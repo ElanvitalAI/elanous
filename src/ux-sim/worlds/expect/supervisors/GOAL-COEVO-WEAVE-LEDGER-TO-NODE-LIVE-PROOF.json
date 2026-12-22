@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-COEVO-WEAVE-LEDGER-TO-NODE-LIVE-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "A live browser recipe writes one screen run; its menu opens one confirmation node without replaying input. Process lifecycle cases are not applicable: no process creation is changed."
+    }
+  }
+}

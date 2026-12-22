@@ -4,7 +4,7 @@
 // Scenes (no mail anywhere — the ledgers alone):
 //   GH-BORROW   the land lane's share is read against its wall in force (literal ⊕ measured global headroom) → not blocked
 //   GH-RETURN   the global fills → gh-budget holds · the next tick after it drains → the land cap steps up (the bound re-read each tick)
-//   DESK        a fresh desk cap-bound row (need 7) lifts the test cap 6 → 12 (ceiling) in one tick · a stale row (20 min) is no demand
+//   DESK        a fresh desk cap-bound row (need 7) lifts the test cap 6 → 13 (host-room ceiling) in one tick · a stale row (20 min) is no demand
 //   TC-TABLE    a red row of TC's stage table (stage-capacity-desired@1 · pregate queue 25 · need 4) lifts the test cap by ⌈21 ÷ 2⌉
 //   AGE         a bound held tick after tick carries its blockedSince (KPI «근거 나이») · it clears when the bound lifts
 // No shadow mode.
@@ -47,7 +47,8 @@ describe('GUARDIAN-SLOT-STALE-GH-BUDGET ⊕ GUARDIAN-DEMAND-AWARE', () => {
     const demand = stageDemandOf({ now: T0, policy: P, deskScale: desk(T0 - MIN, true), stageTable: null });
     expect(demand.test).toEqual({ need: 7, source: 'GATE-DESK cap-bound(줄 23 · room 2)', ageMin: 1 });
     const r = stageSlotsTick({ now: T0, policy: P, signalRows: testRows(T0, 22, 6), prev: prevSnap('test', 6), hosts, testHosts: hosts, ghShareLeft: null, demand });
-    expect([r.testPlan!.cap, r.testPlan!.why.includes('수요 GATE-DESK cap-bound')]).toEqual([P.stages.test!.ceiling, true]);
+    // Demand mode permits the full +7 request beyond the old literal ceiling of 12.
+    expect([r.testPlan!.cap, r.testPlan!.why.includes('수요 GATE-DESK cap-bound')]).toEqual([13, true]);
     expect(stageDemandOf({ now: T0, policy: P, deskScale: desk(T0 - 20 * MIN, true), stageTable: null }).test).toBeUndefined();
     expect(stageDemandOf({ now: T0, policy: P, deskScale: desk(T0 - MIN, false), stageTable: null }).test).toBeUndefined();
   });

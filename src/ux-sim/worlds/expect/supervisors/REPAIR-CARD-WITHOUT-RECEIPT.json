@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REPAIR-CARD-WITHOUT-RECEIPT": {
+      "expect": "green",
+      "greenSince": "2026-12-22 REPAIR-CARD-WITHOUT-RECEIPT",
+      "reason": "The live ports write a repair card for a head with no receipt row, keyed by its own patch id. A head git does not hold still gets no card and no launch."
+    }
+  }
+}

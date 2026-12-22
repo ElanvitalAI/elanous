@@ -58,6 +58,7 @@ const baseScenarios: readonly SimWorldScenario[] = [
           status: 'green',
           receiptId: 'rcpt-zerobase-045',
           verifiedAt,
+          realRunEvidence: realRunEvidenceFor('0.4.5', releaseSha),
           machines: [
             {
               os: 'mac',
@@ -401,6 +402,7 @@ const baseScenarios: readonly SimWorldScenario[] = [
           status: 'green',
           receiptId: 'rcpt-zerobase-047',
           verifiedAt,
+          realRunEvidence: realRunEvidenceFor(releaseId, releaseHead),
           machines: [
             {
               os: 'mac',
@@ -608,6 +610,23 @@ const baseScenarios: readonly SimWorldScenario[] = [
 
 // Pack entries are executable scenarios, not seed annotations: each fixes its own seed.
 const launch047 = baseScenarios.find((scenario) => scenario.id === 'PUBLIC-LAUNCH-GATE-047')!;
+/** Shape-complete real-run evidence (strict receipt validator) for a synthetic gate fixture. */
+function realRunEvidenceFor(version: string, sha: string): unknown {
+  const run = (os: 'mac' | 'windows', machine: string) => ({
+    os,
+    machine,
+    cleanProvenance: 'sim fixture: freshly reset machine',
+    account: { purpose: 'test', membership: 'ordinary' },
+    installation: { version, sha },
+    recording: `recordings/${version}/${os}-zerobase.mp4`,
+    stages: ['install', 'codex-login', 'first-task', 'elan-operation'].map((name) => ({
+      name, completed: true, minutes: 2, clicks: 3, commands: [{ command: 'run', exitCode: 0 }],
+    })),
+    defects: [],
+  });
+  return { source: 'real', runs: [run('mac', 'MAC-SIM'), run('windows', 'ELN-BARE-W11')] };
+}
+
 export const simWorldScenarios: readonly SimWorldScenario[] = [
   ...baseScenarios,
   ...(['GREEN', 'FAILED', 'MISMATCH'] as const).map((variant, seed) => ({

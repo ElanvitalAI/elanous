@@ -15,7 +15,8 @@ import { liveWorkingVersion, type WorkingVersion } from '../../release-loop/work
 import type { CellLanes, WaitFacts } from '../../steward/space/cell-wait.js';
 import type { ParkFacts, ParkPr } from './autopark.js';
 import { localParkHeads, readLocalOpenPrs } from './autopark-live.js';
-import { liveCellLanes, liveGhTargetDeps, liveSources, parsePanes, parsePrs, resolveGhTarget } from '../../steward/space/sources.js';
+import { gitReadTtlMs, sharedRead } from '../git-read-cache/index.js';
+import { DEFAULT_RECEIPTS_DIR, liveCellLanes, liveGhTargetDeps, liveSources, parsePanes, parsePrs, resolveGhTarget } from '../../steward/space/sources.js';
 import { liveWorkNextDisk } from './host-disk.js';
 import type { BoardCell, WorkNextDiskSnapshot } from '../../steward/space/work-next.js';
 import { liveBlockView } from './block-view.js';
@@ -53,6 +54,8 @@ export interface WorkNextContext {
   readonly waitFacts: () => WaitFacts | null;
   /** WORK-NEXT-STALE-PR-SNAPSHOT-CLAIMABLE-ZERO — the open PRs' freshness (fresh · stale-served · unverified) · null = unreadable / not read. */
   readonly prFacts?: () => PrFactsState | null;
+  /** Why the open-PR facts were unreadable (null = they were read) — the note names it. */
+  readonly prFactsError?: () => string | null;
   /** WIP-GUARD-AUTOPARK — local-only park facts (receipts · verdicts · the open-PR snapshot FILE · local PR refs · no gh). */
   readonly parkFacts: () => ParkFacts | null;
   readonly cells: (version: string) => readonly BoardCell[];
@@ -83,6 +86,12 @@ export interface WorkNextContextIo {
   readonly verdicts?: () => WaitFacts['verdicts'];
   readonly lanes?: (version: string, cells: readonly BoardCell[]) => CellLanes | undefined;
   readonly active?: () => Map<string, number> | null;
+}
+
+/** Read on first use, once; a failed read is tried again by the next caller. */
+function once<T>(read: () => T): () => T {
+  let got: { v: T } | undefined;
+  return () => (got ??= { v: read() }).v;
 }
 
 export function liveWorkNextContext(now: number = Date.now(), io: WorkNextContextIo = {}): WorkNextContext {
@@ -127,14 +136,19 @@ export function liveWorkNextContext(now: number = Date.now(), io: WorkNextContex
       throw error;
     }
   };
+  // WORK-NEXT-CPU: one `eln work next` took 3.9 CPU-seconds on HQ, 290 times an hour, mostly for facts every other caller had
+  // just read. Receipts and verdicts are read once per call; receipts and lanes are shared between processes (policy ttl_ms).
+  const shared = <T>(kind: string, key: string, read: () => T): T => sharedRead(`${kind}:${key}`, { ttlMs: gitReadTtlMs(kind) }, read);
+  const local = once(() => liveSources(undefined, now, { childTimeoutMs: cli().WORK_NEXT_CHILD_TIMEOUT_MS }));
+  const receiptsOf = once(() => io.receipts ? io.receipts() : shared('receipts', DEFAULT_RECEIPTS_DIR, () => local().receipts()));
+  const verdictsOf = once(() => io.verdicts ? io.verdicts() : local().verdicts());
   let facts: WaitFacts | null | undefined;
   const waitFacts = (): WaitFacts | null => {
     if (facts !== undefined) return facts;
     try {
-      const sources = liveSources(undefined, now, { childTimeoutMs: cli().WORK_NEXT_CHILD_TIMEOUT_MS });
       const prs = readOpenPrs();
       facts = { prs, ...(prState ? { prFacts: prState } : {}),
-        receipts: io.receipts ? io.receipts() : sources.receipts(), verdicts: io.verdicts ? io.verdicts() : sources.verdicts() };
+        receipts: receiptsOf(), verdicts: verdictsOf() };
     } catch { facts = null; }
     return facts;
   };
@@ -144,11 +158,10 @@ export function liveWorkNextContext(now: number = Date.now(), io: WorkNextContex
   const parkFacts = (): ParkFacts | null => {
     if (park !== undefined) return park;
     try {
-      const sources = liveSources(undefined, now, { childTimeoutMs: cli().WORK_NEXT_CHILD_TIMEOUT_MS });
       const target = resolveGhTarget(undefined, liveGhTargetDeps());
       const prs: ReadonlyMap<number, ParkPr> = readLocalOpenPrs(effectiveInstanceRoot(), target);
       const heads = localParkHeads(effectiveInstanceRoot(), target);
-      park = { receipts: io.receipts ? io.receipts() : sources.receipts(), verdicts: io.verdicts ? io.verdicts() : sources.verdicts(), prOf: (n) => prs.get(n), localHeadOf: (n) => heads().get(n) };
+      park = { receipts: receiptsOf(), verdicts: verdictsOf(), prOf: (n) => prs.get(n), localHeadOf: (n) => heads().get(n) };
     } catch { park = null; }
     return park;
   };
@@ -170,7 +183,7 @@ export function liveWorkNextContext(now: number = Date.now(), io: WorkNextContex
   // unreadable gh still keeps lane a off the board. Unreadable lanes → none (the pre-lane board).
   const laneMaps = new Map<string, CellLanes | null>();
   const lanes = (v: string): CellLanes | undefined => {
-    if (!laneMaps.has(v)) { try { laneMaps.set(v, (io.lanes ? io.lanes(v, cells(v)) : liveCellLanes(v, cells(v))) ?? null); } catch { laneMaps.set(v, null); } }
+    if (!laneMaps.has(v)) { try { laneMaps.set(v, (io.lanes ? io.lanes(v, cells(v)) : shared('cell_lanes', v, () => liveCellLanes(v, cells(v)))) ?? null); } catch { laneMaps.set(v, null); } }
     return laneMaps.get(v) ?? undefined;
   };
   // HAND-PULL-ON-BLOCK — cells parked by `eln work block` (unreadable ledger/mail → no block facts: the cell is a plain board cell).
@@ -210,7 +223,7 @@ export function liveWorkNextContext(now: number = Date.now(), io: WorkNextContex
   let disk: WorkNextDiskSnapshot | undefined;
   return {
     hostDisk: () => (disk ??= liveWorkNextDisk(now)),
-    now, ladder, roles, pull, active: activeOf, openPrs: readOpenPrs, waitFacts, prFacts: () => prState, parkFacts, cells, claims, crossVersionStatus, crossVersionStatusFailed: () => crossStatusFailed, lanes, blocks, knownSeats,
+    now, ladder, roles, pull, active: activeOf, openPrs: readOpenPrs, waitFacts, prFacts: () => prState, prFactsError: () => prError, parkFacts, cells, claims, crossVersionStatus, crossVersionStatusFailed: () => crossStatusFailed, lanes, blocks, knownSeats,
     priority: () => (priority ??= cli().readPriorityOrder(effectiveInstanceRoot())),
     roster: () => (roster ??= { v: readRoster(effectiveInstanceRoot()) }).v,
     working: () => (working ??= liveWorkingVersion()),

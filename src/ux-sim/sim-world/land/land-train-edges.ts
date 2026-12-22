@@ -242,7 +242,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
     id: 'LAND-TRAIN-EDGE-STALE-BASE',
     title: 'stale-base-revert on a car: handed to the smart-merge hook (back to the queue) when present, refused without it; the rest land',
     run: (ctx) => everySeed(ctx, 'stale-base', async (seed) => {
-      const land = (c: Car) => (c.pr === 62 ? { rc: 10, out: 'STALE_BASE_REVERT src/z.ts drops 14 lines of #42001\nSTOP stale-base-revert rc=1 (rebase/merge main first)' } : LAND_OK(c.pr));
+      const land = (c: Car) => (c.pr === 62 ? { rc: 10, out: 'REFUSE stale-base-revert: src/z.ts drops 14 lines of #42001\nSTOP stale-base-revert rc=1 (rebase/merge main first)' } : LAND_OK(c.pr));
       const w1 = world(); const repaired: number[] = [];
       const withHook: TrainPorts = { ...ports(w1, { seed, land }), repair: async (c, kind) => { repaired.push(c.pr); return { requested: true, note: `smart-merge ${kind}` }; } };
       const r1 = await runOnce(ctx, seed, [61, 62, 63].map((n) => car(n, [`src/sb${n}.ts`])), withHook);

@@ -1,0 +1,9 @@
+schema: 1
+world: els
+scenarios:
+  - id: ELS-UPDATE-ALL-HONEST-RC-TARGETS
+    module: src/ux-sim/sim-world/els/update-all-honest-rc.ts
+  - id: ELS-UPDATE-ALL-HONEST-RC-PROGRESS
+    module: src/ux-sim/sim-world/els/update-all-honest-rc.ts
+  - id: ELS-UPDATE-ALL-HONEST-RC-FAILED-SEAT
+    module: src/ux-sim/sim-world/els/update-all-honest-rc.ts

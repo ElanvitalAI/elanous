@@ -26,10 +26,13 @@ owner: GUARDIAN
 # (no window fact = unknown, never invented). ping_route = the catalog route the probe sends one tiny turn on when a signed-in
 # ACP brain has no fresh fact (how «at its limit until 12-09» is learned before a body spends a run on it).
 providers:
-  openai-codex: { usage: codex }
-  claude:       { usage: claude, signin: claude, ping_route: claude-acp }
-  agy:          { usage: agy, signin: agy, ping_route: gemini-acp }
-  grok:         { usage: grok }
+  # host_login = every host is signed in by itself, maybe to another account: the usage snapshot speaks only for the host that took it
+  # (12-22: hosts on a Claude account at 100% were judged by HQ's 39%).
+  # mission = the `eln mission run --agent` body this provider pays for (absent = no native mission body, e.g. the GLM plan).
+  openai-codex: { usage: codex, mission: codex }
+  claude:       { usage: claude, signin: claude, ping_route: claude-acp, mission: claude, host_login: true }
+  agy:          { usage: agy, signin: agy, ping_route: gemini-acp, mission: agy }
+  grok:         { usage: grok, mission: grok }
   glm:          { usage: zai }
   openrouter:   { usage: openrouter }
 
@@ -60,7 +63,12 @@ failures:
 # Facts older than this are «unknown» (a stale sign-in fact neither blocks nor vouches).
 facts:
   clock_skew_tolerance_sec: 120
+  # Each Claude account signed in on this host is measured through its own login this often (the CLI's `/usage`, no model turn).
+  login_usage_min: 15
   stale_after_min: 120
+  # A quota hold ends early when the usage snapshot measured every window of that account with room, this long after the failure
+  # (longer than the shortest vendor window, 5 h — a weekly number with room says nothing about a 5-hour limit just hit).
+  room_clears_quota_after_min: 300
   # The door's in-memory view is re-read at most this often (the fleet pool asks synchronously every tick).
   refresh_sec: 30
 
@@ -80,6 +88,22 @@ order:
 # credits (accounts.yaml daily_credit_budget · credit_floor · the guardian's llm-state · overrides — llm-decide veto).
 paid:
   only_when_subscriptions_out: true
+  # An account measured at 100 % that still answers is being paid for with something else (대표 12-22 confirmed: extra credits on a Claude
+  # account whose week was full). Nobody approved that spending: the door leaves the account out until its window resets, and raises one card.
+  suspect_card_key: brain-paid-suspect
+
+# What the brains that passed every filter are good for, and how they are ranked (roles with `rank: fit` · 내부 문서 `BRAIN-DOOR`).
+# has / never = by catalog family. A need for vision takes only a family listed with it (unlisted = not known). `never` names a role or a
+# kind of work: GLM does not review (대표). Rank: asked speed → a window with spare that ends within near_reset_hours → pace (order.pace) →
+# measured success for this kind of work (min_runs runs in window_days and a gap of gap_pct points; less = not enough to say) → listed order.
+fit:
+  families:
+    claude: { has: [vision] }
+    gemini: { has: [vision, fast] }
+    gpt:    { has: [vision] }
+    glm:    { never: [review, judge] }
+  near_reset_hours: 24
+  success: { window_days: 7, min_runs: 10, gap_pct: 15 }
 
 # A consumer re-asks the door with its error at most this many times for one run before it stops and says why.
 failover:
@@ -93,13 +117,20 @@ all_out:
 # Role → where the candidate chain comes from when the consumer does not pass one: a router use (graphs/policies/llm via
 # kit/resource-facts) or a uses.yaml loop-voice grade. Fleet stages name their role here (fleet-pool.yaml stages.<s>).
 roles:
-  implement:       { use: hand-hard }
-  hand-hard:       { use: hand-hard }
-  hand-medium:     { use: hand-medium }
-  hand-easy:       { use: hand-easy }
+  # FLEET-MISSION-BRAIN-BY-PACE (대표 12-22 «모든 브레인을 쓰는 행위는 중앙 로직으로»): the implementation order — agy hydrogen → Claude ACP →
+  # GLM → codex team/third (never `default`) → grok. An ops value: `eln ops-value set 'brain-door.yaml#roles.implement.order' …`.
+  # over_pace_last = a payer burning faster than its window goes after the others · signin_required = an unmeasured sign-in is not «can».
+  # codex_effort = how hard codex thinks on a mission that must finish the job. Its own default for terra is low: the same repair ended
+  # after about a minute with nothing changed on low and on medium, and was finished, tested and committed on high (12-22, one run each).
+  implement:       { order: 'gemini-acp-medium, claude-acp, glm, terra-team, terra-third, grok', over_pace_last: true, signin_required: true, rank: fit, codex_effort: high }
+  hand-hard:       { use: hand-hard, signin_required: true }
+  hand-medium:     { use: hand-medium, signin_required: true }
+  hand-easy:       { use: hand-easy, signin_required: true }
   review:          { use: review }
   autopsy:         { grade: brain-high }
   decompose:       { grade: brain-high }
   goal-authoring:  { grade: brain-high }
   elan:            { grade: brain-high }
   voice:           { grade: brain-base }
+  # RELEASE-NOTES-BRAIN-DOOR: a hard release step — several subscriptions, never codex `default` (12-22 CEO: its use spends credits).
+  release-notes:   { order: 'gemini-acp-medium, claude-acp, terra-team, terra-third, grok', over_pace_last: true, signin_required: true }

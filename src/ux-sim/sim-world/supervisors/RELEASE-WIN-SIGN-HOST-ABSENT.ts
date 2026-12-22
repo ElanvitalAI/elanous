@@ -10,6 +10,7 @@ import { decodePowerShellCommand, runDesktopWinSign, windowsSignPolicy, type Win
 import { fakeScp } from '../../../../scripts/release-loop/desktop-win-sign-scp.fixture.js';
 import { runWindowsFeedNode } from '../../../../scripts/release-loop/desktop-win-feed-stage.js';
 import { loadFeedPolicy, runDesktopFeedGraphNode } from '../../../../scripts/release-loop/desktop-feed-publish.js';
+import { checkPlatformFeed } from '../../../../scripts/release-loop/release-feed-check.js';
 import { finishNode, type CommandRunner } from '../../../../scripts/release-loop/node-verdict.js';
 import type { SimWorldScenario } from '../types.js';
 
@@ -106,7 +107,8 @@ Succeeded`) };
       generation += 1;
       return ok();
     };
-    const cdn = async (url: URL, init?: RequestInit) => {
+    const cdn = async (target: Parameters<typeof fetch>[0], init?: RequestInit) => {
+      const url = new URL(target instanceof Request ? target.url : target);
       const base = new URL(feed.public_feed_base).href;
       assert.ok(url.href.startsWith(base), 'the CDN read stays on the feed base');
       const body = objects.get(feed.feed_prefix + decodeURIComponent(url.href.slice(base.length)));
@@ -135,6 +137,8 @@ Succeeded`) };
       build: runDesktopBuild,
       sign: context => runDesktopWinSign(context, { run, facts: { hosts: [] } as never }),
       feed: (context, options) => runWindowsFeedNode(context, { ...options, run, trustedKeys, fetchFeed: cdn, verifier, publishGraphDeps: publishGraph(feed) }),
+      // The Mac build failed (rc 1 above) and the feed has no darwin row. The Windows publish still ends as a normal publish.
+      checkWindowsFeed: v => checkPlatformFeed('win32', v, feed, cdn, trustedKeys),
     };
     const visit = (id: string) => runDailyDesktop([id, version, prepared, cut], join(root, id + '.receipt.json'), deps);
     await assert.rejects(visit(sign), /lease-setup-failed/);
@@ -151,6 +155,7 @@ Succeeded`) };
     const pointer = JSON.parse(objects.get(feed.feed_prefix + 'pointer.json')!.toString());
     assert.equal(pointer.channels.stable.win32.version, version);
     assert.equal(pointer.channels.stable.win32.sha256, sha256);
+    assert.equal(pointer.channels.stable.darwin, undefined);
     assert.equal(feedNodes.at(-1)?.node, 'verify-cdn');
     ctx.recorder.event('release.windows-lease', { version, stops, builds });
     return { ok: true };

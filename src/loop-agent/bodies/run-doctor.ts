@@ -31,7 +31,10 @@ import { admittedPregateHosts, pregateLane, readJsonlFile, scanPregateLane, scan
 import { pregateFailedStage } from '../../kit/failure-class/pregate.js';
 import { tryLoadPipelineCheckPolicy } from '../../kit/pipeline-check/index.js';
 import { readPipelineReading, type PipelineReading } from '../../kit/pipeline-check/owner-contract.js';
+import { readTailRows } from '../../kit/pipeline-check/probes.js';
+import { opsNumber } from '../../kit/ops-values/reader.js';
 import { pn } from '../policy-context.js';
+import { restartHold } from '../../kit/stall-elan/restart-hold.js';
 import { deskRepeatDiagnosis, type RepeatedWhy } from '../../kit/gate-desk/index.js';
 import { LOOP_CASE_DOMAIN, liveLoopDeps, loopCardBody, loopCardKey, loopDecision, loopFactLine, loopTarget, reconcileLoopCases, type LoopExceptionDeps, type LoopFault, type LoopScan } from './loop-exceptions.js';
 import { attemptsOf, moveCase, noteCase, readCases, type Case } from '../../kit/case-ledger/index.js';
@@ -70,7 +73,7 @@ const CAPSULE_OUTAGE = 'pipeline:capsules-zero';
 
 type ReadHandScreens = (addresses: readonly string[], concurrency?: number) => Promise<ReadonlyMap<string, string | null>>;
 
-interface RedGateScan {
+interface EvidenceScan {
   remainingMs(): number;
   marks: Record<string, string>;
 }
@@ -78,6 +81,7 @@ interface RedGateScan {
 type SpawnReceipt = (command: string, args: string[], options: SpawnSyncOptionsWithStringEncoding) =>
   Pick<SpawnSyncReturns<string>, 'status' | 'stdout' | 'error'>;
 
+const RUN_PENDING = 'pending:run-ledgers';
 const RED_PENDING = 'pending:red-receipts';
 const RED_FACTS = 'red:receipt-facts';
 const STALL_PENDING = 'pending:stall-screens';
@@ -86,10 +90,10 @@ export interface RunDoctorDeps {
   pipeline?(now: Date): PipelineReading | null;
   monotonicNow?(): number;
   readHandScreen?(address: string): Promise<string | null>;
-  redGates(now: Date, scan: RedGateScan): RedGate[] | null;
+  redGates(now: Date, scan: EvidenceScan): RedGate[] | null;
   /** PRs with any PREGATE-GREEN, with the newest GREEN time (null = unknown). */
   greens(now: Date): Map<number, number> | null;
-  failedRuns(now: Date): FailedRun[] | null;
+  failedRuns(now: Date, scan?: EvidenceScan): FailedRun[] | null;
   hosts(): string[];
   planningHosts?(now: Date): readonly string[];
   /** A pregate for this head is running now (inflight lock with a live pid). */
@@ -155,6 +159,8 @@ export interface RunDoctorDeps {
     signatures?(): import('../../kit/tab-health/index.js').ScreenSignatures | null;
     restart(seat: string, address: string, now: Date): Promise<{ ok: boolean; line: string }>;
     restartZombie?(seat: string, address: string): Promise<{ ok: boolean; line: string }>;
+    /** Why this hand must not be restarted now (kit/stall-elan/restart-hold) · null = it may · absent = no such guard. */
+    restartHold?(facts: { nowMs: number; working: boolean }): string | null;
     release(seat: string, cell: string): { ok: boolean; line: string };
     releaseZombie?(seat: string, cell: string, now: Date): { ok: boolean; line: string };
     quarantine?(seat: string, now: Date): boolean;
@@ -206,7 +212,7 @@ const DOCTOR_SYMPTOM_FOR: ReadonlyArray<[RegExp, string]> = [
   [/provider|auth/u, 'needs-owner'], [/evidence-uncovered/u, 'not-grounded'],
 ];
 
-export function liveDeps(stateRoot: string, address = 'RUN-DOCTOR', io: { seatRoot?: string; spawnReceipt?: SpawnReceipt } = {}): RunDoctorDeps {
+export function liveDeps(stateRoot: string, address = 'RUN-DOCTOR', io: { seatRoot?: string; spawnReceipt?: SpawnReceipt; readRunRows?: typeof readTailRows } = {}): RunDoctorDeps {
   const seat = io.seatRoot ?? seatStateRoot();
   const home = agentHome(stateRoot, 'run-doctor');
   const diagPath = join(home, 'diagnoses.jsonl');
@@ -257,12 +263,15 @@ export function liveDeps(stateRoot: string, address = 'RUN-DOCTOR', io: { seatRo
       let previous = new Map<string, ReceiptFacts>();
       try { previous = new Map(JSON.parse(marks[RED_FACTS] ?? '[]') as Array<[string, ReceiptFacts]>); } catch { /* rebuild */ }
       const pending = new Set((marks[RED_PENDING] ?? '').split('\n'));
-      const candidates = [...reds.filter(s => pending.has(s.id)), ...reds.filter(s => !pending.has(s.id))];
+      delete marks['doctor:missing-head'];
+      const byId = new Map(reds.map(s => [s.id, s]));
+      const candidates = [...pending].flatMap(id => byId.get(id) ?? []).concat(reds.filter(s => !pending.has(s.id)));
       const next = new Map<string, ReceiptFacts>();
       const deferred: string[] = [];
       const result: RedGate[] = [];
       const requestMs = pn('red_receipt_timeout_sec') * 1000; // not-policy: unit conversion
       for (const s of candidates) {
+        if (!s.head.trim()) { marks['doctor:missing-head'] = s.id; continue; }
         const key = JSON.stringify([s.dir, s.at]);
         const timeout = Math.floor(Math.min(remainingMs(), requestMs));
         // a fact cached before the light receipt.json was readable (tar only · empty facts) is read again — the plain read is cheap (review r1)
@@ -287,8 +296,18 @@ export function liveDeps(stateRoot: string, address = 'RUN-DOCTOR', io: { seatRo
       for (const s of g) if (s.pr !== null && (m.get(s.pr) ?? 0) < s.at) m.set(s.pr, s.at);
       return m;
     },
-    failedRuns(now) {
-      const runs = scanRunLedgers(join(stateRoot, 'run-ledger'), now.getTime() - pn('window_h') * 3_600_000);
+    failedRuns(now, scan) {
+      const bytes = opsNumber('run-doctor-observe.yaml#ledger_tail_bytes', stateRoot);
+      const runs = scanRunLedgers(join(stateRoot, 'run-ledger'), now.getTime() - pn('window_h') * 3_600_000, undefined, {
+        pending: JSON.parse(scan?.marks[RUN_PENDING] ?? '[]'),
+        hasTime: () => tickHasTime() && (!scan || scan.remainingMs() > 0),
+        read: path => (io.readRunRows ?? readTailRows)(path, bytes),
+        checkpoint(names) {
+          if (!scan) return;
+          if (names.length) scan.marks[RUN_PENDING] = JSON.stringify(names);
+          else delete scan.marks[RUN_PENDING];
+        },
+      });
       if (!runs) return null;
       return runs.filter(r => r.terminal?.failed && Date.parse(r.terminal.at) >= now.getTime() - pn('window_h') * 3_600_000)
         .map(r => ({ runId: r.runId, graphId: r.graphId, at: r.terminal!.at, ...runFailureEvidence(r), stage: r.stage }));
@@ -437,6 +456,8 @@ export function liveDeps(stateRoot: string, address = 'RUN-DOCTOR', io: { seatRo
         const r = await th.restart(seatId, { seat: seatId, reasons: ['old-build'], working: false, session: null, pane: paneAddress, cls: 'stale-build' }, now);
         return { ok: r.ok, line: `${r.mode ? `${r.mode} · ` : ''}${r.line}` };
       },
+      // els rows carry neither the last key nor an attach time, so a person at the pane is unknown and the restart waits (HAND-RESTART-SEES-PERSON).
+      restartHold: facts => restartHold(facts, { quietStartMin: pn('restart_quiet_start_kst_min'), quietEndMin: pn('restart_quiet_end_kst_min'), personQuietMin: pn('restart_person_quiet_min') }),
       async restartZombie(seat, pane) {
         const { restartHandSession } = await import('../v3/tab-health-kind.js');
         return restartHandSession(seat, pane);
@@ -511,7 +532,9 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
   const clock = deps.monotonicNow ?? (() => performance.now());
   const accountability = new WeakMap<BodyCtx, { readings: readonly KpiReading[]; organs: Readonly<Record<string, string>>; demand: number | null; kpi: number | null }>();
   const startedAt = new WeakMap<BodyCtx, number>();
-  const makeBudget = (key: string, startedMs = clock()) => budget(key, { [key]: pn(key) }, { clock, startedMs });
+  const makeBudget = (key: string, startedMs = clock()) => budget(key, { [key]: Math.max(0, pn(key)) }, { clock, startedMs });
+  const history = new WeakMap<BodyCtx, { diagnosed: Set<string>; retried: Set<string> }>();
+  const observedRuns = new WeakMap<BodyCtx['state'], Map<string, FailedRun>>();
   const observedReds = new WeakMap<BodyCtx['state'], Map<string, RedGate>>();
   const stallScreenPath = join(agentHome(env.stateRoot, env.card.id), 'stall-screen-batch.json');
   const queue = repairQueue(env.stateRoot, deps);
@@ -647,7 +670,7 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
     let views: readonly HandView[] | null = null; let policy: HandStallPolicy;
     try { policy = deps.handStall.policy(); } catch (e) { facts.push(`hand-stall.yaml 읽기 실패 — ${String(e).slice(0, 80)}`); return []; }
     const carried = new Set<string>();
-    try { views = await deps.handStall.views(ctx.now, screenBatch(ctx, STALL_PENDING, 'hand_stall_read_budget_sec', facts, carried)); } catch { views = null; }
+    try { views = await tickRead(Infinity, () => deps.handStall!.views(ctx.now, screenBatch(ctx, STALL_PENDING, 'hand_stall_read_budget_sec', facts, carried))); } catch { views = null; }
     if (!views) {
       const kpi = deps.handStall.recordKpi?.({ at: ctx.now.toISOString(), p50Min: null, over10: null, total: null, byKind: {}, handsStalledMin: null, stallToResolveP50: null, handsIdleWithWork: null });
       facts.push('손 상태 읽기 실패(모름)', kpi?.line ?? 'hand-stall-kpi 기록 장치 없음(미측정)');
@@ -788,13 +811,14 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
   const answerQuestions = async (ctx: BodyCtx, facts: string[]): Promise<{ key: string; owner: string; detail: string; refs: string[] }[]> => {
     if (!deps.handQuestions) return [];
     let read: Awaited<ReturnType<NonNullable<RunDoctorDeps['handQuestions']>>> = null;
-    try { read = await deps.handQuestions(ctx.now, screenBatch(ctx, 'pending:question-screens', 'hand_question_read_budget_sec', facts)); } catch { read = null; }
+    try { read = await tickRead(Infinity, () => deps.handQuestions!(ctx.now, screenBatch(ctx, 'pending:question-screens', 'hand_question_read_budget_sec', facts))); } catch { read = null; }
     if (!read) { facts.push('질문으로 멈춘 손 읽기 실패(모름)'); return []; }
     // work in flight elsewhere (the feature-overlap hot records not landed) — option 1 must not duplicate it
     const inFlight: InFlightWork[] = (() => { try { return [...hotRecords(deps.hot?.rows() ?? []).values()].filter(r => !r.closed).map(r => ({ cell: r.cell, pr: r.pr, seat: r.seat, files: r.actual ?? r.predicted })); } catch { return []; } })();
     const marks: Record<string, string> = ctx.state ? (ctx.state.marks ??= {}) : {};
     const cards: { key: string; owner: string; detail: string; refs: string[] }[] = []; const done: string[] = [];
     for (const q of read.questions) {
+      if (!tickHasTime()) break;
       const v = questionVerdict(q, ctx.now.getTime(), read.afterMin, inFlight);
       const key = questionIncidentKey(q.seat, q.line);
       if (v.kind === 'card') { cards.push({ key, owner: 'OP', detail: `${q.seat} 가 질문으로 멈춤 — ${v.why} · «${q.line.slice(0, 160)}» · OP 결정 후 답: els send ${q.address} "<답>"`, refs: [`loop:run-doctor`, `seat:${q.seat}`] }); continue; }
@@ -808,6 +832,7 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
     const repromptAfterMin = read.repromptAfterMin ?? read.afterMin;
     const repromptDone: string[] = []; let repromptCards = 0;
     for (const rep of reprompts) {
+      if (!tickHasTime()) break;
       const v = repromptVerdict(rep, ctx.now.getTime(), repromptAfterMin);
       const key = repromptIncidentKey(rep.seat, rep.line);
       if (v.kind === 'card') {
@@ -824,7 +849,20 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
     return cards;
   };
   const observe = async (ctx: BodyCtx): Promise<Observation> => {
-    startedAt.set(ctx, clock());
+    const start = clock();
+    startedAt.set(ctx, start);
+    const slice = makeBudget('tick_budget_sec', start);
+    const obs = await withTickBudget(slice, () => collect(ctx));
+    return slice.hasTime() && tickHasTime() ? obs : { ...obs, partial: true, kpi: null };
+  };
+  const collect = async (ctx: BodyCtx): Promise<Observation> => {
+    const phaseMs: Record<string, number> = {};
+    let last = clock();
+    const mark = (phase: string) => {
+      const now = clock();
+      phaseMs[phase] = Math.round(now - last);
+      last = now;
+    };
     const asked: string[] = [];
     if (Bun.file(join(env.stateRoot, 'failure-inbox.jsonl')).size) try {
       const { sweepFailures } = await import('../../kit/failure-inbox/index.js');
@@ -832,10 +870,13 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
       const { failureNumbers } = await import('../../kit/failure-inbox/numbers.js');
       asked.push(failureNumbers(env.stateRoot, Date.now()).line);
     } catch (error) { asked.push('RECOVERY inbox retry: ' + String(error)); }
+    mark('inbox');
     const questionCards = await answerQuestions(ctx, asked);
+    mark('questions');
     const stallFacts: string[] = [];
     reapIncident = undefined;
     const stallSubjects = await observeStalls(ctx, stallFacts);
+    mark('hands');
     const coachFacts: string[] = [];
     if (deps.coaching && tickHasTime()) {
       try {
@@ -859,7 +900,9 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
         coachFacts.push(`코치·폭증 진단 실패 — ${String(e).slice(0, 80)}`);
       }
     }
-    const obs = observeSync(ctx);
+    mark('coaching');
+    const obs = observeSync(ctx, mark);
+    mark('otherEvidence');
     let boardStallSummary: StallSummary | null = null;
     try { if (deps.stalledHands && tickHasTime()) boardStallSummary = await tickRead(Infinity, () => deps.stalledHands!(ctx.now)); } catch { boardStallSummary = null; }
     const boardStallFacts = boardStallSummary ? [boardStallSummary.summaryLine] : deps.stalledHands ? ['멈춘 손 상태 관측 실패(모름)'] : [];
@@ -867,7 +910,7 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
     // COS-LOOP-V4: a stopped loop agent (threads or stall_watch) is the run doctor's case — one incident per agent (merged while open)
     const loopStallCards: NonNullable<Observation['incidents']>[number][] = [];
     if (reapIncident) loopStallCards.push({ key: 'stuck-hand-reap', owner: 'RUN-DOCTOR', severity: 'P0', refs: ['act:stuck-hand-reap'], detail: reapIncident });
-    if (deps.loopStalls) {
+    if (deps.loopStalls && tickHasTime()) {
       const ls = deps.loopStalls(ctx.now);
       if (ls === null) stallFacts.push('루프 에이전트 틱 정지 점검 실패(모름)');
       else if (ls.length) {
@@ -877,7 +920,7 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
       }
     }
     // RUN-DOCTOR-BLOCKS-SELF-HEAL: open cell blocks → their healer (kit/block-heal · one fact line per tick)
-    if (deps.blockHeal) {
+    if (deps.blockHeal && tickHasTime()) {
       let bh: { readonly line: string; readonly acted: number } | null = null;
       try { bh = deps.blockHeal(ctx.now); } catch { bh = null; }
       stallFacts.push(bh ? bh.line : '막힌 칸 자가 치유 읽기 실패(모름)');
@@ -900,6 +943,7 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
       }
     }
     const out: ElanObservation = { ...obs, subjects: [...obs.subjects, ...stallSubjects, ...boardStallSubjects], facts: [...obs.facts, ...asked, ...stallFacts, ...boardStallFacts, ...coachFacts], ...(extra.length || obs.incidents?.length ? { incidents: [...(obs.incidents ?? []), ...extra] } : {}), ...(elanFacet ? { elan: elanFacet } : {}) };
+    mark('board');
     const selection = select(out, ctx);
     plans.set(ctx, selection);
     const epNow = elanPolicy();
@@ -950,7 +994,8 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
     const awaiting = Object.keys(JSON.parse(ctx.state.marks?.['doctor:open'] ?? '{}')).length;
     if (awaiting) facts.push(`Missions awaiting termination evidence: ${awaiting}`);
     if (!censusComplete) facts.push('Recovery ratio unknown because the worker census is incomplete.');
-    const withSelection: ElanObservation = { ...out, ...(elanFacet ? { elan: elanFacet } : {}), facts: [...facts, ...out.facts] };
+    mark('selection');
+    const withSelection: ElanObservation = { ...out, phaseMs, ...(elanFacet ? { elan: elanFacet } : {}), facts: [...facts, ...out.facts] };
     return epNow ? elanContract(withSelection, ctx) : withSelection;
   };
   /** RUN-DOCTOR-FULL-ELAN — the «엘란 지능 계약» for this tick: every KPI in breach gets an action record or a «missing organ»
@@ -982,7 +1027,7 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
   };
   // One diagnosis per observed outage. A missing or stale sample cannot close the episode.
   let capsuleOutage: Subject | null = null;
-  const observeSync = (ctx: BodyCtx): Observation => {
+  const observeSync = (ctx: BodyCtx, mark: (phase: string) => void): Observation => {
     const nowMs = ctx.now.getTime();
     let reds: RedGate[] | null = null;
     let greens: Map<number, number> | null = null;
@@ -993,20 +1038,30 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
     const marks = (ctx.state.marks ??= {});
     const pending = new Set((marks[RED_PENDING] ?? '').split('\n'));
     const scan = makeBudget('tick_budget_sec', startedAt.get(ctx));
-    try { reds = deps.redGates(ctx.now, { marks, remainingMs: () => tickTimeoutMs(scan.remainingMs()) }); } catch (e) { readErrors.push(`redGates: ${e instanceof Error ? e.message : String(e)}`); }
-    try { greens = deps.greens(ctx.now); } catch (e) { readErrors.push(`greens: ${e instanceof Error ? e.message : String(e)}`); }
-    try { runs = deps.failedRuns(ctx.now); } catch (e) { readErrors.push(`failedRuns: ${e instanceof Error ? e.message : String(e)}`); }
     try { diagRows = deps.diagnoses(); } catch (e) { readErrors.push(`diagnoses: ${e instanceof Error ? e.message : String(e)}`); }
     try { retryRows = deps.retries(); } catch (e) { readErrors.push(`retries: ${e instanceof Error ? e.message : String(e)}`); }
+    mark('history');
+    const runSlice = makeBudget('run_ledger_budget_sec');
+    try { if (tickHasTime()) runs = deps.failedRuns(ctx.now, { marks, remainingMs: () => tickTimeoutMs(runSlice.remainingMs()) }); }
+    catch (e) { readErrors.push(`failedRuns: ${e instanceof Error ? e.message : String(e)}`); }
+    observedRuns.set(ctx.state, new Map((runs ?? []).map(r => [`run:${r.runId}`, r])));
+    mark('runLedgers');
+    try { if (tickHasTime()) greens = deps.greens(ctx.now); } catch (e) { readErrors.push(`greens: ${e instanceof Error ? e.message : String(e)}`); }
+    mark('greenGates');
+    try { if (tickHasTime()) reds = deps.redGates(ctx.now, { marks, remainingMs: () => tickTimeoutMs(scan.remainingMs()) }); } catch (e) { readErrors.push(`redGates: ${e instanceof Error ? e.message : String(e)}`); }
+    mark('redGates');
     const diagnosed = new Set(diagRows.map(d => d.id));
     const retried = new Set(retryRows.map(r => r.key));
+    if (!readErrors.length) history.set(ctx, { diagnosed, retried });
     const subjects: Subject[] = []; const facts: string[] = []; const patterns: { key: string; lesson: string }[] = [];
+    if (marks[RUN_PENDING]) facts.push('Run ledger scan deferred to the next tick.');
+    if (marks['doctor:missing-head']) facts.push(`Unreadable PR head: ${marks['doctor:missing-head']}`);
     if (readErrors.length) facts.push(`관측·설정 읽기 실패(${readErrors.join('; ').slice(0, 160)})`);
     const deferred = (marks[RED_PENDING] ?? '').split('\n').filter(Boolean);
     if (deferred.length) facts.push(`RED 영수증 ${reds?.length ?? 0}건 읽음 · 시간 예산으로 ${deferred.length}건 이월`);
     observedReds.set(ctx.state, new Map((reds ?? []).map(g => [`red:${g.id}`, g])));
     let kpi: number | null = null;
-    if (reds && greens && !deferred.length) {
+    if (reds && greens && !deferred.length && !marks['doctor:missing-head']) {
       // Keep the first unresolved RED even after it leaves the receipt window.
       const first = new Map<number, number>(JSON.parse(marks['doctor:open-red'] ?? '[]'));
       for (const g of reds) if (g.pr !== null && (!first.has(g.pr) || first.get(g.pr)! > g.at)) first.set(g.pr, g.at);
@@ -1020,7 +1075,7 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
       facts.push(`RED ${reds.length}(PR ${first.size}) · 재성공 ${recovered}/${settled.length} (창 ${pn('window_h')}h · 1h 지난 것)`);
     } else if (!reds || !greens) facts.push(`pregate 증거 읽기 실패(${reds ? '' : 'RED '}${greens ? '' : 'GREEN'}) — 모름`);
     capsuleOutage = null;
-    if (deps.pipeline) {
+    if (deps.pipeline && tickHasTime()) {
       const reading = deps.pipeline(ctx.now);
       const ready = reading?.measures.conductor_queue;
       const capsules = reading?.measures.capsules;
@@ -1060,7 +1115,7 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
     } else facts.push('런 원장 읽기 실패(모름)');
     // LOOP-EXCEPTION-WATCH: trigger runs in `exception` (retry once · card the owner with the reason)
     loops = new Map(); liveFaults = new Set(); cases = []; lastLoopScan = null;
-    if (deps.loops) {
+    if (deps.loops && tickHasTime()) {
       const lf = deps.loops.faults(ctx.now);
       lastLoopScan = lf;
       if (lf?.stormError) facts.push(`Retry storm patrol failed: ${lf.stormError}`);
@@ -1090,7 +1145,7 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
       }
     }
     // WORKSPACE-BY-NEED ④: one GATE-DESK failure reason repeating is one incident (a diagnosis card with the reason) — not N silent rows.
-    if (deps.deskRepeats) {
+    if (deps.deskRepeats && tickHasTime()) {
       const reps = deps.deskRepeats(ctx.now);
       if (reps === null) facts.push('GATE-DESK 작업 원장 읽기 실패(모름)');
       else {
@@ -1104,7 +1159,7 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
     }
     // ③(b) overlap while implementing: the record's real files vs the earlier in-flight PRs (kit/feature-overlap/hot-record).
     hotAlerts = new Map();
-    if (deps.hot) {
+    if (deps.hot && tickHasTime()) {
       try {
         for (const a of doctorAlerts(deps.hot.rows())) {
           hotAlerts.set(`hot:${a.cell}`, a);
@@ -1115,17 +1170,18 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
     }
     // patterns: one per class per tick (the runtime counts ticks, not rows)
     const seen = new Set<string>();
-    return { kpi, subjects, facts, ...(deferred.length ? { partial: true as const } : {}), ...(readErrors.length ? { unreadable: readErrors.join('; ').slice(0, 200) } : {}), patterns: patterns.filter(p => (seen.has(p.key) ? false : (seen.add(p.key), true))) };
+    return { kpi, subjects, facts, ...(deferred.length || marks[RUN_PENDING] || marks['doctor:missing-head'] ? { partial: true as const } : {}), ...(readErrors.length ? { unreadable: readErrors.join('; ').slice(0, 200) } : {}), patterns: patterns.filter(p => (seen.has(p.key) ? false : (seen.add(p.key), true))) };
   };
 
   const select = (obs: Observation, ctx: BodyCtx) => {
-    let diagRows: DiagnosisRow[] = [];
-    let retryRows: RetryRow[] = [];
     let readWarn: string | undefined;
-    try { diagRows = deps.diagnoses(); } catch (e) { readWarn = `diagnoses read failed: ${String(e).slice(0, 80)}`; }
-    try { retryRows = deps.retries(); } catch (e) { readWarn = readWarn ?? `retries read failed: ${String(e).slice(0, 80)}`; }
-    const diagnosed = new Set(diagRows.map(d => d.id));
-    const retried = new Set(retryRows.map(r => r.key));
+    const snapshot = history.get(ctx);
+    const diagnosed = snapshot?.diagnosed ?? new Set<string>();
+    const retried = snapshot?.retried ?? new Set<string>();
+    if (!snapshot) {
+      try { for (const row of deps.diagnoses()) diagnosed.add(row.id); } catch (e) { readWarn = `diagnoses read failed: ${String(e).slice(0, 80)}`; }
+      try { for (const row of deps.retries()) retried.add(row.key); } catch (e) { readWarn ??= `retries read failed: ${String(e).slice(0, 80)}`; }
+    }
     const reds = observedReds.get(ctx.state);
     const registered = (action: string) => Object.hasOwn(actions, action) && ctx.card.rights.actions.includes(action);
     let hosts: readonly string[] | undefined;
@@ -1148,12 +1204,15 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
     const marks: Record<string, string> = ctx.state?.marks ?? {};
     let stallPolicy: HandStallPolicy | null = null;
     try { stallPolicy = deps.handStall?.policy() ?? null; } catch { stallPolicy = null; }
+    const restartsHeld: Record<string, string> = {};
     for (const s of obs.subjects) {
       if (s.kind.startsWith('stall-')) {
         const st = stalls.get(s.id);
         // RUN-DOCTOR-FULL-ELAN: an Elan row takes the Elan ladder (host down · stale build · provider error · approval fence)
         const er = st ? elanRows.get(st.seat.toUpperCase()) : undefined; const ep = er ? elanPolicy() : null;
         const step = st && stallPolicy ? (er && ep ? elanRule(er, st, ctx.now.getTime(), stallPolicy, marks, ep) : stallStep(st, ctx.now.getTime(), stallPolicy, marks)) : null;
+        const hold = step?.action === 'restart-hand' ? restartHeld(s.id, ctx.now) : null;
+        if (hold) { restartsHeld[s.id] = hold; continue; }
         if (step) (er?.elanKind === 'zombie-working' && step.action === 'release-lease' ? urgent : ELAN_REPAIRS.has(step.action) ? repairs : cards).push({ action: step.action, target: s.id, why: step.why });
         continue;
       }
@@ -1179,6 +1238,8 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
       }
       if (!diagnosed.has(s.id)) cards.push({ action: 'diagnose', target: s.id, why: s.summary });
     }
+    if (Object.keys(restartsHeld).length) marks['doctor:restart-held'] = JSON.stringify(restartsHeld);
+    else delete marks['doctor:restart-held'];
     const retry = executableActions([...urgent, ...repairs], hasOrgan, registered);
     const retryTargets = new Set(retry.executable.filter(p => p.action === 'retry-other-host').map(p => p.target));
     const rest = executableActions(cards.filter(p => p.action !== 'diagnose' || !retryTargets.has(p.target)), hasOrgan, registered);
@@ -1214,6 +1275,11 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
     return r;
   };
   /** RUN-DOCTOR-FULL-ELAN rungs: the ledger row first (fail-closed like stallDone) · then the mark for this wait. */
+  /** Why this hand may not be restarted now (a zombie's «working» screen is not a running turn). */
+  const restartHeld = (target: string, now: Date): string | null => {
+    const st = stalls.get(target);
+    return st ? deps.elan?.restartHold?.({ nowMs: now.getTime(), working: st.kind !== 'zombie-working' && elanRows.get(st.seat.toUpperCase())?.kind === 'working' }) ?? null : null;
+  };
   const elanDone = (ctx: BodyCtx, s: HandStall, action: string, r: { ok: boolean; line: string }, owner?: string): { ok: boolean; line: string } => {
     try { deps.handStall?.record({ at: ctx.now.toISOString(), seat: s.seat, kind: s.kind, action, ok: r.ok, line: r.line.slice(0, 200), ...(owner ? { owner } : {}) }); }
     catch (error) { return { ok: false, line: `${r.line} — 영수 쓰기 실패(${(error instanceof Error ? error.message : String(error)).slice(0, 120)})` }; }
@@ -1310,6 +1376,9 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
         const s = stalls.get(target);
         if (!s || !deps.elan) return { ok: false, line: `${target}: 방금 관측에서 옛 판 손이 아니다` };
         const elan = deps.elan;
+        // the door itself holds: a brain substitute, a readback retry or a voice turn reaches this action without the plan's check
+        const hold = restartHeld(target, ctx.now);
+        if (hold) return { ok: false, line: `${s.seat} 재기동 보류 — ${hold}` };
         const lease = await withHandActionLease(env.stateRoot, s.seat, ctx.now, () => (
           s.kind === 'zombie-working' && elan.restartZombie ? elan.restartZombie(s.seat, s.address) : elan.restart(s.seat, s.address, ctx.now)
         ).catch((e: unknown) => ({ ok: false, line: String(e).slice(0, 120) })));
@@ -1441,7 +1510,7 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
             const g = observedReds.get(ctx.state)?.get(target);
             if (g) { d = diagnoseRed(g); subject = `#${g.pr ?? '?'} ${g.head.slice(0, 12)} @${g.host} ${g.stage}`; }
           } else if (target.startsWith('run:')) {
-            const r = deps.failedRuns(ctx.now)?.find(x => `run:${x.runId}` === target);
+            const r = observedRuns.get(ctx.state)?.get(target);
             if (r) { d = diagnoseRun(r); subject = `${r.graphId} ${r.runId}`; runFound = r; }
           } else if (target.startsWith('desk:')) {
             const r = deps.deskRepeats?.(ctx.now)?.find(x => `desk:${createHash('sha256').update(x.why).digest('hex').slice(0, 12)}` === target);

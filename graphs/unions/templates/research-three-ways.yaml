@@ -1,0 +1,16 @@
+# One question read from three sides, then one report.
+apiVersion: elanous/v1
+kind: Union
+metadata: { name: research-three-ways }
+spec:
+  goal: Replaced by the mission.
+  scope: { paths: [.], risk: low }
+  bodies:
+    reader: { needs: { verbs: [research], level: L1, brain: fast }, only: [subagent, child-harness] }
+    writer: { needs: { verbs: [decide], level: L0, brain: deep } }
+  topology:
+    pattern: map-reduce
+    map: { body: reader, over: { items: [what exists today, what others do, what can go wrong] }, shardSize: 1 }
+    reduce: { body: writer, strategy: aggregate }
+  placement: { spread: { minHosts: 2 } }
+  output: { kind: report }

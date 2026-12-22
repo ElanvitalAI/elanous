@@ -7,6 +7,7 @@ import { liveBindingContext } from '../../land-graph/pr-binding.js';
 import { liveSecurityReviewState } from '../../land-graph/security-review-policy.js';
 import { simSceneIndex } from '../requirement-judge/sim-evidence-scenes.js';
 import { contractReviewAtLanded, reviewCarryDoor } from '../requirement-judge/contract-review.js';
+import { readMeta } from './meta-batch.js';
 import { loadPrFactsCachePolicy, prFactsCacheRulesHash, signingCache } from './sign-cache.js';
 
 /** Shared source projection: the judge reads generations; the executor snapshots mutable evidence for a body. */
@@ -29,6 +30,7 @@ export function liveFactsSources(stateRoot: string, version: string, items = lis
   const sources: CollectorDeps = {
     signingCache: cache,
     merged, landedHead: landed, cacheDir: butlerHome(stateRoot),
+    mergedHead: pr => readMeta(join(butlerHome(stateRoot), 'pr-meta.json'))[String(pr)]?.head ?? null,
     cells: items, pipelineCells: binding.pipeline!, ...(binding.trail ? { trail: binding.trail } : {}),
     prMeta: () => null,
     deferMissingMeta: true,

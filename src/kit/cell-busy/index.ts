@@ -15,6 +15,8 @@
  */
 import { readFileSync } from 'node:fs';
 import { parse } from 'yaml';
+import type { GoalContract } from '../goal-contract/index.js';
+import { builtScenes } from './main-scenes.js';
 
 export interface CellBusyPolicy {
   readonly claimExpireMin: number;
@@ -187,6 +189,10 @@ export interface CellBusyFacts {
   /** CELL-CLAIM-BLOCKS-FLEET-PICK C2: board·cell (leaseKey) → its live writer lease (the claim's lease row · a hand's pull) —
    *  liveLeasesByCell · a lease of the same cell id on another board never applies (#46614 r1 core 2) */
   readonly leases?: ReadonlyMap<string, CellLease>;
+  /** the green proof scenes main has (mainSceneIds) · absent = not read, nothing is held for it */
+  readonly mainScenes?: ReadonlyMap<string, string>;
+  /** is this pull request on main · absent = not known, so no pull request counts as landed */
+  readonly merged?: (pr: number) => boolean;
 }
 /** A live writer lease on a cell: who · since when (its last receipt or its start). */
 export interface CellLease { readonly seat: string; readonly at: string }
@@ -216,7 +222,8 @@ export function liveLeasesByCell(rows: readonly LeaseRowLike[], nowMs: number, s
 }
 export interface BusyCell { readonly id: string; readonly owner?: string | null; readonly evidence?: string | null; readonly claim?: CellClaim | null;
   /** the board the cell is on — the lease check reads this board's lease only · absent = no lease check */
-  readonly version?: string }
+  readonly version?: string;
+  readonly contract?: GoalContract | null }
 
 /** Why a cell is busy (a live claim · an open PR), or null = free to place. `exceptSeat` = the caller's own claim / nothing to skip. */
 export function cellBusyWhy(cell: BusyCell, facts: CellBusyFacts, p: CellBusyPolicy, exceptSeat?: string): string | null {
@@ -231,6 +238,8 @@ export function cellBusyWhy(cell: BusyCell, facts: CellBusyFacts, p: CellBusyPol
   const prs = new Set(facts.openByCell?.get(cell.id) ?? []);
   if (p.evidencePr && facts.openNumbers) for (const n of evidencePrNumbers(cell.evidence)) if (facts.openNumbers.has(n)) prs.add(n);
   if (prs.size) return `open PR ${[...prs].sort((a, b) => a - b).map(n => `#${n}`).join(' ')}`;
+  const built = facts.mainScenes ? builtScenes(cell.contract, facts.mainScenes, evidencePrNumbers(cell.evidence).some(n => facts.merged?.(n))) : null;
+  if (built) return `already on main, check it: run ${built.slice(0, 3).join(' ')} and close the cell with its result`;
   return null;
 }
 

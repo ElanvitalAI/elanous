@@ -1,0 +1,9 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-BROWSER-VOICE-COMMAND-BROWSER-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-BROWSER-VOICE-COMMAND-BROWSER-PROOF.ts
+  - id: BROWSER-VOICE-PARTIAL-ASSISTANT
+    module: src/ux-sim/sim-world/supervisors/GOAL-BROWSER-VOICE-COMMAND-BROWSER-PROOF.ts
+  - id: BROWSER-VOICE-AMBIENT-RECOVERY
+    module: src/ux-sim/sim-world/supervisors/GOAL-BROWSER-VOICE-COMMAND-BROWSER-PROOF.ts

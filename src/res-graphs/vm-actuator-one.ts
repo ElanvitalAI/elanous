@@ -113,6 +113,44 @@ export function loadVmActuatorPolicy(path = vmActuatorPolicyPath()): VmActuatorP
   return parseVmActuatorPolicy(readFileSync(path, 'utf8'));
 }
 
+export interface DrainStopPolicy {
+  readonly maxAttempts: number;
+  readonly backoffMin: number;
+  readonly incident: {
+    readonly owner: string;
+    readonly coordinator: string;
+    readonly severity: string;
+  };
+}
+
+/** Strict YAML parser for `drain_stop:` in graphs/policies/vm-actuator.yaml. */
+export function parseDrainStopPolicy(text: string): DrainStopPolicy {
+  const raw = parseYaml(text) as Record<string, unknown> | null;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('vm-actuator policy: root must be a mapping');
+  const ds = raw.drain_stop as Record<string, unknown> | undefined;
+  if (!ds || typeof ds !== 'object' || Array.isArray(ds)) throw new Error('vm-actuator policy: missing drain_stop');
+  const inc = ds.incident as Record<string, unknown> | undefined;
+  if (!inc || typeof inc !== 'object' || Array.isArray(inc)) throw new Error('vm-actuator policy: missing drain_stop.incident');
+  const reqStr = (obj: Record<string, unknown>, key: string, path: string): string => {
+    const v = obj[key];
+    if (typeof v !== 'string' || !v.trim()) throw new Error(`vm-actuator policy: invalid ${path}`);
+    return v.trim();
+  };
+  return {
+    maxAttempts: reqNumber(ds, 'max_attempts', 'drain_stop.max_attempts', 1),
+    backoffMin: reqNumber(ds, 'backoff_min', 'drain_stop.backoff_min', 1),
+    incident: {
+      owner: reqStr(inc, 'owner', 'drain_stop.incident.owner'),
+      coordinator: reqStr(inc, 'coordinator', 'drain_stop.incident.coordinator'),
+      severity: reqStr(inc, 'severity', 'drain_stop.incident.severity'),
+    },
+  };
+}
+
+export function loadDrainStopPolicy(path = vmActuatorPolicyPath()): DrainStopPolicy {
+  return parseDrainStopPolicy(readFileSync(path, 'utf8'));
+}
+
 export interface VmDemandSignal {
   readonly waiters: number;
   readonly localFreeSlots: number;

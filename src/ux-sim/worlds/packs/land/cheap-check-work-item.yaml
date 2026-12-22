@@ -1,0 +1,9 @@
+schema: 1
+world: land
+scenarios:
+  - id: CHEAP-CHECK-WORK-ITEM-REVIEWED
+    module: src/ux-sim/sim-world/land/cheap-check-work-item.ts
+  - id: CHEAP-CHECK-WORK-ITEM-UNREVIEWED
+    module: src/ux-sim/sim-world/land/cheap-check-work-item.ts
+  - id: CHEAP-CHECK-WORK-ITEM-AMBIGUOUS
+    module: src/ux-sim/sim-world/land/cheap-check-work-item.ts

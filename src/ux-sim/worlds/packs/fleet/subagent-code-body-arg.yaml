@@ -1,0 +1,19 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: SUBAGENT-CODE-BODY-ARG-ONE-RUN
+    module: src/ux-sim/sim-world/fleet/subagent-code-body-arg.ts
+  - id: SUBAGENT-CODE-BODY-ARG-PHASES
+    module: src/ux-sim/sim-world/fleet/subagent-code-body-arg.ts
+  - id: SUBAGENT-CODE-BODY-ARG-ONE-NODE
+    module: src/ux-sim/sim-world/fleet/subagent-code-body-arg.ts
+  - id: SUBAGENT-CODE-BODY-ARG-NO-ASKS-LEFT
+    module: src/ux-sim/sim-world/fleet/subagent-code-body-arg.ts
+  - id: SUBAGENT-CODE-BODY-ARG-SHARED-COUNT
+    module: src/ux-sim/sim-world/fleet/subagent-code-body-arg.ts
+  - id: SUBAGENT-CODE-BODY-ARG-PLAIN-STAYS-LIGHT
+    module: src/ux-sim/sim-world/fleet/subagent-code-body-arg.ts
+  - id: SUBAGENT-CODE-BODY-ARG-REPAIR-WALL
+    module: src/ux-sim/sim-world/fleet/subagent-code-body-arg.ts
+  - id: BODY-WALKS-ALL-NODES
+    module: src/ux-sim/sim-world/fleet/subagent-code-body-arg.ts

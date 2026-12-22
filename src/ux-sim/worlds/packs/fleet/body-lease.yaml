@@ -1,0 +1,17 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: BODY-LEASE-RENEWED
+    module: src/ux-sim/sim-world/fleet/body-lease.ts
+  - id: BODY-LEASE-HQ-OUT-35
+    module: src/ux-sim/sim-world/fleet/body-lease.ts
+  - id: BODY-LEASE-WAKES-AT-40
+    module: src/ux-sim/sim-world/fleet/body-lease.ts
+  - id: BODY-LEASE-HQ-BACK
+    module: src/ux-sim/sim-world/fleet/body-lease.ts
+  - id: BODY-LEASE-OLD-BUILD
+    module: src/ux-sim/sim-world/fleet/body-lease.ts
+  - id: BODY-LEASE-MACHINE-GONE
+    module: src/ux-sim/sim-world/fleet/body-lease.ts
+  - id: BODY-LEASE-LEFT-BUT-WORKING
+    module: src/ux-sim/sim-world/fleet/body-lease.ts

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FU-RECOVERY-54DD82BEA4D667A5A31E-1315": {
+      "expect": "green",
+      "reason": "Retry reads the newly available HQ record and queues the verified open PR once.",
+      "greenSince": "2026-12-22 FU-RECOVERY-54DD82BEA4D667A5A31E-1315"
+    }
+  }
+}

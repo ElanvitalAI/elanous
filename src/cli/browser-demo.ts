@@ -1,16 +1,20 @@
-import { createHmac, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { signRecipeBody } from '../browser-shared/recipe-signing.js';
+import { readRecipe } from '../browser-shared/recipe.js';
+import { randomUUID } from 'node:crypto';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { maxSteps, pollMs, waitMs } from '../browser-shared/web-demo.js';
 import { webOrigin } from '../browser-shared/page-trust.js';
+import { debug } from '../debug/log.js';
 import { getElanousConfigDir } from '../elanous-config-dir.js';
 import { recipeSigningKey } from '../graph-runner/capability-providers/computer-use-recipe.js';
 import { acquireLockSync } from '../storage/file-lock.js';
+import { bindCompanionRecipe } from '../browser-companion/recipe-bridge.js';
 import { bindRecipeBridge } from '../tool-runtime/desktop-browser-runtimes.js';
 
 type Step = { verb: 'click' | 'type'; target: string };
-type Revision = {
+export type Revision = {
   schema: 'recipe@1'; kind: 'web'; name: string; source: 'person'; origin: string;
   revision: number; steps: Step[]; diff?: { step: number; before: Step; after: Step };
 };
@@ -18,47 +22,105 @@ export interface DemoDeps {
   root: string;
   signingKey: string;
   bindings?: () => unknown;
+  shareFetch?: (request: Request) => Promise<Response>;
 }
 function check(value: unknown, message: string): asserts value {
   if (!value) throw new Error(message);
 }
 
-export async function browserDemo(action: string, name: string, options: { instance?: string; step?: string }, deps?: DemoDeps) {
-  check(['record', 'repeat', 'correct'].includes(action) && /^[A-Za-z][\w-]*$/.test(name), 'Choose record, repeat or correct and a recipe name.');
+export async function browserDemo(action: string, name: string, options: { instance?: string; step?: string; revision?: string; companionTab?: string; sheet?: boolean; org?: string; digest?: string }, deps?: DemoDeps) {
+  check(['record', 'repeat', 'correct', 'diff', 'share', 'import'].includes(action) && /^[A-Za-z][\w-]*$/.test(name), 'Choose record, repeat, correct, diff, share or import and a recipe name.');
+  check(!options.sheet || action === 'repeat', '--sheet is only available for repeat.');
   const dir = join(deps?.root ?? getElanousConfigDir(), 'recipes', 'web');
   const path = join(dir, name + '.json');
-  const key = deps?.signingKey ?? await recipeSigningKey(action === 'record');
+  const key = deps?.signingKey ?? await recipeSigningKey(action === 'record' || action === 'import');
   check(key, 'Recipe signing key unavailable.');
-  const sign = (body: Revision) => createHmac('sha256', key).update('web-recipe/v1\0' + JSON.stringify(body)).digest('hex');
+  const sign = (body: Revision) => signRecipeBody(body, key);
   const previous = existsSync(path) ? readFileSync(path, 'utf8') : null;
   const history: { body: Revision; sig: string }[] = previous === null ? [] : JSON.parse(previous);
   check(Array.isArray(history) && history.every(({ body, sig }, i) =>
-    body.name === name && body.revision === i + 1 && sig === sign(body)), 'Invalid recipe history or signature.');
+    readRecipe(body, 'web') && body.name === name && body.revision === i + 1 && sig === sign(body)), 'Invalid recipe history or signature.');
   const base = history.at(-1)?.body;
+  if (action === 'share' || action === 'import') {
+    const { exchangeRecipe } = await import('../rtcu/recipe-share-org.js');
+    check(action === 'share' ? base : previous === null, 'Share an existing recipe or import under an unused name.');
+    const result = await exchangeRecipe(action, name, options, base, deps?.root ?? getElanousConfigDir(), deps?.shareFetch);
+    if (result.body) {
+      const body = result.body;
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
+      writeFileSync(path, JSON.stringify([{ body, sig: sign(body) }]), { flag: 'wx', mode: 0o600 });
+      debug.log('browser.demo', 'recipe-imported', { org: options.org, digest: result.digest });
+    }
+    return { org: options.org, digest: result.digest, action };
+  }
   check(action === 'record' ? previous === null : base, 'Record a new name or use an existing recipe for repeat or correct.');
-  const index = Number(options.step) - 1;
-  const before = base?.steps[index];
-  if (action === 'correct') check(before, 'Choose a valid one-based --step to replace.');
+  if (action === 'diff') {
+    const revision = options.revision === undefined ? base!.revision : Number(options.revision);
+    check(Number.isSafeInteger(revision) && revision > 0 && revision <= history.length,
+      'Revision unavailable. Choose a saved revision.');
+    const current = history[revision - 1]!.body;
+    const prior = history[revision - 2]?.body;
+    const changes = current.steps.flatMap((after, index) => {
+      const before = prior?.steps[index];
+      return before?.verb === after.verb && before.target === after.target ? [] : [{ step: index + 1, before, after }];
+    });
+    const title = prior ? `Recipe ${name}: r${prior.revision} -> r${revision}` : `Recipe ${name}: r1 (initial revision)`;
+    const text = [title, ...changes.flatMap(({ step, before, after }) => [
+      `Step ${step}`, ...(before ? [`- ${before.verb} ${before.target}`] : []), `+ ${after.verb} ${after.target}`,
+    ]), ...(changes.length ? [] : ['No changes.'])].join('\n');
+    debug.log('browser.demo', 'diff-viewed', { name, revision, fromRevision: prior?.revision ?? null, changes: changes.length });
+    return { kind: 'recipe-diff', name, revision, fromRevision: prior?.revision ?? null, changes, text };
+  }
+  let index = Number(options.step) - 1;
+  let before = base?.steps[index];
+  if (action === 'correct' && options.step !== undefined) check(before, 'Choose a valid one-based --step to replace.');
 
-  const send = bindRecipeBridge(options.instance);
+  check(options.companionTab === undefined || (action === 'repeat' && options.instance === undefined),
+    'Use --companion-tab only for repeat, without --instance.');
+  const send = options.companionTab === undefined ? bindRecipeBridge(options.instance)
+    : bindCompanionRecipe(Number(options.companionTab));
   const state = await send('desktop_browser_state', { webDemo: true });
+  if ((state.readiness as { ready?: boolean } | undefined)?.ready === false) {
+    debug.log('browser.demo', 'companion-not-ready', state.readiness as Record<string, unknown>);
+    throw new Error(JSON.stringify(state.readiness));
+  }
   const origin = webOrigin(state.url);
   check(state.ok && state.webDemoSupported && origin && !state.loading && (!base || base.origin === origin),
-    'Open the recipe site in an available desktop agent tab.');
+    'Open the recipe site in the selected available browser tab.');
   if (base && action === 'repeat') {
     const fields = base.steps.filter(s => s.verb === 'type');
-    const row = fields.length ? (deps?.bindings ?? (() => JSON.parse(readFileSync(0, 'utf8'))))() : {};
-    check(row && typeof row === 'object' && fields.every(s => Object.hasOwn(row, s.target) &&
-      typeof (row as Record<string, unknown>)[s.target] === 'string'), 'Supply all field bindings as a JSON object on stdin.');
-    for (const [i, step] of base.steps.entries()) {
-      const args = { selector: `[data-el="${step.target}"]`, recipeOrigin: origin };
-      const result = step.verb === 'click' ? await send('desktop_browser_click', args)
-        : await send('desktop_browser_type', { ...args, text: (row as Record<string, string>)[step.target], clear: true });
-      check(result.ok && !result.confirmation && !result.handoff && webOrigin(result.url) === origin &&
-        (step.verb === 'click' ? result.clicked : result.into) === args.selector,
-        `Stopped at step ${i + 1}. Review the tab and any pending confirmation.`);
+    const input = fields.length || options.sheet ? (deps?.bindings ?? (() => JSON.parse(readFileSync(0, 'utf8'))))() : {};
+    const rows: unknown[] = options.sheet && Array.isArray(input) ? input : [input];
+    check(!options.sheet || (Array.isArray(input) && input.length > 0), 'Supply a nonempty JSON array of sheet rows on stdin.');
+    // Preflight the whole sheet: an invalid later row must not cause a partial batch.
+    for (const [index, row] of rows.entries()) {
+      check(row && typeof row === 'object' && !Array.isArray(row) && fields.every(s => Object.hasOwn(row, s.target) &&
+        typeof (row as Record<string, unknown>)[s.target] === 'string'),
+        `Supply all field bindings as strings in row ${index + 1}.`);
     }
-    return { revision: base.revision, completed: base.steps.length };
+    const batchId = randomUUID();
+    const receipts: { runId: string; row: number; revision: number; completed: number; status: string }[] = [];
+    for (const [index, row] of rows.entries()) {
+      const receipt = { runId: `${batchId}:${index + 1}`, row: index + 1, revision: base.revision, completed: 0, status: 'failed' };
+      try {
+        for (const [i, step] of base.steps.entries()) {
+          const args = { selector: `[data-el="${step.target}"]`, recipeOrigin: origin };
+          const result = step.verb === 'click' ? await send('desktop_browser_click', args)
+            : await send('desktop_browser_type', { ...args, text: (row as Record<string, string>)[step.target], clear: true });
+          check(result.ok && !result.confirmation && !result.handoff && webOrigin(result.url) === origin &&
+            (step.verb === 'click' ? result.clicked : result.into) === args.selector,
+            `Stopped at row ${index + 1}, step ${i + 1}. Review the tab and any pending confirmation before retrying.`);
+          receipt.completed++;
+        }
+        receipt.status = 'ok';
+      } finally {
+        // Never persist cell values. A failed row is recorded and later rows are not attempted.
+        if (options.sheet) appendFileSync(join(dir, name + '.runs.jsonl'), JSON.stringify(receipt) + '\n', { mode: 0o600 });
+        receipts.push(receipt);
+        if (options.sheet) debug.log('browser.demo', 'sheet-row', receipt);
+      }
+    }
+    return { revision: base.revision, completed: base.steps.length, ...(options.sheet ? { batchId, receipts } : {}) };
   }
 
   const demoId = randomUUID();
@@ -82,9 +144,19 @@ export async function browserDemo(action: string, name: string, options: { insta
     return { verb, target };
   });
   const body: Revision = { schema: 'recipe@1', kind: 'web', name, source: 'person', origin, revision: history.length + 1, steps };
-  if (base && before) {
-    const after = steps[0]!;
-    check(steps.length === 1 && before.verb === after.verb && before.target !== after.target, 'Demonstrate one changed target of the same kind.');
+  if (base && action === 'correct') {
+    // Without a step hint, compare the person's complete trace with the signed revision.
+    if (options.step === undefined) {
+      check(steps.length === base.steps.length, 'Demonstrate the whole recipe with one changed target, or supply --step.');
+      const changed = steps.flatMap((step, i) =>
+        step.verb !== base.steps[i]!.verb || step.target !== base.steps[i]!.target ? [i] : []);
+      check(changed.length === 1, 'Expected exactly one correction. No revision was saved.');
+      index = changed[0]!;
+      before = base.steps[index];
+    }
+    check(before, 'Choose a valid step to correct.');
+    const after = options.step === undefined ? steps[index]! : steps[0]!;
+    check((options.step === undefined || steps.length === 1) && before.verb === after.verb && before.target !== after.target, 'Demonstrate one changed target of the same kind.');
     body.steps = base.steps.slice();
     body.steps[index] = after;
     body.diff = { step: index + 1, before, after };
@@ -96,9 +168,14 @@ export async function browserDemo(action: string, name: string, options: { insta
     check((existsSync(path) ? readFileSync(path, 'utf8') : null) === previous, 'Recipe changed. Review the latest revision.');
     writeFileSync(tmp, JSON.stringify([...history, { body, sig: sign(body) }]), { flag: 'wx', mode: 0o600 });
     renameSync(tmp, path);
+    debug.log('browser.demo', 'revision-saved', { revision: body.revision, correctedStep: body.diff?.step });
   } finally {
     release();
     rmSync(tmp, { force: true });
   }
-  return body;
+  return { ...body, ...(body.diff ? {
+    card: { kind: 'recipe-correction', title: `Recipe r${body.revision}`, fromRevision: base!.revision,
+      revision: body.revision, diff: body.diff, previousSignature: history.at(-1)!.sig, signature: sign(body) },
+  } : {}) };
+
 }

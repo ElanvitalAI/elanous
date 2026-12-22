@@ -1,10 +1,11 @@
 load:
   essential: [mail, lease, ledger, landing-graph, hq-operations, loop-view]
-  anywhere: [pregate, full-gate, tsc, test-run, ta-launch, hand-placement, review, burst]
+  anywhere: [pregate, cheap-check, full-gate, tsc, test-run, ta-launch, hand-placement, review, burst]
   # Process signatures for workloads that must run on worker hosts.
   # Interactive coordinator `els` loop-view holder panes run against HQ local state and are HQ-essential.
   process_patterns:
     pregate: '(?:\bpregate\.py\b|\bpreflight-host\b)'
+    cheap-check: '\bcheap-check\b'
     full-gate: '\bself gate\b'
     tsc: '(?:^|[/ ])tsc(?:\.js)?(?: |$)'
     test-run: '\bbun test\b'

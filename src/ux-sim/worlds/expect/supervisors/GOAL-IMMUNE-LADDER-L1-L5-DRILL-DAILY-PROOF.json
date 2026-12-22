@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-IMMUNE-LADDER-L1-L5-DRILL-DAILY-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Daily graph invokes existing injectors for L1-L5 and preserves verdicts, reinjection and rollback evidence. Removing daily dispatch makes the scene red. Process lifecycle edges are n/a: no new process management."
+    }
+  }
+}

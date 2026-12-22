@@ -396,7 +396,13 @@ async function liveCredentials(): Promise<PatrolCredential[]> {
   return out;
 }
 
-export function defaultPatrolRunDeps(root = effectiveInstanceRoot()): PatrolRunDeps {
+export function defaultPatrolRunDeps(
+  root = effectiveInstanceRoot(),
+  renewalAlert: (body: string, kind: string) => boolean = (body, kind) => {
+    const { sendOutbound } = require('../domains/outbound-alert.js') as typeof import('../domains/outbound-alert.js');
+    return sendOutbound(body, kind);
+  },
+): PatrolRunDeps {
   return {
     now: () => new Date(),
     config: () => getUserConfig().res,
@@ -434,6 +440,13 @@ export function defaultPatrolRunDeps(root = effectiveInstanceRoot()): PatrolRunD
       return readSchedules();
     },
     postCard: (card, key) => {
+      if (key.startsWith('credential-renewal:')) {
+        // No credential identifiers, page facts or errors cross the human notification boundary.
+        // The renewal ledger deduplicates accepted cards; rejection stays pending for the next tick.
+        const body = 'Automatic browser credential renewal is blocked.\nNext step: Complete credential renewal in the browser. Never paste secrets into chat.';
+        if (!renewalAlert(body, 'alert')) throw new Error('Credential renewal card not accepted');
+        return;
+      }
       const store = openMsgStore(join(root, 'msg', 'messages.db'));
       try { store.appendWithProvenance({ from: 'GUARDIAN', to: card.to, kind: 'incident', body: card.body }, key); }
       finally { store.close(); }

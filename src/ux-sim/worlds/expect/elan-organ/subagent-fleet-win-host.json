@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/GOAL-SUBAGENT-FLEET-WIN-HOST-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Windows subagent receives L0 and L1 through the organ pool port; synthetic transport only, native Windows live evidence pending W77."
+    },
+    "elan-organ/SUBAGENT-FLEET-WIN-HOST-NO-COW": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "L2b without CoW is refused before a lease; synthetic transport only, native Windows live evidence pending W77."
+    },
+    "elan-organ/SUBAGENT-FLEET-WIN-HOST-LONG-PATH": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Over-limit Windows path emits a refused row without a lease; synthetic transport only, native Windows live evidence pending W77."
+    },
+    "elan-organ/SUBAGENT-FLEET-WIN-HOST-NO-SNAPSHOT": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "L1 requires read-only snapshot evidence; synthetic transport only, native Windows live evidence pending W77."
+    },
+    "elan-organ/SUBAGENT-FLEET-WIN-HOST-UNDECLARED": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Missing isolation declaration cannot reach the Windows execution port; synthetic transport only, native Windows live evidence pending W77."
+    }
+  }
+}

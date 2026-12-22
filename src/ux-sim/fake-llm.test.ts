@@ -165,14 +165,14 @@ test('explicit real override keeps configured providers ahead of fake; fake over
 
 test('test execution defaults to fake before credentials, while --test state stays real', async () => {
   keyless();
-  const auto = { llm: { provider: 'auto' } } as UserConfig;
+  const unset = { llm: {} } as UserConfig;
   process.env.NODE_ENV = 'test';
   delete process.env.ELANOUS_LLM_MODE;
   delete process.env.ELANOUS_TEST_FAKE_LLM;
   process.env.OPENROUTER_API_KEY = 'test-only-key';
   const fetchSpy = spyOn(globalThis, 'fetch');
   try {
-    const fake = getProviderForConfig(auto);
+    const fake = getProviderForConfig(unset);
     expect(fake.name).toBe('test-fake-llm');
     expect(await streamLLM([{ role: 'user', content: 'simulation fixture' }], () => {}, { provider: fake })).toBe('[test-fake-llm] OK');
     expect(fetchSpy).not.toHaveBeenCalled();

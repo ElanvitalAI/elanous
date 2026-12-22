@@ -95,6 +95,7 @@ export class V1AsV2Link implements AcpLink {
   readonly initialize: Rec;
   private auth: AcpAuthState | null = null;
   private readonly turns = new Map<string, ShimTurn>();
+  private readonly pendingSteering = new Map<string, ContentBlock[]>();
   private readonly models = new Map<string, ModelSelection>();
   /** Sessions whose peer sent typed config options itself (agy 1.5.22 does): served natively. */
   private readonly nativeConfig = new Set<string>();
@@ -244,7 +245,9 @@ export class V1AsV2Link implements AcpLink {
     this.emitState(sid, { state: 'running' });
     const recheck = this.opts.authRecheckMs;
     if (this.opts.authProbe && recheck !== undefined && Date.now() - this.authCheckedAt >= recheck) void this.checkAuth('periodic');
-    let blocks = req.prompt;
+    let steered = this.pendingSteering.get(sid) ?? [];
+    this.pendingSteering.delete(sid);
+    let blocks = [...steered, ...req.prompt];
     let meta = req._meta;
     let stopReason: StopReason = 'end_turn';
     try {
@@ -256,20 +259,29 @@ export class V1AsV2Link implements AcpLink {
           if (this.opts.authProbe) void this.checkAuth('prompt-failed');
           throw error;
         }
+        steered = [];
         turn.usage = addUsage(turn.usage, out.usage);
         stopReason = out.stopReason;
         if (turn.cancelled) { stopReason = 'cancelled'; break; }
         // Urgent steering: we cancelled the inner prompt — the new message goes next, same session.
-        if (turn.urgent) { blocks = turn.urgent; turn.urgent = null; meta = undefined; continue; }
+        if (turn.urgent) { blocks = steered = turn.urgent; turn.urgent = null; meta = undefined; continue; }
         if (out.stopReason === 'cancelled') break;
         // Non-urgent steering: the turn boundary is here — send what queued as the next prompt.
-        if (turn.queue.length) { blocks = turn.queue.flat(); turn.queue = []; meta = undefined; continue; }
+        if (turn.queue.length) { blocks = steered = turn.queue.flat(); turn.queue = []; meta = undefined; continue; }
         break;
       }
     } catch (error) {
+      // Ordinary queued input has not reached the peer: carry it into the next caller turn.
+      // Urgent input and attempted steering need an explicit failed-delivery row instead.
+      const queued = turn.queue.flat();
+      if (!turn.cancelled && !turn.urgent && queued.length) {
+        this.pendingSteering.set(sid, queued);
+        debug.log('acp.client', 'v1-shim-steer-retained', { sessionId: sid, blocks: queued.length });
+      }
+      const failed = turn.cancelled ? [] : [...steered, ...(turn.urgent ?? []), ...(turn.urgent ? queued : [])];
       this.turns.delete(sid);
       this.emitState(sid, { state: 'idle', stopReason: 'error' });
-      throw error;
+      throw failed.length ? steeringFailure(error, failed) : error;
     }
     this.turns.delete(sid);
     this.emitState(sid, { state: 'idle', stopReason, ...(turn.usage ? { usage: turn.usage } : {}) });
@@ -299,7 +311,14 @@ export class V1AsV2Link implements AcpLink {
       // What was queued goes first, then the urgent message — nothing steered is dropped.
       turn.urgent = [...(turn.urgent ?? []), ...turn.queue.flat(), ...blocks];
       turn.queue = [];
-      if (first) await this.inner.cancel(sid as SessionId);
+      if (first) {
+        try { await this.inner.cancel(sid as SessionId); }
+        catch (error) {
+          const failed = turn.urgent ?? blocks;
+          turn.urgent = null;
+          throw steeringFailure(error, failed);
+        }
+      }
     } else {
       turn.queue.push(blocks);
     }
@@ -308,18 +327,21 @@ export class V1AsV2Link implements AcpLink {
   }
 
   async cancel(sessionId: SessionId): Promise<void> {
+    this.pendingSteering.delete(sessionId);
     const turn = this.turns.get(sessionId);
     if (turn) { turn.cancelled = true; turn.queue = []; turn.urgent = null; }
     await this.inner.cancel(sessionId);
   }
 
   async closeSession(sessionId: SessionId): Promise<void> {
+    this.pendingSteering.delete(sessionId);
     this.models.delete(sessionId);
     this.nativeConfig.delete(sessionId);
     await this.inner.closeSession(sessionId);
   }
 
   close(): void {
+    this.pendingSteering.clear();
     this.inner.close();
   }
 }
@@ -359,4 +381,14 @@ function addUsage(sum: Rec | undefined, next: unknown): Rec | undefined {
     else if (!(k in out)) out[k] = v;
   }
   return out;
+}
+
+/** Returned on the prompt/steer rejection so acknowledged input has a recoverable reason row. */
+function steeringFailure(error: unknown, prompt: ContentBlock[]): RequestError {
+  const reason = error instanceof Error ? error.message : String(error);
+  debug.log('acp.client', 'v1-shim-steer-failed', { reason, blocks: prompt.length });
+  return new RequestError(error instanceof RequestError ? error.code : -32603, reason, {
+    cause: error instanceof RequestError ? error.data : undefined,
+    failedSteering: [{ outcome: 'failed', reason, prompt }],
+  });
 }

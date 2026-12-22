@@ -6,7 +6,7 @@
 // A: `probeHost` reads 1-min load and ncpu (local or one ssh, 10 s bound); `pickHost` takes the reachable, unreserved
 //    candidate with the lowest load/ncpu, local hosts before paid VMs (a paid VM is chosen only when no local host has
 //    headroom and the caller allows it — the guardian escalates paid starts to OP instead).
-import { MEM_AVAIL_KB, memGb, parseDiskFreeKb, localDiskFreeMb, validDiskFreeMb } from '../kit/resource-facts/capacity';
+import { CPU_TICKS, localCpuTicks, cpuRow, cpuTicks, DISK_FREE_KB, loadCapacityPolicy, MEM_AVAIL_KB, memGb, parseDiskFreeKb, localDiskFreeMb, readTicks, validDiskFreeMb, type CapacityPolicy, type CpuTicks } from '../kit/resource-facts/capacity';
 import { spawnSync } from 'node:child_process';
 import { loadActorContractPolicy } from '../worker/actor-register.js';
 import { cpus, freemem, hostname, loadavg } from 'node:os';
@@ -17,7 +17,7 @@ import { foldWorld } from '../resource-ledger/world-registry.js';
 import { availabilityStep, liveAvailabilityPolicy, POLICY_ABSENT, type AvailabilityPolicy } from '../kit/resource-facts/availability.js';
 import type { WorldActor } from '../resource-ledger/world-types.js';
 import { diskHoldOf } from '../kit/reap/hand-wt-age.js';
-import { ps51Argv } from '../kit/win-ps/ps51.js';
+import { ps51Argv, decodeProbeOutput as decodeOutput } from '../kit/win-ps/ps51.js';
 
 /** Paid VMs only as a last resort and never auto-started here — «paid» is the world ledger row's `paid` flag (resource facts),
  *  never a host list in code (HOST-CLASS-FROM-LEDGER · 대표 12-21 07:3x: a fixed `PAID_HOSTS` list kept aws4·aws5 out of the budget).
@@ -40,8 +40,10 @@ function livePaidHosts(nowMs = Date.now()): ReadonlySet<string> {
 export interface HostProbe { readonly factsOnly?: boolean; readonly host: string; readonly reachable: boolean; readonly load1: number | null; readonly ncpu: number | null; readonly reserved?: boolean; readonly paid?: boolean; readonly why?: string;
   /** HOST-CAPACITY-ORDER: free RAM (GB · Linux MemAvailable · macOS free+inactive+speculative pages) · absent = unread */
   readonly memAvailGb?: number | null;
-  /** Available bytes on the home filesystem, in MiB; null means measurement failed. */
+  /** Available MiB of the fuller disk under the home and fleet-work folders; null means measurement failed. */
   readonly diskFreeMb?: number | null;
+  /** BUSY-CORES-NOT-LOAD: the CPU's running totals (Linux) · absent = no such reading on this host. */
+  readonly cpuTicks?: CpuTicks | null;
   /** The HQ host (resource facts `hq` · lease holder ⊕ federation.yaml) — never runs heavy work (HQ_HEAVY_FORBIDDEN). */
   readonly hq?: boolean;
   /** HOST-PROBE-RC-NOT-TRANSPORT: the ssh exit code of a failed probe (255 = transport · 1 = the remote shell answered but the POSIX
@@ -73,15 +75,8 @@ export function pickHost(probes: readonly HostProbe[], opts: { allowPaid?: boole
 }
 
 const short = (h: string) => h.split('.')[0]!.toLowerCase();
-export type ProbeDeps = { timeoutMs?: number; ssh?: typeof spawnSync; tailnetPresence?: (host: string) => string };
+export type ProbeDeps = { timeoutMs?: number; ssh?: typeof spawnSync; tailnetPresence?: (host: string) => string; localTicks?: () => CpuTicks | null };
 
-function decodeOutput(bytes: Buffer): string | null {
-  for (const encoding of ['utf-8', 'euc-kr']) {
-    try { return new TextDecoder(encoding, { fatal: true }).decode(bytes).trim(); }
-    catch { /* Windows cmd may use CP949. Keep undecodable bytes for diagnosis. */ }
-  }
-  return null;
-}
 
 /** Live probe: this machine directly (OS hostname or its HQ identity), a tailnet-offline host without ssh (CLOUD-HQ-FORMAL ·
  *  replaces the ssh ProxyCommand hack), others over one ssh (BatchMode · 10 s). Never throws. */
@@ -89,7 +84,7 @@ export function probeHost(host: string, deps: ProbeDeps & { windows?: boolean } 
   const deadline = deps.timeoutMs === undefined ? null : Date.now() + deps.timeoutMs;
   let me = short(hostname());
   try { me = (require('../hq/hq.js') as typeof import('../hq/hq.js')).hqLocalHostName() || me; } catch { /* OS hostname */ }
-  if (short(hostname()) === host || me === host) return { host, reachable: true, load1: loadavg()[0]!, ncpu: cpus().length, memAvailGb: Math.round(freemem() / 2 ** 30), diskFreeMb: localDiskFreeMb() };
+  if (short(hostname()) === host || me === host) return { host, reachable: true, load1: loadavg()[0]!, ncpu: cpus().length, memAvailGb: Math.round(freemem() / 2 ** 30), diskFreeMb: localDiskFreeMb(), cpuTicks: (deps.localTicks ?? localCpuTicks)() };
   try {
     const { liveTailnetPresence, cachedTailnetPresence } = require('../kit/resource-facts/availability.js') as typeof import('../kit/resource-facts/availability.js');
     if ((deps.tailnetPresence ?? (deadline === null ? liveTailnetPresence : cachedTailnetPresence))(host) === 'offline') return { host, reachable: false, load1: null, ncpu: null, why: 'tailnet offline' };
@@ -107,7 +102,7 @@ export function probeHost(host: string, deps: ProbeDeps & { windows?: boolean } 
   const parsed = (out: string) => {
     const lines = out.replace(/\r/gu, '').trim().split('\n');
     const ncpu = Number(lines[0]); const load = Number((lines[1] ?? '').replace(/[{}]/gu, '').trim().split(/\s+/u)[0]);
-    return Number.isFinite(ncpu) && ncpu > 0 && Number.isFinite(load) ? { host, reachable: true, load1: load, ncpu, memAvailGb: memGb(lines[2]), diskFreeMb: parseDiskFreeKb(lines[3]) } : null;
+    return Number.isFinite(ncpu) && ncpu > 0 && Number.isFinite(load) ? { host, reachable: true, load1: load, ncpu, memAvailGb: memGb(lines[2]), diskFreeMb: parseDiskFreeKb(lines[3]), ...(lines[4] ? { cpuTicks: cpuTicks(lines[4], new Date().toISOString()) } : {}) } : null;
   };
   const failed = { host, reachable: false, load1: null, ncpu: null };
   const attempt = (argv: string[]) => {
@@ -118,7 +113,7 @@ export function probeHost(host: string, deps: ProbeDeps & { windows?: boolean } 
     if (!r.transport && r.status === null) return { ...r, probe: { ...failed, rc: null, commandFailure: 'probe-command-failed' as const, why: r.why.slice(0, 120) } };
     return { ...r, probe: null };
   };
-  const posix = [`sysctl -n hw.ncpu 2>/dev/null || nproc; cat /proc/loadavg 2>/dev/null || sysctl -n vm.loadavg; printf '%s\\n' "$(${MEM_AVAIL_KB})"; df -Pk "$HOME" 2>/dev/null | awk 'NR==2 {print $4}'`];
+  const posix = [`sysctl -n hw.ncpu 2>/dev/null || nproc; cat /proc/loadavg 2>/dev/null || sysctl -n vm.loadavg; printf '%s\\n' "$(${MEM_AVAIL_KB})"; ${DISK_FREE_KB}; ${CPU_TICKS}`];
   const first = attempt(deps.windows ? ps51Argv(WIN_PROBE_PS) : posix);
   if (first.probe) return first.probe;
   if (first.transport) return { ...failed, rc: first.status, why: first.why.slice(0, 80) };
@@ -149,6 +144,8 @@ export interface HostFacts { readonly health: 'healthy' | 'unhealthy' | 'reserve
   /** CLOUD-HQ-FORMAL: when the host stopped answering (null = answering) — graphs/policies/host-availability.yaml threshold. */
   readonly unreachableSince?: string | null;
   readonly diskFreeMb?: number | null;
+  /** BUSY-CORES-NOT-LOAD: the cores in use since `cpuTicks` was last written (kit resource-facts/capacity coresUsed). */
+  readonly cpuUsed?: number | null; readonly cpuTicks?: CpuTicks | null;
 }
 
 /** Use the same heartbeat interval and stall limit as registered actors. */
@@ -158,7 +155,7 @@ const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : n
 const prevFacts = (m: Record<string, unknown> | undefined): HostFacts | null => {
   if (!m || (m.health !== 'healthy' && m.health !== 'unhealthy' && m.health !== 'reserved') || typeof m.factsAt !== 'string') return null;
   return { health: m.health, ...(typeof m.healthNote === 'string' ? { healthNote: m.healthNote } : {}), load1: num(m.load1), ncpu: num(m.ncpu), leases: num(m.leases) ?? 0, factsAt: m.factsAt,
-    diskFreeMb: num(m.diskFreeMb),
+    diskFreeMb: num(m.diskFreeMb), cpuUsed: num(m.cpuUsed), cpuTicks: readTicks(m.cpuTicks),
     ...(num(m.memAvailGb) !== null ? { memAvailGb: num(m.memAvailGb) } : {}),
     ...(typeof m.unreachableSince === 'string' ? { unreachableSince: m.unreachableSince } : {}) };
 };
@@ -193,12 +190,16 @@ export function hostFacts(p: HostProbe, leases: number, at: string, maintenance 
 /** Pure: rewrite only on a material change (health · leases · load/ncpu moved ≥ 0.25) or when the last write is ≥ FACTS_REFRESH_MS old. */
 export function factsChanged(prev: HostFacts | null, next: HostFacts): boolean {
   if (!prev) return true;
-  const r = (f: HostFacts) => (f.load1 !== null && f.ncpu ? f.load1 / f.ncpu : null);
-  const pr = r(prev); const nr = r(next);
+  const moved = (a: number | null | undefined, b: number | null | undefined) => {
+    const pr = a != null && prev.ncpu ? a / prev.ncpu : null; const nr = b != null && next.ncpu ? b / next.ncpu : null;
+    return (pr === null) !== (nr === null) || (pr !== null && nr !== null && Math.abs(pr - nr) >= 0.25);
+  };
+  // An unreadable or future stamp cannot prove freshness (same contract as factsOnly).
+  const age = Date.parse(next.factsAt) - Date.parse(prev.factsAt);
   return (prev.diskFreeMb ?? null) !== (next.diskFreeMb ?? null) || prev.health !== next.health || prev.leases !== next.leases || (prev.unreachableSince ?? null) !== (next.unreachableSince ?? null)
-    || (pr === null) !== (nr === null) || (pr !== null && nr !== null && Math.abs(pr - nr) >= 0.25)
+    || moved(prev.load1, next.load1) || moved(prev.cpuUsed, next.cpuUsed)
     || Math.abs((prev.memAvailGb ?? 0) - (next.memAvailGb ?? 0)) >= 4
-    || Date.parse(next.factsAt) - Date.parse(prev.factsAt) >= FACTS_REFRESH_MS;
+    || !Number.isFinite(age) || age < 0 || age >= FACTS_REFRESH_MS;
 }
 
 /** RES-LEDGER-WRITE-ON-CHANGE: capacity (and its heartbeat) is rewritten only when the measured capacity moved or the
@@ -220,11 +221,12 @@ export function leasesByHost(events: readonly ResourceLedgerEvent[]): Record<str
 }
 
 /** Pure: the world-actor events the 임대관 appends for this pulse's probes (changed rows only). */
-export function hostFactsEvents(probes: readonly HostProbe[], actors: readonly Pick<WorldActor, 'id' | 'meta'>[], leases: Readonly<Record<string, number>>, now: Date, by = 'loop:guardian/lease', policy: AvailabilityPolicy = liveAvailabilityPolicy(), recovered = false): WorldActorEvent[] {
+export function hostFactsEvents(probes: readonly HostProbe[], actors: readonly Pick<WorldActor, 'id' | 'meta'>[], leases: Readonly<Record<string, number>>, now: Date, by = 'loop:guardian/lease', policy: AvailabilityPolicy = liveAvailabilityPolicy(), recovered = false, capacityPolicy?: CapacityPolicy): WorldActorEvent[] {
   const at = now.toISOString();
   // A batch can contain multiple probes for a host. Compare with the pending write too.
   const current = new Map(actors.map(a => [a.id, a.meta]));
   const rows: WorldActorEvent[] = [];
+  const cpuPolicy = probes.some(p => p.cpuTicks) ? capacityPolicy ?? loadCapacityPolicy() : null;
   for (const p of probes) {
     // Match the registry owner (host wins over vm), including cloud rows outside legacy defaults.
     const kind = current.has(`host:${p.host}`) ? 'host'
@@ -237,6 +239,8 @@ export function hostFactsEvents(probes: readonly HostProbe[], actors: readonly P
     const disk = diskHoldOf(meta);
     const base = hostFacts(p, leases[p.host] ?? 0, at, inWindow(meta) || disk !== null, recovered && prev ? { ...prev, unreachableSince: null } : prev, policy);
     const next = disk && !inWindow(meta) ? { ...base, healthNote: `disk pressure — ${disk.why}`.slice(0, 160) } : base;
+    // A probe without an answer clears the old reading: the row's stamp moves on, and a use from before would look fresh.
+    const cpu = cpuRow(prev ?? { cpuUsed: num(meta?.cpuUsed), cpuTicks: readTicks(meta?.cpuTicks) }, p.reachable ? p.cpuTicks : null, p.ncpu, cpuPolicy);
     const observed = p.reachable && typeof p.ncpu === 'number' && Number.isFinite(p.ncpu) && p.ncpu > 0
       && typeof p.load1 === 'number' && Number.isFinite(p.load1) && p.load1 >= 0
       && typeof p.memAvailGb === 'number' && Number.isFinite(p.memAvailGb) && p.memAvailGb >= 0 && validDiskFreeMb(p.diskFreeMb);
@@ -257,12 +261,12 @@ export function hostFactsEvents(probes: readonly HostProbe[], actors: readonly P
       const { load1, ncpu, leases, factsAt, memAvailGb, diskFreeMb } = next;
       const measured = { load1, ncpu, leases, memAvailGb, diskFreeMb };
       const age = now.getTime() - Date.parse(String(meta?.factsAt));
-      if (!writeCapacity && age >= 0 && age < FACTS_REFRESH_MS
+      if (!writeCapacity && (cpu?.cpuUsed ?? null) === num(meta?.cpuUsed) && age >= 0 && age < FACTS_REFRESH_MS
         && Object.entries(measured).every(([key, value]) => value === undefined || meta?.[key] === value)) continue;
-      patch = { ...measured, factsAt, ...heartbeat };
+      patch = { ...measured, factsAt, ...cpu, ...heartbeat };
     } else {
-      if (!factsChanged(prev, next) && !writeCapacity) continue;
-      patch = { ...next, ...heartbeat, ...(meta && 'diskFreeMb' in meta ? { diskFreeMb: next.diskFreeMb ?? null } : {}),
+      if (!factsChanged(prev, { ...next, ...cpu }) && !writeCapacity) continue;
+      patch = { ...next, ...cpu, ...heartbeat, ...(meta && 'diskFreeMb' in meta ? { diskFreeMb: next.diskFreeMb ?? null } : {}),
         healthNote: next.healthNote ?? null, unreachableSince: next.unreachableSince ?? null };
     }
     current.set(id, { ...meta, ...patch });

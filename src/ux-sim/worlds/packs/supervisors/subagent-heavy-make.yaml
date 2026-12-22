@@ -1,0 +1,11 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-SUBAGENT-HEAVY-MAKE-TESTS-PROOF
+    module: src/ux-sim/sim-world/supervisors/subagent-heavy-make.ts
+  - id: GOAL-SUBAGENT-HEAVY-MAKE-TESTS-PROOF-TOKEN
+    module: src/ux-sim/sim-world/supervisors/subagent-heavy-make.ts
+  - id: GOAL-SUBAGENT-HEAVY-MAKE-TESTS-PROOF-EMPTY
+    module: src/ux-sim/sim-world/supervisors/subagent-heavy-make.ts
+  - id: GOAL-SUBAGENT-HEAVY-MAKE-TESTS-PROOF-TIMEOUT
+    module: src/ux-sim/sim-world/supervisors/subagent-heavy-make.ts

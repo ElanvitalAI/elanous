@@ -1,0 +1,19 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: CODEX-ACCOUNT-HOME-ROTATION
+    module: src/ux-sim/sim-world/supervisors/codex-account-home.ts
+  - id: CODEX-ACCOUNT-HOME-PINNED-SKIP
+    module: src/ux-sim/sim-world/supervisors/codex-account-home.ts
+  - id: CODEX-ACCOUNT-HOME-EXPIRED-MIRROR
+    module: src/ux-sim/sim-world/supervisors/codex-account-home.ts
+  - id: CODEX-CREDIT-BURN-DEDUP
+    module: src/ux-sim/sim-world/supervisors/codex-credit-burn.ts
+  - id: CODEX-CREDIT-ALL-EXHAUSTED
+    module: src/ux-sim/sim-world/supervisors/codex-credit-burn.ts
+  - id: CODEX-CREDIT-ALERT-RETRY
+    module: src/ux-sim/sim-world/supervisors/codex-credit-burn.ts
+  - id: CODEX-CREDIT-STALE-STATE
+    module: src/ux-sim/sim-world/supervisors/codex-credit-burn.ts
+  - id: GOAL-CODEX-CREDIT-BURN-ALERT-AND-PAD-ACCOUNT-ROTATION-PROOF
+    module: src/ux-sim/sim-world/supervisors/codex-credit-proof.ts

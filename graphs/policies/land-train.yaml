@@ -9,6 +9,16 @@
 #    batch receipt (op-direct-land-v2 LAND_BATCH_RECEIPT); red → eject the riskiest car first (precise exception), re-check the rest,
 #    halve after max_ejects. Graph = graphs/land/train.yaml · code = src/land-graph/train/ · CLI = `eln land train run|plan`.
 schema: 1
+# LAND-SYSTEM-SHARE: percent of PR numbers (pr % 100 < share) the system lands; the hand line lands the rest and reads the same value.
+# 0 = the system records verdicts only. Steps 0 → 10 → 50 → 100 are set by DIRECTOR with `eln ops-value set` (main RED from a system
+# landing = one step back).
+system_share_pct: 0
+# LAND-HAND-SYSTEM-COMPARE: percent of hand GREEN verdicts (PR % 100 < pct) that also ask the system's cheap-check for the same head;
+# every hand RED is compared (finding «system green · hand red» is the point). 17 ≈ one in six (DIRECTOR 12-22 13:5x — the cheap-check
+# lane is short; 40 pairs in about 4 h). Raise it with `eln ops-value set` once the lane has room.
+hand_compare_sample_pct: 17
+# Mission PRs wait for these UTC minute windows after their pinned-main checks.
+mission_landing_minutes: [1, 16, 31, 46]
 # Imports are shipped policy files, resolved from the installation even for copied policy text.
 imports:
   - land-train-risk.yaml
@@ -54,6 +64,7 @@ verify:
 # 12-07 실측에서 낡은 차량의 타입 오류와 병합 충돌이 탑승 뒤 드러나, 합성 전에 신선도를 확인한다.
 freshness:
   max_behind: 150
+  max_green_age_min: 360        # GREEN-OUTLIVES-MAIN: a cheap-check GREEN older than this is measured again, whatever main changed
   max_base_age_h: 6
   pretsc_behind: 30
   pretsc_hosts: ''
@@ -78,6 +89,10 @@ freshness:
     bench_after: 2
     bench_min: 30
     repick: 1
+    # TRAIN-TSC-ONE-HEAVY-SLOT (12-22): side by side, every car chose the same first host (nine on one host, all cut at 600 s). A car now
+    # takes the first host that runs fewer than per_host of our checks and no other full type check, and waits for one inside its own wall.
+    per_host: 1
+    wait_poll_sec: 10
   # TRAIN-BEHIND-REFRESH (SMART-RECEIPT §4.6 · 12-07 18:38 1h 이탈 26 중 behind 10 · age 4): refresh = a car only behind / old (no
   # conflict) rides — the train merges main ⊕ car, pre-tsc checks it, the same head's receipt stands (no author main merge · no new
   # head · no re-pregate / re-review). Pre-tsc red → pretsc-red divert (a real semantic conflict). divert = the old diversion.
@@ -175,6 +190,14 @@ intake:
 # none of this PR's files since the guard» ⊕ merge · rc 76 = guard again (≤ reguard_max · cap 5) · then HOLD 75. The caller switches
 # (lock scope · parallel guards · the rollback switch) arrive with the caller PRs (B1 land-one · B2 train).
 land:
+  # TRAIN-NO-FREEZE-DURING-CUT: main keeps landing; the release is pinned to its cut SHA.
+  release_critical_paths:
+    - '^graphs/(templates/)?release[^/]*/'
+    - '^graphs/policies/(release[^/]*|desktop-release-assets|update-all)\.yaml$'
+    - '^src/(release[^/]*|installer|update-feed|signing)/'
+    - '^scripts/(release[^/]*|sign(-[^/]*)?|signing[^/]*|update-feed[^/]*)(/|\.)'
+    - '^scripts/(install|uninstall)\.(sh|ps1)$'
+    - '^apps/desktop/.*(sign|updater|update-feed|tauri\.conf)'
   destructive_migration: '(^|/)(migrations?|schema)/.*(destructive|drop|truncate|purge|delete|reset|down)([._/-]|$)'
   reguard_max: 2
 

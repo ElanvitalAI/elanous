@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: RTCU-SCREEN-AR-PERMISSION-ONBOARDING-NEXT
+    module: src/ux-sim/sim-world/ops/rtcu-screen-ar-permission-onboarding-next.ts

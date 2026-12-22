@@ -1,13 +1,32 @@
 import { elanousSshCommand } from '../../instance/spawn-elanous.js';
 import { brainLoginProbe } from '../../secret/codex-cli-mirror.js';
-// Query the installed CLI on the worker without starting a mission or returning its output.
-export const missionLaunchProbe = `${elanousSshCommand(['mission', 'run', '--usage'])} 2>/dev/null | node -e '
-    const run = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
-    if (run.flags.some(f => f.startsWith("--agent "))) require("node:fs").writeSync(1, "mission_launch=ok\\n");
-  ' 2>/dev/null`;
+import { missionPathEnv } from '../fleet-conductor/mission-path.js';
+// Resolve exactly as the mission door does; only fixed status bits leave the worker.
+export const missionLaunchProbe = `(
+  command -v codex >/dev/null 2>&1 && launch_path=path || launch_path=install_dirs
+  ${missionPathEnv}
+  if ! command -v codex >/dev/null 2>&1; then
+    echo mission_launch=codex_missing
+  elif usage=$(${elanousSshCommand(['mission', '--usage'])} 2>/dev/null); then
+    printf "%s" "$usage" | node -e '
+      let status = "usage_invalid";
+      try {
+        const flags = JSON.parse(require("node:fs").readFileSync(0, "utf8")).commands?.run?.flags;
+        status = Array.isArray(flags) && flags.some(f => typeof f === "string" && f.startsWith("--agent "))
+          ? "ok" : "agent_flag_missing";
+      } catch {}
+      console.log("mission_launch=" + status);
+    ' 2>/dev/null
+    echo "mission_launch_path=$launch_path"
+  else
+    echo mission_launch=usage_failed
+  fi
+)`;
 
 // One SSH transport. Only measurements and status bits leave the worker.
 export const resourceProbes = [
+  // Before the slot probe below, whose attempt moves a dead lock aside.
+  `L="$HOME/.cache/elanous-tsc-slots/ledger.lock"; if [ -e "$L" ]; then echo "tsc_lock=$(( $(date +%s) - $(stat -c %Y "$L" 2>/dev/null || stat -f %m "$L" 2>/dev/null || date +%s) )) $(head -c 80 "$L" 2>/dev/null)"; else echo tsc_lock=none; fi`,
   'unshare -rn true >/dev/null 2>&1 && echo userns=ok || echo userns=failed',
   `if [ -n "$M" ]; then
   (cd "$M" && bun -e 'const r=await Bun.build({entrypoints:["./src/kit/tsc-radius/live.ts"],target:"bun"}); if(!r.success) process.exit(1)' >/dev/null 2>&1) && echo build_smoke=ok
@@ -16,6 +35,7 @@ fi`,
   `echo "root_free_kb=$(df -Pk / | awk 'NR==2 {print $4}')"`,
   `dev() { df -Pk "$1" 2>/dev/null | awk 'NR==2 {print $1}'; }
 D=$(dev "$HOME/fleet-work")
+[ -n "$D" ] && [ "$D" = "$(dev /)" ] && [ "$D" = "$(dev "\${TMPDIR:-/tmp}")" ] && echo root_scratch=ok
 # TMPDIR unset in the probe shell = the job launcher decides it (12-21 aws5: fleet-work on /data, probe shell TMPDIR unset → false fail)
 [ -n "$D" ] && [ "$D" != "$(dev /)" ] && { [ -z "\${TMPDIR:-}" ] || [ "$D" = "$(dev "$TMPDIR")" ]; } && echo data_disk=ok`,
   `B="$HOME/mirror/elanous-agent.git"
@@ -36,6 +56,9 @@ fi`,
   ) >/dev/null 2>&1 && echo pty_spawn=ok
 fi`,
   'gh auth status >/dev/null 2>&1 && echo gh_auth=ok',
+  // READY-GH-OR-HARVEST: HQ publishes for a host without a GitHub login by `git fetch <host>:<checkout>`. That needs the pack server on
+  // the non-interactive PATH (this shell) and a checkout it can read.
+  'command -v git-upload-pack >/dev/null 2>&1 && [ -n "$R" ] && git -C "$R" rev-parse --verify -q "HEAD^{commit}" >/dev/null 2>&1 && echo hq_harvest=ok',
   brainLoginProbe,
   missionLaunchProbe,
   `if [ -z "$DOCKER_HOST" ] && docker context inspect --format '{{.Endpoints.docker.Host}}' | grep -q "^unix:" && docker ps --filter label=app=k3d -q 2>/dev/null | grep -q .; then

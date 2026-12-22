@@ -36,7 +36,10 @@ test('APP-TEMPLATE-SHOP-STUDIO serves created products publicly and queues owner
     const actionImage = String(publicProducts[0]!.image_key).replace('apps/shop-studio/', '');
     expect(actionImage).toBe('products/mug-1.png');
     const readReferences: string[] = [];
-    const action = manifest.actions?.makeAd;
+    if (!manifest.actions || typeof manifest.actions !== 'object' || !('makeAd' in manifest.actions)) {
+      throw new Error('expected makeAd action');
+    }
+    const action = manifest.actions.makeAd;
     expect(action).toBeDefined();
     const actions = createAppActions({
       secrets: { async resolve({ reference }) { return reference.endsWith('key_id') ? 'fake-key-id' : 'fake-secret'; } },

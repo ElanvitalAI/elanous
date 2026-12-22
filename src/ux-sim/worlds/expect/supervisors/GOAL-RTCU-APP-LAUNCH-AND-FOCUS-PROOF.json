@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-RTCU-APP-LAUNCH-AND-FOCUS-PROOF": {
+      "expect": "green",
+      "reason": "Synthetic repeat-launch and activation recover hidden, minimized and closed app windows; routed apps and upgrade shutdown do not raise the shell. Bare-focus mutation is RED.",
+      "greenSince": "2026-12-21 RTCU-APP-LAUNCH-AND-FOCUS"
+    }
+  }
+}

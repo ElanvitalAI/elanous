@@ -48,7 +48,7 @@ hq:
   resume_wait_min: 3                           # its goal waits this long for that first pull after the loss before it is placed again
   resume_ref_prefix: refs/elanous-resume/      # <goal id> · pushed by HQ into the next host's fleet checkout
   resume_preface: >-
-    RESUME FROM CHECKPOINT — an earlier capsule of this goal ran on a preemptible host that was taken back mid-work ({reason}).
+    RESUME FROM CHECKPOINT — an earlier capsule of this goal stopped before it was done ({reason}).
     HQ saved its work and placed it in this repository as commit {head} (ref {ref}). Start there: `git merge --ff-only {head}`
     (or `git cherry-pick {base}..{head}` when it does not fast-forward), read `git log --oneline -5` and the diff, then continue
     the goal below from that state instead of starting over.

@@ -12,7 +12,7 @@
 //          is fail-open (recordFact) — a missing row never blocks work; the marker file keeps only cells still open on the board.
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { recordFact, type Fact } from './ledger.js';
+import { recordFact, type Fact, type FactFilter } from './ledger.js';
 import { elanousStateRoot } from '../autopilot/state-paths.js';
 import type { BoardCell, WorkNextDeps } from '../steward/space/work-next.js';
 
@@ -48,6 +48,9 @@ export function workEventFact(e: Omit<WorkEvent, 'ts'>): Omit<Fact, 'ts'> {
 export function recordWorkEvent(e: Omit<WorkEvent, 'ts'>, path?: string): boolean {
   return recordFact(workEventFact(e), path);
 }
+
+/** The only rows `handWorkEvents` turns into an event: a whole-history reader passes this to `readFacts({ only })`. */
+export const HAND_WORK_FACTS: FactFilter = { types: ['work', 'cell'], states: ['claimed', 'blocked', 'block', 'pr-opened', 'done', 'green'] };
 
 /** Every hand work event in `facts`, in ledger order, folded to the one format. Rows without a seat or cell are skipped. */
 export function handWorkEvents(facts: readonly Fact[]): WorkEvent[] {

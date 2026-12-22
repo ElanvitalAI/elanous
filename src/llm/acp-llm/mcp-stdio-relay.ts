@@ -19,7 +19,8 @@ async function forward(line: string): Promise<void> {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Accept: 'application/json', Authorization: `Bearer ${token}` },
       body: line,
-    });
+      timeout: false, // Bun drops a silent connection on its own clock; the turn's own limit or abort ends it.
+    } as RequestInit);
     if (res.status === 202) return;
     const text = await res.text();
     if (!res.ok) { if (id !== null) write({ jsonrpc: '2.0', id, error: { code: -32603, message: `bridge answered ${res.status}` } }); return; }

@@ -19,6 +19,10 @@ ttl_ms:
   author_tree: 60000
   # registry-merge 7-day churn top (hot files) — a week window; 10 minutes changes nothing that matters.
   churn_top: 600000
+  # WORK-NEXT-CPU: the pregate receipts and the board's green-triage lanes as `eln work next` reads them. 출처: hands ask 290 times an
+  # hour (12-22), one every ~12 s; a merge or a new receipt is seen at most this much later than before.
+  receipts: 30000
+  cell_lanes: 60000
   # the flight of one missing-sha batch (the commit times themselves are immutable and kept in commit-time.tsv).
   commit_time_flight: 60000
   # HQ-GIT-FETCH-OFFLOAD ② pure reads keyed by SHAs (merge-base · rev-list --count · diff A...B — graphs/policies/hq-git-offload.yaml):

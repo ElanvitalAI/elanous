@@ -4,7 +4,7 @@
 //    landed · the supply levers (BRD ready · DSP reassign) were not on TC's table (OP direct organs) · the doctor's rung 4 parked
 //    land-ratchet 58 h · merge-conflict 59 h at OP.
 // Synthetic events on the shipped tables (tc-stage-jam · rx-levers · coordinator-authority · cos-capacity escalation · liaison-map):
-//   ORG          BRD · DSP · RUN-DOCTOR · BOTTLENECK-DOCTOR climb to TC · OP keeps none of them
+//   ORG          BRD · DSP · RUN-DOCTOR climb to TC · retired BOTTLENECK-DOCTOR aliases TC · OP keeps no supply organ
 //   SUPPLY-BRD   claimable 0 · 7 hands asking (claim_requests_unanswered 7 · idle_with_work 0) → TC supply row to BRD → brd-ready-refill clears
 //                the landed predecessor (undo first) → done → ready_binding 0 → verified
 //   SUPPLY-NONE  nothing blocked by a landed predecessor → the lever fails with the facts → the row climbs to TC (never COS / OP)
@@ -46,9 +46,12 @@ function universe(ctx: SimWorldScenarioContext, name: string) {
 }
 
 function org(): SimWorldScenarioOutcome | null {
-  const doc = parseYaml(readFileSync(join(REPO, 'graphs/policies/liaison-map.yaml'), 'utf8')) as { actors: Record<string, { up?: string; down?: string[] }> };
-  const ups = ['BRD', 'DSP', 'RUN-DOCTOR', 'BOTTLENECK-DOCTOR'].map(a => doc.actors[a]?.up);
-  if (ups.some(u => u !== 'TC')) return fail('ORG: the supply organs and the doctor climb to TC', ups);
+  const doc = parseYaml(readFileSync(join(REPO, 'graphs/policies/liaison-map.yaml'), 'utf8')) as { actors: Record<string, { up?: string; down?: string[]; aliases?: string[] }> };
+  const ups = ['BRD', 'DSP', 'RUN-DOCTOR'].map(a => doc.actors[a]?.up);
+  // LEAD-CONSOLIDATE-9 (#49137): TC owns diagnosis; the doctor is its historical alias.
+  if (doc.actors['BOTTLENECK-DOCTOR'] || !doc.actors.TC?.aliases?.includes('BOTTLENECK-DOCTOR'))
+    return fail('ORG: the retired doctor resolves to TC', doc.actors.TC);
+  if (ups.some(u => u !== 'TC')) return fail('ORG: the supply organs climb to TC', ups);
   if ((doc.actors.OP?.down ?? []).some(a => ['BRD', 'DSP', 'RUN-DOCTOR'].includes(a))) return fail('ORG: OP keeps no supply organ', doc.actors.OP?.down);
   // a self-breach climbs to TC and ends there — no actor's ladder reaches COS or OP (OP gets crown · budget · org causes only)
   const sb = parseYaml(readFileSync(join(REPO, 'graphs/policies/self-breach-levers.yaml'), 'utf8')) as { actors: Record<string, { escalate?: string[] }> };

@@ -14,7 +14,7 @@ const c6: SimWorldScenario = {
   id: 'C6',
   title: 'the first Enter goes before the boot backlog notices',
   async run(ctx) {
-    const seat = 'SIMSEAT';
+    const seat = 'SIM-C6';
     const root = join(ctx.universeRoot, 'seats', seat);
     const home = join(ctx.universeRoot, 'home');
     const capture = join(root, 'requests.jsonl');
@@ -35,10 +35,15 @@ const c6: SimWorldScenario = {
       store.post({ from: 'OP', to: seat, body: 'C6 boot backlog mail 2', intent: 'request' });
     } finally { store.close(); }
     const captureLines = () => existsSync(capture) ? readFileSync(capture, 'utf8').split('\n').filter(Boolean)
-      .map(line => JSON.parse(line) as { messages?: unknown }) : [];
+      .map(line => JSON.parse(line) as { messages?: Array<{ role?: string; content?: unknown }> }) : [];
     const captureIndexOf = (needle: string) => {
       const lines = captureLines();
-      const index = lines.findIndex(row => JSON.stringify(row.messages).includes(needle));
+      // #40100 adds unread mail to SYSTEM context before the human turn. Like C4 (#39926),
+      // count only the current user request, excluding contract-preparation calls and history.
+      const index = lines.findIndex(row => {
+        const current = JSON.stringify(row.messages?.slice().reverse().find(message => message.role === 'user')?.content ?? '');
+        return !current.startsWith('"Prepare the result contract') && current.includes(needle);
+      });
       return { found: index >= 0, index };
     };
     // Turn boundary source for the overlap judgment (JUD 20261119-0934 must ⓐ): the seat's own
@@ -69,6 +74,7 @@ const c6: SimWorldScenario = {
         args: [join(import.meta.dir, '../../../../bin/elanous.mjs'), '--test={root}', '--config-dir', '{root}', '--test-state-dir', '{root}', '--tui', 'next'],
         root, rows: 40, cols: 100,
         env: { HOME: home, ELANOUS_SESSION_ROOT: join(root, 'sessions'), ELANOUS_CONFIG_DIR: root,
+          ELANOUS_TEST_SEAT: seat, ELANOUS_TEST_SEAT_ROOT: ctx.universeRoot,
           ELANOUS_TEST_FAKE_LLM: '1', ELANOUS_TEST_FAKE_LLM_AS_PROVIDER: '1',
           ELANOUS_TEST_FAKE_LLM_RESPONSE: 'C6_REPLY', ELANOUS_TEST_FAKE_LLM_CAPTURE: capture },
         ready: { label: 'boot', until: 'Ctrl+Q quit' },

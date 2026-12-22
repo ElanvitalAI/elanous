@@ -47,3 +47,9 @@ order:
   repair: [[main-thread], [harness-child, subagent]]
   review: [[subagent]]
   supervise: [[subagent]]
+# M5-DSP-RX-TO-ELAN-RENT: owed organ prescriptions (kit/elan-organ owedRx · actor in actors) enter this body-lease door directly.
+# kinds = prescription kinds this door adopts · repair_doors / implement_doors = case-insensitive rx.door prefixes.
+rx:
+  kinds: [implement, repair]
+  repair_doors: [repair, land-repair, review-repair, elan-repair]
+  implement_doors: [implement, elan-implement, fleet-goal, 'eln work next']

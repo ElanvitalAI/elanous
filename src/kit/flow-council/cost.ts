@@ -146,6 +146,16 @@ export function costTick(root: string, now: number, period: number, stages: read
   const verified = Object.values(ledger.goals).some(g=>g.status==='verified');
   const backlog = verified || waiting('impl') || waiting('hands');
   const drain: string[] = [], limit = opsNumber('flow-council.yaml#idle_paid_min',root)*MINUTE;
+  // IDLE-ONLY-IF-USABLE (12-22 12:59: one idle fixed host that could take no fleet work stopped every paid launch for an hour). A host
+  // covers waiting work only if it can take it: its role admits the work, a measured body door is open, and it has not already sat idle
+  // through a whole council period while the work waited — whatever keeps work off it, it is not supply.
+  const refusing = (host:string, queued:boolean) => queued && now-since[host] >= period;
+  const door = (host:string) => {
+    const open = d.ports.bodyDoor;
+    if (!open) return true;
+    try { return open(host); } catch { return false; }
+  };
+  const usable = { impl: impl.filter(h=>door(h) && !refusing(h,backlog)), pregate: pregate.filter(h=>!refusing(h,waiting('pregate'))) };
   for (const host of idle) {
     if (vm?.hosts?.some(h=>h.host===host && h.hq) || vm?.vms?.some(v=>v.host===host && v.protect)) continue;
     if (!stages.length || impl.includes(host) && stages.some(r=>['impl','hands'].includes(r.id) && r.queue == null)
@@ -162,7 +172,7 @@ export function costTick(root: string, now: number, period: number, stages: read
   }
   const pace = spot && fresh(spot.at,sp.launchWhen.maxFactAgeMin) ? paceUsd(spot,fleet) : null;
   const budgetHold = pace == null || !Number.isFinite(pace) || pace >= budgetUsd(sp);
-  const state: State = {at:now,until:now+2*period,impl,pregate,drain,blocked:[...blocked],since,rows:all,line};
+  const state: State = {at:now,until:now+2*period,impl,pregate,usable,drain,blocked:[...blocked],since,rows:all,line};
   writeFileSync(file+'.tmp',JSON.stringify(state)); renameSync(file+'.tmp',file);
   let action = 'observe';
   if (impl.length && backlog || pregate.length && waiting('pregate')) {

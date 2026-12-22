@@ -42,18 +42,24 @@ async function runContinuity(ctx: SimWorldScenarioContext): Promise<SimWorldScen
   // Seed real seat-memory projection + crown directive card for actorId (no manual HANDOFF file anywhere)
   const memDir = seatMemoryDir(seatA, memBase);
   const directiveName = `crown-1201-no-manual-handoff-${suffix}`;
-  saveSeatMemory({
+  const savedDirective = saveSeatMemory({
     name: directiveName,
     description: '수기 HANDOFF 금지 · 행위자 복원 묶음으로 첫 턴 자동 복원',
     type: 'feedback',
     body: '세션은 행위자의 연속이며 수기 HANDOFF 문서를 작성하지 않는다.',
-  }, memDir, seatA, { origin: 'sim.rehydrate', now });
-  saveSeatMemory({
+  }, memDir, seatA, {
+    origin: 'sim.rehydrate',
+    now,
+    meta: { kind: '교정', scope: 'seat', sourceEventId: `sim:${directiveName}`, reason: 'session rehydrate continuity directive' },
+  });
+  if (!savedDirective.ok) return fail('directive-save-failed', savedDirective.error);
+  const savedFact = saveSeatMemory({
     name: `project-ledger-fact-${suffix}`,
     description: `행위자 ${actorId} 의 작업 기억 투영`,
     type: 'project',
     body: `현재 묶음 기준선 ${suffix}`,
   }, memDir, seatA, { origin: 'sim.rehydrate', now });
+  if (!savedFact.ok) return fail('fact-save-failed', savedFact.error);
 
   const expected = {
     cell: `CELL-CONT-${suffix}`,

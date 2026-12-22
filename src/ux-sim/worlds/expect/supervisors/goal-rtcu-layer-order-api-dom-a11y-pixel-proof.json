@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-RTCU-LAYER-ORDER-API-DOM-A11Y-PIXEL-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "The real recipe runner persists the selected layer, candidate layers and reason at every recorded/replayed step; a missing target records a blocked selection and performs nothing. Process lifecycle edges are n/a: no subprocess is started."
+    }
+  }
+}

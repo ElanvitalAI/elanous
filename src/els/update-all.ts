@@ -31,10 +31,11 @@ export interface UpdateAllPolicy {
   readonly buildLag: {
     readonly incidentThresholdMin: number;
   };
-  /** RAIL-UPDATE-ALL-TIMEOUT: one remote host's SSH catch-up budget (policy remote_update_timeout_ms) — below the rail node cap. */
+  /** Scheduling budget for one host tick; unfinished seat steps resume on the next tick. */
   readonly remoteUpdateTimeoutMs: number;
+  readonly remoteSeatTimeoutMs: number;
   /** UPDATE-ALL-REMOTE-NO-TURN-WAIT: a remote `--local-only` child's verify window for idle in-place restarts (policy
-   *  remote_local_verify_ms) — busy tabs are never waited for there. Must stay well under remoteUpdateTimeoutMs. */
+   *  remote_local_verify_ms) — busy tabs are never waited for there. Must stay below remoteSeatTimeoutMs. */
   readonly remoteLocalVerifyMs: number;
 }
 
@@ -53,6 +54,7 @@ export function loadUpdateAllPolicy(policyPath: string = DEFAULT_UPDATE_ALL_POLI
     remoteRetry: { maxAttempts: 3, backoffMs: [1000, 2000, 4000] },
     buildLag: { incidentThresholdMin: 60 },
     remoteUpdateTimeoutMs: 8 * 60 * 1000, // not-policy: fallback mirror of update-all.yaml remote_update_timeout_ms
+    remoteSeatTimeoutMs: 150_000, // not-policy: fallback mirror of remote_seat_timeout_ms
     remoteLocalVerifyMs: 2 * 60 * 1000, // not-policy: fallback mirror of update-all.yaml remote_local_verify_ms
   };
   try {
@@ -64,6 +66,7 @@ export function loadUpdateAllPolicy(policyPath: string = DEFAULT_UPDATE_ALL_POLI
       build_lag?: { incident_threshold_min?: unknown };
       remote_update_timeout_ms?: unknown;
       remote_local_verify_ms?: unknown;
+      remote_seat_timeout_ms?: unknown;
     } | null;
     if (!raw || typeof raw !== 'object') return fallback;
     const nonElnRuntimes = Array.isArray(raw.non_eln_runtimes)
@@ -85,6 +88,7 @@ export function loadUpdateAllPolicy(policyPath: string = DEFAULT_UPDATE_ALL_POLI
       remoteUpdateTimeoutMs: isPositiveInt(raw.remote_update_timeout_ms)
         ? Math.min(raw.remote_update_timeout_ms, fallback.remoteUpdateTimeoutMs)
         : fallback.remoteUpdateTimeoutMs,
+      remoteSeatTimeoutMs: isPositiveInt(raw.remote_seat_timeout_ms) ? Math.min(raw.remote_seat_timeout_ms, fallback.remoteSeatTimeoutMs) : fallback.remoteSeatTimeoutMs,
       remoteLocalVerifyMs: isPositiveInt(raw.remote_local_verify_ms) ? raw.remote_local_verify_ms : fallback.remoteLocalVerifyMs,
     };
     cachedUpdateAllPolicy = { path: policyPath, value };
@@ -213,6 +217,7 @@ export interface UpdateAllDeps {
   readonly timeoutMs?: number;
   /** Remote child only: the SSH parent owns federation; this invocation may see this host alone. */
   readonly localOnly?: boolean;
+  readonly onlyTabs?: readonly string[];
   /** UPDATE-ALL-GRAPH: the graph's `remote` node already caught up the remote hosts (in parallel) — use its rows, never re-run them. */
   readonly remoteRows?: { readonly rows: readonly UpdateResultRow[]; readonly requested?: number };
   /** UPDATE-ALL-GRAPH: seats whose migration an earlier tick already requested (wave ledger) — matched by the same TUI row,
@@ -465,7 +470,46 @@ export function unidentifiedTabIncidents(rows: readonly UpdateResultRow[], owner
  *  ready with a readiness probe) = its own SSH catch-up ⊕ local update path with UPDATEALL-PIN-TARGET bounded readiness
  *  retry, checked against exactly the listed panes. `requested` undefined = the count is unknown. Shared by the in-process
  *  engine and the graph's remote node (UPDATE-ALL-GRAPH). */
-export async function updateRemoteHost(deps: Pick<UpdateAllDeps, 'remoteUpdate' | 'remoteReady' | 'remoteRetry' | 'progress' | 'every' | 'now' | 'sleep'>,
+/** A bounded host tick, checkpointed after every seat. Terminal receipts survive the next tick. */
+export async function updateRemoteHost(
+  deps: Parameters<typeof updateRemoteStep>[0], host: Parameters<typeof updateRemoteStep>[1], panes: readonly UpdatePane[], desired: string,
+  checkpoint?: (out: { rows: UpdateResultRow[]; requested?: number }) => void,
+  prior: readonly UpdateResultRow[] = [],
+): ReturnType<typeof updateRemoteStep> {
+  const policy = loadUpdateAllPolicy();
+  const deadline = deps.now() + policy.remoteUpdateTimeoutMs;
+  const rows = panes.map(p => prior.find(r => r.tab === p.address && ['updated', 'skipped', 'failed'].includes(r.result))
+    ?? { tab: p.address, seat: p.seat ?? '', result: 'waiting' as const, detail: 'carried to next tick', cause: 'remote-seat-carried' });
+  let requested = 0, requestedKnown = true;
+  let aggregate: UpdateResultRow | undefined;
+  let retry: RemoteRetryTrace | undefined;
+  const snapshot = () => {
+    const result = rows.some(r => r.result === 'failed') ? 'failed' : rows.some(r => r.result === 'waiting') ? 'waiting' : 'updated';
+    return { rows: [{ tab: `${host.name}:*`, seat: '', detail: 'bounded seat progress', ...aggregate, result } as UpdateResultRow, ...rows], ...(requestedKnown ? { requested } : {}), ...(retry ? { retry } : {}) };
+  };
+  if (!panes.length || host.name === HERDR_HOST_NAME || panes.some(p => p.seat === undefined || isOpFaceSeat(p.seat) || (!p.seat && isOpFaceSeat(seatOfFolder(p.cwd)))))
+    return updateRemoteStep(deps, host, panes, desired);
+  checkpoint?.(snapshot());
+  const groups = new Map<string, UpdatePane[]>();
+  for (const pane of panes) {
+    if (rows.find(r => r.tab === pane.address)?.result !== 'waiting') continue;
+    const key = pane.seat || pane.address;
+    groups.set(key, [...(groups.get(key) ?? []), pane]);
+  }
+  for (const group of groups.values()) {
+    if (deps.now() + policy.remoteSeatTimeoutMs > deadline) break;
+    const out = await updateRemoteStep(deps, host, group, desired);
+    if (out.requested === undefined) requestedKnown = false; else requested += out.requested;
+    retry = out.retry;
+    const summary = out.rows.find(r => r.tab.endsWith(':*'));
+    if (!aggregate || summary?.result === 'failed') aggregate = summary;
+    for (const row of out.rows.filter(r => !r.tab.endsWith(':*'))) rows[rows.findIndex(r => r.tab === row.tab)] = row;
+    checkpoint?.(snapshot());
+  }
+  return snapshot();
+}
+
+async function updateRemoteStep(deps: Pick<UpdateAllDeps, 'remoteUpdate' | 'remoteReady' | 'remoteRetry' | 'progress' | 'every' | 'now' | 'sleep'>,
   host: { readonly name: string; readonly reach: string }, remotePanes: readonly UpdatePane[], desired: string,
 ): Promise<{ rows: UpdateResultRow[]; requested?: number; retry?: RemoteRetryTrace }> {
   const rows: UpdateResultRow[] = [];
@@ -493,7 +537,7 @@ export async function updateRemoteHost(deps: Pick<UpdateAllDeps, 'remoteUpdate' 
   }
   let requested = 0; let requestedKnown = true;
   let retry: RemoteRetryTrace | undefined;
-  const remoteDeadline = deps.now() + policy.remoteUpdateTimeoutMs;
+  const remoteDeadline = deps.now() + policy.remoteSeatTimeoutMs;
   const remoteSeats = new Set(remotePanes.filter(pane => pane.seat && pane.state !== 'exited').map(pane => pane.seat));
   deps.progress?.(`Remote update requested: ${safe(host.name)} · ${remoteSeats.size} seats awaiting confirmation`);
   const stop = deps.progress ? (deps.every ?? ((callback, ms) => {
@@ -555,6 +599,11 @@ export async function updateRemoteHost(deps: Pick<UpdateAllDeps, 'remoteUpdate' 
         break;
       } catch (error) {
         const msg = error instanceof Error ? error.message : String(error);
+        if (msg.includes('remote seat step timed out')) {
+          rows.push({ tab: `${host.name}:*`, seat: '', result: 'waiting', detail: msg });
+          for (const pane of remotePanes) rows.push({ tab: pane.address, seat: pane.seat ?? '', result: 'waiting', detail: 'seat step unverified; carried to next tick', cause: 'remote-seat-carried' });
+          break;
+        }
         const cause = classifyRemoteError(msg);
         if (cause === 'transient-readiness') {
           retryStates.push('waiting');
@@ -789,8 +838,9 @@ export async function updateAllElsTabs(deps: UpdateAllDeps): Promise<UpdateAllRe
   if (!desired || !installed || !SHA.test(desired) || !SHA.test(installed) || desired.toLowerCase() !== installed.toLowerCase())
     return { ok: false, rows: [], reason: 'desired-build-not-installed' };
   const pinnedSha = desired.toLowerCase();
-  const listing = await deps.list();
-  if (!Array.isArray(listing.panes) || !Array.isArray(listing.hosts)) return { ok: false, rows: [], reason: 'invalid-els-list' };
+  const listed = await deps.list();
+  if (!Array.isArray(listed.panes) || !Array.isArray(listed.hosts)) return { ok: false, rows: [], reason: 'invalid-els-list' };
+  const listing = deps.localOnly && deps.onlyTabs ? { ...listed, panes: listed.panes.filter(p => deps.onlyTabs!.includes(p.address.slice(p.address.indexOf(':') + 1))) } : listed;
   if (!deps.localOnly && (listing.hostsProblem || listing.rejectedHosts?.length)) return { ok: false, rows: [], reason: 'els-host-registry-invalid' };
   if (!listing.hosts.some(host => host.reach === 'local')) return { ok: false, rows: [], reason: 'local-els-owner-unavailable' };
   const seats = deps.seats(); // A failed ledger read must throw; an empty result is only a confirmed empty ledger.

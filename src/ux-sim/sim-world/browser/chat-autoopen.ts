@@ -93,7 +93,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         registerDesktopVerbs(command, line => { reply = JSON.parse(line); }, () => {}, {
           remote: (host, name, data, ms) => runFleetBrowserVerb(host, name, data, ms, { hosts: [], ssh: {} }),
         });
-        await command.parseAsync(['open', '--args', JSON.stringify({ url }), '--json', ...extra], { from: 'user' });
+        await command.parseAsync(['open', '--args', JSON.stringify({ url }), '--json', ...(extra.includes('--host') ? [] : ['--local']), ...extra], { from: 'user' });
         return reply;
       };
       const receipt = (door: string, reply: Record<string, unknown>) => {

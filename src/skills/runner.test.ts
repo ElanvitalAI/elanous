@@ -76,7 +76,7 @@ const skillRunnerSpies = [
         mermaidDispatchResult = toolResult;
         return toolResult;
       })
-      : call.name === 'TerminalModalInject' || call.name === 'ShellKill'
+      : call.name === 'TerminalModalInject' || call.name === 'ShellKill' || call.name === 'Bash'
         ? await handlers.dispatchTool(call.name, call.args, { callId: call.id })
       : TOOL_OUTPUT;
     handlers.onToolResult?.({ id: call.id, name: call.name, result });
@@ -478,6 +478,27 @@ test('skill runner binds ShellKill to the host session and ignores argument iden
     streamToolCall = previousToolCall;
     get.mockRestore();
     register.mockRestore();
+  }
+});
+
+test('a skill whose manifest allows a command 10 minutes gets the shared floor when that is longer', async () => {
+  const before = process.env.ELANOUS_WORK_LIMITS, previous = streamToolCall;
+  const real = globalThis.setTimeout, armed: number[] = [];
+  const timers = spyOn(globalThis, 'setTimeout').mockImplementation(((run: () => void, ms?: number, ...rest: unknown[]) => { armed.push(ms ?? 0); return real(run, ms, ...rest); }) as typeof setTimeout);
+  const run = async (sent?: string) => {
+    if (sent === undefined) delete process.env.ELANOUS_WORK_LIMITS; else process.env.ELANOUS_WORK_LIMITS = sent;
+    armed.length = 0;
+    streamToolCall = { name: 'Bash', args: { command: 'echo ran' } };
+    await executeSkill({ ...demoManifest, skillDir: tmpdir(), bashTimeoutMs: 600_000 }, '', () => {}, {});
+    return [600_000, 7_200_000].filter(ms => armed.includes(ms));
+  };
+  try {
+    expect(await run()).toEqual([600_000]);
+    expect(await run(JSON.stringify({ command_default_sec: 7200, command_max_sec: 7200 }))).toEqual([7_200_000]);
+    expect(await run(JSON.stringify({ command_default_sec: 60 }))).toEqual([600_000]);   // a floor never shortens
+  } finally {
+    timers.mockRestore(); streamToolCall = previous;
+    if (before === undefined) delete process.env.ELANOUS_WORK_LIMITS; else process.env.ELANOUS_WORK_LIMITS = before;
   }
 });
 

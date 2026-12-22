@@ -17,10 +17,11 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   burstPoolHosts, DRAIN_GRACE_MIN, READY_MAX_AGE_DAYS, dueLeases, isReady, issuePermit, loadLeases, markReady, mintLeaseId, receipt, registerBurstHost,
-  releasePhase, resRoot, revokePermit, saveLeases, spentUsd, staleHosts, syncReservation, unregisterBurstHost, updateLease, writeBoard, type Lease,
+  releasePhase, resRoot, revokePermit, saveLeases, spentUsd, staleHosts, syncReservation, unregisterBurstHost, updateLease, withLeaseLock, writeBoard, type Lease,
 } from './burst.js';
 import { liveStepdownHold } from './od-stop-door.js';
-import { loadVmRosterPolicy, rosterCollect, rosterJudge, rosterReport, rosterStop, type RosterDeps } from './vm-roster.js';
+import { loadDrainStopPolicy } from './vm-actuator-one.js';
+import { approvedDailyCapUsd, loadVmRosterPolicy, rosterCollect, rosterJudge, rosterReport, rosterStop, type RosterDeps } from './vm-roster.js';
 import { activeHolds, classifyStartFailure, readAbsent, redactTail } from '../kit/res-organs/index.js';
 import { readVmOrgans } from '../kit/res-organs/live.js';
 import { recordHostChange } from '../resource-ledger/host-change.js';
@@ -47,7 +48,7 @@ export interface NodeDeps {
     raise(input: { key: string; owner: string; coordinator: string; severity: string; detail: string; by: string; refs: string[] }, now: Date): string;
     /** close it when the host is ready again · returns resolved | none */
     resolve(key: string, why: string, now: Date): string;
-  };
+  } | null; // Explicit null simulates an unavailable door without falling back to live mail.
 }
 type IncidentDoor = NonNullable<NodeDeps['incident']>;
 type Out = Record<string, unknown> & { outcome: string };
@@ -233,6 +234,7 @@ export function runFail(ctx: NodeContext, deps: NodeDeps = {}): Out {
 
 // ── BURST-READY (OP 11-29 16:4x) — readiness KPI snapshot ⊕ incident door ───────────────────────────────────────────
 const burstIncidentKey = (host: string): string => `burst-not-ready:${host}`;
+const burstDrainStuckKey = (leaseId: string): string => `burst-drain-stuck:${leaseId}`;
 function incidentSpec(ctx: NodeContext): { resolve: boolean; owner: string; coordinator: string; severity: string } | null {
   const v = ctx.nodeInput?.incident;
   if (!v || typeof v !== 'object' || Array.isArray(v)) return null;
@@ -243,7 +245,7 @@ function incidentSpec(ctx: NodeContext): { resolve: boolean; owner: string; coor
   return owner && coordinator && severity ? { resolve: false, owner, coordinator, severity } : null; // a half-declared spec raises nothing (YAML lint is the caller's)
 }
 function incidentDoor(ctx: NodeContext, deps: NodeDeps): IncidentDoor | null {
-  if (deps.incident) return deps.incident;
+  if (deps.incident !== undefined) return deps.incident;
   try {
     const k = require('../kit/incident/index.js') as typeof import('../kit/incident/index.js');
     const live = require('../kit/incident/live.js') as typeof import('../kit/incident/live.js');
@@ -265,21 +267,33 @@ function stopLease(ctx: NodeContext, run: RunRec, final: 'stopped' | 'failed', d
   const r = root(ctx);
   const existing = loadLeases(r).find(l => l.id === run.leaseId);
   if (existing?.state === 'stopped' || (existing?.state === 'failed' && existing.stoppedAt)) return true;
+  // Failure count is durable before raise. A crash can leave the incident open without its marker.
+  const resolveDrain = (why: string) => {
+    if (!existing?.stopFailures && !existing?.stopEscalatedAt) return;
+    const incident = incidentDoor(ctx, deps)?.resolve(burstDrainStuckKey(run.leaseId), `${why} · graph ${ctx.graphId} run ${ctx.runId}`, now) ?? 'no-door';
+    receipt(r, { kind: 'lease-stop-resolution', lease: run.leaseId, host: run.host, incident }, now);
+  };
   const isLocal = existing?.local === true;
   // OD-STOP-ONE-DOOR: while the guardian step-down runs, a lease end releases the lease but never stops a host the plan keeps
   const held = isLocal ? null : (deps.stepdownHold ?? liveStepdownHold)(r, run.host);
   if (held) {
     revokePermit(r, run.host); unregisterBurstHost(r, run.host);
     updateLease(r, run.leaseId, { state: final, stoppedAt: now.toISOString(), note: `lease ended · host left running: ${held}` });
+    resolveDrain(`lease ended (held: ${held})`);
     receipt(r, { kind: 'lease-end-held', lease: run.leaseId, host: run.host, why: held, final }, now);
     writeBoard(r, now);
     return true;
+  }
+  if (!isLocal) {
+    receipt(r, { kind: 'lease-stop-attempt', lease: run.leaseId, host: run.host, attempt: (existing?.stopFailures ?? 0) + 1 }, now);
+    if (existing) withLeaseLock(r, `stop-attempt:${run.leaseId}`, () => updateLease(r, run.leaseId, { stopAttemptAt: now.toISOString() }));
   }
   const res = isLocal ? { status: 0, stdout: 'local lease: no stop', stderr: '' } : actuate(deps, 'stop', run.host, run.leaseId);
   revokePermit(r, run.host); unregisterBurstHost(r, run.host);
   if (res.status === 2 && /표에 없음|not in (?:the )?(?:VM )?map/i.test(res.stderr)) {
     const note = 'host not in VM map — nothing to stop';
     updateLease(r, run.leaseId, { state: 'stopped', stoppedAt: now.toISOString(), note });
+    resolveDrain(note);
     receipt(r, { kind: 'lease-stop-host-gone', lease: run.leaseId, host: run.host, exit: res.status, why: note }, now);
     writeBoard(r, now);
     return true;
@@ -289,6 +303,7 @@ function stopLease(ctx: NodeContext, run: RunRec, final: 'stopped' | 'failed', d
   const refused = policyRefusal(res);
   if (refused) {
     updateLease(r, run.leaseId, { state: final, stoppedAt: now.toISOString(), note: `lease ended · host left running: keep-on/protect refusal (${refused})` });
+    resolveDrain(`policy refusal (${refused})`);
     receipt(r, { kind: 'lease-end-policy-refused', lease: run.leaseId, host: run.host, exit: res.status, why: refused, final }, now);
     writeBoard(r, now);
     return true;
@@ -305,13 +320,54 @@ function stopLease(ctx: NodeContext, run: RunRec, final: 'stopped' | 'failed', d
       note = `machine change record failed: ${error instanceof Error ? error.message : String(error)} · record host change manually`;
     }
   }
-  const lease = loadLeases(r).find(l => l.id === run.leaseId);
-  const spent = lease ? spentUsd(lease, now) : null;
-  if (lease) updateLease(r, lease.id, { state: res.status === 0 ? final : 'draining', ...(res.status === 0 ? { stoppedAt: now.toISOString() } : { note: `stop exit ${res.status}` }) });
-  receipt(r, { kind: res.status === 0 ? 'lease-stopped' : 'lease-stop-failed', lease: run.leaseId, host: run.host, exit: res.status,
+  if (res.status === 0) {
+    const lease = withLeaseLock(r, `stop-done:${run.leaseId}`, () => {
+      const cur = loadLeases(r).find(l => l.id === run.leaseId);
+      if (!cur) return undefined;
+      return updateLease(r, cur.id, { state: final, stoppedAt: now.toISOString() });
+    });
+    const spent = lease ? spentUsd(lease, now) : null;
+    resolveDrain('stopped');
+    receipt(r, { kind: 'lease-stopped', lease: run.leaseId, host: run.host, exit: res.status,
+      spentUsd: spent === null ? null : Math.round(spent * 100) / 100, final, ...(note ? { note } : {}) }, now);
+    writeBoard(r, now);
+    return true;
+  }
+  const drainPolicy = loadDrainStopPolicy(typeof ctx.nodeInput?.policy === 'string' ? ctx.nodeInput.policy : undefined);
+  const failState = withLeaseLock(r, `stop-fail:${run.leaseId}`, () => {
+    const cur = loadLeases(r).find(l => l.id === run.leaseId);
+    if (!cur) return null;
+    const failures = (cur.stopFailures ?? 0) + 1;
+    const updated = updateLease(r, cur.id, {
+      state: 'draining',
+      stopFailures: failures,
+      lastStopFailedAt: now.toISOString(),
+      note: `stop exit ${res.status ?? 'unknown'} (${failures}/${drainPolicy.maxAttempts})`,
+    });
+    return { updated, failures, alreadyEscalated: Boolean(cur.stopEscalatedAt) };
+  });
+  const spent = failState ? spentUsd(failState.updated, now) : null;
+  receipt(r, { kind: 'lease-stop-failed', lease: run.leaseId, host: run.host, exit: res.status,
+    ...(failState ? { failures: failState.failures, maxAttempts: drainPolicy.maxAttempts } : {}),
     spentUsd: spent === null ? null : Math.round(spent * 100) / 100, final, ...(note ? { note } : {}) }, now);
+  if (failState && failState.failures >= drainPolicy.maxAttempts && !failState.alreadyEscalated) {
+    receipt(r, { kind: 'lease-stop-escalating', lease: run.leaseId, host: run.host, failures: failState.failures }, now);
+    const raised = incidentDoor(ctx, deps)?.raise({
+      key: burstDrainStuckKey(run.leaseId),
+      owner: drainPolicy.incident.owner,
+      coordinator: drainPolicy.incident.coordinator,
+      severity: drainPolicy.incident.severity,
+      detail: `유료 버스트 호스트 ${run.host} 반납(stop) ${failState.failures}회 연속 실패 — lease ${run.leaseId} 켜진 채 남음 (후속 반납은 계속 진행) · graph ${ctx.graphId ?? 'res-burst-lease'} run ${ctx.runId ?? '?'}`,
+      by: `graph:${ctx.graphId ?? 'res-burst-lease'}`,
+      refs: [`lease:${run.leaseId}`, `host:${run.host}`, `run:${ctx.runId ?? '?'}`],
+    }, now) ?? 'no-door';
+    // A flood summary is keyed separately and cannot stand in for this lease.
+    const confirmed = raised === 'opened' || raised === 'merged';
+    if (confirmed) withLeaseLock(r, `stop-escalated:${run.leaseId}`, () => updateLease(r, run.leaseId, { stopEscalatedAt: now.toISOString() }));
+    receipt(r, { kind: confirmed ? 'lease-stop-escalated' : 'lease-stop-escalation-failed', lease: run.leaseId, host: run.host, failures: failState.failures, incident: raised }, now);
+  }
   writeBoard(r, now);
-  return res.status === 0;
+  return false;
 }
 
 export function runStop(ctx: NodeContext, deps: NodeDeps = {}): Out {
@@ -322,7 +378,8 @@ export function runStop(ctx: NodeContext, deps: NodeDeps = {}): Out {
 // ── burst lease ──────────────────────────────────────────────────────────────
 export function leaseRoute(ctx: NodeContext, deps: NodeDeps = {}): Out {
   const now = deps.now?.() ?? new Date(); const r = root(ctx);
-  const due = dueLeases(r, now);
+  const drainPolicy = loadDrainStopPolicy(typeof ctx.nodeInput?.policy === 'string' ? ctx.nodeInput.policy : undefined);
+  const due = dueLeases(r, now, drainPolicy);
   if (!due.length) return { outcome: 'none' };
   const d = due[0]!;
   // VM-ACTUATOR-ONE: when unified single-actuator mode (vm-auto) is enabled, res-burst-lease delegates
@@ -411,7 +468,7 @@ function rosterDeps(ctx: NodeContext, deps: NodeDeps): RosterDeps {
   return {
     now, live: live(ctx), root: root(ctx), seatState: seatState(ctx), leases: () => loadLeases(root(ctx)),
     actuate: (s, h, tag) => actuate(deps, s, h, tag), incident: incidentDoor(ctx, deps),
-    policy: loadVmRosterPolicy(policyPath), shadow: would => shadow(ctx, would, now),
+    dailyCapUsd: () => approvedDailyCapUsd(stateRoot(ctx)), policy: loadVmRosterPolicy(policyPath), shadow: would => shadow(ctx, would, now),
   };
 }
 

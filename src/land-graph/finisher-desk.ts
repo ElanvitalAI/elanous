@@ -1,5 +1,7 @@
 // The tick owns the finisher book. The worker returns only the entries it changed,
 // so settling older pregates in the tick cannot be overwritten by the worker.
+import { readFinisherConcurrency } from './finisher-knob.js';
+import { skipHeadMove } from './smart-merge/head-move.js';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { collect, submit, TERMINAL, type DeskStore, type Job, type JobKinds } from '../kit/gate-desk/index.js';
@@ -19,8 +21,10 @@ export interface FinisherCompletion {
   readonly why?: string;
 }
 
-/** One outstanding batch. Its PRs cannot land until the tick has harvested the result. */
+/** Batches and head moves share a requester budget. Their PRs wait for collection. */
 export interface FinisherDesk {
+  headMoves?(): readonly number[];
+  submitHeadMove?(pr: FinishCand['pr'], observed: number): string | null;
   open(): readonly number[];
   submit(candidates: readonly FinishCand[]): string;
   collect(apply: (result: FinisherCompletion) => void): void;
@@ -30,19 +34,33 @@ export function finisherCandidates(job: Job): FinishCand[] {
   return JSON.parse(job.params.candidates ?? '[]') as FinishCand[];
 }
 
-export function finisherDesk(store: DeskStore, kinds: JobKinds, now: () => number = Date.now): FinisherDesk {
+export function finisherDesk(store: DeskStore, kinds: JobKinds, now: () => number = Date.now, stateRoot?: string): FinisherDesk {
+  const room = () => store.list().filter(j => j.by === FINISHER_BY && j.kind === FINISHER_KIND && !TERMINAL.has(j.status)).length < readFinisherConcurrency(stateRoot);
   return {
-    open: () => store.list()
+    headMoves: () => store.list().filter(j => j.by === FINISHER_BY && j.kind === FINISHER_KIND && j.params.observed && !TERMINAL.has(j.status))
+      .flatMap(j => finisherCandidates(j).map(c => c.pr.number)),
+    submitHeadMove: (pr, observed) => !room() ? null : submit(store, kinds, {
+      kind: FINISHER_KIND, by: FINISHER_BY,
+      params: { batch: randomUUID(), observed: String(observed), candidates: JSON.stringify([{ pr, kind: 'refresh' }]) },
+    }, now()).job.key,
+    open: () => store.list().filter(j => !j.params.observed)
       .filter(j => j.by === FINISHER_BY && j.kind === FINISHER_KIND && !TERMINAL.has(j.status))
       .flatMap(j => finisherCandidates(j).map(c => c.pr.number)),
-    submit: candidates => submit(store, kinds, {
+    submit: candidates => {
+      if (!room()) throw Error('Finisher concurrency cap reached');
+      return submit(store, kinds, {
       kind: FINISHER_KIND, by: FINISHER_BY,
       params: { batch: randomUUID(), candidates: JSON.stringify(candidates) },
-    }, now()).job.key,
+    }, now()).job.key; },
     collect(apply) {
       collect(store, FINISHER_BY, jobs => {
         for (const job of jobs) {
           if (job.kind !== FINISHER_KIND) continue;
+          if (job.params.observed && stateRoot) {
+            skipHeadMove(stateRoot, finisherCandidates(job)[0]!.pr, Number(job.params.observed), now(), job.result?.why ?? `desk ${job.status}`);
+            apply({ key: job.key, receipt: { jobs: {}, outcomes: [] } });
+            continue;
+          }
           if (job.status === 'done' && job.result?.rc === 0 && job.result.receiptPath) {
             const receipt = readFinisherReceipt(job);
             if (receipt) { apply({ key: job.key, receipt }); continue; }

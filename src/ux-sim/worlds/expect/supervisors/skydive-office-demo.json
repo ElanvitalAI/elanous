@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SKYDIVE-WIN-OFFICE-DEMO-SCENE-PROOF": {
+      "expect": "green",
+      "reason": "Three overlapping members yield three verified screen references and one card.",
+      "greenSince": "2026-12-21"
+    },
+    "supervisors/SKYDIVE-OFFICE-HOST-LOSS": {
+      "expect": "green",
+      "reason": "Host loss preserves both successful siblings.",
+      "greenSince": "2026-12-21"
+    },
+    "supervisors/SKYDIVE-OFFICE-UAC": {
+      "expect": "green",
+      "reason": "Secure desktop prevents API and screen actions and requests a human.",
+      "greenSince": "2026-12-21"
+    },
+    "supervisors/SKYDIVE-OFFICE-STOP-LATCH": {
+      "expect": "green",
+      "reason": "A stop after preparation prevents screen verification.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

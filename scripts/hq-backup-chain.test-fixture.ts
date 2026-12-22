@@ -24,7 +24,7 @@ export function universe(root = fs.mkdtempSync(join(os.tmpdir(), 'hq-chain-'))) 
   const graph = join(root, 'graph.yaml');
   fs.writeFileSync(graph, 'version: 1\nentries:\n  - { host: standby, path: msg/messages.db, tags: [backup, t1, sqlite] }\n  - { host: standby, path: decisions, tags: [backup, t1, path] }\n');
   const pol = join(root, 'policy.yaml');
-  fs.writeFileSync(pol, policyText.replace(/memory_dirs:[\s\S]*?(\n  exclude_globs:)/, 'memory_dirs: []$1'));
+  fs.writeFileSync(pol, policyText.replace(/memory_dirs:[\s\S]*?(\n  exclude_globs:)/, 'memory_dirs: []$1').replace('host_facts: true', 'host_facts: false'));   // the real host stays out of a test universe
   const env: Record<string, string | undefined> = { ...process.env, HQ_CHAIN_SRC: src, HQ_CHAIN_HQ: hq, HQ_CHAIN_WORK: join(root, 'work'), HQ_CHAIN_POLICY: pol, HQ_CHAIN_GRAPH: graph, HQ_CHAIN_LEDGER: join(root, 'L.tsv'), HQ_CHAIN_DEST: `local:${dest}`, HQ_CHAIN_NO_ALERT: '1' };
   const run = (...a: string[]) => { const r = Bun.spawnSync(['bun', join(REPO, 'scripts/hq-backup-chain.ts'), ...a], { env }); return { code: r.exitCode, out: r.stdout.toString() + r.stderr.toString() }; };
   const last = (out: string) => JSON.parse(out.trim().split('\n').pop()!);

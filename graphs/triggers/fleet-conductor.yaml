@@ -21,8 +21,15 @@ loop:
     LIGHT_PASS readies the PR at the same head, writes the cell's evidence command onto the board and tells the landing lane.
     Every number lives in graphs/policies/fleet-conductor.yaml. Live by default — no shadow mode.
   owner: FLEET-LEAD
+  # BODY-WRAP-SHIP: a body that ended (body-ended.ts, noticed by the minute node of spot-checkpoint.yaml) starts a tick, at most one per
+  # cooldown; with no such row the tick comes every max_wait_min as it did by cron. An edge met during a tick waits for its end.
   trigger:
-    cron: '3-59/10 * * * *'
+    condition:
+      when:
+        event: { ledger: '{stateRoot}/loops/trigger-events.jsonl', match: { topic: fleet.body-ended } }
+      max_wait_min: 10
+      on_max_wait: fire
+      cooldown_min: 3
   goal:
     kind: file-mtime
     path: '{stateRoot}/loop-agents/fleet-conductor/last.json'

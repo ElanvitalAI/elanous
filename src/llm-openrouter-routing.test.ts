@@ -208,10 +208,10 @@ test('OpenRouter upstream Provider returned error retries and labels debug.log o
   }
 });
 
-test('non-OpenRouter upstream error body retains its generic 400 retry policy and label', async () => {
-  const logs: Array<{ category: string; data: any }> = [];
-  const log = spyOn(debug, 'log').mockImplementation((category, _event, data) => {
-    logs.push({ category, data });
+test('non-OpenRouter upstream error body retains its terminal 400 policy and label', async () => {
+  const logs: Array<{ category: string; event: string; data: Record<string, unknown> }> = [];
+  const log = spyOn(debug, 'log').mockImplementation((category, event, data) => {
+    logs.push({ category, event, data: (data ?? {}) as Record<string, unknown> });
   });
   let calls = 0;
   try {
@@ -220,21 +220,24 @@ test('non-OpenRouter upstream error body retains its generic 400 retry policy an
       return new Response('{"error":"Provider returned error"}', { status: 400 });
     } }], async () => {
       const config = { llm: { provider: 'openai', model: 'gpt-5.6', apiKey: 'test-key' } } as UserConfig;
-      try {
+      await expect((async () => {
         for await (const _ of getProviderForConfig(config).streamChat!(messages)) { /* consume */ }
-        throw new Error('expected HTTP 400');
-      } catch (error) {
-        expect(String(error)).toContain('400');
-      }
-      expect(calls).toBe(2); // Existing generic unknown-error retry policy is preserved.
-      expect(logs.some(l => l.category === 'llm.retry' && l.data.provider === 'openai' && l.data.category !== 'overloaded')).toBe(true);
+      })()).rejects.toMatchObject({ status: 400, provider: 'openai' });
+      // b95b24c53c: format errors stop without a speculative retry.
+      expect(calls).toBe(1);
+      expect(logs).toContainEqual({ category: 'llm.retry', event: 'abort',
+        data: { provider: 'openai', status: 400, reason: 'non-retryable-format-error' } });
+      expect(logs.some(l => l.category === 'llm.retry' && l.event === 'retry')).toBe(false);
     });
   } finally {
     log.mockRestore();
   }
 });
 
-test('OpenRouter upstream error body retries as overloaded even when the HTTP status is not 5xx', async () => {
+test.each([
+  { error: 'Provider returned error' },
+  { error: { message: 'Provider returned error' } },
+])('OpenRouter upstream error body %j retries as overloaded even when the HTTP status is not 5xx', async (errorBody) => {
   const logs: Array<{ category: string; event: string; data: any }> = [];
   const log = spyOn(debug, 'log').mockImplementation((category, event, data) => {
     logs.push({ category, event, data });
@@ -244,7 +247,7 @@ test('OpenRouter upstream error body retries as overloaded even when the HTTP st
     await withRealProviderFakeFetchDevice([{ url: 'https://openrouter.ai/api/v1/chat/completions', method: 'POST', response: () => {
       calls++;
       return calls === 1
-        ? new Response('{"error":"Provider returned error"}', { status: 400 })
+        ? Response.json(errorBody, { status: 400 })
         : new Response('data: [DONE]\n\n', { status: 200 });
     } }], async () => {
       const config = { llm: { provider: 'openrouter', model: 'openrouter/z-ai/glm-5.3', apiKey: 'test-key' } } as UserConfig;

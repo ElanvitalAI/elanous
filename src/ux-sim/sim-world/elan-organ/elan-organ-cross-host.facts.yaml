@@ -5,3 +5,4 @@ workers:
   - { id: sim-elan-two, host: sim-organ-west }
   - { id: sim-elan-three, host: sim-organ-west }
   - { id: sim-elan-reserve, host: sim-organ-west }
+captain: sim-union-captain

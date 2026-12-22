@@ -1,0 +1,6 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-RTCU-RECIPE-DIFF-VIEW-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-RTCU-RECIPE-DIFF-VIEW-PROOF.ts }
+  - { id: RTCU-RECIPE-DIFF-VIEW-INITIAL, module: src/ux-sim/sim-world/supervisors/GOAL-RTCU-RECIPE-DIFF-VIEW-PROOF.ts }
+  - { id: RTCU-RECIPE-DIFF-VIEW-MISSING, module: src/ux-sim/sim-world/supervisors/GOAL-RTCU-RECIPE-DIFF-VIEW-PROOF.ts }

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MAIN-RED-WAVE-651": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Original-base receipt authentication and child-only comparison survive runner restart without repeated measurement; failed and unreadable receipts remain visible."
+    }
+  }
+}

@@ -26,7 +26,7 @@ const LIMITS = { actionTimeoutMs: 1000, snapshotMaxLines: 400, snapshotLineChars
 
 describe('click', () => {
   test('presses and releases the left button at the element center', async () => {
-    const { cdp, calls } = fakeCdp((c) => (c.method === 'Runtime.evaluate' ? element() : {}));
+    const { cdp, calls } = fakeCdp((c) => (c.method === 'Runtime.evaluate' ? element({ kind: 'navigation' }) : {}));
     expect(await clickAction(cdp, { selector: 'button.go' }, LIMITS)).toEqual({ clicked: 'button.go', x: 100, y: 50 });
     const mouse = calls.filter((c) => c.method === 'Input.dispatchMouseEvent').map((c) => c.params?.type);
     expect(mouse).toEqual(['mouseMoved', 'mousePressed', 'mouseReleased']);
@@ -50,11 +50,11 @@ describe('click', () => {
 });
 
 describe('type', () => {
-  test('focuses the field and inserts the text, Enter when asked', async () => {
+  test('focuses the field and inserts text without submitting', async () => {
     const { cdp, calls } = fakeCdp((c) => (c.method === 'Runtime.evaluate' && String(c.params?.expression).includes('scrollIntoView') ? element({ tag: 'input', type: 'text', editable: true }) : { result: { value: true } }));
-    expect(await typeAction(cdp, { selector: 'input[name=q]', text: 'hello', submit: true }, LIMITS)).toEqual({ typed: 5, into: 'input[name=q]', submitted: true });
+    expect(await typeAction(cdp, { selector: 'input[name=q]', text: 'hello' }, LIMITS)).toEqual({ typed: 5, into: 'input[name=q]', submitted: false });
     expect(calls.find((c) => c.method === 'Input.insertText')?.params).toEqual({ text: 'hello' });
-    expect(calls.filter((c) => c.method === 'Input.dispatchKeyEvent').map((c) => c.params?.type)).toEqual(['keyDown', 'keyUp']);
+    expect(calls.filter((c) => c.method === 'Input.dispatchKeyEvent').map((c) => c.params?.type)).toEqual([]);
   });
 
   test('a password field is refused before anything is typed', async () => {
@@ -95,6 +95,14 @@ describe('evaluate', () => {
 });
 
 describe('snapshot', () => {
+  test('a scoped read preserves handoff cancellation while resolving its selector', async () => {
+    const { cdp, calls } = fakeCdp(({ method }) => {
+      if (method === 'DOM.getDocument') return { root: { nodeId: 1 } };
+      throw new BrowserActionError('handed-off', 'The person took over');
+    });
+    await expect(snapshotAction(cdp, LIMITS, { selector: 'main' })).rejects.toMatchObject({ code: 'handed-off' });
+    expect(calls.map(call => call.method)).toEqual(['DOM.getDocument', 'DOM.querySelector']);
+  });
   test('indented role "name" lines, ignored and generic nodes skipped, no values', async () => {
     const nodes = [
       { nodeId: '1', role: { value: 'RootWebArea' }, name: { value: 'Example' }, childIds: ['2', '3'] },

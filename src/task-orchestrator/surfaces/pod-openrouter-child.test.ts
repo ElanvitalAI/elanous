@@ -34,6 +34,11 @@ test('manifest comparison keeps timestamps outside the budget snapshot', () => {
   expect(() => stablePodManifestText(changed)).toThrow('requires a budget snapshot');
 });
 
+function secretText(value: unknown): string {
+  if (typeof value !== 'string') throw new TypeError('Secret payload must be a string');
+  return value;
+}
+
 function capture() {
   const applied: Array<Record<string, any>> = [];
   const kubectl: Kubectl = (args, input) => {
@@ -246,8 +251,8 @@ describe('explicit OpenRouter Pod child', () => {
       ]);
       expect(referencedSecretKeys.some((name) => /OPENROUTER/i.test(name))).toBe(false);
       const referencedSecretPayloads = referencedSecrets.flatMap((entry) => [
-        ...Object.values(entry.stringData ?? {}),
-        ...Object.values(entry.data ?? {}).map((value: string) => Buffer.from(value, 'base64').toString('utf8')),
+        ...Object.values(entry.stringData ?? {}).map(secretText),
+        ...Object.values(entry.data ?? {}).map((value) => Buffer.from(secretText(value), 'base64').toString('utf8')),
       ]);
       expect(referencedSecretPayloads.some((value) => value.includes(key))).toBe(false);
       expect(podEnv.ELANOUS_ROLE_LLM_REVIEW).toBe(POD_OPENROUTER_REVIEWER_PINS.glm);

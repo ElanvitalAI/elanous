@@ -2,9 +2,9 @@
 //
 // S: 12-09 the stage-slots allocator stepped caps up (#44712 step_up_on_queue) with no record of whether a step drained the queue;
 //    a step that did nothing was simply followed by the next one after the cooldown.
-// C: ELAN-V2 — one knob row per change · verified at verify_at (kept / reverted) · 2 no-effect in a row → frozen ⊕ parent Rx.
+// C: ELAN-V2 — one knob row per change · verified after the policy cooldown (kept / reverted) · 2 no-effect in a row → frozen ⊕ parent Rx.
 // A: a pure pass after the allocator's tick: every up-step (cap > prev) is one row `stage-slots.<stage>.cap` (from → to · clamp
-//    [floor, ceiling] · reason = the allocator's why · verify_at = one cooldown · revert_if = the stage queue did not shrink) ·
+//    [floor, ceiling] · reason = the allocator's why · verify_at = one cooldown · revert_if = finished units plus running delta is zero) ·
 //    the sweep checks runnable demand and room before judging throughput · a frozen stage holds its cap (the up-step is cancelled with the reason)
 //    and the freeze opens one Rx to the parent. Down-steps stay the allocator's own loss rule (not a knob guess).
 // 세 얼굴: 관측 = <stateRoot>/elan/guardian/knobs.jsonl ⊕ the snapshot why / 판단 근거 = valid demand, free room and throughput at verify_at /
@@ -19,7 +19,7 @@ const queueKpi = (stage: Stage): string => `${stage}.queue`;
 const doneKpi = (stage: Stage): string => `${stage}.done`;
 
 type LaneRow = { roomAll?: number; open?: ReadonlyArray<{ host: string }>; closed?: ReadonlyArray<{ host: string; why: string }> };
-type Row = { blocked?: string | null; cap?: number; prev?: number; delta?: number; why?: string; queueDepth?: number; doneInWindow?: number; wired?: boolean; lastGoodCap?: number | null; lane?: LaneRow };
+type Row = { blocked?: string | null; cap?: number; prev?: number; delta?: number; why?: string; queueDepth?: number; doneInWindow?: number; room?: number; localRoom?: number; wired?: boolean; lastGoodCap?: number | null; lane?: LaneRow };
 
 // KNOB-FREEZE-HOST-LOSS: a lane host closed only because the slot count does not need it, or because its room is used up (leases ·
 // load) is still in the lane — not lost. Anything else (not routable: down · unhealthy · reserved · unanswered) or gone = lost.
@@ -34,7 +34,7 @@ export function lostLaneHosts(freeze: Pick<KnobRow, 'hosts'>, lane: LaneRow | un
 
 export interface StageKnobGate { readonly snapshot: StageSlotsSnapshot; readonly rows: KnobRow[]; readonly escalations: RxRow[]; readonly held: Stage[] }
 
-export type VerifyStage = (stage: Stage, cap: number, hostRoom: number | null, waiting: number) => import('../elan-ledger/knob.js').StageReading | null;
+export type VerifyStage = (stage: Stage, cap: number, hostRoom: number | null, waiting: number, since?: number) => import('../elan-ledger/knob.js').StageReading | null;
 export function gateStageSlots(o: { actions?: string[]; verifyStage?: VerifyStage; snapshot: StageSlotsSnapshot; policy: StageSlotsPolicy; ledger: readonly KnobRow[]; elan: string; parent: string; now: Date; elanPolicy: ElanLedgerPolicy }): StageKnobGate {
   const rowOf = (s: Stage): Row | undefined => o.snapshot.stages[s] as Row | undefined;
   const read = (kpi: string): number | null => {
@@ -42,7 +42,7 @@ export function gateStageSlots(o: { actions?: string[]; verifyStage?: VerifyStag
     const v = qs ? rowOf(qs)?.queueDepth : ds ? rowOf(ds)?.doneInWindow : undefined;
     return typeof v === 'number' && Number.isFinite(v) ? v : null;
   };
-  const sample = (stage: Stage, cap: number) => {
+  const sample = (stage: Stage, cap: number, since?: number) => {
     const st = rowOf(stage);
     const waiting = st?.queueDepth;
     if (!st || typeof waiting !== 'number' || !Number.isFinite(waiting) || st.blocked === 'no-signal') {
@@ -50,15 +50,15 @@ export function gateStageSlots(o: { actions?: string[]; verifyStage?: VerifyStag
       o.actions?.push(`knob ${stage} verification unavailable: ${reason}`);
       return null;
     }
-    const hostRoom = st.lane?.roomAll ?? null;
-    return o.verifyStage ? o.verifyStage(stage, cap, hostRoom, waiting) : { demand: waiting, hostRoom, capRoom: cap };
+    const hostRoom = st.lane?.roomAll ?? st.localRoom ?? (stage === 'fleet-impl' ? st.room ?? null : null);
+    return o.verifyStage ? o.verifyStage(stage, cap, hostRoom, waiting, since) : { demand: waiting, hostRoom, capRoom: cap };
   };
   const ledger = o.ledger.filter(r => r.elan === o.elan && STAGES.some(s => r.knob === stageKnob(s)));
   const swept = sweepKnobs(ledger, o.now, read, o.elanPolicy, () => o.parent, row => {
     const stage = STAGES.find(s => stageKnob(s) === row.knob)!;
     const st = rowOf(stage);
     // The proposed up-step has not taken effect yet. Compare against the cap in force.
-    return sample(stage, st?.prev ?? row.to);
+    return sample(stage, st?.prev ?? row.to, Date.parse(row.at));
   });
   // Fold closures first so a recovered reading can release the next step on this tick.
   const pending = new Set(latestKnobs([...ledger, ...swept.rows]).filter(r => r.status === 'applied').map(r => r.knob));
@@ -67,6 +67,7 @@ export function gateStageSlots(o: { actions?: string[]; verifyStage?: VerifyStag
   for (const s of STAGES) {
     const st = rowOf(s); const p = o.policy.stages[s];
     if (!st || st.wired === false || !p || typeof st.cap !== 'number' || typeof st.prev !== 'number' || st.cap <= st.prev) continue;
+    if (swept.rows.some(r => r.knob === stageKnob(s) && r.status === 'reverted' && r.reading?.work)) continue;
     if (pending.has(stageKnob(s))) {
       stages[s] = { ...st, cap: st.prev, delta: 0, ...(typeof st.lastGoodCap === 'number' ? { lastGoodCap: st.prev } : {}),
         why: `${st.why ?? ''} · 이전 증설 검증 대기 — ${st.prev} 유지`.trim() };
@@ -82,7 +83,7 @@ export function gateStageSlots(o: { actions?: string[]; verifyStage?: VerifyStag
     // host-bound freeze when live dispatch now has both work and room beyond the cap.
     const before = last?.reading;
     const priorRoom = before?.hostRoom;
-    const recovered = s === 'test' && last && !lost.length && o.verifyStage && before &&
+    const recovered = last && !lost.length && o.verifyStage && before &&
       priorRoom != null && before.capRoom != null && priorRoom <= before.capRoom
       ? sample(s, st.prev) : null;
     if (last && priorRoom != null && recovered && recovered.hostRoom != null && recovered.capRoom != null &&
@@ -90,7 +91,7 @@ export function gateStageSlots(o: { actions?: string[]; verifyStage?: VerifyStag
         recovered.demand > recovered.capRoom && recovered.demand >= (o.elanPolicy.knob.stageMinValidDemand ?? 0)) {
       rows.push({ ...last, id: `${o.elan}:${stageKnob(s)}:room-recovered:${o.now.toISOString()}`, from: st.prev, to: st.prev,
         status: 'kept', at: o.now.toISOString(), reading: recovered,
-        why: `Pregate room recovered from ${priorRoom} to ${recovered.hostRoom} with ${recovered.demand} runnable jobs and ${recovered.capRoom} cap slots free` });
+        why: `Stage room recovered from ${priorRoom} to ${recovered.hostRoom} with ${recovered.demand} runnable jobs and ${recovered.capRoom} cap slots free` });
     } else if (last && lost.length) {
       rows.push({ ...last, id: `${o.elan}:${stageKnob(s)}:host-loss:${o.now.toISOString()}`, from: st.prev, to: st.prev, status: 'kept', at: o.now.toISOString(),
         why: `host loss: ${lost.join(',')} left the lane after the ${last.at} freeze — recalculated without them (not a structure fault)` });
@@ -103,17 +104,23 @@ export function gateStageSlots(o: { actions?: string[]; verifyStage?: VerifyStag
         why: `${st.why ?? ''} · 손잡이 동결(효과 없는 증설 ${o.elanPolicy.knob.freezeAfterNoEffect}회 · ${last.at}) — ${ceiling > st.prev ? `마지막 효과 값 ${last.from} 까지 ${st.prev}→${ceiling}` : '그대로'} · 구조 처방 대기`.trim() };
       continue;
     }
-    // KNOB-FREEZE-TTL (12-09 18:30Z impl 16→18→20 «no effect» ×2 while inflow grew the queue): an up-step's effect is the stage's
-    // throughput — units through it in the window (`doneInWindow` · signal done = hands opened ⊕ sessions ended). Rising inflow keeps
-    // the queue long even when the step worked. No throughput read → the queue rule (unchanged).
+    const baseline = sample(s, st.prev, o.now.getTime());
     const d = typeof st.doneInWindow === 'number' && Number.isFinite(st.doneInWindow) ? st.doneInWindow : null;
-    const q = d === null ? sample(s, st.prev)?.demand : st.queueDepth;
-    if (q === undefined || !Number.isFinite(q)) continue;
-    const revertIf = d !== null ? `${doneKpi(s)} <= ${d}` : `${queueKpi(s)} >= ${q}`;
+    if (!baseline || typeof st.queueDepth !== 'number' || !Number.isFinite(st.queueDepth) || (!baseline?.work && d === null)) {
+      o.actions?.push(`knob ${s}: throughput unavailable; raise awaits measurement`);
+      stages[s] = { ...st, cap: st.prev, delta: 0, lastGoodCap: st.prev };
+      continue;
+    }
+    const revertIf = baseline?.work ? `${s}.throughput <= 0` : `${doneKpi(s)} <= ${d}`;
     const row = knobChange({ elan: o.elan, knob: stageKnob(s), from: st.prev, to: st.cap, clamp: [p.floor, Number.isFinite(p.ceiling) ? Math.max(p.ceiling, st.cap) : st.cap]   /* land: no ceiling (measured room) → the step itself */, reason: st.why ?? 'stage-slots up-step',
       verify_at: new Date(o.now.getTime() + p.cooldownMin * MIN_MS).toISOString(), revert_if: revertIf }, [...o.ledger, ...rows], o.now, o.elanPolicy.knob.freezeTtlMin);
     const hosts = (st.lane?.open ?? []).map(h => h.host);
-    rows.push(hosts.length ? { ...row, hosts } : row);
+    rows.push({ ...row, ...(hosts.length ? { hosts } : {}), ...(baseline?.work ? { reading: baseline } : {}) });
+  }
+  for (const r of swept.reverts.filter(r => swept.rows.some(row => row.knob === r.knob && row.status === 'reverted' && row.reading?.work))) {
+    const s = STAGES.find(s => stageKnob(s) === r.knob)!;
+    const st = rowOf(s)!;
+    stages[s] = { ...st, cap: r.to, delta: r.to - st.prev!, lastGoodCap: r.to, why: 'Throughput did not increase; restored previous cap' };
   }
   const line = held.length ? `${o.snapshot.line} · 동결 ${held.join(',')}` : o.snapshot.line;
   return { snapshot: { ...o.snapshot, stages: stages as StageSlotsSnapshot['stages'], line }, rows, escalations: swept.escalations, held };

@@ -422,3 +422,16 @@ describe('REVIEW-TRIAGE-CORE-LABEL-NOT-LOWERED — structured first · label any
     expect(() => parseReviewTriagePolicy(empty)).toThrow(/reviewer_core_label.markers must be non-empty/);
   });
 });
+
+describe('LAND-REPAIR-47468 — the carried [core …] must of #47468 is repaired through the policy file, never delegated', () => {
+  test('the shipped policy keeps the label rule: the 47446 must → repair · label rule removed → delegate (the label decides)', () => {
+    const carried = `앞 지적(직전 head must #1): ${MUST_47446}`;
+    const t = triageFindings({ findings: [carried] }, policy);
+    expect(t.verdict).toBe('repair');
+    expect(t.findings[0]).toMatchObject({ cls: 'core', rule: 'reviewer-core-label' });
+    const noLabel = readFileSync(REVIEW_TRIAGE_POLICY_FILE, 'utf8').replace("'\\[core\\b'", "'\\[no-such-label\\b'");
+    expect(noLabel).not.toBe(readFileSync(REVIEW_TRIAGE_POLICY_FILE, 'utf8'));
+    expect(triageFindings({ findings: [MUST_47446] }, policy).verdict).toBe('repair');
+    expect(triageFindings({ findings: [MUST_47446] }, parseReviewTriagePolicy(noLabel)).verdict).toBe('delegate');
+  });
+});

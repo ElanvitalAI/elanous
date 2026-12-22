@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LEDGER-NEWER-ROW-PROOF": {
+      "expect": "green",
+      "reason": "12-22: a row of a newer build arrives while the relay runs. Finished work of a host known only to the ledger still ships. RED before: refused as a mismatch.",
+      "greenSince": "2026-12-22 LEDGER-NEWER-ROW"
+    },
+    "supervisors/GOAL-LEDGER-NEWER-ROW-PROOF-NEWER-ROW-BEFORE-START": {
+      "expect": "green",
+      "reason": "L2: the row is already in the ledger when the relay starts and folds it whole.",
+      "greenSince": "2026-12-22 LEDGER-NEWER-ROW"
+    },
+    "supervisors/GOAL-LEDGER-NEWER-ROW-PROOF-BROKEN-WORLD-ROW": {
+      "expect": "green",
+      "reason": "L2: a broken world row still makes the ledger unread, because it may hide a retired host.",
+      "greenSince": "2026-12-22 LEDGER-NEWER-ROW"
+    }
+  }
+}

@@ -830,6 +830,36 @@ export function listPtyManifestRows(): PtyManifestRow[] {
   }
 }
 
+const SCREEN_COLUMNS: readonly string[] = ['snapshot', 'frame'];
+
+/**
+ * TUI-BUSY-CPU — every row, without the stored screens (`snapshot` and `frame` read as ''). The screens are nearly the whole file (12-22
+ * minim5: 27 of 28 MB, almost all of ended PTYs), so a list that refreshes must not carry them: ask `readPtyManifestScreens` for the rows shown.
+ */
+export function listPtyManifestRowsWithoutScreens(): PtyManifestRow[] {
+  try {
+    const d = db(); if (!d) return [];
+    const columns = (d.query('PRAGMA table_info(pty_manifest)').all() as { name: string }[]).map((c) => c.name).filter((name) => !SCREEN_COLUMNS.includes(name));
+    return (d.query(`SELECT ${columns.join(', ')} FROM pty_manifest ORDER BY started_at ASC`).all() as Array<Record<string, unknown>>).map(mapRow);
+  } catch {
+    return [];
+  }
+}
+
+/** The stored screens of the named rows. */
+export function readPtyManifestScreens(ids: readonly string[]): ReadonlyMap<string, Pick<PtyManifestRow, 'snapshot' | 'frame'>> {
+  const screens = new Map<string, Pick<PtyManifestRow, 'snapshot' | 'frame'>>();
+  try {
+    const d = db(); if (!d) return screens;
+    const one = d.query('SELECT snapshot, frame FROM pty_manifest WHERE id=?');
+    for (const id of new Set(ids)) {
+      const row = one.get(id) as { snapshot: string | null; frame: string | null } | null;
+      if (row) screens.set(id, { snapshot: row.snapshot ?? '', frame: row.frame ?? '' });
+    }
+  } catch { /* fail-soft: a list without previews */ }
+  return screens;
+}
+
 /** Effect gates need to distinguish a confirmed empty ledger from a failed read. */
 export function listPtyManifestRowsStrict(): PtyManifestRow[] {
   const d = db();

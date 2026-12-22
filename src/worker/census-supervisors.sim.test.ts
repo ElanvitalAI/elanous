@@ -92,13 +92,13 @@ describe('WORKER-UNIFY — three supervisors, one census', () => {
     expect([b('w-codex').brain?.family, b('w-acp-claude').brain?.family]).toEqual(['codex', 'acp:claude']);
   });
 
-  test('«일하는 손 비율» before the stall: working 2 · idle with ready work 2 · stalled 0 → 0.5 · supply short 0', () => {
+  test('«일하는 손 비율» before the stall: working 4 (2 hands + codex child + mission) · idle with ready work 2 · stalled 0 → 0.667 · supply short 0', () => {
     const k = reports(world('WORKING').census).dspKpi;
-    expect([k.ratio, k.working, k.idleWithWork, k.stalled, k.causes.assign, k.causes.stall, k.causes.supply]).toEqual([0.5, 2, 2, 0, 2, 0, 0]);
+    expect([k.ratio, k.working, k.idleWithWork, k.stalled, k.causes.assign, k.causes.stall, k.causes.supply]).toEqual([0.667, 4, 2, 0, 2, 0, 0]);
     expect(k.owners).toEqual({ assign: 'DSP', stall: 'RUN-DOCTOR', supply: 'GUARDIAN' });
   });
 
-  test('the aws2 hand stalls: RUN-DOCTOR classifies it and acts · DSP KPI drops 0.5 → 0.25 · GUARDIAN supply row unchanged', () => {
+  test('the aws2 hand stalls: RUN-DOCTOR classifies it and acts · DSP KPI drops 0.667 → 0.5 · GUARDIAN supply row unchanged', () => {
     const before = reports(world('WORKING').census);
     const { census } = world('STALLED');
     const after = reports(census);
@@ -116,7 +116,7 @@ describe('WORKER-UNIFY — three supervisors, one census', () => {
     const acts = handChoices(rows[0]!, { demandMin: 10, releaseAfterMin: 30, providerRepeat: 2, choiceHandsMax: 3 }).map(a => `${a.action}@${a.target}`);
     expect(acts).toEqual(['retarget-hand@stall:HAND-17', 'deadline-card@stall:HAND-17']);
     // DSP: the KPI drops (the stalled hand is a lost hand: RUN-DOCTOR's share) · its idle hands are the same two
-    expect([after.dspKpi.ratio, after.dspKpi.working, after.dspKpi.stalled, after.dspKpi.causes.stall]).toEqual([0.25, 1, 1, 1]);
+    expect([after.dspKpi.ratio, after.dspKpi.working, after.dspKpi.stalled, after.dspKpi.causes.stall]).toEqual([0.5, 3, 1, 1]);
     expect(after.dspKpi.ratio! < before.dspKpi.ratio!).toBe(true);
     expect(after.dspHands.find(h => h.seat === 'HAND-17')!.state).toBe('working');
     // GUARDIAN: supply is not a stall — the same ready ÷ idle row

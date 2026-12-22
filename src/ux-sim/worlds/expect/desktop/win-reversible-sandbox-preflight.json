@@ -1,0 +1,45 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/GOAL-WIN-REVERSIBLE-SANDBOX-PREFLIGHT-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Synthetic office entry verifies preflight, cleanup, ledger quarantine and real execution counts."
+    },
+    "desktop/WIN-PREFLIGHT-RED": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Synthetic office entry verifies preflight, cleanup, ledger quarantine and real execution counts."
+    },
+    "desktop/WIN-PREFLIGHT-NO-TARGET": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Synthetic office entry verifies preflight, cleanup, ledger quarantine and real execution counts."
+    },
+    "desktop/WIN-PREFLIGHT-REVERT-FAIL": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Synthetic office entry verifies preflight, cleanup, ledger quarantine and real execution counts."
+    },
+    "desktop/WIN-PREFLIGHT-CLONE": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Synthetic office entry verifies preflight, cleanup, ledger quarantine and real execution counts."
+    },
+    "desktop/WIN-PREFLIGHT-TRANSPORT-LOSS": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Synthetic office entry verifies preflight, cleanup, ledger quarantine and real execution counts."
+    },
+    "desktop/WIN-PREFLIGHT-STALE-RECEIPT": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Synthetic office entry verifies preflight, cleanup, ledger quarantine and real execution counts."
+    },
+    "desktop/WIN-PREFLIGHT-SECURE-DESKTOP": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Synthetic office entry verifies preflight, cleanup, ledger quarantine and real execution counts."
+    }
+  }
+}

@@ -6,7 +6,7 @@ import { describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { appendLedger, attributedTestInterference, classifyLandExit, fixFor, isTestInterferencePreflight, tscCause, declaredAfter, decide, orderedAfter, planPostLandReviews, readLedger, refusalContext, replayAttempt, security4Hits, tickLand, type Facts, type LandDeps } from './land-graph.js';
+import { appendLedger, attributedTestInterference, classifyLandExit, fixFor, isTestInterferencePreflight, tscCause, declaredAfter, decide, orderedAfter, planPostLandReviews, readLedger, refusalContext, replayAttempt, security4Hits, tickLand, type Facts, type LandDeps, setHold } from './land-graph.js';
 
 import { DEFAULT_SECURITY_FU_POLICY } from './post-land-security-fu.js';
 
@@ -154,6 +154,33 @@ describe('tickLand', () => {
     expect(result.decisions.map(d => [d.pr, d.action, d.cls ?? null])).toEqual([
       [41001, 'land', null], [41002, 'wait', 'main-moved-overlap'], [41003, 'land', null],
     ]);
+  });
+
+  test('LAND-PRNOW-LISTED: decide reads reuse the list · the pre-merge re-read still refuses a head that moved or a hold set after the list', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'lg-listed-'));
+    const moved = { ...pr, number: 41301, files: ['src/m.ts'] };
+    const held = { ...pr, number: 41302, files: ['src/h.ts'] };
+    const reads: number[] = [];
+    const landed: number[] = [];
+    const result = await tickLand({
+      now: () => new Date('2026-12-22T05:40:00Z'), stateRoot: root, mode: 'live', synthetic: true, slots: 4,
+      listPrs: async () => [moved, held],
+      // the only live read is the one right before the merge: by then #41301 has a new head and #41302 got a hold
+      prNow: async n => {
+        reads.push(n);
+        if (n === moved.number) return { ...moved, head: 'f'.repeat(40) };
+        setHold(root, held.number, 'set after the list', 'OP');
+        return held;
+      },
+      receipt: () => receipt, olderReceiptHead: () => null, focused: () => ({ pass: 9, fail: 0 }), security: () => [],
+      land: async p => { landed.push(p.number); return { rc: 0, text: '' }; }, post: () => {}, record: () => {},
+    });
+    expect(landed).toEqual([]);
+    expect(result.landed).toEqual([]);
+    expect(reads.sort()).toEqual([41301, 41302]);   // one fresh read each, at the merge door — none in the decide pass
+    const rows = readLedger(root).filter(r => r.event === 'refused');
+    expect(rows.find(r => r.pr === moved.number)).toMatchObject({ cls: 'head-moved' });
+    expect(rows.find(r => r.pr === held.number)).toMatchObject({ cls: 'held' });
   });
 
   test('LAND-TICK-CEILING: reserved lands run in parallel (disjoint files) · same file stays serial · phases recorded', async () => {

@@ -95,10 +95,32 @@ export function createRemoteBrowserRunner(opts: {
 
 // Individual desktop verbs share fleet eligibility, but do not create a screenshot visit.
 export async function runFleetBrowserVerb(host: string, verb: string, args: Record<string, unknown>,
-  timeoutMs: number, test?: { hosts: readonly string[]; ssh: import('../../ssh/ssh-fs.js').SshFsDeps }) {
+  timeoutMs: number, deps?: {
+    hosts?: readonly string[]; ssh?: import('../../ssh/ssh-fs.js').SshFsDeps;
+    facts?: () => import('../../kit/resource-facts/types.js').ResourceFacts;
+    pullGateway?: typeof import('../../kit/compute-grant/spot-hq.js').hqGateway;
+  }) {
   const { fleetHosts, parseBrowserFleetPolicy } = await import('./browser-fleet.js');
-  const hosts = test?.hosts ?? fleetHosts(parseBrowserFleetPolicy().hostSelector);
+  const facts = deps?.hosts ? undefined : deps?.facts?.() ??
+    (await import('../../kit/resource-facts/facts.js')).resourceFacts({ fresh: true });
+  const hosts = deps?.hosts ?? fleetHosts(parseBrowserFleetPolicy().hostSelector, facts);
+  const member = facts?.hosts.find(row => row.host === host);
+  if (member?.tags?.some(tag => tag === 'os:windows' || tag === 'platform:windows')) {
+    if (member.registryHealth !== 'ready' || member.health === 'unhealthy' || member.health === 'reserved')
+      return { ok: false, code: 'member-offline', output: 'The Windows member is unavailable. Check its heartbeat.' };
+    if (!hosts.includes(host) || member.source !== 'ledger' || member.preemptible)
+      return { ok: false, code: 'ineligible-host', output: 'This member is not eligible for browser work.' };
+    const { queueWork } = await import('../../kit/compute-grant/spot-work.js');
+    const work = queueWork({ host, kind: 'browser', steps: [{ verb, args }], budget: timeoutMs, repo: '' },
+      () => host, deps?.pullGateway)!;
+    const result = await work.wait();
+    if (result.seat !== host) throw Error('Unexpected browser member');
+    const { rc, stdout } = work.outcome(result);
+    const reply = JSON.parse(stdout.toString()) as Record<string, unknown>;
+    if (![0, 1].includes(rc) || reply?.ok !== (rc === 0)) throw Error('Invalid remote browser result');
+    return reply;
+  }
   if (!hosts.includes(host)) return { ok: false, code: 'ineligible-host', output: 'This host is not eligible for browser work.' };
   const { remoteBrowserCommand } = await import('../../ssh/remote-browser.js');
-  return remoteBrowserCommand(host, verb, args, { ...test?.ssh, timeoutMs });
+  return remoteBrowserCommand(host, verb, args, { ...deps?.ssh, timeoutMs });
 }

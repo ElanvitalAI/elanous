@@ -1,10 +1,10 @@
-// TRIGGER-STEWARD-MULTILANE — the I/O half: reads only existing doors (no new collector) and writes only the steward's own home.
+// TRIGGER-STEWARD-MULTILANE — the I/O half: reads only existing doors (no new collector) records prescriptions and guarded declaration treatments.
 //   registry   = src/loops/trigger-ledger-read (readonly handle · listTriggers ⊕ listFires for retry-wait rows ⊕ launchesSince) ⊕ triggerCadenceMs
 //   drift      = loop-logs `trigger-declaration-drift` (the register door's install pass writes it · newest batch only)
 //   owners     = src/kit/liaison loadLiaisonMap (actors · the run_concurrency policy owner by action_rights)
 //   capacity   = launches in the window ⊕ reserve membership (src/loops/trigger-launch derive/classify — the admission's own rule) ⊕ os load
-//   writes     = <stateRoot>/loop-agents/trigger-steward/steward/{latest.md · facts.jsonl · state.json · prescriptions.jsonl}
-// It never registers, fires or mails — rows only (send = 2b · reassign table = 3rd).
+//   writes     = <stateRoot>/loop-agents/trigger-steward/steward/{latest.md · facts.jsonl · state.json · prescriptions.jsonl · treatments.jsonl}
+// Registered declaration drift is treated through the registry update door; other prescriptions retain their existing handoff.
 import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, writeFileSync } from 'node:fs';
 import { cpus, loadavg } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
@@ -175,6 +175,7 @@ export interface StewardRun { readonly cycle: StewardCycle; readonly line: strin
 
 /** One cycle: observe through the existing doors → cycle → own home (page · fact line · state · new prescription rows). */
 export async function runStewardCycle(o: { stateRoot: string; now?: Date; policy?: StewardPolicy;
+  packageRoot?: string;
   read?: { rows?: StewardTriggerRow[]; drift?: DriftRow[]; actors?: ReadonlySet<string> | null; capacity?: CapacityFacts | null } }): Promise<StewardRun> {
   const now = o.now ?? new Date(); const policy = o.policy ?? loadStewardPolicy();
   const rows = o.read?.rows ?? await readRegistryRows(o.stateRoot, policy, now);
@@ -199,8 +200,12 @@ export async function runStewardCycle(o: { stateRoot: string; now?: Date; policy
   // unmeasured ledger (cut beyond the scan cap) → write nothing this cycle rather than repeat rows
   const fresh = recent === null ? [] : newPrescriptions(cycle.prescriptions, writtenFromLedger(recent), now.getTime(), policy);
   if (fresh.length) appendFileSync(ledger, fresh.map(p => JSON.stringify({ at, by: 'TRIGGER-STEWARD', state: 'open', ...p }) + '\n').join(''));
+  const { repairDeclarationDrift } = await import('./repair.js');
+  const treatments = repairDeclarationDrift({ stateRoot: o.stateRoot, packageRoot: o.packageRoot ?? PACKAGE_ROOT,
+    now, drift, prescriptions: fresh, limit: policy.repairMaxPerCycle ?? 0 });
+  if (treatments.length) appendFileSync(join(home, 'treatments.jsonl'), treatments.map(t => JSON.stringify({ at, ...t }) + '\n').join(''));
   const line = stewardLine(cycle);
-  appendFileSync(join(home, 'facts.jsonl'), JSON.stringify({ at, line, kpi: cycle.kpi, totals: cycle.totals, rx: fresh.length }) + '\n');
+  appendFileSync(join(home, 'facts.jsonl'), JSON.stringify({ at, line, kpi: cycle.kpi, totals: cycle.totals, rx: fresh.length, treatments }) + '\n');
   const page = join(home, 'latest.md');
   writeFileSync(page + '.tmp', stewardPage(cycle, at)); renameSync(page + '.tmp', page);
   const next: StewardState = { retryWait: Object.fromEntries(cycle.lanes.map(l => [l.owner, l.retryWait.length])) };

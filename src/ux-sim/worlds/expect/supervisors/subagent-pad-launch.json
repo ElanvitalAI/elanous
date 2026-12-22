@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SUBAGENT-PAD-LAUNCH-ENABLE-PROOF": {
+      "expect": "green",
+      "reason": "Real mission CLI to worker and AgentRegistry with a synthetic brain invokes Read and emits body=subagent. Removing mission registration or tool catalog fails.",
+      "greenSince": "2026-12-21 SUBAGENT-PAD-LAUNCH-ENABLE"
+    },
+    "supervisors/GOAL-SUBAGENT-PAD-LAUNCH-ENABLE-OLD-BUILD": {
+      "expect": "green",
+      "reason": "Old installed CLI refuses before launch. Removing the capability gate fails.",
+      "greenSince": "2026-12-21 SUBAGENT-PAD-LAUNCH-ENABLE"
+    },
+    "supervisors/GOAL-SUBAGENT-PAD-LAUNCH-ENABLE-NO-TOOLS": {
+      "expect": "green",
+      "reason": "Missing host tools fails without a provider call or final reply. Bypassing the callable no-tools guard fails.",
+      "greenSince": "2026-12-21 SUBAGENT-PAD-LAUNCH-ENABLE"
+    },
+    "supervisors/GOAL-SUBAGENT-PAD-LAUNCH-ENABLE-LOST-PAD": {
+      "expect": "green",
+      "reason": "Lost pad probe refuses before launch. Treating a failed probe as supported fails.",
+      "greenSince": "2026-12-21 SUBAGENT-PAD-LAUNCH-ENABLE"
+    }
+  }
+}

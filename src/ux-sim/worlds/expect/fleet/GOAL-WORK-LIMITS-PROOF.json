@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/GOAL-WORK-LIMITS-PROOF": {
+      "expect": "green",
+      "reason": "12-22: HQ raises one ledger value. It is sent with the launch, passes the child filter, the start record says 240 and all eight clocks follow. RED before: the filter dropped it and each clock kept its own number.",
+      "greenSince": "2026-12-22 SUBAGENT-NO-LIMITS"
+    },
+    "fleet/GOAL-WORK-LIMITS-PROOF-MISMATCH": {
+      "expect": "green",
+      "reason": "L2: a sent value outside the registered range is an error row at the start of the body.",
+      "greenSince": "2026-12-22 SUBAGENT-NO-LIMITS"
+    },
+    "fleet/GOAL-WORK-LIMITS-PROOF-UNSET": {
+      "expect": "green",
+      "reason": "L2: nothing set, or broken text sent. Every clock keeps its own number and nothing is sent.",
+      "greenSince": "2026-12-22 SUBAGENT-NO-LIMITS"
+    },
+    "fleet/GOAL-WORK-LIMITS-PROOF-LONG-WORK": {
+      "expect": "green",
+      "reason": "L1: 150 minutes of writing code and 130 of testing finish. A stuck install and a runaway still end. RED before: cut at 45 minutes.",
+      "greenSince": "2026-12-22 SUBAGENT-NO-LIMITS"
+    },
+    "fleet/GOAL-WORK-LIMITS-PROOF-COMMAND": {
+      "expect": "green",
+      "reason": "L1: a relay mission command asks for 90 minutes and gets it. RED before: 120 seconds for every command.",
+      "greenSince": "2026-12-22 SUBAGENT-NO-LIMITS"
+    }
+  }
+}

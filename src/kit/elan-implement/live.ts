@@ -15,9 +15,9 @@ import { spawnElanousSync } from '../../instance/spawn-elanous.js';
 import { join } from 'node:path';
 import type { InProcessHandler } from '../../graph-runner/in-process-registry.js';
 import {
-  adoptableTasks, applyActions, elanImplementTick, formatAction, loadElanImplementPolicy, repairBrief,
+  adoptableTasks, applyActions, elanImplementTick, formatAction, implementBrief, loadElanImplementPolicy, openPrForCell, repairBrief, rxTasks,
   type BodyObservation, type BodyRecord, type CellView, type DoorStart, type ElanImplementAction, type ElanImplementPolicy,
-  type ElanImplementState, type Lease, type PrView,
+  type ElanImplementState, type Lease, type PrescriptionKind, type PrView, type RxTaskInput,
 } from './index.js';
 
 export const ELAN_IMPLEMENT_GRAPH = join(import.meta.dir, '../../../graphs/elans/elan-implement.yaml');
@@ -26,7 +26,7 @@ export const ELAN_IMPLEMENT_PROOF = 'src/ux-sim/sim-world/supervisors/GOAL-ELAN-
 
 /** A body door: start one run for a task · observe it · stop it. */
 export interface BodyDoorPort {
-  start(t: { cell: string; pr: number; version: string; brief: string; brain?: string; branch: string; head: string }): Promise<DoorStart>;
+  start(t: { cell: string; pr: number | null; kind?: PrescriptionKind; version: string; brief: string; brain?: string; branch: string; head: string }): Promise<DoorStart>;
   observe(l: Lease): Promise<Pick<BodyObservation, 'state' | 'note'>>;
   stop(l: Lease, why: string): Promise<void>;
 }
@@ -40,6 +40,8 @@ export interface ElanImplementWorld {
   commitsSince(pr: number, startHead: string, head: string): number | null;
   /** live body-fallback weights (the LLM pace rubric) · null = unknown */
   weights(): Readonly<Record<string, number>> | null;
+  /** Optional override for owed prescriptions; omitted = read live organ Rx ledgers in stateRoot (owedRx). */
+  prescriptions?(): readonly RxTaskInput[] | null;
   doors: Readonly<Record<'main-thread' | 'harness-child' | 'subagent', BodyDoorPort>>;
 }
 
@@ -88,28 +90,45 @@ async function lockedTick(stateRoot: string, actor: string, w: ElanImplementWorl
   const now = w.now();
   const lines: string[] = [];
   let version = ''; let cells = new Map<string, CellView>(); let prs: ReadonlyMap<number, PrView> = new Map();
+  let rxRows: readonly RxTaskInput[] = [];
   const observed = new Map<string, BodyObservation>();
   let actions: ElanImplementAction[] = [];
   let unmeasured = '';
   const rows: Record<string, unknown>[] = [];
   const row = (r: Record<string, unknown>) => rows.push({ at: now.toISOString(), elan: actor, ...r });
+  const closePrescribed = async (rx: { readonly id: string; readonly organ: string } | undefined, outcome: 'done' | 'no-effect', why: string): Promise<void> => {
+    if (!rx) return;
+    try {
+      const { closeRx } = await import('../elan-ledger/index.js');
+      closeRx(stateRoot, 'organ', { organ: rx.organ }, { rx: rx.id, by: actor, outcome, why }, now);
+    } catch { /* synthetic or already-closed prescription */ }
+  };
   const handlers: Record<string, InProcessHandler> = {
     'elan-implement-observe': async () => {
       const b = w.board(); const p = w.openPrs();
       if (!b || !p) { unmeasured = !b ? 'board unreadable' : 'open-PR snapshot unreadable'; return { ok: true, outcome: 'fail' }; }
       version = b.version; cells = new Map(b.cells.map(c => [c.id, c] as const)); prs = p;
+      try {
+        rxRows = w.prescriptions ? (w.prescriptions() ?? []) : (await import('../elan-organ/rx-actor.js')).owedRx(stateRoot, actor).rows;
+      } catch { rxRows = []; }
       for (const l of state.leases) {
-        const pr = prs.get(l.pr);
+        const pr = l.pr !== null ? prs.get(l.pr) : openPrForCell(l.cell, prs) ?? undefined;
         let o: Pick<BodyObservation, 'state' | 'note'>;
         if (l.pending) { observed.set(l.run, { state: 'gone', commits: 0, head: pr?.head ?? null }); continue; }
         try { o = await w.doors[l.door].observe(l); } catch (e) { o = { state: 'working', note: `observe failed: ${String(e).slice(0, 120)}` }; }
-        const commits = pr ? (pr.head === l.startHead ? 0 : w.commitsSince(l.pr, l.startHead, pr.head)) : null;
+        const commits = l.pr !== null
+          ? (pr ? (pr.head === l.startHead ? 0 : w.commitsSince(l.pr, l.startHead, pr.head)) : null)
+          : (pr ? 1 : 0);
         observed.set(l.run, { ...o, commits, head: pr?.head ?? null });
       }
       return { ok: true, outcome: 'ok' };
     },
     'elan-implement-decide': async () => {
-      const tasks = adoptableTasks([...cells.values()], prs, policy, now).filter(t => !eligible || eligible.get(t.pr) === prs.get(t.pr)?.head);
+      const cellList = [...cells.values()];
+      const prescribed = rxTasks(rxRows, actor, version, cellList, prs, policy);
+      const seen = new Set(prescribed.map(t => t.cell));
+      const tasks = [...prescribed, ...adoptableTasks(cellList, prs, policy, now).filter(t => !seen.has(t.cell))]
+        .filter(t => !eligible || (t.pr !== null && eligible.get(t.pr) === prs.get(t.pr)?.head));
       actions = elanImplementTick({ state, tasks, cells, prs, observe: l => observed.get(l.run) ?? { state: 'working', commits: null, head: null },
         weights: w.weights(), record: bodyRecord(home, now, policy.successWindowH), now, policy });
       return { ok: true, outcome: actions.some(a => a.do !== 'keep') || actions.length ? 'act' : 'idle' };
@@ -123,21 +142,31 @@ async function lockedTick(stateRoot: string, actor: string, w: ElanImplementWorl
           const from = a.from;
           if (from && !from.pending && a.do !== 'harvest') { try { await w.doors[from.door].stop(from, `${a.do}: ${'why' in a ? a.why : ''}`); } catch { /* the stop is best effort — the ledger row names the run */ } }
           if (from && a.do === 'harvest' && from.door !== 'main-thread') { try { await w.doors[from.door].stop(from, 'harvested'); } catch { /* cleanup only */ } }
-          if (a.do === 'relet' && !a.from.pending) row({ do: 'relet-from', cell: a.cell, pr: a.pr, body: a.from.body, brain: a.from.brain ?? null, run: a.from.run, why: a.why });
-          if (a.do === 'harvest') { const from = a.from; row({ do: 'harvest', cell: a.cell, pr: a.pr, body: from.body, brain: from.brain ?? null, run: from.run, head: a.head, commits: a.commits, leases: from.n }); }
-          if (a.do === 'giveup' || a.do === 'yield') row({ do: a.do, cell: a.cell, pr: a.pr, body: from && !from.pending ? from.body : null, run: from?.run ?? null, why: a.why });
+          if (a.do === 'relet' && !a.from.pending) row({ do: 'relet-from', cell: a.cell, pr: a.pr, kind: a.from.kind, ...(a.from.rx ? { rx: a.from.rx.id } : {}), body: a.from.body, brain: a.from.brain ?? null, run: a.from.run, why: a.why });
+          if (a.do === 'harvest') { const from = a.from; row({ do: 'harvest', cell: a.cell, pr: a.pr, kind: from.kind, ...(from.rx ? { rx: from.rx.id } : {}), body: from.body, brain: from.brain ?? null, run: from.run, head: a.head, commits: a.commits, leases: from.n }); }
+          if (a.do === 'giveup' || a.do === 'yield') {
+            row({ do: a.do, cell: a.cell, pr: a.pr, ...(from?.rx ? { rx: from.rx.id } : {}), body: from && !from.pending ? from.body : null, run: from?.run ?? null, why: a.why });
+            if (a.do === 'giveup') await closePrescribed(from?.rx, 'no-effect', a.why);
+          }
           if (a.do !== 'relet') continue;
         }
-        const pr = prs.get(a.pr);
-        if (!pr) { started.set(a.cell, { refused: 'PR not open' }); continue; }
-        const unitLine = (await import('../elan-organ/form-source.js')).landRepairUnitGoal(a.pr, pr.head, 'land-repair', cells.get(a.cell)?.id ?? a.cell);
-        const brief = repairBrief({ pr: a.pr, branch: pr.branch, head: pr.head, cls: 'land-repair', why: pr.title ?? a.cell, elan: actor, cell: a.cell, proofRef: ELAN_IMPLEMENT_PROOF, unitLine });
+        let branch = ''; let head = ''; let brief = '';
+        if (a.pr !== null) {
+          const pr = prs.get(a.pr);
+          if (!pr) { started.set(a.cell, { refused: 'PR not open' }); continue; }
+          branch = pr.branch; head = pr.head;
+          const unitLine = (await import('../elan-organ/form-source.js')).landRepairUnitGoal(a.pr, pr.head, 'land-repair', cells.get(a.cell)?.id ?? a.cell);
+          brief = repairBrief({ pr: a.pr, branch: pr.branch, head: pr.head, cls: 'land-repair', why: pr.title ?? a.cell, elan: actor, cell: a.cell, proofRef: ELAN_IMPLEMENT_PROOF, unitLine });
+        } else {
+          brief = implementBrief({ cell: a.cell, version, symptom: a.rx?.symptom ?? a.cell, elan: actor, proofRef: ELAN_IMPLEMENT_PROOF });
+        }
         let r: DoorStart;
-        try { r = await w.doors[a.pick.door].start({ cell: a.cell, pr: a.pr, version, brief, ...(a.pick.brain ? { brain: a.pick.brain } : {}), branch: pr.branch, head: pr.head }); }
+        try { r = await w.doors[a.pick.door].start({ cell: a.cell, pr: a.pr, kind: a.kind, version, brief, ...(a.pick.brain ? { brain: a.pick.brain } : {}), branch, head }); }
         catch (e) { r = { refused: String(e).slice(0, 200) }; }
         started.set(a.cell, r);
-        row({ do: a.do === 'lease' ? 'lease' : 'relet', cell: a.cell, pr: a.pr, body: a.pick.body, lineage: policy.bodies.find(b => b.id === a.pick.body)?.lineage ?? null, brain: a.pick.brain ?? null, n: a.n,
+        row({ do: a.do === 'lease' ? 'lease' : 'relet', cell: a.cell, pr: a.pr, kind: a.kind, ...(a.rx ? { rx: a.rx.id } : {}), body: a.pick.body, lineage: policy.bodies.find(b => b.id === a.pick.body)?.lineage ?? null, brain: a.pick.brain ?? null, n: a.n,
           ...('run' in r ? { run: r.run, holder: r.holder ?? null } : { refused: r.refused }) });
+        if ('run' in r && a.do === 'lease') await closePrescribed(a.rx, 'done', `leased ${a.pick.body} (${r.run})`);
         if ('refused' in r) lines.push(`  ${a.pick.key} refused: ${r.refused}`);
       }
       state = applyActions(state, actions, started, observed, prs, now);

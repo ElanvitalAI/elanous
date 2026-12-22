@@ -1,0 +1,6 @@
+schema: 1
+world: worker
+scenarios:
+  - { id: GOAL-CAPSULE-WORKSPACE-GC-V2-PROOF, module: src/ux-sim/sim-world/worker/GOAL-CAPSULE-WORKSPACE-GC-V2-PROOF.ts }
+  - { id: CAPSULE-GC-HOST-LOSS, module: src/ux-sim/sim-world/worker/GOAL-CAPSULE-WORKSPACE-GC-V2-PROOF.ts }
+  - { id: CAPSULE-GC-RED-BURST, module: src/ux-sim/sim-world/worker/GOAL-CAPSULE-WORKSPACE-GC-V2-PROOF.ts }

@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/GOAL-OFFICE-QA-INSTALLER-WALK-PROOF": {
+      "expect": "green",
+      "reason": "Synthetic desktop frames enter the office recipe runner; asserts captures, repair, bounded waits or human/stop handoff. Native remote transport remains an integration port.",
+      "greenSince": "2026-12-21"
+    },
+    "desktop/OFFICE-QA-INSTALLER-UI-CHANGED": {
+      "expect": "green",
+      "reason": "Synthetic desktop frames enter the office recipe runner; asserts captures, repair, bounded waits or human/stop handoff. Native remote transport remains an integration port.",
+      "greenSince": "2026-12-21"
+    },
+    "desktop/OFFICE-QA-UPDATE-FEED-SLOW": {
+      "expect": "green",
+      "reason": "Synthetic desktop frames enter the office recipe runner; asserts captures, repair, bounded waits or human/stop handoff. Native remote transport remains an integration port.",
+      "greenSince": "2026-12-21"
+    },
+    "desktop/OFFICE-QA-SECURE-DESKTOP": {
+      "expect": "green",
+      "reason": "Synthetic desktop frames enter the office recipe runner; asserts captures, repair, bounded waits or human/stop handoff. Native remote transport remains an integration port.",
+      "greenSince": "2026-12-21"
+    },
+    "desktop/OFFICE-QA-STOP-LATCH": {
+      "expect": "green",
+      "reason": "Synthetic desktop frames enter the office recipe runner; asserts captures, repair, bounded waits or human/stop handoff. Native remote transport remains an integration port.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

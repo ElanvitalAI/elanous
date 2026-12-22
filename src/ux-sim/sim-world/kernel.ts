@@ -23,6 +23,7 @@ import { canonicalJson, createSimWorldRecorder, SIM_WORLD_RECORD_FILES, type Sim
 import { loadSimWorldPack } from './pack-loader.js';
 export { loadSimWorldPack } from './pack-loader.js';
 import { beginSceneChildren, reapSceneChildren } from './scene-children.js';
+import { declaredToolsMissing, undeclaredToolMissing } from './scene-tools.js';
 import { type SimWorldDeviceDef, type SimWorldEngine, type SimWorldEngineOption, type SimWorldExpectTable,
   type SimWorldPackId, type SimWorldReservedId, type SimWorldScenario, type SimWorldSummary, type SimWorldVerdict, type SimWorldVerdictRecord } from './types.js';
 import { DEFAULT_SIM_WORLD_PACK_ROOT, discoverSimWorldIds } from './world-registry.js';
@@ -136,6 +137,8 @@ export async function runSimWorldPackInProcess(request: SimWorldPackRequest, rec
       try {
         if (loaded instanceof Error) throw new Error(`module load failed: ${loaded.message}`);
         if (!scenario) throw new Error(`${row.module} does not export scenario ${row.id}`);
+        const lacking = declaredToolsMissing(row.tools);
+        if (lacking) throw new Error(lacking);
         mkdirSync(universeRoot, { recursive: true });
         // ORPHAN-SIM-PROCESS-GROUP: groups left by a dead runner are reaped before the next scene starts.
         const stale = beginSceneChildren(dirName);
@@ -154,6 +157,8 @@ export async function runSimWorldPackInProcess(request: SimWorldPackRequest, rec
         actual = outcome.actual;
         diff = outcome.diff === null ? null : firstLine(outcome.diff);
         observedReason = outcome.reason;
+        const undeclared = actual === 'fail' ? undeclaredToolMissing(outcome.diff) : null;
+        if (undeclared) { actual = 'infra-error'; diff = undeclared; }
         for (const [def, instance] of created) {
           for (const contract of def.contracts ?? []) {
             if (!/^src\/ux-sim\/[A-Za-z0-9/._-]+\.json$/u.test(contract.recording) || contract.recording.includes('..'))
@@ -167,7 +172,8 @@ export async function runSimWorldPackInProcess(request: SimWorldPackRequest, rec
         }
       } catch (error) {
         actual = 'infra-error';
-        diff = firstLine(error instanceof Error ? error.message : String(error));
+        const message = error instanceof Error ? error.message : String(error);
+        diff = undeclaredToolMissing(message) ?? firstLine(message);
       } finally {
         // Precheck 5: devices are disposed inside the scenario's universe, and the process-global test root is
         // restored on every path (including a throw from dispose itself).

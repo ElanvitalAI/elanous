@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-DESK-PASS-HOST-BUDGET-PROOF": {
+      "expect": "green",
+      "reason": "A pass fills each host up to its own budget and stops at the lane ceiling; an avoided host is never used to dodge the budget.",
+      "greenSince": "2026-12-22 DESK-PASS-UNCHANGED-JOB-REREAD"
+    },
+    "supervisors/GOAL-DESK-PASS-HOST-BUDGET-PROOF-REREAD": {
+      "expect": "green",
+      "reason": "An unchanged job file is not opened twice in a process; changes, new jobs and removals by another writer are seen at once.",
+      "greenSince": "2026-12-22 DESK-PASS-UNCHANGED-JOB-REREAD"
+    }
+  }
+}

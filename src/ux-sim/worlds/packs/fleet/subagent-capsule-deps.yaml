@@ -1,0 +1,9 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: GOAL-SUBAGENT-CAPSULE-L2-DEPS-PROOF
+    module: src/ux-sim/sim-world/fleet/subagent-capsule-deps.ts
+  - id: SUBAGENT-CAPSULE-L2-DEPS-NEW-LOCKFILE
+    module: src/ux-sim/sim-world/fleet/subagent-capsule-deps.ts
+  - id: SUBAGENT-CAPSULE-L2-DEPS-BROKEN-LOCKFILE
+    module: src/ux-sim/sim-world/fleet/subagent-capsule-deps.ts

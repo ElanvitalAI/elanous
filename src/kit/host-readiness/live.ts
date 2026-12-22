@@ -1,5 +1,11 @@
+import { codexAccountsProbe } from '../../secret/codex-cli-mirror.js';
+import { debug } from '../../debug/log.js';
+import { decodeProbeOutput } from '../win-ps/ps51.js';
+import { isWindowsHost, readinessArgv, windowsProbe } from './windows.js';
+import { sweepWorkspaceGc, type WorkspaceGcPort, type GcPolicy } from '../../worker/capsule-workspace-gc.js';
 // kit/host-readiness/live — GUARDIAN's readiness sweep (HOST-READINESS-GATE · graphs/triggers/host-readiness.yaml).
 // Periodic graph: probe → apply eligible repairs → remeasure → registry row.
+import { authChecks, authProbeScript, restoreAuth, type AuthDoor } from './auth-restore.js';
 import { gatewayHost } from '../compute-grant/spot-hq.js';
 import { queueWork } from '../compute-grant/spot-work.js';
 import { brainProbe, usesRelay, repairs, type Apply } from './normalize.js';
@@ -11,9 +17,12 @@ import { gitAt } from '../../git-fs/smart-run.js';
 import { spawn, spawnSync } from 'node:child_process';
 import { onboardKindOf, type OnboardDone } from '../onboard-done/index.js';
 import { resourceKindOf } from './contract.js';
+import { loadTscRadiusPolicy } from '../tsc-radius/live.js';
+import { projectRail, readRailRows, spotsLeftBehind } from '../stage-ledger/rail.js';
+import { liveStateRoot } from '../stage-ledger/rail-live.js';
 import type { HostFact } from '../resource-facts/types.js';
 import { capabilityGaps, handoffGaps, loadGapPolicy, type CapabilityGap } from './gap-loop.js';
-import { capabilityView, healMeasurements, measuredTags } from './capability.js';
+import { healBundleView, healMeasurements, measuredTags } from './capability.js';
 import {
   hostKindOf, judgeReadiness, parseProbe, probeScript, readinessCurrent, readinessRowOf,
   type CheckResult, type ReadinessPolicy, type ReadinessRow,
@@ -33,17 +42,19 @@ export function originTipEpoch(policy: ReadinessPolicy): number | null {
 }
 
 /** RESOURCE-READINESS-CONTRACT: what the role probes compare against — the HQ's installed elanous ⊕ the contract's patch lag. */
-export interface RoleCtx { readonly hqVersion: string | null; readonly maxPatchLag: number }
-export function liveRoleCtx(): RoleCtx {
+export interface RoleCtx { readonly hqVersion: string | null; readonly maxPatchLag: number; readonly missedBuilds?: ReadonlyMap<string, string> }
+export function liveRoleCtx(stateRoot = liveStateRoot()): RoleCtx {
   let maxPatchLag = 0; let hqVersion: string | null = null;
   try { maxPatchLag = (require('./contract.js') as typeof import('./contract.js')).loadReadinessContract().maxPatchLag; } catch { /* lag 0 = strictest */ }
   // the sweep runs from the HQ's installed package — its own package.json IS the HQ version (no child elanous spawn)
   try { const v = (JSON.parse(readFileSync(resolve(import.meta.dir, '../../../package.json'), 'utf8')) as { version?: unknown }).version; if (typeof v === 'string' && v) hqVersion = v; } catch { /* unmeasured */ }
-  return { hqVersion, maxPatchLag };
+  return { hqVersion, maxPatchLag, missedBuilds: spotsLeftBehind(projectRail(readRailRows(stateRoot))) };
 }
 
 export interface SweepDeps {
+  readonly workspaceGc?: { port: (host: string) => WorkspaceGcPort; policy: GcPolicy };
   readonly inboxRoot?: string;
+  readonly authDoor?: AuthDoor;
   readonly apply?: Apply;
   /** role-probe context (HQ version · patch lag) · absent = role checks that need it stay unmeasured (held) */
   readonly role?: RoleCtx;
@@ -61,6 +72,8 @@ export interface SweepDeps {
 export interface HostSweepResult {
   readonly capabilityGaps?: { before: CapabilityGap[]; after: CapabilityGap[] };
   readonly staleMissionScratchKiB?: number;
+  /** The type-check slot lock: `none`, or its age in seconds and its holder. */
+  readonly tscLock?: string;
   readonly mirrorFailure?: 'expired' | 'revoked' | 'invalid';
   readonly brainCopyWatch?: boolean;
   readonly brainAuth?: 'ok' | 'missing';
@@ -78,7 +91,13 @@ export interface HostSweepResult {
   readonly repoLagH?: number;
   readonly measuredAt: string;
 }
-export interface SweepReport { readonly capabilityTagDrift?: number; readonly at: string; readonly measured: number; readonly results: readonly HostSweepResult[]; readonly written: number; readonly changed: readonly string[]; readonly writeFailed: readonly string[] }
+/** TSC-SLOT-DEAD-LOCK: hosts whose type-check slot lock is older than any normal hold. */
+export interface TscLockCount { readonly read: number; readonly stale: readonly string[] }
+export function countTscLocks(results: readonly HostSweepResult[], staleSec: number): TscLockCount {
+  const read = results.filter(r => r.tscLock);
+  return { read: read.length, stale: read.filter(r => parseInt(r.tscLock!, 10) > staleSec).map(r => `${r.host} (${r.tscLock!.replace(' ', 's, holder ').trim()})`) };
+}
+export interface SweepReport { readonly tscLocks?: TscLockCount; readonly capabilityTagDrift?: number; readonly at: string; readonly measured: number; readonly results: readonly HostSweepResult[]; readonly written: number; readonly changed: readonly string[]; readonly writeFailed: readonly string[] }
 
 const WORKER = new Set(['gate', 'test', 'test-shard', 'hand', 'review', 'browser', 'service']);
 /** Pure: the hosts a sweep measures — active, non-HQ workers the liveness pulse does not call unreachable. */
@@ -90,13 +109,40 @@ export function sweepTargets(hosts: readonly HostFact[], policy?: ReadinessPolic
 
 /** ssh's own transport failure (never a remote program's answer). */
 const transport = (r: SshResult): boolean => r.status === null || r.status === 255;
+/** Untagged Windows fallback: retry with PS5.1 only when the POSIX probe failed or yielded no valid probe lines. */
+const posixProbeFailed = (r: SshResult): boolean =>
+  !transport(r) && (r.status !== 0 || !Object.keys(parseProbe(r.stdout)).length || parseProbe(r.stdout).os === '$(uname -s)');
+
+/** Capsule folder cleanup sizes every folder and can take minutes. It must not spend the probe's time limit (12-22 msb1: the cleanup
+ *  ran past 40 s, every measured value was thrown away and the host read «unreachable» for 55 minutes). It starts after the last
+ *  measurement, outlives the ssh call, and a second one does not start while the first still runs.
+ *  It has its own limit (perl alarm: macOS has no `timeout`), so a hung cleanup ends and the next sweep starts it again. */
+const workspaceCleanup = (limitS: number) => `(
+  pidfile="$HOME/.elanous/capsule-ws-sweep.pid"
+  running=$(cat "$pidfile" 2>/dev/null)
+  if [ -z "$running" ] || ! ps -p "$running" -o command= 2>/dev/null | grep -q "ws sweep"; then
+    mkdir -p "$HOME/.elanous"
+    nohup perl -e 'alarm shift; exec @ARGV or exit 127' ${Math.ceil(limitS)} eln capsule ws sweep --json </dev/null >/dev/null 2>&1 &
+    echo $! > "$pidfile"
+  fi
+)
+`;
 
 /** One host: probe → judge (no ledger write here · transient mirror ref and worktree are cleaned up). */
 export async function sweepHost(d: SweepDeps, h: HostFact): Promise<HostSweepResult> {
   const measuredAt = d.now().toISOString();
   const auth = (d.apply || usesRelay(h)) ? '\n' + brainProbe(h) : '';
-  const script = probeScript(d.policy, h.tags) + auth + (d.tabRoots ? '\n' + holderProbe : '');
-  const r = await d.ssh(h.host, script, d.policy.sweep.probeTimeoutS * 1000);
+  if (d.workspaceGc) sweepWorkspaceGc(d.workspaceGc.port(h.host), d.workspaceGc.policy, d.now().getTime());
+  const cleanup = d.workspaceGc ? '' : workspaceCleanup(d.policy.sweep.cleanupTimeoutS);
+  const script = isWindowsHost(h.tags) ? windowsProbe(d.policy) : probeScript(d.policy, h.tags) + '\n' + codexAccountsProbe + '\n' + authProbeScript(h, d.policy) + auth + (d.tabRoots ? '\n' + holderProbe : '') + '\n' + cleanup;
+  let r = await d.ssh(h.host, script, d.policy.sweep.probeTimeoutS * 1000);
+  if (!isWindowsHost(h.tags) && posixProbeFailed(r)) {
+    const remaining = d.policy.sweep.probeTimeoutS * 1000 - (r.endMs - r.startMs);
+    if (remaining > 0) {
+      const retry = await d.ssh(h.host, windowsProbe(d.policy), remaining);
+      if (!transport(retry) && parseProbe(retry.stdout).os === 'Windows') r = retry;
+    }
+  }
   if (d.tabRoots && !transport(r)) observeTabs(h.host, r.stdout, d.tabRoots.root, d.tabRoots.seatRoot);
   return judgeHost(d, h, measuredAt, r);
 }
@@ -104,24 +150,33 @@ export async function sweepHost(d: SweepDeps, h: HostFact): Promise<HostSweepRes
 // The guardian pulse is synchronous. Share the periodic sweep's probe, verdict and row rules.
 export function sweepHostSync(d: Pick<SweepDeps, 'policy' | 'done' | 'now' | 'tipEpoch' | 'role'>, h: HostFact, ssh = liveSshSync): HostSweepResult {
   const measuredAt = d.now().toISOString();
-  return judgeHost(d, h, measuredAt, ssh(h.host, probeScript(d.policy, h.tags) + (usesRelay(h) ? '\n' + brainProbe(h) : ''), d.policy.sweep.probeTimeoutS * 1000));
+  let r = ssh(h.host, isWindowsHost(h.tags) ? windowsProbe(d.policy) : probeScript(d.policy, h.tags) + '\n' + codexAccountsProbe + (usesRelay(h) ? '\n' + brainProbe(h) : ''), d.policy.sweep.probeTimeoutS * 1000);
+  if (!isWindowsHost(h.tags) && posixProbeFailed(r)) {
+    const remaining = d.policy.sweep.probeTimeoutS * 1000 - (r.endMs - r.startMs);
+    if (remaining > 0) {
+      const retry = ssh(h.host, windowsProbe(d.policy), remaining);
+      if (!transport(retry) && parseProbe(retry.stdout).os === 'Windows') r = retry;
+    }
+  }
+  return judgeHost(d, h, measuredAt, r);
 }
 
 const sshArgs = (host: string, script: string) => ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', host, script];
 const queueRecipe = (host: string, script: string, budget: number) => queueWork({
-  host, kind: 'heal-recipe', repo: process.cwd(), budget, steps: [{ argv: ['bash', '-c', script] }],
+  host, kind: 'heal-recipe', repo: process.cwd(), budget, steps: [{ argv: readinessArgv(script) }],
 });
 function liveSshSync(host: string, script: string, timeout: number): SshResult {
   const startMs = Date.now();
   try {
     const result = queueRecipe(host, script, timeout)?.waitSync();
-    if (result) return { status: result.rc, stdout: result.stdout.toString(), stderr: result.stderr.toString(), startMs, endMs: Date.now() };
+    if (result) return { status: result.rc, stdout: decodeProbeOutput(result.stdout) ?? '', stderr: decodeProbeOutput(result.stderr) ?? '', startMs, endMs: Date.now() };
   } catch { return { status: null, stdout: '', stderr: 'Gateway unavailable', startMs, endMs: Date.now() }; }
-  const r = spawnSync('ssh', sshArgs(host, script), { timeout, encoding: 'utf8' });
-  return { status: r.status, stdout: r.stdout ?? '', stderr: r.error?.message ?? r.stderr ?? '', startMs, endMs: Date.now() };
+  const r = spawnSync('ssh', sshArgs(host, script), { timeout });
+  return { status: r.status, stdout: decodeProbeOutput(r.stdout ?? Buffer.alloc(0)) ?? '', stderr: r.error?.message ?? decodeProbeOutput(r.stderr ?? Buffer.alloc(0)) ?? '', startMs, endMs: Date.now() };
 }
 
 function judgeHost(d: Pick<SweepDeps, 'policy' | 'done' | 'tipEpoch' | 'role'>, h: HostFact, measuredAt: string, r: SshResult): HostSweepResult {
+  try { debug.log('codex-credit-source', 'probe', { host: h.host, at: measuredAt, accounts: transport(r) ? null : JSON.parse(parseProbe(r.stdout).codex_cli_accounts || '[]') }); } catch { /* unavailable observation */ }
   const kind = d.done ? onboardKindOf(h, d.done).kind : (usesRelay(h) ? 'relay' : 'permanent');
   if (transport(r)) return { host: h.host, kind, measuredAt, outcome: 'unreachable', failed: [], checks: [], why: `ssh ${r.status === null ? 'timeout' : 'rc=255'}: ${r.stderr.trim().split('\n').pop()?.slice(0, 160) ?? ''}` };
   const lines = parseProbe(r.stdout);
@@ -130,20 +185,24 @@ function judgeHost(d: Pick<SweepDeps, 'policy' | 'done' | 'tipEpoch' | 'role'>, 
   lines.impl_role = tagged('hand');
   lines.unheld = h.health === 'reserved' && h.registryHealth !== 'onboarding' ? 'held' : 'ok';
   lines.worker_identity = !h.hq && !h.tags?.includes('role:hq') && lines.remote_peer === 'ok' ? 'ok' : 'unverified';
-  lines.relay_status = usesRelay(h) && lines.brain_auth === 'ok' ? 'ok' : 'missing';
+  lines.relay_status = (usesRelay(h) ? lines.brain_auth : lines.relay_session) === 'ok' ? 'ok' : 'missing';
   const epoch = Number(lines.epoch);
   const skewS = Number.isFinite(epoch) && lines.epoch ? Math.abs(epoch - (r.startMs + r.endMs) / 2000) : null;
   // READINESS-ROLE-LANE-NOT-VERDICT (12-21): role checks (role_checks · gh · codex · git identity) are measured and kept in `passed`, never
   // folded into the base verdict — a gap closes only that role's lanes (readinessBlocks), not pregate/tsc/test-run (12-21 08:56: every
   // gate spot with role:hand but no gh read «not-ready» and the land train had 0 hosts).
-  const j = judgeReadiness(lines, d.policy, skewS, d.tipEpoch, d.role ?? { hqVersion: null, maxPatchLag: 0 });
+  const qualified = Object.keys(authChecks).filter(id => id.includes(':') && lines[id] === 'ok');
+  lines.platform_tag = isWindowsHost(h.tags) ? 'ok' : 'missing';
+  const policy = (isWindowsHost(h.tags) || lines.os === 'Windows') && d.policy.windows ? { ...d.policy, required: d.policy.windows.required } : d.policy;
+  const j = judgeReadiness(lines, policy, skewS, d.tipEpoch, { ...(d.role ?? { hqVersion: null, maxPatchLag: 0 }), missedBuild: d.role?.missedBuilds?.get(h.host) });
+  j.passed.push(...qualified);
   const status = lines.brain_mirror;
   const mirrorFailure = status === 'expired' || status === 'revoked' || status === 'invalid' ? status : undefined;
   const brainCopyWatch = lines.brain_copy === 'present' && !usesRelay(h) && (h.paid || status === 'ready' || !!mirrorFailure);
   const brainAuth = mirrorFailure ? 'missing' : lines.brain_auth;
   const kb = Number(lines.mission_scratch_kb);
   const overLimit = Number.isSafeInteger(kb) && kb > d.policy.scratchMaxMiB * 1024;
-  return { host: h.host, kind, measuredAt, ...(overLimit && { staleMissionScratchKiB: kb }), ...(mirrorFailure && { mirrorFailure }), ...(brainCopyWatch && { brainCopyWatch }), ...(brainAuth === 'ok' || brainAuth === 'missing' ? { brainAuth } : {}), diskPercent: Number(lines.disk_percent), outcome: j.verdict, repoLagH: j.repoLagH, failed: j.failed, passed: brainAuth === 'ok' ? [...j.passed, 'brain_auth'] : j.passed, checks: j.checks, why: j.verdict === 'ready' ? 'all required checks passed' : `failed: ${j.failed.join(',')}` };
+  return { host: h.host, kind, measuredAt, ...(lines.tsc_lock && { tscLock: lines.tsc_lock }), ...(overLimit && { staleMissionScratchKiB: kb }), ...(mirrorFailure && { mirrorFailure }), ...(brainCopyWatch && { brainCopyWatch }), ...(brainAuth === 'ok' || brainAuth === 'missing' ? { brainAuth } : {}), diskPercent: Number(lines.disk_percent), outcome: j.verdict, repoLagH: j.repoLagH, failed: j.failed, passed: brainAuth === 'ok' ? [...j.passed, 'brain_auth'] : j.passed, checks: j.checks, why: j.verdict === 'ready' ? 'all required checks passed' : `failed: ${j.failed.join(',')}` };
 }
 
 // Renew on the last scheduled probe at or before half-life. If the window is shorter
@@ -185,6 +244,7 @@ export async function sweepReadiness(d: SweepDeps): Promise<SweepReport> {
     (remaining >= 0 && remaining <= (d.policy.sweepIntervalMs ?? 0) ? urgent : regular).push(h);
   }
   const targets = [...urgent, ...regular];
+  const tscStaleSec = loadTscRadiusPolicy().slots.lockStaleSec;
   let written = 0; const changed: string[] = []; const writeFailed: string[] = [];
   const results = await pool(targets, d.policy.sweep.concurrency, async h => {
     let r = await sweepHost(d, h);
@@ -194,7 +254,7 @@ export async function sweepReadiness(d: SweepDeps): Promise<SweepReport> {
     };
     const before = capabilityGaps(measuredFact(r), d.now().getTime(), gapPolicy);
     let verificationLost = false;
-    if (d.apply) {
+    if (d.apply && !isWindowsHost(h.tags) && !r.failed.includes('platform')) {
       const actions: string[] = [];
       for (const action of repairs(h, r, d.ssh === liveSsh && !!gatewayHost(h.host))) {
         let ok = false;
@@ -209,18 +269,22 @@ export async function sweepReadiness(d: SweepDeps): Promise<SweepReport> {
         if (next.outcome === 'unreachable' || repairs(h, r).length || (actions.some(a => a.startsWith('brain-auth:')) && r.brainAuth !== 'ok')) actions.push('verification:failed');
       }
     }
+    if (d.inboxRoot && d.authDoor && !isWindowsHost(h.tags) && !r.failed.includes('platform')) r = await restoreAuth(d.inboxRoot, h, d.policy, r, () => sweepHost(d, h), d.now, d.authDoor);
     // A failed verification cannot reuse the pre-repair evidence as restored capability.
     const current = verificationLost
       ? { ...h, readiness: undefined, capability: undefined } : measuredFact(r);
     const after = capabilityGaps(current, d.now().getTime(), gapPolicy);
     r = { ...r, capabilityGaps: { before, after } };
-    if (d.inboxRoot && (r.mirrorFailure || r.brainCopyWatch || r.staleMissionScratchKiB)) try {
+    const stuck = countTscLocks([r], tscStaleSec).stale[0];
+    if (d.inboxRoot && (r.mirrorFailure || r.brainCopyWatch || r.staleMissionScratchKiB || stuck)) try {
       const { recordFailure } = await import('../failure-inbox/index.js');
       const report = { kind: 'host' as const, ref: h.host, by: 'WATCH' };
       if (r.staleMissionScratchKiB) recordFailure('Stale mission scratch exceeds policy. Verify ownership before cleanup.',
         { ...report, by: 'HEAL', evidence: `${r.staleMissionScratchKiB} KiB older than ${d.policy.scratchHours} h, limit ${d.policy.scratchMaxMiB} MiB` }, d.inboxRoot, now);
+      if (stuck) recordFailure('Type-check slot lock is stuck. Every type check on this host fails until its holder ends.', { ...report, by: 'HEAL', evidence: stuck }, d.inboxRoot, now);
       if (r.mirrorFailure) recordFailure('Codex CLI mirror ' + r.mirrorFailure + '. Renew on the owner host.', report, d.inboxRoot, now);
-      if (r.brainCopyWatch) recordFailure('WATCH: native Codex login present on worker. Verify lease before removing hand copy.', report, d.inboxRoot, now);
+      if (r.brainCopyWatch) recordFailure('WATCH: native Codex login present on worker. Verify lease before removing hand copy.',
+        { ...report, handoff: 'resource-lease' }, d.inboxRoot, now);
     } catch { writeFailed.push(r.host + ': failure inbox unavailable'); }
     const tags = [...h.tags ?? []].sort();
     const drift = h.tags && r.passed && JSON.stringify(tags) !== JSON.stringify(measuredTags(tags, r.passed));
@@ -230,7 +294,7 @@ export async function sweepReadiness(d: SweepDeps): Promise<SweepReport> {
     // a failed write is this host's only (the others still land) · not counted as written → the next sweep writes it again
     if (row) { try { const n = d.writeRows([{ host: r.host, row }]); if (n > 0) { written += n; changed.push(r.host); } else writeFailed.push(`${r.host}: refused`); } catch (e) { writeFailed.push(`${r.host}: ${(e as Error).message.slice(0, 120)}`); } }
     if (d.inboxRoot) try {
-      const restored = !row || changed.includes(r.host) ? capabilityView(current, d.now().getTime()).bundles : [];
+      const restored = !row || changed.includes(r.host) ? healBundleView(current, d.now().getTime()).bundles : [];
       await handoffGaps(d.inboxRoot, h.host, after, restored, d.now().getTime());
     } catch { writeFailed.push(r.host + ': capability gap handoff unavailable'); }
     return r;
@@ -239,7 +303,9 @@ export async function sweepReadiness(d: SweepDeps): Promise<SweepReport> {
     const tags = [...targets[i]?.tags ?? []].sort();
     return r.passed && !changed.includes(r.host) && JSON.stringify(tags) !== JSON.stringify(measuredTags(tags, r.passed));
   }).length;
-  return { capabilityTagDrift, at: d.now().toISOString(), measured: results.filter(r => r.outcome !== 'unreachable').length, results, written, changed, writeFailed };
+  const tscLocks = countTscLocks(results, tscStaleSec);
+  console.error(`TSC locks: ${tscLocks.read} hosts read, ${tscLocks.stale.length} stale${tscLocks.stale.length ? ': ' + tscLocks.stale.join('; ') : ''}`);
+  return { tscLocks, capabilityTagDrift, at: d.now().toISOString(), measured: results.filter(r => r.outcome !== 'unreachable').length, results, written, changed, writeFailed };
 }
 
 // ── live ports ──────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -250,12 +316,13 @@ export const liveSsh: SshPort = (host, script, timeoutMs) => new Promise(res => 
   try {
     const job = queueRecipe(host, script, timeoutMs);
     if (job) {
-      void job.wait().then(job.outcome).then(r => res({ status: r.rc, stdout: r.stdout.toString(),
-        stderr: r.stderr.toString(), startMs, endMs: Date.now() })).catch(failed);
+      void job.wait().then(job.outcome).then(r => res({ status: r.rc, stdout: decodeProbeOutput(r.stdout) ?? '',
+        stderr: decodeProbeOutput(r.stderr) ?? '', startMs, endMs: Date.now() })).catch(failed);
       return;
     }
   } catch { failed(); return; }
-  let stdout = ''; let stderr = ''; let done = false;
+  const out: Buffer[] = []; const err: Buffer[] = []; let done = false;
+  const decoded = () => ({ stdout: decodeProbeOutput(Buffer.concat(out)) ?? '', stderr: decodeProbeOutput(Buffer.concat(err)) ?? '' });
   // The recipe can be killed mid-wave. On Linux keep an independent group deadline
   // even if this process disappears before its own timer runs.
   const watchdog = process.platform === 'linux' && typeof Bun !== 'undefined' ? Bun.which('timeout') : null;
@@ -266,12 +333,12 @@ export const liveSsh: SshPort = (host, script, timeoutMs) => new Promise(res => 
     if (done) return;
     done = true;
     const stopped = await terminateTree(child, { group: true, firstSignal: 'SIGKILL' });
-    res({ status: null, stdout, stderr: `${stderr}\ntimeout ${timeoutMs} ms ${stopped.errors.join(' ')}`, startMs, endMs: Date.now() });
+    res({ status: null, ...decoded(), stderr: `${decoded().stderr}\ntimeout ${timeoutMs} ms ${stopped.errors.join(' ')}`, startMs, endMs: Date.now() });
   }, timeoutMs);
-  child.stdout.on('data', b => { stdout += String(b); });
-  child.stderr.on('data', b => { stderr += String(b); });
-  child.on('error', e => { if (!done) { done = true; clearTimeout(t); res({ status: null, stdout, stderr: e.message, startMs, endMs: Date.now() }); } });
-  child.on('close', code => { if (!done) { done = true; clearTimeout(t); res({ status: code, stdout, stderr, startMs, endMs: Date.now() }); } });
+  child.stdout.on('data', b => { out.push(Buffer.from(b)); });
+  child.stderr.on('data', b => { err.push(Buffer.from(b)); });
+  child.on('error', e => { if (!done) { done = true; clearTimeout(t); res({ status: null, ...decoded(), stderr: e.message, startMs, endMs: Date.now() }); } });
+  child.on('close', code => { if (!done) { done = true; clearTimeout(t); res({ status: code, ...decoded(), startMs, endMs: Date.now() }); } });
 });
 
 /** The readiness rows onto the live world registry (owner rows · meta merge · one lock). */

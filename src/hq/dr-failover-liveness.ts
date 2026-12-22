@@ -14,12 +14,21 @@ import { parse } from 'yaml';
 import { BACKUP_POLICY_PATH, GOLDEN_POLICY_PATH, homeIn, judgeDoor, kstSec, type Ctx, type DoorObservation, type DoorPorts } from './dr-failover-door.js';
 import { kst } from './dr-ladder.js';
 
-export function standbyClaimNames(target: string, peers: { HostName?: string; DNSName?: string; Online?: boolean }[]): string[] {
-  const esc = target.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const re = new RegExp(`^${esc}(-\\d+|-stage-.*)?$`, 'i');
-  const label = (p: { HostName?: string; DNSName?: string }) => (p.DNSName ?? '').split('.')[0] || (p.HostName ?? '');
-  const claim = peers.filter((p) => re.test(label(p)));
-  return claim.map((p) => `${label(p)}${p.Online ? '' : '(offline)'}`);
+export interface TailnetPeer { HostName?: string; DNSName?: string; Online?: boolean; Created?: string }
+/** The registrations that compete for the standby's name. More than one = the cloud HQ would boot under another name.
+ *  A provisioning candidate (`<target>-stage-…`) counts only when it is newer than the holder of the name: then it is the node of the
+ *  current boot disk. 12-22: `hq-cloud` was held by a node whose disk had been replaced on 12-16, and the disk in the VM was registered
+ *  as a candidate. The older candidates have no VM and never come back. */
+export function standbyClaimNames(target: string, peers: TailnetPeer[]): string[] {
+  const label = (p: TailnetPeer) => ((p.DNSName ?? '').split('.')[0] || (p.HostName ?? '')).toLowerCase();
+  const name = target.toLowerCase();
+  const born = (p: TailnetPeer | undefined) => Date.parse(p?.Created ?? '') || 0;
+  const show = (p: TailnetPeer) => `${label(p)}${p.Online ? '' : '(offline)'}`;
+  const claims = peers.filter((p) => label(p) === name || (label(p).startsWith(`${name}-`) && /^\d+$/.test(label(p).slice(name.length + 1))));
+  const newest = peers.filter((p) => label(p).startsWith(`${name}-stage-`)).sort((a, b) => born(b) - born(a))[0];
+  const holder = claims.find((p) => label(p) === name);
+  if (!newest || (holder && born(newest) <= born(holder))) return claims.map(show);
+  return [...claims.map(show), ...(holder ? [] : [`${target}(unclaimed)`]), `${show(newest)} is the newer registration`];
 }
 
 export type RingState = 'ok' | 'broken' | 'unmeasured';
@@ -143,17 +152,17 @@ export async function measureLiveness(c: Ctx, observe: () => DoorObservation, ge
   // ⑨ tailnet name: the cloud target's name must be free of contention (an old node holding it → the booted VM becomes «<name>-1»).
   {
     const target = lp.promotion.cloudTarget;
-    let peers: { HostName?: string; DNSName?: string; Online?: boolean }[] | null = null;
+    let peers: TailnetPeer[] | null = null;
     try {
       const status = ports.run('tailscale', ['status', '--json']);
-      const s = JSON.parse(status.stdout || '{}') as { BackendState?: string; Peer?: Record<string, { HostName?: string; DNSName?: string; Online?: boolean }> };
+      const s = JSON.parse(status.stdout || '{}') as { BackendState?: string; Peer?: Record<string, TailnetPeer> };
       peers = status.status === 0 && s.BackendState === 'Running' && s.Peer && typeof s.Peer === 'object' && !Array.isArray(s.Peer)
         ? Object.values(s.Peer) : null;
     } catch { peers = null; }
     if (!peers) add('tailnet-name', 'unmeasured', 'tailscale status unreadable');
     else {
       const names = standbyClaimNames(target, peers);
-      add('tailnet-name', names.length <= 1 ? 'ok' : 'broken', names.length <= 1 ? `${target}: ${names[0] ?? 'free'}` : `${target} name contention: ${names.join(', ')} — remove the stale nodes or the booted VM joins as ${target}-1`);
+      add('tailnet-name', names.length <= 1 ? 'ok' : 'broken', names.length <= 1 ? `${target}: ${names[0] ?? 'free'}` : `${target} name contention: ${names.join(', ')} — the booted VM joins under another name: give ${target} to the node of its current boot disk`);
     }
   }
 

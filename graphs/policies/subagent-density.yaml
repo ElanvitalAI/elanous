@@ -1,0 +1,6 @@
+# Admission safety margins, not guessed per-subagent costs. Clamp on read.
+max_age_ms: 60000
+reserve_ram_mb: 1024
+reserve_cpu: 0.25
+poll_ms: 1000
+max_queue_ms: 300000

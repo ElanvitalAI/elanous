@@ -338,7 +338,10 @@ export async function terminateTree(
     const keep = new Set<number>();
     for (const addr of alive) {
       const pid = addr === rootAddr ? target.pid as number : addr;
-      if (sameProcess(snapshotParents.get(pid), now.get(pid), now)) keep.add(addr);
+      // The group leader has exited but its group has members: the kernel does not hand out a pid that is still a group id,
+      // so the group is ours. Without this, members the snapshot did not hold escape SIGKILL.
+      if (addr < 0 && !now.has(pid)) keep.add(addr);
+      else if (sameProcess(snapshotParents.get(pid), now.get(pid), now)) keep.add(addr);
       else result.errors.push(`skipped pid ${pid}: no longer the snapshot process`);
     }
     return keep;

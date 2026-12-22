@@ -485,7 +485,9 @@ export const simWorldScenarios: SimWorldScenario[] = [
     const tier = (id: number) => { const m = w.store.getMessage(id)!; return `${m.to}:${(m.refs ?? []).find(x => x.startsWith('door-tier:')) ?? '-'}`; };
     const notBudget = status.filter(id => tier(id) !== 'COS:door-tier:budget');
     if (notBudget.length) return `status not through the guard ${notBudget.length} (e.g. ${tier(notBudget[0]!)})`;
-    const p0Bad = p0.filter(id => w.store.getMessage(id)!.to !== 'OP');
+    // #44661: an active organ receives P0 through COS; it must never enter the budget queue.
+    const p0Target = readCosDoorPolicy()!.seatReader === 'organ' ? 'COS:door-tier:urgent' : 'OP:-';
+    const p0Bad = p0.filter(id => tier(id) !== p0Target);
     if (p0.length !== 3 || p0Bad.length) return `P0 ${p0.length} · held ${p0Bad.length}`;
     const cardBad = cards.filter(id => tier(id).endsWith('door-tier:budget'));
     if (cards.length < 1 || cardBad.length) return `decision cards ${cards.length} · held by the guard ${cardBad.length}`;
@@ -494,7 +496,8 @@ export const simWorldScenarios: SimWorldScenario[] = [
     if (left) return `budget rows left unhandled after 3 h ${left}`;
     ctx.recorder.event('sup:cos-loop-v4:S9', { seed, status: status.length, p0: p0.length, cards: cards.length });
     return null;
-  }, { budget: true }) },
+  // #42039: exercise the temporary guard inside its policy window, independent of today's date.
+  }, { budget: true, t0: readOpInboundBudget()!.guard!.expiresMs - readOpInboundBudget()!.windowMs }) },
   { id: 'COS-LOOP-V4-S10', title: 'COS loop v4 S10: HQ moves to the leased host mid-tick under a write freeze — no double handling · nothing lost · the new HQ goes on', run: async ctx => {
     for (const seed of seeds(ctx.seed)) {
       const frozen = { on: false };
@@ -596,6 +599,8 @@ export const simWorldScenarios: SimWorldScenario[] = [
       if (!own.kind && !opMailAllowed(m.from, m.to) && !m.refs?.some(x => x.startsWith('incident:'))) { ledgerOnly += 1; return; } // PR-3: state → ledger
       const msg = w.post(min, { ...m, to: own.kind ? own.to : m.to });
       if (own.kind) toOwner += 1;
+      // #42143: direct delivery to an exception owner has already left OP's lane, as a delegate below does.
+      if (firstClass && own.kind && msg.to === own.to && msg.to !== 'OP' && msg.to !== 'COS') return;
       if (firstClass && msg.to === 'OP') fcArrive.set(msg.id, 0); else if (firstClass) fcArrive.set(msg.id, w.T0 + min * MIN);
     };
     for (const row of DAY_MIX) for (let i = 0; i < row.n; i += 1) {

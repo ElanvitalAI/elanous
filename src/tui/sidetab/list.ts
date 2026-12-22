@@ -6,7 +6,7 @@ import {
   type SidetabRow,
   type SidetabScope,
 } from '../../sidetab-core/model.js';
-import { listPtyManifestRows } from '../../pty-shell/pty-manifest.js';
+import { listPtyManifestRowsWithoutScreens, readPtyManifestScreens } from '../../pty-shell/pty-manifest.js';
 import { formatSidetabPeekLines } from './peek.js';
 import { isAgentSidetabRow, withAgentStates } from './agent-state.js';
 
@@ -14,10 +14,13 @@ type PreviewSidetabRow = SidetabRow & { readonly previewSource?: string };
 
 /** Attach the latest manifest snapshot without changing the shared row contract. */
 export function loadSidetabRows(all = false, currentSessionId?: string, scopeOverrides?: Partial<SidetabScope>): SidetabRow[] {
-  const manifest = new Map(listPtyManifestRows().map((row) => [row.id, row] as const));
-  const snapshots = new Map<string, string>([...manifest].map(([id, row]) => [id, row.snapshot || row.frame] as const));
-  // Agent rows also say what the agent is doing (working · idle · blocked · waiting · done), like `pty state`.
-  return withAgentStates(withSidetabPreviewSources(loadCoreSidetabRows(all, currentSessionId, scopeOverrides), snapshots), manifest);
+  // One read per refresh, and stored screens only for the rows on the list (TUI-BUSY-CPU).
+  const manifest = listPtyManifestRowsWithoutScreens();
+  const rows = loadCoreSidetabRows(all, currentSessionId, scopeOverrides, manifest);
+  const screens = readPtyManifestScreens(rows.map((row) => row.ptyId ?? row.id));
+  const shown = new Map(manifest.flatMap((row) => { const screen = screens.get(row.id); return screen ? [[row.id, { ...row, ...screen }] as const] : []; }));
+  const snapshots = new Map([...screens].map(([id, screen]) => [id, screen.snapshot || screen.frame] as const));
+  return withAgentStates(withSidetabPreviewSources(rows, snapshots), shown);
 }
 
 /** Pair rows with their PTY snapshot tail. */

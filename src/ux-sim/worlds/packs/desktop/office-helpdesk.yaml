@@ -1,0 +1,15 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: GOAL-OFFICE-HELPDESK-SELF-HEAL-RECIPE-PROOF
+    module: src/ux-sim/sim-world/desktop/office-helpdesk.ts
+  - id: GOAL-OFFICE-HELPDESK-SELF-HEAL-RECIPE-UNKNOWN
+    module: src/ux-sim/sim-world/desktop/office-helpdesk.ts
+  - id: GOAL-OFFICE-HELPDESK-SELF-HEAL-RECIPE-UAC
+    module: src/ux-sim/sim-world/desktop/office-helpdesk.ts
+  - id: GOAL-OFFICE-HELPDESK-SELF-HEAL-RECIPE-MISMATCH
+    module: src/ux-sim/sim-world/desktop/office-helpdesk.ts
+  - id: GOAL-OFFICE-HELPDESK-SELF-HEAL-RECIPE-NO-FACTS
+    module: src/ux-sim/sim-world/desktop/office-helpdesk.ts
+  - id: GOAL-OFFICE-HELPDESK-SELF-HEAL-RECIPE-HOST-LOSS
+    module: src/ux-sim/sim-world/desktop/office-helpdesk.ts

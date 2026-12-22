@@ -1,5 +1,7 @@
 // POSIX gate hosts already require Perl for remoteSupervisorScript. A kernel lease distinguishes
 // a live session from a reboot even after PID reuse. The receipt is immutable across lost reads.
+import { checkBox, type CheckBox } from '../../land-graph/check-box.js';
+import { loadLandChecksPolicy } from '../../land-graph/land-checks-remote.js';
 import { decodeRemoteRun, type GateRemoteRunner, type RemoteRunOutcome, type SshResult } from '../../self-implement/gate-remote.js';
 
 export interface RemoteHandle {
@@ -14,9 +16,9 @@ function directory(id: string): string {
   return `"${'${ELANOUS_GATE_RUNS_DIR:-$HOME/.elanous/gate-runs}'}/${id}"`;
 }
 
-type LaunchPolicy = { keepDays: number; deadlineMs: number };
+type LaunchPolicy = { keepDays: number; deadlineMs: number; /** absent = the policy's memory box */ box?: CheckBox | null };
 
-export function launchScript(id: string, script: string, { keepDays, deadlineMs }: LaunchPolicy): string {
+export function launchScript(id: string, script: string, { keepDays, deadlineMs, box = checkBox(loadLandChecksPolicy().slots) }: LaunchPolicy): string {
   if (!Number.isSafeInteger(deadlineMs)) throw new Error('Invalid launch deadline');
   const delimiter = `END_${id}`;
   return `{
@@ -26,7 +28,7 @@ mkdir -p "${'${ELANOUS_GATE_RUNS_DIR:-$HOME/.elanous/gate-runs}'}" && mkdir "$d"
 cat > run <<'${delimiter}' || exit 1
 ${script}
 ${delimiter}
-perl -MPOSIX -MFcntl=:flock -MTime::HiRes=time -e '
+${box ? `cat > box <<'${delimiter}' || exit 1\n${box.program}\n${delimiter}\n` : ''}perl -MPOSIX -MFcntl=:flock -MTime::HiRes=time -e '
   use strict;
   open my $lease, ">>", "lease" or die $!;
   flock($lease, LOCK_EX) or die $!;
@@ -40,20 +42,20 @@ perl -MPOSIX -MFcntl=:flock -MTime::HiRes=time -e '
   open STDERR, ">", "stderr" or die $!;
   $SIG{HUP} = "DEFAULT";
   my $start = time;
-  my $status = system("sh", "run");
+  my $status = system(${box ? `"sh", "box", "${box.args[0]}", "${box.args[1]}", ` : ''}"sh", "run");
   my $rc = $status == -1 || ($status & 127) ? 125 : $status >> 8;
   open my $f, ">", "tmp" or die $!;
   print $f "$rc ", int((time - $start)*1000), "\\n";
   close $f or die $!;
   rename "tmp", "receipt" or die $!;
-  unlink "run";
+  unlink "run", "box";
   for my $path (glob("../*/lease")) {
     next unless $path =~ m{^([.][.]/[a-f0-9]{32})/lease$} && -M $path > $ARGV[1];
     my $dir = $1;
     next unless -f "$dir/collected";
     open my $old, "<", $path or next;
     next unless flock($old, LOCK_EX | LOCK_NB);
-    unlink map { "$dir/$_" } qw(run stdout stderr tmp receipt collected lease);
+    unlink map { "$dir/$_" } qw(run box stdout stderr tmp receipt collected lease);
     rmdir $dir;
   }
 ' '${id}' ${keepDays} ${deadlineMs}

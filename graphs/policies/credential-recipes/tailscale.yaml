@@ -1,0 +1,11 @@
+# User-scoped template: install as <config>/recipes/credentials/tailscale.yaml.
+# Confirm the exact document and unique issued-key selector in the user's desktop
+# before granting capture. Never grant all input fields or capture page text.
+schema: recipe@1
+kind: credential
+steps:
+  - { verb: open, url: 'https://console.tailscale.com/admin/settings/keys' }
+  # The person signs in, selects their account, and generates an untagged auth key.
+  - { verb: handoff }
+  # Candidate selector: must be verified against the live issuance form.
+  - { verb: capture, secretRef: 'site:console.tailscale.com:TAILSCALE_AUTH_KEY', selector: 'input[readonly]' }

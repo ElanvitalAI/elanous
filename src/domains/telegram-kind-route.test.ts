@@ -78,7 +78,7 @@ test('op-report cannot follow a report-role override into conatus and stays on m
   expect(roleForKind(cfg, 'op-report')).toBe('system');
   expect(kindRouteTarget(cfg, 'op-report')).toEqual({ botToken: main, chatId: 101 });
   expect(explainReportRoute(cfg, 'op-report')).toMatchObject({ reason: 'routed', role: 'system' });
-  expect(sendTelegramDirect('login link', 'op-report', {
+  expect(sendTelegramDirect('[incident] login link', 'op-report', {
     config: cfg,
     sendRaw: (token, chatId) => { sent.push({ token, chatId }); return true; },
     legacyEnv: () => { throw new Error('must not fall back to an environment bot'); },
@@ -105,8 +105,8 @@ test('report sender posts ops kind to the main bot/home, never the trading bot',
     calls.push({ url: String(url), chatId: body.chat_id, text: body.text });
     return Response.json({ ok: true, result: { message_id: 1 } });
   }) as typeof fetch;
-  expect(await sendTelegramReport(config(), 'ops', { kind: 'ops-report', markdown: false, fetchImpl })).toBe(true);
-  expect(calls).toEqual([{ url: `https://api.telegram.org/bot${main}/sendMessage`, chatId: 101, text: 'ops' }]);
+  expect(await sendTelegramReport(config(), '[incident] ops', { kind: 'ops-report', markdown: false, fetchImpl })).toBe(true);
+  expect(calls).toEqual([{ url: `https://api.telegram.org/bot${main}/sendMessage`, chatId: 101, text: '[incident] ops' }]);
   fallback('ops-report', 'main-home', false);
 });
 
@@ -167,8 +167,8 @@ test('op-report and ops-alert use the explicit main system channel; report stays
     calls.push({ url: String(url), chatId: body.chat_id });
     return Response.json({ ok: true, result: { message_id: 1 } });
   }) as typeof fetch;
-  expect(await sendTelegramReport(cfg, 'ops', { kind: 'op-report', markdown: false, fetchImpl })).toBe(true);
-  expect(await sendTelegramReport(cfg, 'alert', { kind: 'ops-alert', markdown: false, fetchImpl })).toBe(true);
+  expect(await sendTelegramReport(cfg, '[incident] ops', { kind: 'op-report', markdown: false, fetchImpl })).toBe(true);
+  expect(await sendTelegramReport(cfg, '[incident] alert', { kind: 'ops-alert', markdown: false, fetchImpl })).toBe(true);
   expect(await sendTelegramReport(cfg, 'trade', { kind: 'report', markdown: false, fetchImpl })).toBe(true);
   expect(calls).toEqual([
     { url: `https://api.telegram.org/bot${main}/sendMessage`, chatId: 303 },
@@ -244,13 +244,13 @@ test('explicit ops channel without botToken routes operational kinds and photos 
   }) as typeof fetch;
   for (const kind of ['ops-report', 'op-report', 'brief', 'unknown-kind']) {
     expect(resolveReportTarget(cfg, kind)).toEqual({ botToken: main, chatId: 303 });
-    expect(await sendTelegramReport(cfg, kind, { kind, markdown: false, fetchImpl })).toBe(true);
+    expect(await sendTelegramReport(cfg, `[incident] ${kind}`,  { kind, markdown: false, fetchImpl })).toBe(true);
   }
   expect(await sendReportPhoto(cfg, 'https://example.invalid/image.png', { fetchImpl })).toBe(true);
   expect(await sendReportPhotoBuffer(cfg, Buffer.from('png'), { fetchImpl })).toBe(true);
   for (const kind of ['report', 'alert', 'digest']) {
     expect(resolveReportTarget(cfg, kind)).toEqual({ botToken: trading, chatId: 404 });
-    expect(await sendTelegramReport(cfg, kind, { kind, markdown: false, fetchImpl })).toBe(true);
+    expect(await sendTelegramReport(cfg, `[incident] ${kind}`,  { kind, markdown: false, fetchImpl })).toBe(true);
   }
   expect(calls).toEqual([
     ...Array(4).fill({ url: `https://api.telegram.org/bot${main}/sendMessage`, chatId: 303 }),
@@ -352,7 +352,7 @@ test('outbound router passes its kind through the real Telegram sender, without 
   }) as typeof fetch;
   try {
     for (const kind of ['ops-report', 'op-report', 'brief', 'unlisted', 'report']) {
-      const result = await routeOutbound(cfg, { kind, text: `test-${kind}`, markdown: false }, {
+      const result = await routeOutbound(cfg, { kind, text: `[incident] test-${kind}`, markdown: false }, {
         fetchImpl, deliveryDb: db, dedup: false, spill: text => ({ text, spilled: false }),
       });
       expect(result.delivered).toBe(true);
@@ -371,12 +371,12 @@ test('direct ops-alert ignores both trading envs even without a daemon; sends to
   process.env.TELEGRAM_BOT_TOKEN = trading;
   process.env.TELEGRAM_CHAT_ID = '202';
   try {
-    expect(sendTelegramDirect('ops', 'ops-alert', {
+    expect(sendTelegramDirect('[incident] ops', 'ops-alert', {
       config: config(),
       legacyEnv: () => { throw new Error('conatus must not be read'); },
       sendRaw: mock((token, chatId, text) => { calls.push([token, chatId, text]); return true; }),
     })).toBe(true);
-    expect(calls).toEqual([[main, '101', 'ops']]);
+    expect(calls).toEqual([[main, '101', '[incident] ops']]);
     fallback('ops-alert', 'main-home', false);
   } finally {
     if (previous === undefined) delete process.env.TELEGRAM_BOT_TOKEN;
@@ -393,7 +393,7 @@ test('direct ops-alert without main target prints to console and returns false, 
   delete cfg.telegram.homeChannel;
   const error = spyOn(console, 'error').mockImplementation(() => undefined);
   try {
-    expect(sendTelegramDirect('ops', 'ops-alert', {
+    expect(sendTelegramDirect('[incident] ops', 'ops-alert', {
       config: cfg,
       legacyEnv: () => { throw new Error('conatus must not be read'); },
       sendRaw: () => { throw new Error('must not send'); },
@@ -407,7 +407,7 @@ test('direct mapped ops kind sends to the explicit system channel', () => {
   const cfg = config();
   cfg.telegram.channels = [{ name: 'system', botToken: main, chatId: 303, interactive: true, roles: ['system'] }];
   const calls: string[] = [];
-  expect(sendTelegramDirect('ops', 'ops-report', {
+  expect(sendTelegramDirect('[incident] ops', 'ops-report', {
     config: cfg, sendRaw: (token, chatId) => { calls.push(`${token}/${chatId}`); return true; },
   })).toBe(true);
   expect(calls).toEqual([`${main}/303`]);
@@ -418,7 +418,7 @@ test('direct fallback cannot send unlisted kind to either a trading channel or t
   const cfg = config();
   cfg.telegram.channels = [{ name: 'trading', botToken: trading, chatId: 202, interactive: false, roles: ['report', 'default'] }];
   for (const kind of ['brief', 'op-report', 'not-listed', undefined]) {
-    expect(sendTelegramDirect('text', kind, {
+    expect(sendTelegramDirect('[incident] text', kind, {
       config: cfg,
       legacyEnv: () => { throw new Error('conatus must not be read'); },
       sendRaw: () => { throw new Error('must not send'); },
@@ -459,7 +459,7 @@ test('deferred operational and trading notifications remain in separate delivery
   const path = join(dir, 'deferred.jsonl');
   const kinds: string[] = [];
   writeFileSync(path, [
-    { ts: new Date().toISOString(), kind: 'ops-report', text: 'operations' },
+    { ts: new Date().toISOString(), kind: 'ops-report', text: '[incident] operations' },
     { ts: new Date().toISOString(), kind: 'alert', text: 'trading' },
     { ts: new Date().toISOString(), kind: 'brief', text: 'briefing' },
   ].map(item => JSON.stringify(item)).join('\n') + '\n');
@@ -485,7 +485,7 @@ test('operational scripts send only operational kinds at their sendOutbound call
   };
   for (const [name, expected] of Object.entries(cases)) {
     const source = readFileSync(join(import.meta.dir, '../../scripts', `${name}.ts`), 'utf8');
-    const kinds = [...source.matchAll(/sendOutbound\([^;\n]*?,\s*'(ops-report|ops-alert|report|alert)'\)/g)].map(m => m[1]);
+    const kinds = [...source.matchAll(/(?:sendOutbound\(|\(offlineSend \?\? sendOutbound\)\()[^;\n]*?,\s*'(ops-report|ops-alert|report|alert)'\)/g)].map(m => m[1]);
     expect(kinds).toEqual(expected);
   }
 });
@@ -496,11 +496,11 @@ test('without a channels table, a main token equal to the report (trading) bot t
   const fetchImpl = (async (_url: RequestInfo | URL, _init?: RequestInit) => { sent++; return Response.json({ ok: true, result: { message_id: 1 } }); }) as typeof fetch;
   for (const kind of ['brief', 'ops-report', 'ops-alert', 'intake', undefined]) {
     expect(resolveReportTarget(cfg, kind)).toBeNull();
-    expect(await sendTelegramReport(cfg, 'x', { kind, markdown: false, fetchImpl })).toBe(false);
+    expect(await sendTelegramReport(cfg, '[incident] x', { kind, markdown: false, fetchImpl })).toBe(false);
   }
   expect(sent).toBe(0);
   // a trading kind still has no distinct report bot here → also not sent
-  expect(await sendTelegramReport(cfg, 'x', { kind: 'report', markdown: false, fetchImpl })).toBe(false);
+  expect(await sendTelegramReport(cfg, '[incident] x', { kind: 'report', markdown: false, fetchImpl })).toBe(false);
   expect(sent).toBe(0);
 });
 
@@ -512,13 +512,13 @@ test('without a channels table, distinct tokens: every operational kind goes to 
   }) as typeof fetch;
   for (const kind of Object.keys(DEFAULT_KIND_ROLES)) {
     calls.length = 0;
-    expect(await sendTelegramReport(config(), 'x', { kind, markdown: false, fetchImpl })).toBe(true);
+    expect(await sendTelegramReport(config(), '[incident] x', { kind, markdown: false, fetchImpl })).toBe(true);
     const trading_ = ['report', 'alert', 'digest'].includes(kind);
     expect(calls).toEqual([{ url: `https://api.telegram.org/bot${trading_ ? trading : main}/sendMessage`, chatId: trading_ ? 202 : 101 }]);
   }
   // a kind missing from every table is operational — main home, never the trading bot
   calls.length = 0;
-  expect(await sendTelegramReport(config(), 'x', { kind: 'not-in-any-table', markdown: false, fetchImpl })).toBe(true);
+  expect(await sendTelegramReport(config(), '[incident] x', { kind: 'not-in-any-table', markdown: false, fetchImpl })).toBe(true);
   expect(calls[0]?.url).toBe(`https://api.telegram.org/bot${main}/sendMessage`);
 });
 

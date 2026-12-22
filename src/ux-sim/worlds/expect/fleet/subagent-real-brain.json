@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SUBAGENT-REAL-BRAIN": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "An operating conductor starts subagents in the pad's operating universe; a batch that met the fake brain is not measured and spends no attempt."
+    },
+    "fleet/CHILD-HARNESS-REAL-BRAIN": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A child harness batch from an operating conductor starts in the operating universe, where its production dispatch may boot."
+    }
+  }
+}

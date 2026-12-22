@@ -1,0 +1,10 @@
+graph_id: verb-on-subagent
+version: 1
+entry_node: body
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: body, kind: agent, recipe: 'handler:m1-subagent', max_visits: 1 }
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: failed, kind: observe, recipe: none, max_visits: 1 }
+edges:
+  - { from: body, on: outcome, map: { done: done, failed: failed } }

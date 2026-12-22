@@ -1,6 +1,23 @@
 {
   "schema": 1,
   "entries": {
+    "supervisors/GOAL-IMMUNE-FAILURE-OPEN-OVER-4H-KPI-PROOF": {
+      "expect": "green",
+      "reason": "Synthetic failure intake through live council gather/act/minutes: strict four-hour boundary, KPI row, one recovery summons, dedupe, closure and new incident. Disabling failureSummons makes the scene RED. Process lifecycle edges are not applicable: no process creation."
+    },
+    "supervisors/GOAL-CLOUD-SUPPLY-UNIFIED-3PROVIDER-V2-PROOF": { "expect": "green", "reason": "Real supply entry: spot ranking, explicit fixed fallback, refusal chain, parkJobs expiry and zero remnants. Mutation: remove Azure from supply offers. Process lifecycle edges: n/a; cloud actuator calls only." },
+    "supervisors/GOAL-BROWSER-TAB-GROUP-AGENT-SPACE-UI-PROOF": {
+      "expect": "green",
+      "reason": "Two real BrowserPane member actions render two named tab groups; toolbar selection and human takeover isolate each space. Removing group rendering makes the scene red. Process lifecycle edges: n/a (no child processes)."
+    },
+    "supervisors/GOAL-IMMUNE-SELF-HEAL-RATE-KPI-PROOF": {
+      "expect": "green",
+      "reason": "Real HEAL tick: automatic / all closed infrastructure incidents = 1/3; explicit and legacy closures excluded from numerator, duplicates/open/old/future excluded appropriately, empty sample null. Removing automatic closure provenance makes the same scene RED. Process lifecycle edges n/a: no process changes."
+    },
+    "supervisors/GOAL-BROWSER-AGENT-CURSOR-OVERLAY-PROOF": {
+      "expect": "green",
+      "reason": "Real desktop bridge actions render bounded cursor trajectories and step bubbles; handoff clears history. Removing the SVG trail makes the same scene red."
+    },
     "supervisors/LA-B1": {
       "expect": "green",
       "greenSince": "2026-11-27 #40388 (max-wait fire keeps the state key)",
@@ -31,6 +48,36 @@
       "expect": "green",
       "greenSince": "2026-11-27 #40389 (never back to the sender · live bug #191271)",
       "reason": "OP → dormant RES lands at GUARDIAN (not OP) · GUARDIAN → RES goes to the OP digest · OP → REL stays at REL; no row has sender = recipient"
+    },
+    "supervisors/GOAL-CHILD-HARNESS-CHECKPOINT-RESUME-PROOF/kill": {
+      "expect": "green",
+      "reason": "SIGKILL at node 3 of 5 resumes at 3; durable patch, summary and receipt"
+    },
+    "supervisors/GOAL-CHILD-HARNESS-CHECKPOINT-RESUME-PROOF/corrupt": {
+      "expect": "green",
+      "reason": "Malformed checkpoint refuses restart before any node executes"
+    },
+    "supervisors/GOAL-CHILD-HARNESS-CHECKPOINT-RESUME-PROOF/budget": {
+      "expect": "green",
+      "reason": "Exhausted resume budget refuses restart before any node executes"
+    },
+    "supervisors/GOAL-CHILD-HARNESS-CHECKPOINT-RESUME-PROOF/identity": {
+      "expect": "green",
+      "reason": "Changed workspace refuses restart before any node executes"
+    },
+    "supervisors/GOAL-CHILD-HARNESS-CHECKPOINT-RESUME-PROOF": {
+      "expect": "green",
+      "reason": "Standalone child graph SIGKILL resumes at node 3; corrupt, budget and workspace identity edge scenes refuse; bypass mutation is red."
+    },
+    "supervisors/GOAL-IMMUNE-STUCK-HAND-REAP-PROOF": {
+      "expect": "green",
+      "reason": "Heartbeat without progress must reap once through verified harvest, lease release and DSP reassignment; output/commit recovery, approval and failed harvest retain the hand.",
+      "actions": [
+        "nudge",
+        "release",
+        "reassign",
+        "close"
+      ]
     }
   }
 }

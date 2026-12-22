@@ -1,0 +1,13 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: GOAL-SUBAGENT-CAPSULE-KIND-TAGS-PROOF
+    module: src/ux-sim/sim-world/fleet/subagent-kind-tags.ts
+  - id: SUBAGENT-CAPSULE-KIND-TAGS-CEILING
+    module: src/ux-sim/sim-world/fleet/subagent-kind-tags.ts
+  - id: SUBAGENT-CAPSULE-KIND-TAGS-UNMEASURED-HOST
+    module: src/ux-sim/sim-world/fleet/subagent-kind-tags.ts
+  - id: SUBAGENT-SHARE-AND-ORDER
+    module: src/ux-sim/sim-world/fleet/subagent-kind-tags.ts
+  - id: SUBAGENT-BRIEF-NAMES-FILES
+    module: src/ux-sim/sim-world/fleet/subagent-kind-tags.ts

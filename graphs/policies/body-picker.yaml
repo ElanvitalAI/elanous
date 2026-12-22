@@ -1,0 +1,5 @@
+# Policy A. Capability facts come from body modules, never from this routing policy.
+version: 1
+trial_share: 0.30
+capsule_bodies: [subagent, child-harness]
+risk_levels: { low: 1, medium: 2, high: 3 }

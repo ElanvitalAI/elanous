@@ -20,7 +20,7 @@ import {
 describe('mapServerState', () => {
   it('translates server transitions to UI phases', () => {
     expect(mapServerState('connecting')).toBe('connecting');
-    expect(mapServerState('streaming')).toBe('listening');
+    expect(mapServerState('streaming')).toBe('standby');
     expect(mapServerState('closing')).toBe('idle');
     expect(mapServerState('closed')).toBe('idle');
   });
@@ -58,6 +58,7 @@ describe('micGainForPhase (BI-2 ducking · 2026-05-10)', () => {
     const phases: ReadonlyArray<Parameters<typeof micGainForPhase>[0]> = [
       'idle',
       'connecting',
+      'standby',
       'listening',
       'processing',
       'error',

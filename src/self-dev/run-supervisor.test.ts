@@ -12,6 +12,9 @@ import { decideNextRun, detectBoundaryRejectLoop, superviseRun, rejudgeTerminalT
 import { LogStore, logsDbPath, type LogStoreRow } from '../mss/logging/log-store.js';
 import type { LogRecord } from '../mss/logging/record.js';
 import { runLedgerPath } from '../self-implement/run-ledger.js';
+import { knownGithubCaller } from '../../test/known-github-caller.js';
+
+knownGithubCaller();
 
 const merged = (id: string) => ({ taskId: id, feature: id, status: 'done', stage: 'merged', merged: true }) as never;
 const worktreeCompleted = (id: string) => ({ taskId: id, feature: id, status: 'done', stage: 'worktree-completed' }) as never;

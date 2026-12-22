@@ -1,0 +1,9 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-BROWSER-SCENE-E-EXT-INSTALL-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-BROWSER-SCENE-E-EXT-INSTALL-PROOF.ts
+  - id: GOAL-BROWSER-SCENE-E-EXT-INSTALL-PROOF-CANCEL-RETRY
+    module: src/ux-sim/sim-world/supervisors/GOAL-BROWSER-SCENE-E-EXT-INSTALL-PROOF.ts
+  - id: GOAL-BROWSER-SCENE-E-EXT-INSTALL-PROOF-ERROR-RETRY
+    module: src/ux-sim/sim-world/supervisors/GOAL-BROWSER-SCENE-E-EXT-INSTALL-PROOF.ts

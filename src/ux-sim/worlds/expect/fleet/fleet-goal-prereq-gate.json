@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/FLEET-GOAL-PREREQ-GATE": {
+      "expect": "green",
+      "greenSince": "2026-12-22 FLEET-GOAL-PREREQ-GATE",
+      "reason": "A goal whose brain names a missing earlier cell waits for it at the board's own predecessor gate (fleet and hands) and is offered again when it lands; a circle is marked, never gated."
+    }
+  }
+}

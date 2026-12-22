@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "dsp/DSP-ACTS-ON-REAL-HANDS": {
+      "expect": "green",
+      "greenSince": "2026-12-22 DSP-ACTS-ON-REAL-HANDS",
+      "reason": "A seat without a pane costs DSP no act unless it holds a cell, and then the cell is freed without mail."
+    }
+  }
+}

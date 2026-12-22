@@ -1,13 +1,14 @@
+import { closeRatchetIncident } from '../../../land-graph/train/main-red-state.js';
 import { expect, spyOn, test } from 'bun:test';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { liveRailProjection } from '../../../kit/stage-ledger/rail-live.js';
-import { decisions } from '../../../loops/rail-landing.js';
+import { decisions, inspectLanding } from '../../../loops/rail-landing.js';
 import * as policy from '../../../loops/rail-landing-policy.js';
 import { runGitCommand } from '../../../git-fs/runner.js';
 import { landingPolicy } from '../../../loops/rail-landing-policy.js';
 import { defaultMsgStorePath, openMsgStore } from '../../../msg/msg-store.js';
-import { scene } from './GOAL-RAIL-EVENT-DRIVEN-INSTALL-PROOF.test.js';
+import { mainCheck, scene } from './GOAL-RAIL-EVENT-DRIVEN-INSTALL-PROOF.test.js';
 
 test('C1 continuous ops arrivals reach a decision at the batch deadline', async () => {
   const s = scene();
@@ -41,21 +42,113 @@ for (const choice of ['approve', 'timeout']) test('C1 risky install after counci
   expect(s.calls).toEqual([]);
   const [card] = s.ledger.list({ status: 'open' });
   expect(card).toBeDefined();
-  if (choice === 'approve') s.ledger.decide(card!.id, 'a', { kind: 'auto', agent: p.owner, delegation: 'simulation' });
+  if (choice === 'approve') s.ledger.decide(card!.id, 'a', { kind: 'auto', agent: p.owner, delegation: 'simulation' }, 'read src/auth/access.ts');
   await s.tick(p.spacing_min + p.council.deadline_min);
   expect(s.decisions()).toEqual([choice === 'approve' ? 'council-approve' : 'council-timeout-default']);
   expect(s.calls.map(c => c.sha)).toEqual([s.main()]);
 }, 60000);
 
-for (const fault of ['missing', 'unreadable', 'wrong base', 'malformed', 'landing policy', 'security policy', 'git diff']) test('C2 E2 dormant writer · ' + fault, async () => {
+// 12-20 15:22Z ~ 12-22: every install started a new base, so no decision ever matched it and 45 rail runs refused.
+for (const ledger of ['missing', 'wrong base']) test('RAIL-DECIDES-AT-RUN · ' + ledger + ' decision: the running rail records auto for a safe range and installs', async () => {
+  const s = scene(0, false);
+  s.land(0);
+  mkdirSync(join(s.dir, 'loops'), { recursive: true });
+  const pair = s.main() + '..' + s.main();
+  if (ledger === 'wrong base') writeFileSync(decisions(s.dir), JSON.stringify({ pair, batch: pair, decision: 'auto' }) + '\n');
+  const checked = s.main();
+  mainCheck(s.dir, 'green', checked);
+  s.land(1); // an unverified tip waits for its own check
+  await s.tick(119, { regular: true });
+  expect(s.calls.map(c => c.sha)).toEqual([checked]);
+  expect(s.decisions().at(-1)).toBe('auto');
+}, 60000);
+
+for (const check of ['absent', 'red', 'installed', 'unmeasured']) test('RAIL-DECIDES-AT-RUN · ' + check + ' main check: refused with the missing evidence and its writer named', async () => {
+  const s = scene(0, false);
+  s.land(0);
+  if (check !== 'absent') mainCheck(s.dir, check === 'red' ? 'red' : 'green', check === 'red' ? s.main() : s.info.commit);
+  // The real writer: a merged repair closes the incident as green without measuring its commit.
+  if (check === 'unmeasured') { mainCheck(s.dir, 'red', s.main()); expect(closeRatchetIncident(s.dir, 7, s.main())).toBe(true); }
+  await s.tick(119, { regular: true });
+  expect(s.results).toEqual([78]);
+  expect(s.calls).toEqual([]);
+  expect(s.fires()[0]?.error).toContain('no GREEN main check (the main verifier in `eln land train serve`');
+}, 60000);
+
+// A decision rail-on-condition or a council recorded itself.
+const recorded = (s: ReturnType<typeof scene>, sha: string, decision: string) => {
+  mkdirSync(join(s.dir, 'loops'), { recursive: true });
+  appendFileSync(decisions(s.dir), JSON.stringify({ ...inspectLanding(join(s.dir, 'repo.git'), s.info.commit, sha), decision }) + '\n');
+};
+for (const decision of ['auto', 'council-approve']) test('RAIL-RECORDED-NEEDS-GREEN · ' + decision + ': no install before a check, then only the checked part', async () => {
+  const s = scene(0, false);
+  s.land(0);
+  const checked = s.main();
+  s.land(1);
+  recorded(s, s.main(), decision);
+  await s.tick(119, { regular: true });
+  expect(s.results).toEqual([78]);
+  expect(s.fires()[0]?.error).toContain('no GREEN main check');
+  mainCheck(s.dir, 'green', checked);
+  await s.tick(239, { regular: true });
+  expect(s.calls.map(c => c.sha)).toEqual([checked]);
+}, 60000);
+
+test('RAIL-RECORDED-NEEDS-GREEN · a decided commit older than the check is installed as decided', async () => {
+  const s = scene(0, false);
+  s.land(0);
+  const decided = s.main();
+  recorded(s, decided, 'auto');
+  s.land(1, 'src/auth/access.ts');
+  mainCheck(s.dir, 'green', s.main());
+  await s.tick(119, { regular: true });
+  expect(s.calls.map(c => c.sha)).toEqual([decided]);
+}, 60000);
+
+for (const decision of ['auto', 'council-approve']) test('RAIL-RECORDED-NEEDS-GREEN · ' + decision + ': the checked part is installed only with the risks that were decided', async () => {
+  const s = scene(0, false);
+  s.land(0, 'src/auth/access.ts');
+  const checked = s.main(), before = s.info.commit;
+  s.land(1);
+  const range = inspectLanding(join(s.dir, 'repo.git'), before, s.main());
+  expect(range.risks).not.toEqual([]);
+  recorded(s, s.main(), decision);
+  mainCheck(s.dir, 'green', checked);
+  await s.tick(119, { regular: true });
+  expect(s.calls.map(c => c.sha)).toEqual(decision === 'auto' ? [] : [checked]);
+}, 60000);
+
+for (const decision of ['auto', 'council-approve']) test('RAIL-RECORDED-NEEDS-GREEN · ' + decision + ': a checked part whose risk was undone later is not installed', async () => {
+  const s = scene(0, false), access = 'src/auth/access.ts';
+  s.land(0, access);
+  s.info.commit = s.main();
+  s.land(1, access);
+  const checked = s.main();
+  s.land(0, access); // the same content as installed: the whole range has no risk, the checked part has one
+  s.land(2);
+  expect(inspectLanding(join(s.dir, 'repo.git'), s.info.commit, s.main()).risks).toEqual([]);
+  recorded(s, s.main(), decision);
+  mainCheck(s.dir, 'green', checked);
+  await s.tick(119, { regular: true });
+  expect(s.calls).toEqual([]);
+}, 60000);
+
+for (const [range, path] of [['risky', 'src/auth/access.ts'], ['docs-only', 'docs/note.md']] as const) test('RAIL-DECIDES-AT-RUN · a ' + range + ' range without a decision is not installed', async () => {
+  const s = scene(0, false);
+  s.land(0, path);
+  mainCheck(s.dir, 'green', s.main());
+  await s.tick(119, { regular: true });
+  expect(s.calls).toEqual([]);
+  expect(s.decisions()).toEqual([]);
+}, 60000);
+
+for (const fault of ['unreadable', 'malformed', 'landing policy', 'security policy', 'git diff']) test('C2 E2 dormant writer · ' + fault, async () => {
   const s = scene();
   s.land(0);
   const path = decisions(s.dir);
   mkdirSync(join(s.dir, 'loops'), { recursive: true });
   if (fault === 'unreadable') mkdirSync(path);
   if (fault === 'malformed') writeFileSync(path, '{');
-  const pair = s.main() + '..' + s.main();
-  if (fault === 'wrong base') writeFileSync(path, JSON.stringify({ pair, batch: pair, decision: 'auto' }));
   const measured = ['landing policy', 'security policy', 'git diff'].includes(fault);
   if (measured) {
     const range = s.info.commit + '..' + s.main();

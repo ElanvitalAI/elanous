@@ -1,4 +1,7 @@
 # CAP-DEMAND-LEDGER §3. Initial service-time estimates in slot-minutes per queued unit.
+kpi_tail_bytes: 16777216
+warm_hit_min: 5
+disk_restore_eta_min: 10
 max_age_min: 15
 path_max_age_min: 35 # Flow council walks PR heads every 30 minutes.
 history_min: 120

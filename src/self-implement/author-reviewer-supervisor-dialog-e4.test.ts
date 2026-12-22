@@ -16,6 +16,17 @@ import {
 const firstFix = 'The result has a measurable criterion and an observable source.';
 const secondFix = 'The result has a named owner and a time bound.';
 
+// 04fd0f1397: valid authoring fixtures must satisfy the enforced goal contract.
+// Planned proof is fixture input only; this test does not register a scene.
+const fixtureProof = { kind: 'sim', ref: 'supervisors/AUTHOR-REVIEWER-FIXTURE', status: 'new' };
+const fixtureContract = '\n## CONTRACT\n```yaml\n' + JSON.stringify({
+  contract: 'goal-contract@1',
+  sim: { device: 'supervisors', status: 'exists' },
+  core: [{ id: 'C1', claim: 'The acceptance criterion is measurable', security4: 'none', proof: fixtureProof }],
+  edges: [{ id: 'E1', case: 'Missing acceptance evidence', expect: 'pinned', proof: fixtureProof }],
+  universe: [{ id: 'U1', universe: 'test', event: 'Review a goal fixture', proof: fixtureProof }],
+}) + '\n```\n';
+
 const goalDocument = (): string => [
   'Reviewable goal',
   '- GoalId: 1234567890abcdef',
@@ -42,7 +53,7 @@ const goalDocument = (): string => [
   '',
   '## 판정 신호', '- Condition: the authoring result is reviewed',
   '- Observation: revised acceptance is present', '- Expected result: the criterion is measurable.',
-].join('\n');
+].join('\n') + fixtureContract;
 
 let logStore: LogStore | undefined;
 let storeSink: StoreSink | undefined;
@@ -154,8 +165,11 @@ test('AUTHOR-REVIEWER-SUPERVISOR-DIALOG E4: durable log joins author.reviewer.ro
   // used by `eln logs`; no file-sink JSONL shortcut or hand-written DB rows.
   storeSink.flush();
   const rows = logStore.query({ events: ['author.reviewer.round', 'supervisor.reauthor-request'], grep: conversationId, limit: 100 });
-  console.log(`E4 SQLite evidence: db=${logStore.path}; rows=${JSON.stringify(rows.map((row) => ({ category: row.category, event: row.event, data: JSON.parse(row.data) })))}; query=eln logs --event author.reviewer.round,supervisor.reauthor-request --grep ${conversationId} --limit 100 --json-data`);
-  const payload = (row: (typeof rows)[number]): Record<string, unknown> => JSON.parse(row.data) as Record<string, unknown>;
+  const payload = (row: (typeof rows)[number]): Record<string, unknown> => {
+    if (row.data === null) throw new Error('expected event payload');
+    return JSON.parse(row.data) as Record<string, unknown>;
+  };
+  console.log(`E4 SQLite evidence: db=${logStore.path}; rows=${JSON.stringify(rows.map((row) => ({ category: row.category, event: row.event, data: payload(row) })))}; query=eln logs --event author.reviewer.round,supervisor.reauthor-request --grep ${conversationId} --limit 100 --json-data`);
 
   const reviewerRounds = rows.filter((row) => row.event === 'author.reviewer.round'
     && payload(row)?.runId === conversationId)

@@ -10,6 +10,10 @@
 // 판단 근거 = KPI hot_file_churn_refusals (60 min) ≤ 0 · a lane whose PRs churned and has no pin (pack or runtime) /
 // 수복과 인계 = apply-pin (runtime pin ⊕ FYI to TC · undo release-pin) · a pin write that fails → propose-pin (the old mail) · a
 // breach it cannot close → TC.
+import { leadTick } from '../../land-graph/train/lead-tick.js';
+import { managerTailBytes } from '../../land-graph/train/manager-act.js';
+import { readTailRows } from '../../kit/pipeline-check/probes.js';
+import { tickTimeoutMs } from '../../kit/tick-clock/index.js';
 import { syncInventory } from '../../kit/feature-overlap/inventory.js';
 import { createHash } from 'node:crypto';
 import { readJson, writeJsonAtomic } from '../../kit/homeostasis/ledger.js';
@@ -41,7 +45,8 @@ type TrainOverlap = { map: OverlapMap; policy: OverlapPolicy; ports: Omit<Overla
 
 export interface TrainManagerDeps {
   registerDevTaskGap?(): ReturnType<typeof registerLiveDevTaskGap>;
-  refusals?(now: Date): Promise<void>;
+  clock?(): number;
+  refusals?(now: Date): Promise<unknown>;
   mainRed?(now: Date, prs: PrInfo[] | null): Promise<unknown>;
   readLedger(): LedgerRow[] | null;
   listPrs(): Promise<PrInfo[] | null>;
@@ -104,22 +109,34 @@ export function createBody(env: BodyEnv, deps: TrainManagerDeps = liveDeps(env.s
   return {
     async observe(ctx): Promise<Observation> {
       const gapFacts: string[] = [];
+      const stages = leadTick(env.stateRoot, deps.clock);
       lastLanes = [];
       overlapItems.clear();
       lastOverlap = null;
+      const prs = await stages.stage('snapshot', () => deps.listPrs(), true);
+      const rows = await stages.stage('ledger', () => deps.readLedger(), true);
+      try { stages.decision(await stages.stage('judge-act', () => deps.refusals?.(ctx.now), true) ?? { status: 'no-refusal-actions' }); }
+      catch (error) { stages.decision({ status: 'retry', error: String(error) }); gapFacts.push('Refusal actions will retry: ' + String(error)); }
       try {
-        const gap = deps.registerDevTaskGap?.();
+        const gap = deps.registerDevTaskGap ? await stages.stage('development-gap', () => deps.registerDevTaskGap!()) : undefined;
         if (gap?.status === 'registered') gapFacts.push(`Development organ board cell registered: ${gap.cell}`);
         if (gap?.status === 'retry') gapFacts.push(`Development organ board registration will retry: ${gap.cell} · ${gap.reason}`);
       } catch (error) {
         gapFacts.push(`Development organ board registration unavailable: ${String(error)}`);
       }
-      try { await deps.refusals?.(ctx.now); } catch (error) { gapFacts.push('Refusal actions will retry: ' + String(error)); }
-      const rows = deps.readLedger(); const prs = await deps.listPrs();
       try {
-        const red = await deps.mainRed?.(ctx.now, prs);
-        if (red) gapFacts.push('Main verification ' + JSON.stringify(red));
+        const red = await stages.stage('main-verification', () => deps.mainRed?.(ctx.now, prs ?? null));
+        if (red) {
+          gapFacts.push('Main verification ' + JSON.stringify(red));
+          const sweep = (red as { sweep?: { line: string } }).sweep;
+          if (sweep) {
+            gapFacts.push(sweep.line);
+            const file = join(env.stateRoot, 'loop-agents', AGENT_ID, 'train-supervision.json');
+            writeJsonAtomic(file, { ...readJson<Record<string, unknown>>(file), at: ctx.now.toISOString(), sweep });
+          }
+        }
       } catch (error) { gapFacts.push('Main RED unreadable: ' + String(error)); }
+      if (!rows || !prs) { const warning = stages.finish(); if (warning) gapFacts.push(warning); }
       if (!rows) return { kpi: null, subjects: [], facts: ['unreadable: land ledger', ...gapFacts] };
       if (!prs) {
         // the churn KPI is the ledger's own number — a gh outage must not hide a persisting churn from the L0
@@ -152,7 +169,7 @@ export function createBody(env: BodyEnv, deps: TrainManagerDeps = liveDeps(env.s
       } catch { sensed = null; }
       // FEATURE-OVERLAP-MAP: the map is computed here (the train manager owns it · D18) and acted on in the same tick
       if (!sensed || sensed.think) {
-        try { lastOverlap = await deps.overlap?.(nowMs, line => gapFacts.push(line)) ?? null; }
+        try { lastOverlap = await stages.stage('overlap', () => deps.overlap?.(nowMs, line => gapFacts.push(line))) ?? null; }
         catch { lastOverlap = null; }
       }
       const items = lastOverlap ? overlapPlan(lastOverlap.map, { cases: lastOverlap.ports.cases, runtimePins: () => lastRuntime }) : [];
@@ -164,6 +181,7 @@ export function createBody(env: BodyEnv, deps: TrainManagerDeps = liveDeps(env.s
           if (sensed.think && lastOverlap) deps.sense.write({ fp: sensed.next, thoughtAt: ctx.now.toISOString(), carry: Math.max(0, items.length - pn('max_per_tick')) });
         } catch { /* the sense file is an optimisation — the next tick thinks again */ }
       }
+      const warning = stages.finish(); if (warning) gapFacts.push(warning);
       const senseFact = sensed ? [`sense: ${sensed.think ? `think — ${sensed.why}` : `think skipped — ${sensed.why}`}${sensed.gone.length ? ` · ${sensed.gone.length} car(s) left` : ''}`] : [];
       const lc = lastOverlap ? levelCounts(lastOverlap.map) : null;
       let opsPol: OverlapOpsPolicy | null = null;
@@ -273,7 +291,7 @@ async function trainOverlapTick(o: LiveOverlapOpts & { complete?: boolean; state
   const home = join(o.stateRoot, 'loop-agents', AGENT_ID);
   const file = join(home, 'tick-progress.json');
   const path = (key: string) => join(home, 'overlap-nodes', key + '.json');
-  const remainingMs = () => policy.budgetMs - (now() - start);
+  const remainingMs = () => Math.min(tickTimeoutMs(policy.budgetMs), policy.budgetMs - (now() - start));
   const walk = live.prepareOverlapWalk(o, remainingMs);
   const prev = readTickProgress(file);
   const nodes = new Map<string, FeatureNode>();
@@ -333,22 +351,29 @@ type TrainSnapshot = Pick<LiveOverlapOpts, 'gitSnapshot'> & {
 
 export function liveDeps(stateRoot: string, card?: AgentCard, devices: {
   verifier?: import('../../land-graph/train/main-red-kpi.js').MainVerifier;
+  failureHelpers?: import('../../kit/failure-inbox/index.js').Helpers;
   managerDoors?: import('../../land-graph/train/manager-act.js').ManagerDoors;
   snapshot?: () => TrainSnapshot; git?: LiveOverlapOpts['git']; now?: () => number;
 } = {}): TrainManagerDeps {
   let snapshot: TrainSnapshot | null = null;
   return {
-    async refusals(now) { await (await import('../../land-graph/train/manager-act.js')).managerLedgerTick(stateRoot, now, devices.managerDoors); },
+    clock: devices.now,
+    async refusals(now) {
+      const { managerLedgerTick, liveManagerDoors } = await import('../../land-graph/train/manager-act.js');
+      const heads = new Map(snapshot?.openPrs.map(p => [p.number, p.headRefOid]) ?? []);
+      return managerLedgerTick(stateRoot, now, devices.managerDoors ?? liveManagerDoors(stateRoot, now,
+        async pr => { const h = heads.get(pr); return h && /^[a-f0-9]{40}$/i.test(h) ? h : null; }));
+    },
     async mainRed(now, prs) {
       const { verifyMainTick } = await import('../../land-graph/train/main-red-kpi.js');
       const { mainVerifier } = await import('../../land-graph/train/live.js');
-      return verifyMainTick(stateRoot, now, devices.verifier ?? mainVerifier(stateRoot, prs ?? [], snapshot?.repo ?? undefined));
+      return verifyMainTick(stateRoot, now, devices.verifier ?? mainVerifier(stateRoot, prs ?? [], snapshot?.repo ?? undefined), false, AbortSignal.timeout(Math.max(1, tickTimeoutMs(loadTickBudgetPolicy(AGENT_ID).budgetMs))));
     },
     registerDevTaskGap: () => registerLiveDevTaskGap(stateRoot),
-    readLedger() { try { return (require('../../land-graph/land-graph.js') as typeof import('../../land-graph/land-graph.js')).readLedgerIndex(stateRoot).rows(); } catch { return null; } },
+    readLedger() { try { return readTailRows(join(stateRoot, 'land-graph/ledger.jsonl'), managerTailBytes(stateRoot)) as unknown as LedgerRow[]; } catch { return null; } },
     async listPrs() {
       try {
-        snapshot = devices.snapshot ? devices.snapshot() : (require('../../cli/land-graph-cli.js') as typeof import('../../cli/land-graph-cli.js')).readLandTickSnapshot(stateRoot);
+        snapshot = devices.snapshot ? devices.snapshot() : (require('../../cli/land-graph-cli.js') as typeof import('../../cli/land-graph-cli.js')).readLandTickSnapshot(stateRoot, undefined, undefined, { cachedOnly: true });
         return snapshot.prs;
       } catch { snapshot = null; return null; }
     },

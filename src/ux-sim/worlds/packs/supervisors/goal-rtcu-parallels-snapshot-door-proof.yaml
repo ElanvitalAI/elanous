@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-RTCU-PARALLELS-SNAPSHOT-DOOR-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-RTCU-PARALLELS-SNAPSHOT-DOOR-PROOF.ts

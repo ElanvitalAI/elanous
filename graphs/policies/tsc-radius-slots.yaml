@@ -1,7 +1,7 @@
 dir: ~/.cache/elanous-tsc-slots    # per host ledger.json ⊕ ledger.lock — land graph · op-direct-land · pregate · fleet all use it
 mem_reserve_gb: 16                 # OS ⊕ the host's own seats/hands — never handed to typecheck
 mem_reserve_frac: 0.25             # fractional reserve cap for smaller hosts
-lock_stale_sec: 30                 # ledger lock acquisition deadline; stale locks require fenced operator recovery
+lock_stale_sec: 30                 # ledger lock acquisition deadline; a dead holder's lock is moved aside
 poll_sec: 5
 wait_sec: 600                      # over capacity → wait this long in the host queue, then «no-free-slot» (caller tries another host)
 optional_wait_sec: 30             # wait budget for optional typechecks

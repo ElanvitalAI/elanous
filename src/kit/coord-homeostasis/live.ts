@@ -13,7 +13,7 @@ import { join, resolve } from 'node:path';
 import type { AgentDump } from '../../loop-agent/v3/loop-dump.js';
 import type { DumpOptions, DumpRun } from '../../loop-agent/v3/loop-dump-cli.js';
 import {
-  EMPTY_STATE, cardText, diagnose, digestText, escalationText, homeostasisLine, parseHomeostasisPolicy, renderDrillMd, renderHomeostasisMd, stormText, vitalsOf,
+  EMPTY_STATE, cardText, diagnose, digestText, escalationText, homeostasisLine, homeostasisView, parseHomeostasisPolicy, renderDrillMd, renderHomeostasisMd, stormText, vitalsOf,
   rxKey, type ConsumedRead, type ConsumedRow, type CycleState, type Diagnosis, type FleetOutcome, type HomeostasisPolicy, type InfraSource, type Vitals,
 } from './index.js';
 
@@ -52,6 +52,7 @@ export interface CyclePorts {
 }
 
 export interface CycleResult {
+  readonly view: ReturnType<typeof homeostasisView>;
   readonly diagnosis: Diagnosis; readonly page: string; readonly line: string;
   readonly mail: { readonly cards: number; readonly storms: number; readonly escalations: number; readonly digest: number | null | false | 'none' };
   readonly drills: readonly string[]; readonly read: DumpRun['read']; readonly ms: number; readonly rolledUp: boolean;
@@ -191,9 +192,15 @@ async function commitLocked(pc: PendingCycle): Promise<CycleResult> {
   mkdirSync(join(ledger, '..'), { recursive: true });
   for (const p of rows) appendFileSync(ledger, `${JSON.stringify(p)}\n`);
   writeAtomic(join(ledger, '..', 'desired.json'), JSON.stringify({ v: 1, at: dx.at, by: AUDITOR_ADDRESS, restorer: policy.restorer, rows: Object.values(prescriptions) }, null, 1));
-  writeAtomic(page, renderHomeostasisMd(dx));
+  // A rejected escalation remains open everywhere until the handoff succeeds.
+  const committed: Diagnosis = {
+    ...dx, prescriptions: rows, state: { ...dx.state, carded, prescriptions },
+    outbox: { ...dx.outbox, escalations: dx.outbox.escalations.filter(p => !escFailed.has(rxKey(p))) },
+  };
+  const view = homeostasisView(committed);
+  writeAtomic(page, renderHomeostasisMd(committed, view));
   // the digest is sent before commit too: a failed one is kept and sent again next cycle (even if nothing changes then)
-  const dgNow = digestText(dx, AUDITOR_ADDRESS, page);
+  const dgNow = digestText(committed, AUDITOR_ADDRESS, page);
   const dg = dgNow ?? prevState.pendingDigest ?? null;
   const digest = dg ? ports.post(`homeostasis:digest:${minute}`, policy.digestTo, dg, 'info') : 'none';
   const pendingDigest = digest === false ? dg : null;
@@ -201,12 +208,12 @@ async function commitLocked(pc: PendingCycle): Promise<CycleResult> {
   const lastRoll = Date.parse(prevState.lastRollupAt ?? '');
   const rolledUp = !Number.isFinite(lastRoll) || now.getTime() - lastRoll >= policy.rollupEveryMin * 60_000;
   if (rolledUp) writeAtomic(rollupPath(o.stateRoot), JSON.stringify({ v: 1, at: dx.at, line, federation: dx.federation }));
-  const state: CycleState = { ...dx.state, carded, prescriptions, lastRollupAt: rolledUp ? dx.at : prevState.lastRollupAt, pendingDigest };
+  const state: CycleState = { ...committed.state, lastRollupAt: rolledUp ? dx.at : prevState.lastRollupAt, pendingDigest };
   writeAtomic(statePath, JSON.stringify(state));
   const ms = Math.round(performance.now() - t0);
   appendFileSync(join(home, 'facts.jsonl'), `${JSON.stringify({ at: dx.at, line, federation: dx.federation, new: dx.newFindings.map(f => f.key), cleared: dx.cleared,
     rx: rows.map(p => `${p.state}:${p.finding}`), unsent: [...unsent], mail: { cards, storms, esc, digest }, read: run.read, ms, overBudget: ms > policy.lightBudgetMs || run.read.bytes > policy.lightBudgetReadBytes })}\n`);
-  return { diagnosis: dx, page, line, mail: { cards, storms, escalations: esc, digest }, drills: [...drills.values()], read: run.read, ms, rolledUp };
+  return { diagnosis: { ...committed, state }, view, page, line, mail: { cards, storms, escalations: esc, digest }, drills: [...drills.values()], read: run.read, ms, rolledUp };
 }
 
 /** The drill extras from the agent home (cases tail · inbox oldest · KPI history · lessons). */

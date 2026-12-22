@@ -3,6 +3,14 @@
 import type { Messages } from './types.js';
 
 export const messagesJa: Messages = {
+  browserConditionalAccess: '組織のポリシーにより、このブラウザーまたはデバイスはブロックされました。承認済みのプロファイルを使うか管理者に連絡してから、Done を押してください。',
+  capsuleStop: 'Stop',
+  capsuleStopping: 'Stopping…',
+  capsuleStopped: 'Stopped',
+  capsuleFinished: 'Finished',
+  capsulePending: 'Stop pending — retry to check',
+  capsuleRefused: 'Stop refused',
+  capsuleFailed: 'Could not stop — retry',
   // Action labels
   ok: 'OK',
   cancel: 'キャンセル',

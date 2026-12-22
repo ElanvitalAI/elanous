@@ -65,7 +65,7 @@ export async function relayCapacityTick(stateRoot = elanousStateRoot(), now = ne
     const ceiling = ruleFor(reg, key)?.max;
     const base = defaults.policy.backends[b.id]?.maxSessions;
     const prior = ledger.rows.find(r => r.key === key);
-    if (!b.enabled || ceiling === undefined || base === undefined || b.maxSessions < base) continue;
+    if (b.autoscale === false || !b.enabled || ceiling === undefined || base === undefined || b.maxSessions < base) continue;
     // Respect temporary operator settings and never spend a window twice.
     if (prior && rowLive(prior, at) && (prior.until || Date.parse(prior.setAt) >= rows[0]!.at)) continue;
     const samples = rows.map(r => r.backends.find(s => s.backend === b.id && s.payer === b.payer && s.max === b.maxSessions))

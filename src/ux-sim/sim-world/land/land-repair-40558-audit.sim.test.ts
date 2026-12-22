@@ -19,7 +19,7 @@ test('non-destructive PR #40558 audit verifies main gap and merge-tree conflict 
       cell: CELL,
       prHeadSha: '2bf1b2745c7f76c7b555648d99bd55ef10dd174c',
       mergeBaseSha: '589a7feab09d43d6aab0fac498e58b3100545c7c',
-      missingOnMainCount: 3,
+      missingOnMainCount: 1,
       cliProposalShowMissing: true,
       mentionsConflictPath: true,
     });

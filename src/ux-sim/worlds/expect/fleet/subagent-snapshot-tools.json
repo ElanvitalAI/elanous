@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/GOAL-SUBAGENT-CAPSULE-SNAPSHOT-TOOLS-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Two verify goals enter the live subagent driver, share one sealed tree of the base commit, search it, and release both leases."
+    },
+    "fleet/SUBAGENT-CAPSULE-SNAPSHOT-REFUSALS": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Traversal, symlink, absolute path, write, shell and flag-shaped arguments never leave the snapshot."
+    },
+    "fleet/SUBAGENT-CAPSULE-SNAPSHOT-NO-LOCKFILE": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A tree that cannot be built refuses the spawn before the model is called."
+    }
+  }
+}

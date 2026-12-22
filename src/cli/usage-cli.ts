@@ -1,3 +1,4 @@
+import { codexHourlyCreditSpend, formatCodexHourlyCreditSpend } from '../kit/resource-facts/codex-credit-usage.js';
 // `elanous usage` — one query, account rows × credit axis × subscription axis.
 //
 // Existing `provider codex usage` and `acp usage grok` stay on their own
@@ -39,6 +40,9 @@ export interface UsageCliDeps {
   readonly out?: { log: (s: string) => void };
   /** LLM-SUBSCRIPTION-PACING — the 페이스 lines for this report (default: mix.yaml over the report itself, only when `collect` is
    *  the live collector · a test that injects `collect` gets no lines unless it passes this). */
+  /** CODEX-CREDIT-BURN — hourly credit spend rows (default: the HQ policy ledger, only when `collect` is the live collector ·
+   *  a test that injects `collect` gets none unless it passes this — the same rule as `pacingLines`). */
+  readonly hourlyCredits?: () => ReturnType<typeof codexHourlyCreditSpend>;
   readonly pacingLines?: (report: Awaited<ReturnType<typeof collectUnifiedUsage>>, nowMs: number) => string[];
   /** Read-only LogStore query seam; returns stored llm-usage rows, newest first. */
   readonly readRunLogs?: (query: LogQuery) => LogStoreRow[];
@@ -483,13 +487,17 @@ export function registerUsageCommand(program: Command, deps: UsageCliDeps = {}):
       try { authoringPay = (deps.authoringPay ?? (() => readAuthoringPayDay(nowMs)))(); } catch { /* unreadable — no line */ }
       // No authoring call today → no line (the output stays as before).
       if (authoringPay && authoringPay.credit + authoringPay.acp + authoringPay.subscription === 0) authoringPay = null;
+      let hourlyCredits: ReturnType<typeof codexHourlyCreditSpend> = [];
+      try { hourlyCredits = (deps.hourlyCredits ?? (deps.collect ? () => [] : () => codexHourlyCreditSpend()))(); } catch { /* unreadable ledger — no table */ }
       const hasRedCodexHome = report.rows.some((row) => row.codexHomeHealth?.status === 'red');
       if (opts.json) {
-        out.log(JSON.stringify({ ...report, codexCreditPlan: creditPlan, authoringPay, measuredApiSpend: spend }, null, 2));
+        out.log(JSON.stringify({ ...report, codexCreditPlan: creditPlan, authoringPay, hourlyCredits, measuredApiSpend: spend }, null, 2));
         if (hasRedCodexHome) setExitCode(1);
         return;
       }
       out.log(formatUnifiedUsage(report));
+      // No credit spent in the sampled hours → no table (the output stays as before · same rule as the authoring line).
+      if (hourlyCredits.length) out.log(formatCodexHourlyCreditSpend(hourlyCredits));
       if (creditPlan || authoringPay) out.log(['', 'codex 크레딧', ...(creditPlan ? formatCodexCreditPlan(creditPlan) : []).map((l) => `  ${l}`), ...(authoringPay ? [`  ${formatAuthoringPayDay(authoringPay)}`] : [])].join('\n'));
       out.log(formatMeasuredApiSpend(spend));
       const pacing = deps.pacingLines ?? (deps.collect ? null : livePacingLines);
@@ -510,7 +518,13 @@ export function registerUsageCommand(program: Command, deps: UsageCliDeps = {}):
       });
       try {
         const report = await Promise.race([collect(), timeout]);
-        cache.writeLlmUsageSnapshot(path, cache.llmUsageSnapshotFromReport(report, Date.now()));
+        const prior = cache.readLlmUsageSnapshot(path);
+        const { measureClaudeLogins } = await import('../kit/brain-door/claude-logins.js');
+        const { loadBrainDoorPolicy } = await import('../kit/brain-door/index.js');
+        const every = loadBrainDoorPolicy().policy?.loginUsageMin;
+        const logins = every === undefined || process.env.NODE_ENV === 'test' ? prior?.logins
+          : await Promise.race([measureClaudeLogins(prior?.logins ?? [], every, Date.now()), timeout]).catch(() => prior?.logins);
+        cache.writeLlmUsageSnapshot(path, { ...cache.llmUsageSnapshotFromReport(report, Date.now(), prior), ...(logins ? { logins } : {}) });
         out.log(`llm-usage → ${path}`);
       } catch (error) {
         const why = error instanceof Error ? error.message : String(error);

@@ -10,7 +10,7 @@
 //               scale-dispatch · one lint card `contract-bodyless-organ` to COS · a NEW bodyless organ in the yaml → its own lint card (RED)
 //   DSP         stage line conductor_feature_queue 11 < 15 → one ladder row (DSP → GUARDIAN → OP) · contract act via rx-ladder · 0 `:unassigned`
 //   RUN-DOCTOR  no contract · stage capsules 3 < 6 → one row · the brain prompt lists the laddered breach · +61 min → the row climbs to GUARDIAN
-//   GUARDIAN    host_load_per_cpu (declared []) 2.21 > 1.5 → one row GUARDIAN → OP · no lint (every organ has a body)
+//   GUARDIAN    pre-#48214 host_load_per_cpu (declared []) 2.21 > 1.5 → one row GUARDIAN → OP · no lint (every organ has a body)
 //   BLIND       DSP primary KPI null 3 ticks → one row to FED-AUDITOR (ownerless) · tick 3 climbs to GUARDIAN · a value → verified
 //   BRD         candidates.json missing → «pickable_per_idle 모름 — <reason>» ⊕ one observation-defect row · a snapshot → closed
 //   REPAIR-OFF  the TC organs unrouted → missing scale-dispatch (RED) · DSP without the ladder port → `conductor_feature_queue:unassigned` (RED)
@@ -257,10 +257,14 @@ describe('ELAN-BODYLESS-ORGAN-RUNTIME', () => {
     expect(blindEntries(same, k => k.reading === null).map(e => [e.k.name, e.blind, e.value])).toEqual([['capsules', true, 7]]);
   });
 
-  test('GUARDIAN: a breached KPI declared [] → one row GUARDIAN → OP · every organ has a body (no lint) · 0 unassigned', async () => {
+  test('GUARDIAN: pre-#48214 breached KPI declared [] → one row GUARDIAN → OP · every organ has a body (no lint) · 0 unassigned', async () => {
     const root = tmp('gd'); const seen = fresh(); const { spec, actions } = residentOf('guardian');
+    // #48214 gave this KPI a body. Recreate the organless regression explicitly, as tcWith does above.
+    expect(spec.contract?.organs.host_load_per_cpu).toContain('host-load-relief');
+    const organless: ElanResidentSpec = { ...spec, contract: { ...spec.contract!,
+      organs: { ...spec.contract!.organs, host_load_per_cpu: [] } } };
     const load = (): ContractKpi[] => [{ name: 'host_load_per_cpu', dir: 'at_most', target: 1.5, reading: valueReading(2.21) }];
-    await residentTick('guardian', toy(actions, () => 0, load), spec, organDeps('guardian', root, seen), { acted: {}, marks: {} }, T0);
+    await residentTick('guardian', toy(actions, () => 0, load), organless, organDeps('guardian', root, seen), { acted: {}, marks: {} }, T0);
     const rows = ladderRows(root).filter(r => r.kpi === 'host_load_per_cpu');
     expect(rows.map(r => [r.actor, r.succession[0]])).toEqual([['GUARDIAN', 'OP']]);
     expect(missingNamed(seen, 'host_load_per_cpu')).toBe(0);

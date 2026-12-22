@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/CAPSULE-ABSOLUTE-PATH-HOST-ENV": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Absolute and home paths require host-environment isolation; repository-relative paths retain their existing level."
+    }
+  }
+}

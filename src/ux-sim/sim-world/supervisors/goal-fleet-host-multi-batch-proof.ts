@@ -76,6 +76,7 @@ export function world(ctx: SimWorldScenarioContext | undefined, label: string, i
     launch: (_h, batch, gs) => { capsules.push({ batch, goals: gs.length }); return { ok: true, detail: 'started' }; },
     ...(input.mission ? {
       missionAvailable: () => ({ door: 'native' as const, why: 'Codex and GitHub authenticated' }),
+      readMission: (_host: string, _batch: string, id?: string) => ({ status: 'running' as const, id }),
       launchMission: (_h: string, batch: string) => { missions.push(batch); return { ok: true as const, id: `m-${missions.length}` }; },
     } : {}),
   };

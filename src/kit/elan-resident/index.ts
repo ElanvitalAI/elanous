@@ -133,7 +133,7 @@ const json = <T>(v: string | undefined, fallback: T): T => { try { return v ? JS
 export function elanJudgePrompt(existence: string, kpiLine: string, facts: readonly string[], causes: readonly string[], rules: readonly PlannedAction[], choices: readonly PlannedAction[], picksMax: number,
   extra: { readonly outcomes?: readonly string[]; readonly idleOrgans?: readonly string[]; readonly organization?: string; readonly laddered?: readonly string[] } = {}): { system: string; user: string } {
   return {
-    system: `## 존재 이유\n${existence.trim()}\n\n## 답 형식\n오직 JSON {"picks":[{"action":"<행동>","target":"<대상>","why":"<한 줄>"}],"missing":[{"organ":"<없는 기관 이름>","why":"<한 줄>","owner":"<주인>","due":"<기한>"}]} — picks 최대 ${picksMax}개. 아래 «고를 수 있는 것» 표의 (행동, 대상) 쌍만 고른다. 표 밖은 없다. 표에 이 위반을 고칠 것이 없으면 picks 는 비우고 missing 에 필요한 기관(행동) 이름과 이유를 적는다 — 효과 없던 고름을 되풀이하지 않는다.\n\n${ELAN_DECISION_CONTRACT}`,
+    system: `## 존재 이유\n${existence.trim()}\n\n## 답 형식\n오직 JSON {"picks":[{"action":"<행동>","target":"<대상>","why":"<한 줄>"}],"missing":[{"organ":"<없는 기관 이름>","why":"<한 줄>","owner":"<주인>","due":"<기한>"}],"nothing":"<할 일이 없는 이유>"} — picks 최대 ${picksMax}개. 아래 «고를 수 있는 것» 표의 (행동, 대상) 쌍만 고른다. 표 밖은 없다. 표에 이 위반을 고칠 것이 없으면 picks 는 비우고, 지금 할 일이 없으면 nothing 에 이유 한 줄을, 꼭 필요한 기관(행동)이 정말 없을 때만 missing 에 이름과 이유를 적는다 — 효과 없던 고름을 되풀이하지 않는다.\n\n${ELAN_DECISION_CONTRACT}`,
     user: `## KPI\n${kpiLine}\n\n## 자기 점검 모순\n${causes.join('\n')}\n\n## 관측\n${facts.slice(0, 12).join('\n')}\n\n## 규칙이 세운 계획 (${rules.length})\n${rules.map(p => `- ${p.action} ${p.target} — ${p.why}`).join('\n') || '(없음)'}\n\n## 고를 수 있는 것\n${choices.map(p => `- ${p.action} ${p.target} — ${p.why}`).join('\n') || '(없음)'}`
       + (extra.organization ? `\n\n${extra.organization}` : '')
       + (extra.idleOrgans?.length ? `\n\n## 지금 대상이 없는 기관\n${extra.idleOrgans.map(o => `- ${o}`).join('\n')}` : '')
@@ -144,7 +144,7 @@ export function elanJudgePrompt(existence: string, kpiLine: string, facts: reado
 
 /** ELAN-DECISION-TEMPLATE (DIRECTOR-BRAIN-PARITY) — the decision template of the director turn, in the judge's JSON shape: a «missing»
  *  organ is a decision too, so it carries its owner (an action body that builds or covers it) and its due. */
-export const ELAN_DECISION_CONTRACT = '결정 템플릿: picks 가 비면 missing 의 각 항목에 "owner"(행동 몸이 있는 자리·기관 — 이 기관을 만들거나 대행할 주인)와 "due"(KST 기한)를 반드시 적는다. picks 0 ⊕ owner/due 없는 missing = 결정 아님(반려 · 감독에게 결정 요청 카드) — 같은 이름을 되풀이하지 않는다.';
+export const ELAN_DECISION_CONTRACT = '결정 템플릿: picks 가 비면 둘 중 하나다. ① "nothing" — 고칠 대상이 지금 없거나, 이미 주인이 맡았거나, 기다리면 되는 때. 이름을 지어내지 말고 이것을 고른다(정상 답). ② missing — 이때 missing 의 각 항목에 "owner"(행동 몸이 있는 자리·기관 — 이 기관을 만들거나 대행할 주인)와 "due"(KST 기한)를 반드시 적는다. picks 0 ⊕ nothing 없음 ⊕ owner/due 없는 missing = 결정 아님(반려 · 감독에게 결정 요청 카드) — 같은 이름을 되풀이하지 않는다.';
 
 /** Allowed shapes (not a placeholder blacklist): an address · a time · an organ id. */
 const ADDRESS = /^[A-Z][A-Z0-9_-]{1,31}$/u;
@@ -163,8 +163,8 @@ const validOrgan = (raw: string): boolean => !PLACEHOLDER.test(raw) && ORGAN_ID.
 
 export interface ElanDecisionVerdict {
   readonly valid: boolean;
-  /** picks · missing-owned (every missing = organ id ⊕ known owner ⊕ parsed due) · no-action-no-owner · unparseable */
-  readonly kind: 'picks' | 'missing-owned' | 'no-action-no-owner' | 'unparseable';
+  /** picks · nothing (no missing organ ⊕ a stated reason: a valid answer) · missing-owned (every missing = organ id ⊕ known owner ⊕ parsed due) · no-action-no-owner · unparseable */
+  readonly kind: 'picks' | 'nothing' | 'missing-owned' | 'no-action-no-owner' | 'unparseable';
   /** the organs (ids) the answer left without a valid owner/due — `(이름 없음)` for a nameless one */
   readonly missingWithoutOwner: readonly string[];
 }
@@ -180,6 +180,7 @@ export function judgeElanDecision(answer: string, picksInTable: number, owners?:
   const okOwner = (v: unknown): boolean => { const raw = s(v).trim(); const o = raw.toUpperCase(); return !PLACEHOLDER.test(raw) && ADDRESS.test(o) && known.has(o); };
   const okDue = (v: unknown): boolean => !PLACEHOLDER.test(s(v)) && parseDue(s(v));
   const missing = Array.isArray(j.missing) ? j.missing.filter(isObj) : [];
+  if (!missing.length && nothingReason(j)) return { valid: true, kind: 'nothing', missingWithoutOwner: [] };
   const without: string[] = [];
   for (const m of missing) {
     const raw = s(m.organ);
@@ -190,6 +191,8 @@ export function judgeElanDecision(answer: string, picksInTable: number, owners?:
   return { valid: false, kind: 'no-action-no-owner', missingWithoutOwner: [...new Set(without)] };
 }
 
+/** The stated reason of a «nothing to do» answer · a template placeholder is none. */
+const nothingReason = (j: Obj): string => { const why = s(j.nothing).trim(); return PLACEHOLDER.test(why) ? '' : why.slice(0, 200); };
 const answerJson = (text: string): Obj | null => {
   const m = /\{[\s\S]*\}/u.exec(text);
   if (!m) return null;
@@ -356,7 +359,11 @@ export function withElanOrgans(inner: AgentBody, spec: ElanResidentSpec, deps: E
           // keeps the old stamp · a failing action sits in failStreak — neither counts · ELAN-INTELLIGENCE-CONTRACT: with the
           // KPI = demand an act at the breach's first tick no longer hides a stall for a second window)
           // A listed act at the opening boundary has now been idle for the full interval.
-          const floor = Math.max(since, nowMs - spec.selfCheck.afterMin * 60_000 + (f.listed ? 1 : 0));
+          // A starved schedule runs ticks further apart than the window: then the previous tick's acts are the latest ones there can be
+          // (12-22 DSP: 19 acts 20 min ago read «82분 동안 행동 0» and climbed toward the CEO).
+          const windowFrom = nowMs - spec.selfCheck.afterMin * 60_000 + (f.listed ? 1 : 0);
+          const lastTick = Date.parse(ctx.state.lastTickAt ?? '');
+          const floor = Math.max(since, lastTick < windowFrom - 1 ? lastTick : windowFrom);
           const acted = Object.entries(ctx.state.acted).some(([k, t]) => !k.startsWith('planned:') && !!inner.actions[k.slice(0, k.indexOf(':'))] && Date.parse(t) >= floor && !ctx.state.failStreak?.[k]);
           if (ageMin < spec.selfCheck.afterMin) facts.push(`엘란 자기 점검 — 수요 ${f.demand}(${f.demandLine}) · KPI ${own ? `${kpiName} ` : ''}${value} · ${Math.round(ageMin)}분째(문턱 ${spec.selfCheck.afterMin}분)`);
           else {
@@ -486,37 +493,35 @@ export function withElanOrgans(inner: AgentBody, spec: ElanResidentSpec, deps: E
                 const verdict = judgeElanDecision(out.text, got?.length ?? 0, owners);
                 // OP 12-19 (#48144 r1b): the owner map unreadable (absent · empty · threw) = the judgement is HELD — no card, no
                 // unverified owner accepted, the receipt says why. An unparseable answer needs no owner map and is judged as is.
-                const ownerMapUnreadable = !owners?.length && verdict.kind !== 'picks' && verdict.kind !== 'unparseable';
+                const ownerMapUnreadable = !owners?.length && verdict.kind !== 'picks' && verdict.kind !== 'nothing' && verdict.kind !== 'unparseable';
                 if (!verdict.valid && breachOpen && ownerMapUnreadable) {
                   brainLine += ' · 결정 판정 보류(owner-map-unreadable)';
                   noDecision = { kind: 'held', reason: 'owner-map-unreadable', organs: [] };
                 } else if (!verdict.valid && breachOpen) {
-                  const hour = at.slice(0, 13);
                   const organs = verdict.missingWithoutOwner.length ? verdict.missingWithoutOwner : [verdict.kind === 'unparseable' ? '(답 형식 밖)' : '(없음)'];
                   brainLine += ` · 결정 무효(${verdict.kind === 'unparseable' ? '답 형식 밖' : `주인·기한 없음: ${organs.join('·')}`})`;
-                  for (const k of Object.keys(marks)) if (k.startsWith(`elan-no-decision:${deps.agentId}:`) && !k.endsWith(`:${hour}`)) delete marks[k];
-                  const markOf = (o: string): string => `elan-no-decision:${deps.agentId}:${o}:${hour}`;
-                  // per organ: one card per organ per hour, whatever the order or the rest of the list
-                  const fresh = [...new Set(organs)].filter(o => !marks[markOf(o)]).sort();
-                  // one card per organ, keyed by the organ ⊕ hour (the store dedupes by key — a retry after a crash between the card
-                  // and the mark writes no second card) · the mark is set per organ as its card lands
-                  if (deps.repair) {
-                    const why = `위반 ${turnCauses.map(c => c.slice(0, c.indexOf(':') > 0 ? c.indexOf(':') : 40)).join('+')}`;
-                    for (const o of fresh) {
-                      let id: number | string | null = null;
-                      try {
-                        id = deps.repair(markOf(o), ctx.card.supervisor, `[${ctx.card.address} · 엘란 결정 무효] 두뇌(${out.model})가 ${verdict.kind === 'unparseable' ? '판정 답 형식 밖을 냈다' : `고를 것 0 · 없는 기관 ${o} 를 주인(행동 몸)·기한 없이 냈다`} — ${why} · 그 기관을 만들거나 대행할 주인·기한을 정해 달라 · ${deps.agentId}`);
-                      } catch { id = null; }
-                      if (id !== null) { marks[markOf(o)] = at; facts.push(`엘란 결정 무효 카드 ${o} → ${ctx.card.supervisor} (#${id})`); }
-                    }
+                  // One card per breach per day, naming every organ. The brain invents a new name for the same gap almost every turn
+                  // (12-20..22: 239 names in 221 GUARDIAN turns), so a card per name was a new mail each time (402 in two days).
+                  const day = at.slice(0, 10);
+                  const breach = [...new Set(turnCauses.map(c => c.slice(0, c.indexOf(':') > 0 ? c.indexOf(':') : 40)))].sort().join('+');
+                  const mark = `elan-no-decision:${deps.agentId}:${breach}:${day}`;
+                  for (const k of Object.keys(marks)) if (k.startsWith(`elan-no-decision:${deps.agentId}:`) && !k.endsWith(`:${day}`)) delete marks[k];
+                  // the store dedupes by key too: a retry after a crash between the card and the mark writes no second card
+                  if (deps.repair && !marks[mark]) {
+                    let id: number | string | null = null;
+                    try {
+                      id = deps.repair(mark, ctx.card.supervisor, `[${ctx.card.address} · 엘란 결정 무효] 두뇌(${out.model})가 ${verdict.kind === 'unparseable' ? '판정 답 형식 밖을 냈다' : `고를 것 0 · 없는 기관 ${organs.join(' · ')} 를 주인(행동 몸)·기한 없이 냈다`} — 위반 ${breach} · 이 위반을 맡을 주인·기한을 정해 달라 (같은 위반은 하루 한 번만 올린다) · ${deps.agentId}`);
+                    } catch { id = null; }
+                    if (id !== null) { marks[mark] = at; facts.push(`엘란 결정 무효 카드 ${organs.join('·')} → ${ctx.card.supervisor} (#${id})`); }
                   }
                   noDecision = { kind: verdict.kind, organs };
                 }
-                if (!got?.length && !brainMissing.length) {
+                if (verdict.kind === 'nothing') brainLine += ` · 할 일 없음: ${nothingReason(answerJson(out.text) ?? {})}`;
+                else if (!got?.length && !brainMissing.length) {
                   turnFailure = 'empty';
                   brainLine += ` · ${rejected[0] ?? (got ? 'Brain returned no action' : 'Invalid brain response')}`;
                 }
-                try { deps.receipt?.({ at, agent: deps.agentId, ...(rejected.length ? { rejected } : {}), model: out.model, runtime: out.runtime, causes: turnCauses, picks: got, ...(brainMissing.length ? { missing: brainMissing } : {}), ...(noDecision ? { noDecision } : {}), ...(periodic ? { periodic } : {}), ...(out.trail?.length ? { trail: out.trail } : {}) }); } catch { /* receipts are observation */ }
+                try { deps.receipt?.({ at, agent: deps.agentId, ...(rejected.length ? { rejected } : {}), model: out.model, runtime: out.runtime, causes: turnCauses, picks: got, ...(brainMissing.length ? { missing: brainMissing } : {}), ...(noDecision ? { noDecision } : {}), ...(verdict.kind === 'nothing' ? { nothing: nothingReason(answerJson(out.text) ?? {}) } : {}), ...(periodic ? { periodic } : {}), ...(out.trail?.length ? { trail: out.trail } : {}) }); } catch { /* receipts are observation */ }
               } catch (e) {
                 const msg = e instanceof Error ? e.message : String(e);
                 turnFailure = 'blocked';

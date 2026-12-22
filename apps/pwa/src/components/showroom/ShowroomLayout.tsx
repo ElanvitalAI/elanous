@@ -1414,7 +1414,7 @@ export function ShowroomLayout() {
   }, []);
   const wsUrl = client.voiceWsUrl();
   // Phase 2 barge-in (#2068 follow-up · 2026-05-09) — refs let
-  // useVoiceController.onSpeechActivity reach into the layout-level
+  // useVoiceController.onInterrupt reach into the layout-level
   // TTS hook without forcing a circular hook dependency. The TTS
   // result is initialized after `voice` so we hold the ref shell now
   // and populate it below.
@@ -1429,7 +1429,8 @@ export function ShowroomLayout() {
     wsUrl,
     ...(config.token ? { token: config.token } : {}),
     onTranscript: handleVoiceTranscript,
-    onSpeechActivity: handleBargeInActivate,
+    onInterrupt: handleBargeInActivate,
+    isSpeaking: () => ttsRef.current?.speaking ?? false,
   });
   const [ttsMuted, setTtsMuted] = useState(false);
   const tts = useShowroomTts({

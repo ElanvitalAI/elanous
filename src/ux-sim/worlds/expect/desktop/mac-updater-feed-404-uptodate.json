@@ -4,7 +4,7 @@
     "desktop/MAC-UPDATER-FEED-404-UPTODATE": {
       "expect": "green",
       "greenSince": "MAC-UPDATER-FEED-404-UPTODATE",
-      "reason": "A Mac app whose feed has no latest-mac.yml (HTTP 404) reports up to date with no failure menu line; a Mac network failure and a Windows 404 still show «Update check failed · Try again»."
+      "reason": "Missing Mac manifests, Mac network failures and Windows 404 now show «Update check failed · Try again»."
     }
   }
 }

@@ -36,5 +36,5 @@ async function scene(mutate: boolean) {
 
 test('spot tick starts with the ordinary thinking lane full; dropping the reservation is RED', async () => {
   expect(await scene(false)).toContainEqual(expect.objectContaining({ event: 'launched' }));
-  expect(await scene(true)).toContainEqual(expect.objectContaining({ event: 'deferred', detail: expect.stringContaining('tick_spawn: 6/6') }));
+  expect(await scene(true)).toContainEqual(expect.objectContaining({ event: 'deferred', detail: expect.stringMatching(/tick_spawn: (\d+)\/\1 children/) }));
 });

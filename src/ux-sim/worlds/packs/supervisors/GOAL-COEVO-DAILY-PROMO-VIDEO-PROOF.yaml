@@ -1,0 +1,9 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-COEVO-DAILY-PROMO-VIDEO-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-COEVO-DAILY-PROMO-VIDEO-PROOF.ts
+  - id: GOAL-COEVO-DAILY-PROMO-VIDEO-PROOF-RETRY
+    module: src/ux-sim/sim-world/supervisors/GOAL-COEVO-DAILY-PROMO-VIDEO-PROOF.ts
+  - id: GOAL-COEVO-DAILY-PROMO-VIDEO-PROOF-BAD-RENDER
+    module: src/ux-sim/sim-world/supervisors/GOAL-COEVO-DAILY-PROMO-VIDEO-PROOF.ts

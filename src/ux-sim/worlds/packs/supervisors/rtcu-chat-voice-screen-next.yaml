@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-RTCU-CHAT-VOICE-SCREEN-NEXT-PROOF
+    module: src/ux-sim/sim-world/supervisors/rtcu-chat-voice-screen-next.ts

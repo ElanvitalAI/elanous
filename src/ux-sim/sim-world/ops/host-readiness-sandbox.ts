@@ -1,8 +1,9 @@
 // HOST-READINESS-GATE scene sandbox — the boundaries only: a machine (HOME ⊕ this machine's real tools WITHOUT node ⊕ a tailnet stub)
 // and its ssh transport (a local bash). The scene modules drive the product code through these; nothing here re-implements a check.
 // The real node / node-pty search and the ready judgement live in host-readiness-core.ts.
+import { simWorldFailure, type SimWorldScenario } from '../types.js';
 import { spawn, spawnSync } from 'node:child_process';
-import { chmodSync, cpSync, existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import { loadReadinessPolicy, parseReadinessPolicy, type ReadinessPolicy } from '../../../kit/host-readiness/index.js';
 import type { SshPort } from '../../../kit/host-readiness/live.js';
@@ -54,7 +55,21 @@ export function makeHost(root: string, name: string, env: (m: Machine) => NodeJS
   if (opts.deps) {
     const dependencies: Record<string, string> = {};
     for (const name of loadReadinessPolicy().native) {
-      cpSync(join(REPO, 'node_modules', name), join(co, 'vendor', name), { recursive: true });
+      // Use the installed binaries and their runtime dependencies. Bun resolves even devDependencies
+      // of file: packages, which otherwise sends this sealed scene to the registry for build tools.
+      const source = join(REPO, 'node_modules', name);
+      const dest = join(co, 'vendor', name);
+      cpSync(source, dest, { recursive: true, dereference: true });
+      const manifest = join(dest, 'package.json');
+      const pkg = JSON.parse(readFileSync(manifest, 'utf8'));
+      delete pkg.devDependencies;
+      for (const dep of Object.keys(pkg.dependencies ?? {})) {
+        const nested = join(source, 'node_modules', dep);
+        const runtime = existsSync(nested) ? nested : join(REPO, 'node_modules', dep);
+        cpSync(runtime, join(dest, 'runtime', dep), { recursive: true, dereference: true });
+        pkg.dependencies[dep] = `file:./runtime/${dep}`;
+      }
+      writeFileSync(manifest, JSON.stringify(pkg));
       dependencies[name] = `file:./vendor/${name}`;
     }
     writeFileSync(join(co, 'package.json'), JSON.stringify({ name: 'sandbox-checkout', private: true, dependencies }));
@@ -125,10 +140,37 @@ export function pregateFocused(w: { root: string; env: (m: Machine) => NodeJS.Pr
     },
     ssh(_h, script, timeoutMs) {
       // the remote machine's filesystem: a Linux spot has no /opt/homebrew — this machine's (which may hold a node) is not the spot's
-      const onSpot = script.split('/opt/homebrew/bin').join(join(m.home, 'opt', 'homebrew', 'bin'));
+      // Keep the remote scratch directory inside the simulated host, including its cleanup guard.
+      const onSpot = script.replaceAll('/var/tmp', '$HOME').replaceAll('/opt/homebrew/bin', join(m.home, 'opt', 'homebrew', 'bin'));
       const r = spawnSync('sh', ['-s'], { input: onSpot, env: w.env(m), cwd: m.home, timeout: timeoutMs, maxBuffer: 64 * 1024 * 1024 });
       return { rc: r.status, stdout: r.stdout ?? Buffer.alloc(0), stderr: r.stderr ?? Buffer.alloc(0) };
     },
   };
   return runOnRemote({ repo: pr, host, mirror, argv: ['bun', 'test', './focused.test.ts'], hostCap: 1, slotDir: join(w.root, 'slots'), timeoutMs: 180_000 }, runner);
 }
+
+// Exercise the real gate before checking train intake with an isolated receipt.
+export const simWorldScenarios: readonly SimWorldScenario[] = [{
+  id: 'GOAL-LAND-REPAIR-49005-PROOF',
+  title: 'Verify host readiness routing and the repaired train head receipt',
+  async run(ctx) {
+    const { simWorldScenarios: readiness } = await import('./host-readiness-gate.js');
+    const result = await readiness.find(scene => scene.id === 'HOST-READINESS-GATE')!.run(ctx);
+    if (!result.ok) return result;
+
+    const { findSameHeadPregateReceipt, pregateLaneDir, writePregateReceipt } = await import('../../../kit/receipt/index.js');
+    const { trainReceipt } = await import('../../../land-graph/train/live.js');
+    const root = ctx.universeRoot;
+    const pr = 49005;
+    const head = '49005abcdef0123456789abcdef0123456789abc';
+    const mark = { pr, head, host: 'worker', status: 'LIGHT_PASS_NOT_FULL_GATE' };
+    const dir = join(pregateLaneDir('PREGATE-GREEN', root), '49005-49005abcdef0-worker');
+    writePregateReceipt(dir, { ...mark, steps: [{ name: 'focused', exit: 0 }] }, mark);
+    const deps = { stateRoot: root, receipt: (number: number, sha: string) => findSameHeadPregateReceipt(root, number, sha) };
+    const matched = trainReceipt(deps, pr, head)?.dir === dir;
+    const stale = trainReceipt(deps, pr, '49005abcdef0123456789abcdef0123456789abd');
+    ctx.recorder.event('train-receipt', { pr, matched, stale: !!stale });
+    return matched && !stale ? { ok: true }
+      : simWorldFailure(JSON.stringify({ matched, stale }), 'Only the full measured head may use this receipt');
+  },
+}];

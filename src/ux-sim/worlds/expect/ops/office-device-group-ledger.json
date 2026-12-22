@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/OFFICE-DEVICE-GROUP-LEDGER": {
+      "expect": "green",
+      "greenSince": "OFFICE-DEVICE-GROUP-LEDGER",
+      "reason": "Office device-group ledger CLI creates 1 group and 4 devices (sub-captain/member), serves --json tag queries, refuses duplicates, and repairs orphans."
+    }
+  }
+}

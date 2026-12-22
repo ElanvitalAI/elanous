@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CHILD-HARNESS-DENSITY-GOVERNOR-PROOF": {
+      "expect": "green",
+      "reason": "A 16GB host admits N child-harness capsules from measured RSS and CPU; N+1 waits. Fed KPI records usable output per GB-h for child-harness, subagent and mission. Proc-lifecycle setsid, double-fork, sync-busy, reaper, windows and inherited-fd are n/a.",
+      "greenSince": "2026-12-22"
+    }
+  }
+}

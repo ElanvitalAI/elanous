@@ -150,6 +150,26 @@ test('a backend that ran no tool on this host hands the mission to the next rela
   } finally { s.dispose(); }
 });
 
+// MISSION-DELIVERABLE-KIND: a relay mission that says it makes a document ends on its answer; a code mission is still asked to commit
+test('a relay mission declared a document completes on its answer without a commit nudge or a shipment', async () => {
+  for (const [deliverable, status] of [['document', 'completed'], ['code', 'failed']] as const) {
+    const s = spot();
+    const record = s.store.create({ agent: 'acp-hq-relay', prompt: 'Report what greeting.txt says.', deliverable, cwd: s.record.cwd,
+      outputPath: `${s.record.outputPath}.kind`, targetOutputPath: `${s.record.targetOutputPath}.kind` });
+    const r = relayScript({ ...s, record }, (_backend, turn) => turn === 1
+      ? { type: 'tool_call', id: 'look', name: 'RunShell', args: { command: 'ls' } } : { type: 'text', delta: 'There is no greeting yet.' });
+    try {
+      await r.run();
+      expect(s.store.read(record.missionId)).toMatchObject({ status });
+      expect(r.shipped()).toBe(false);
+      if (deliverable === 'document') {
+        expect(r.seen).toHaveLength(2);
+        expect(readFileSync(record.targetOutputPath, 'utf8')).toBe('There is no greeting yet.');
+      } else expect(s.store.read(record.missionId)?.error).toContain('no-commit-after-');
+    } finally { s.dispose(); }
+  }
+});
+
 test('a backend that already ran a tool here is never restarted under another brain', async () => {
   const s = spot();
   // claude edits the checkout then stops answering with tools until the turn bound — the work is its own, no failover
@@ -197,7 +217,7 @@ test('every backend answering with no tool fails with the first-class reason and
     expect(new Set(r.seen).size).toBe(3);
     const err = String((s.store.read(s.record.missionId) as { error?: string }).error);
     expect(err).toContain('no tool ran on this host');
-    expect(err).toMatch(/backends tried: claude → \w+ → \w+\)$/);
+    expect(err).toMatch(/backends tried: claude → \w+ → \w+\)\n\[last-answer\] no tools today$/);
   } finally { s.dispose(); }
 });
 

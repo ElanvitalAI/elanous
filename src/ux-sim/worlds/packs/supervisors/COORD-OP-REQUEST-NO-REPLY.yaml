@@ -5,6 +5,6 @@ scenarios:
 fixtures:
   sender: OP
   recipients: [GATE-DESK, GUARDIAN, JUDGE-BUTLER]
-  body: '요청에 회신해 주세요'
+  body: 'scale 요청에 회신해 주세요'
   reply: '못 함: 현재 처리 중'
   model: simulation

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-M5-FANOUT-PARTIAL-AUTOPSY-PROOF": {
+      "expect": "green",
+      "reason": "One failed sibling invokes autopsy@1 once after resume; successful siblings produce no autopsy rows.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

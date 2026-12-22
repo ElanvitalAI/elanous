@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-RTCU-HIDPI-SCALE-COORD-PROOF": {
+      "expect": "green",
+      "greenSince": "RTCU-HIDPI-SCALE-COORD",
+      "reason": "Scale-2 capture coordinates map once through the supervised live host; invalid geometry and off-frame input are refused before native delivery."
+    }
+  }
+}

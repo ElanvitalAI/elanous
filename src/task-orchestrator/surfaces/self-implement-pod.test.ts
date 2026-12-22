@@ -53,6 +53,9 @@ import { createSelfImplementAdapter } from './self-implement.js';
 import { buildUserConfig, resetUserConfig, userConfigPath, type UserConfig } from '../../user-config.js';
 import { worktreeAddTimeoutForRepo } from '../../git-fs/worktree.js';
 import { getElanousConfigDirOverride, setElanousConfigDir, resetElanousConfigDir } from '../../elanous-config-dir.js';
+import { knownGithubCaller } from '../../../test/known-github-caller.js';
+
+knownGithubCaller();
 
 // 이 파일의 무대는 고정 입력이다 — 하니스가 자식에게 주입한 런/카드 식별자와 호스트 git 훅이 새어 들어오면
 // orchestrateSelfDev 가 카드 경계로 판정하고 임시 저장소 push 가 훅에 막혀 무대가 흔들린다. 시험 프로세스 사본만 정리한다.
@@ -1403,7 +1406,7 @@ test('the host detail switch reaches only matching Pod runs before expiry withou
     const detailEnv = child.env.filter((entry: { name: string }) => entry.name === 'ELANOUS_LIVE_DETAIL_UNTIL');
     const snapshotHash = job.metadata.annotations?.['elanous.config-snapshot-sha256'];
     expect(snapshotHash).toMatch(/^[0-9a-f]{64}$/);
-    const baseline = podJobManifest({ name: job.metadata.name, namespace: 'elanous-test', image: 'elanous-harness:local', workIdentity: { work: 'harness' }, repoUrl: 'https://github.com/joosung80/elanous-agent', args: ['--open-pr', '--no-supervise'], passEnv: [], deadlineSeconds: POD_JOB_DEADLINE_SECONDS, runId: child.env.find((entry: { name: string }) => entry.name === 'ELANOUS_RUN_ID').value, parentRunId: parent, hostId: child.env.find((entry: { name: string }) => entry.name === 'ELANOUS_HOST_ID')?.value, fallbackChain: { steps: ['codex-rotate', 'grok'], source: 'default' }, configSnapshotHash: snapshotHash });
+    const baseline = podJobManifest({ name: job.metadata.name, namespace: 'elanous-test', image: 'elanous-harness:local', workIdentity: { work: 'harness' }, repoUrl: 'https://github.com/joosung80/elanous-agent', args: ['--open-pr', '--no-supervise'], passEnv: [], deadlineSeconds: POD_JOB_DEADLINE_SECONDS, runId: child.env.find((entry: { name: string }) => entry.name === 'ELANOUS_RUN_ID').value, parentRunId: parent, hostId: child.env.find((entry: { name: string }) => entry.name === 'ELANOUS_HOST_ID')?.value, fallbackChain: { steps: ['codex-rotate', 'grok'], source: 'default' }, configSnapshotHash: snapshotHash, paidFallback: true });
     expect(job.metadata.labels['elanous.work']).toBe('harness');
     expect(job.spec.template.metadata.labels['elanous.work']).toBe('harness');
     const preserved = structuredClone(job);

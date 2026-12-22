@@ -9,7 +9,6 @@ const LAYER_LABEL: Record<InstanceResolution['layer'], string> = {
   'explicit-flag': '명시 루트',
   'parent-stamp': '부모 스탬프',
   installed: '설치본',
-  'tree-derived': '소스 트리(격리)',
   default: '소스 트리 밖 실행(격리)',
 };
 

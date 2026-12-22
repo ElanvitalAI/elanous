@@ -1,0 +1,5 @@
+schema: 1
+world: judge
+scenarios:
+  - id: REVIEW-PR-FACTS-REST
+    module: src/ux-sim/sim-world/judge/review-pr-facts-rest.ts

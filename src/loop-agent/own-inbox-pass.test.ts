@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { MsgStore } from '../msg/msg-store.js';
 import { buildFederationLadder, handClosedOn, readHandMail } from '../msg/hand-raise-ladder.js';
 import { busPost, readAcks, readBus } from '../op-context-bus/bus.js';
-import { answerOwnHands, foldOwnBacklog, ownBusSpaces, runOwnInboxPass, undoBacklogFold } from './own-inbox-pass.js';
+import { answerOwnHands, foldOwnBacklog, ownBusSpaces, receiveContext, runOwnInboxPass, undoBacklogFold } from './own-inbox-pass.js';
 import { loopVoiceLine } from './voice-line.js';
 import { budget, withTickBudget } from '../kit/tick-clock/index.js';
 
@@ -22,6 +22,16 @@ test('loopVoiceLine: lines fold to one · an id already named adds nothing · no
   expect(loopVoiceLine('#4012 착지 뒤 다시 본다', ['k:1'])).toBe('#4012 착지 뒤 다시 본다');
   expect(loopVoiceLine('그냥 한 줄')).toBe('그냥 한 줄');
   expect(loopVoiceLine('가나다라마바사', ['x'], 12)).toBe('가나다라… · 근거 x');
+});
+
+test('a cited handoff stays pending when the mail turn cannot take a second turn', async () => {
+  const report = await receiveContext({
+    address: 'DSP', l0: 'OP', now: new Date(), answerOnly: true,
+    bus: () => 'unexpected-status', voice: async () => { throw new Error('unexpected voice'); },
+  }, { text: '- P0 b-visible decision OP: 승인 [bus:b-hidden]', blocks: [] }, [
+    { id: 'b-hidden', type: 'handoff', from: 'OP', body: '확인', space: 'HQ' },
+  ], { read: 1, answered: 1, seen: 1, bus: [], failed: [], contextRode: 1 });
+  expect(report).toEqual({ via: 'held', why: 'answer-only', items: ['b-hidden'], delivered: [] });
 });
 
 test('ownBusSpaces: the member space ⊕ HQ, addressed only (a loop never reads raw CEO words)', () => {
@@ -131,7 +141,8 @@ test('the pass reads the bus like a tab: an item addressed to the agent rides th
 });
 
 test('a slow 500-mail fold leaves unread rows for the next tick', async () => {
-  const { store } = fresh();
+  // The injected clock measures fold progress. Keep 500 disk commits out of fixture setup.
+  const store = new MsgStore(':memory:');
   try {
     const ids = Array.from({ length: 500 }, (_, i) =>
       store.post({ from: 'TC', to: 'GUARDIAN', kind: 'info', body: `old mail ${i}` }).id);

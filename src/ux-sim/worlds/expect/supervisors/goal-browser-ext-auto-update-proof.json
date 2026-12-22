@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-BROWSER-EXT-AUTO-UPDATE-PROOF": {
+      "expect": "green",
+      "reason": "Startup and daily update2 downloads replace newer CRX packages; broken packages and failed loads retain the previous version. No new process lifecycle.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

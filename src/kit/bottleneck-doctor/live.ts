@@ -1,6 +1,8 @@
 import { sendRx } from './rx-order.js';
 // Observation: source readings and prescription transitions. Decision: canonical targets, liaison and risk policies.
 // Recovery: owner delivery, later remeasurement and a COS handoff when a stage stays red.
+import { judgeStageKpi } from './judge-kpi.js';
+export { judgeStageKpi };
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { stateDirSourceForChild } from '../../instance/state-dir-source.js';
@@ -268,18 +270,6 @@ export function liveReceiver(root: string, owner: string, policy: DoctorPolicy, 
     : { to: policy.stand_in, detour: `${owner} tick ${age === null ? 'missing' : `${Math.round(age)} min old`} > ${r.fresh_min} min` };
 }
 
-/** JUDGE-GREEN-ZERO-1209: the judge stage read from the judge butler's own tick (kpi) — the throughput-controller row the doctor
- *  read greens from went stale at 07:06Z and its last row carries no `greens`, so greens_per_hour was null and the doctor said
- *  «clear» at greens 0/h · queue 772 min. Null = no fresh judge tick. */
-export function judgeStageKpi(root: string, now: number, maxAgeMin: number): { greens: number | null; queueWaitMin: number | null } {
-  const tick = readJson<{ at?: string; kpi?: { greensLastHour?: unknown; judgeQueueMedianWaitMin?: unknown } }>(
-    join(root, 'loop-agents', 'judge-butler', 'last-tick.json'));
-  const at = tick?.at ? Date.parse(tick.at) : NaN;
-  if (!Number.isFinite(at) || now < at || now - at > maxAgeMin * MINUTE) return { greens: null, queueWaitMin: null };
-  const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
-  return { greens: num(tick?.kpi?.greensLastHour), queueWaitMin: num(tick?.kpi?.judgeQueueMedianWaitMin) };
-}
-
 /** REVIEW-WAIT-COUNT-MISMATCH ③: the review waiting the doctor judges = the review loop's own supply (its fresh wait split —
  *  current heads of live PRs it can review), the same number stage-slots reads · no fresh split → the review ledger's count. A
  *  `requested` ledger row on a closed/landed/superseded head, or a head the loop holds (capped · over-cap), is not review supply. */
@@ -366,7 +356,10 @@ type ProbeValue = {
 
 /** Give synchronous ledger reads a process boundary so a timeout can interrupt them too. */
 async function readSlowProbe<K extends SlowProbe>(name: K, root: string, now: number, signal: AbortSignal, env?: NodeJS.ProcessEnv): Promise<ProbeValue[K]> {
+  // KILL, not TERM: an import of this file installs a TERM handler, so a child stuck in a synchronous open retries it and never ends
+  // (12-22: nine such children on the HQ, about 29 h old). The probe only reads, so nothing is lost.
   const child = Bun.spawn([process.execPath, import.meta.path, name, root, String(now)], {
+    killSignal: 'SIGKILL',
     env: { ...process.env, ...env, ELANOUS_STATE_DIR: root, ELANOUS_STATE_DIR_SOURCE: stateDirSourceForChild(root) }, stdout: 'pipe', stderr: 'ignore', signal,
   });
   const [output, code] = await Promise.all([new Response(child.stdout).text(), child.exited]);

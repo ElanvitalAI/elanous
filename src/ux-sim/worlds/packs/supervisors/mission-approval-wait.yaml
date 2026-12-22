@@ -1,0 +1,11 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: MISSION-APPROVAL-WAIT-SHOWN
+    module: src/ux-sim/sim-world/supervisors/mission-approval-wait.ts
+  - id: MISSION-APPROVAL-WAIT-LATER-ALLOWED
+    module: src/ux-sim/sim-world/supervisors/mission-approval-wait.ts
+  - id: MISSION-APPROVAL-WAIT-WORDS-ONLY
+    module: src/ux-sim/sim-world/supervisors/mission-approval-wait.ts
+  - id: MISSION-APPROVAL-WAIT-HARVEST
+    module: src/ux-sim/sim-world/supervisors/mission-approval-wait.ts

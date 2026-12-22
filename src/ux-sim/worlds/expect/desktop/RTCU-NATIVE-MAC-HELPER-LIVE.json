@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/RTCU-NATIVE-MAC-HELPER-LIVE": {
+      "expect": "green",
+      "reason": "The installed Mac helper is admitted by signature, speaks the protocol, onboards permissions, and drives input and screen.",
+      "greenSince": "2026-12-22"
+    }
+  }
+}

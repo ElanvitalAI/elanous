@@ -1,0 +1,9 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: GOAL-OFFICE-RELAY-CROSS-PC-HANDOFF-PROOF
+    module: src/ux-sim/sim-world/desktop/GOAL-OFFICE-RELAY-CROSS-PC-HANDOFF-PROOF.ts
+  - id: OFFICE-RELAY-HASH-MISMATCH
+    module: src/ux-sim/sim-world/desktop/GOAL-OFFICE-RELAY-CROSS-PC-HANDOFF-PROOF.ts
+  - id: OFFICE-RELAY-OFFLINE-TTL
+    module: src/ux-sim/sim-world/desktop/GOAL-OFFICE-RELAY-CROSS-PC-HANDOFF-PROOF.ts

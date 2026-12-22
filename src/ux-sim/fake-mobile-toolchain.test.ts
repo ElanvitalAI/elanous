@@ -59,7 +59,8 @@ test('mobile toolchain shims preserve measured overload, signing, hang, and devi
     expect(overload.stderr).toContain('host overload guard aborted build');
     expect(signing.status).toBe(65);
     expect(signing.stderr).toContain('signing certificate unavailable');
-    expect(hung.error?.code).toBe('ETIMEDOUT');
+    if (!hung.error || !('code' in hung.error)) throw new Error('expected a timeout error code');
+    expect(hung.error.code).toBe('ETIMEDOUT');
     expect(adb.status).toBe(0);
     expect(adb.stdout).toContain('simulator-5554');
     expect(devicectl.status).toBe(0);

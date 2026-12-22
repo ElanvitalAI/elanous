@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-M5-TC-UX-ORGAN-UNITS-DONE-PROOF": {
+      "expect": "green",
+      "greenSince": "M5-TC-UX-ORGAN-UNITS-DONE",
+      "reason": "Both shipped coordinators admit old backlog units and report two done after green board events; repeated and unreadable reads preserve counts, event sources retain recency filtering."
+    }
+  }
+}

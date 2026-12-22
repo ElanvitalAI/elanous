@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/RTCU-DEMO-SCENE-5-SIM-GREEN": {
+      "expect": "green",
+      "greenSince": "2026-12-21 RTCU-DEMO-SCENE-5-SIM-GREEN",
+      "reason": "Two seeds: recorded recipe replay reduces model calls and simulated elapsed time; unreachable host advances before deployment; unexpected screens draft only; unconsented support is denied."
+    }
+  }
+}

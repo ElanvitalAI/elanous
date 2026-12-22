@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/GOAL-OFFICE-DEVICE-GROUP-LEDGER-PROOF": {
+      "expect": "green",
+      "greenSince": "OFFICE-DEVICE-GROUP-LEDGER",
+      "reason": "One group and four devices persist through the CLI; tag queries select the enrolled rows."
+    },
+    "desktop/GOAL-OFFICE-DEVICE-GROUP-LEDGER-PROOF-DUPLICATE": {
+      "expect": "green",
+      "greenSince": "OFFICE-DEVICE-GROUP-LEDGER",
+      "reason": "Duplicate device identity is refused without appending an event (L2)."
+    },
+    "desktop/GOAL-OFFICE-DEVICE-GROUP-LEDGER-PROOF-ORPHAN": {
+      "expect": "green",
+      "greenSince": "OFFICE-DEVICE-GROUP-LEDGER",
+      "reason": "Out-of-band group removal creates durable orphan repair rows; repeat repair is idempotent (L2)."
+    }
+  }
+}

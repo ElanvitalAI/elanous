@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/CLASS-CODE-USER-LINES-KEPT": {
+      "expect": "green",
+      "greenSince": "CLASS-CODE-LOCAL-CLEANUP",
+      "reason": "Eleven faults on real files while a class code is set up or undone. Every line the student wrote is still live afterwards, and a key that could not be removed is never reported as cleaned."
+    }
+  }
+}

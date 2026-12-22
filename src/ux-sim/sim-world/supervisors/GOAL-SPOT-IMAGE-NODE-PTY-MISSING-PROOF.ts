@@ -7,6 +7,7 @@
 //   (the real node loads the modules) · parseProbe · judgeReadiness · readinessBlocks. Fakes: the checkout (a .git dir ⊕ node_modules
 //   with stub modules), the non-native probe lines (bun · tailnet · disk … from a full host) · seeds 1..3 vary which module is missing.
 // Literal expectations · no ssh · no LLM · no shadow mode.
+import { loadReadinessContract } from '../../../kit/host-readiness/contract.js';
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -19,6 +20,9 @@ const FULL = { os: 'Linux', arch: 'aarch64', bun: '1.3.4', node: 'v25.8.2', git:
 
 async function scene(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcome> {
   const P = loadReadinessPolicy();
+  // #48929 requires measured spot-hand roles as well as the native-module base probe.
+  const contract = loadReadinessContract();
+  const passed = [...contract.checks.keys()];
   for (const m of ['node-pty', 'bufferutil']) if (!P.native.includes(m)) return fail(`host-readiness.yaml checks.node_modules.native must list ${m}`, P.native);
   if (spawnSync('sh', ['-c', 'command -v node'], { encoding: 'utf8' }).status !== 0) return fail('unmeasured: this host has no node to load the modules with', null);
   const lanes = ['pregate', 'full-gate', 'tsc', 'test-run', 'hand-placement'].filter(l => P.gate.purposes.includes(l));
@@ -49,16 +53,16 @@ async function scene(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutc
     if (!missing.every(m => value.includes(m))) return fail(`seed ${seed}: the check value names the module for the image rebuild`, value);
 
     // ② quarantine: the row keeps it out of every gated lane (a spot · relay host)
-    const row = { verdict: bad.judged.verdict, at, failed: bad.judged.failed };
+    const row = { verdict: bad.judged.verdict, at, failed: bad.judged.failed, passed };
     for (const lane of lanes) {
-      const why = readinessBlocks({ host: `spot-aws-${seed}`, preemptible: true, readiness: row }, lane, P, null);
+      const why = readinessBlocks({ host: `spot-aws-${seed}`, preemptible: true, readiness: row }, lane, P, null, contract, Date.parse(at));
       if (why !== 'readiness not-ready: node_modules') return fail(`seed ${seed}: ${lane} must hold the host`, why);
     }
 
     // ③ after the image rebuild: both modules load → ready → admitted again
     const fixed = probeHost(seed, 'rebuilt', P.native);
     if (fixed.probe.native !== 'ok' || fixed.judged.verdict !== 'ready') return fail(`seed ${seed}: the rebuilt image is ready`, { probe: fixed.probe, judged: fixed.judged.failed });
-    for (const lane of lanes) if (readinessBlocks({ host: `spot-aws-${seed}`, preemptible: true, readiness: { verdict: 'ready', at, failed: [] } }, lane, P, null) !== null)
+    for (const lane of lanes) if (readinessBlocks({ host: `spot-aws-${seed}`, preemptible: true, readiness: { verdict: 'ready', at, failed: [], passed } }, lane, P, null, contract, Date.parse(at)) !== null)
       return fail(`seed ${seed}: a ready re-probe admits ${lane}`, lane);
     ctx.recorder.event(`spot-image-native-seed-${seed}`, { missing, native: bad.probe.native, lanes: lanes.length });
   }

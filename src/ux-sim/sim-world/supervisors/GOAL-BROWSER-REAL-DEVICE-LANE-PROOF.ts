@@ -62,6 +62,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       assert.deepEqual((await gate()).replay, ['C']);
       await record('C', {}, true);
       assert.equal((await gate()).ok, true);
+      const noBackup = await cli('gate', ledger, '--backup', join(home, 'missing-set'));
+      assert.equal(noBackup.ok, false);
+      assert.equal(noBackup.backup.rows.length, 3);
+      assert.equal(noBackup.backup.rows.every((r: { replayReady: boolean }) => !r.replayReady), true);
       assert.equal((await record('A', { canaries: 1 })).ok, false);
       await record('A');
       await record('A');
@@ -76,6 +80,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       assert.deepEqual((await gate()).replay, ['A', 'B', 'C']);
       assert.ok(!readFileSync(ledger, 'utf8').includes('private-marker'));
       assert.equal((await cli('gate', ledger, ledger)).ok, false);
+      assert.equal((await record('D', { previewVerified: false })).ok, false);
+      assert.equal((await record('D', { previewVerified: true })).ok, true);
       return { ok: true };
     } finally {
       pane.stopBridge();

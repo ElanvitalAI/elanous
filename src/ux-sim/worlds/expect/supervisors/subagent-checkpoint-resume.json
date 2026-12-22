@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SUBAGENT-CHECKPOINT-RESUME-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Real runner checkpoint recovery and fail-closed edge."
+    },
+    "supervisors/SUBAGENT-CHECKPOINT-TIMEOUT": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Real runner checkpoint recovery and fail-closed edge."
+    },
+    "supervisors/SUBAGENT-CHECKPOINT-STALE-HEAD": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Real runner checkpoint recovery and fail-closed edge."
+    },
+    "supervisors/SUBAGENT-CHECKPOINT-DIRTY-WORKSPACE": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Real runner checkpoint recovery and fail-closed edge."
+    },
+    "supervisors/GOAL-SUBAGENT-CHECKPOINT-RESUME-FIX-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Spot-mode scripted tools reach real SIGKILL and durable runner recovery; reverting the injection repair is RED."
+    }
+  }
+}

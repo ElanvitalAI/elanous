@@ -60,7 +60,7 @@ describe('HQ declaration', () => {
 });
 
 describe('resource facts: the declared HQ is the HQ — no office host is the HQ by default', () => {
-  const policy = { hosts: { 'cloud-hq': { roles: ['gate', 'test', 'hand'], paid: true, paidApproved: true } } } as const;
+  const policy = { hosts: { 'cloud-hq': { registryHealth: 'ready', roles: ['gate', 'test', 'hand'], paid: true, paidApproved: true } } } as const;
   test('declared HQ excludes gates and hands; the old office HQ is a plain capacity host', () => {
     const f = resolveFacts({ actors: [], policy, hqHost: 'cloud-hq' });
     expect(hqHosts(f)).toEqual(['cloud-hq']);

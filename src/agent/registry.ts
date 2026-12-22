@@ -222,7 +222,7 @@ export class AgentRegistry {
   /** AGENT-STEER — true when `id` finished and was started by `spawn` (its options are known). */
   canResume(id: string): boolean {
     const task = this.tasks.get(id);
-    return task !== undefined && this.spawnOpts.has(id)
+    return task !== undefined && !task.stillRunning && this.spawnOpts.has(id)
       && (task.state === 'done' || task.state === 'error' || task.state === 'aborted');
   }
 

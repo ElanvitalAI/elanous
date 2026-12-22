@@ -8,6 +8,7 @@ import {
   parseChildHarnessContinueSettings,
   childHarnessEndState,
   childHarnessReplyIsInterim,
+  childResultWithoutPr,
   continueChildHarness,
   parseChildHarnessTurn,
 } from './child-harness-continue.js';
@@ -222,4 +223,20 @@ test('the policy continue block is read from YAML; a missing number is an error,
   const live = loadChildHarnessContinueSettings(join(import.meta.dir, '..', '..', 'graphs', 'policies', 'worker-fleet.yaml'));
   expect(Number.isInteger(live.maxContinues)).toBe(true);
   expect(Number.isFinite(live.perTurnWallMs)).toBe(true);
+});
+
+test('a result without a PR ends the work only when nothing is left to do', () => {
+  expect(childResultWithoutPr('CHILD_RESULT C pr=none already true')).toBe(true);
+  expect(childResultWithoutPr('Tool budget exhausted.\nCHILD_RESULT C pr=none needs-decompose two areas')).toBe(true);
+  expect(childResultWithoutPr('CHILD_RESULT C pr=none head=abc interim: cause found, but the tool budget ran out')).toBe(false);
+  expect(childResultWithoutPr('Tool budget exhausted before any change.\nCHILD_RESULT C pr=none head=abc')).toBe(false);
+  expect(childResultWithoutPr('Opened a pull request')).toBe(false);
+});
+
+test('the last words of two real bodies whose tool calls ran out are not an end (fleet batches 17018 and 17050)', () => {
+  const real = [
+    'CHILD_RESULT FAIL-STRUCT-FF80E299E95FEDB61554-603 pr=none head=2116e88cf2 expect=unknown evidence=none interim: budget exhausted after locating the defect — watch KPI counts 0/3 passes (lease-timeout row, non-gating p2/p3) against an absolute threshold of 1 while the real canary decision is 1-of-gates/decision-based (fleet-lead.ts:147 vs fleet-canary.yaml bulk_open) — fix, scene, tests, commit and push still to do.',
+    'CHILD_RESULT FAIL-STRUCT-024C589AEDDD1DF9975F-1344 pr=none head=85dfc99a254c expect=pending evidence=eln sim run ops/FAIL-STRUCT-024C589AEDDD1DF9975F-1344 --cell FAIL-STRUCT-024C589AEDDD1DF9975F-1344 interim: mechanism located by reading main (heal feed re-counts a stable net-unreachable row 265×; fence gap), but tool budget ran out before reproduction, fix, sim scene, commit and push — no code change made, nothing unverified claimed.',
+  ];
+  expect(real.map(childResultWithoutPr)).toEqual([false, false]);
 });

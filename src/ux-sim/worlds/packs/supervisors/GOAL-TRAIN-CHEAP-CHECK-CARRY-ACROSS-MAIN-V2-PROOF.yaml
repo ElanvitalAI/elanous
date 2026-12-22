@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-TRAIN-CHEAP-CHECK-CARRY-ACROSS-MAIN-V2-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-TRAIN-CHEAP-CHECK-CARRY-ACROSS-MAIN-V2-PROOF.ts }

@@ -3,3 +3,9 @@ browser_hosts:
   - browser-fixture-east
   - browser-fixture-west
 document_origin: https://fleet.example.test
+
+# Loopback binding for the synthetic expense portal; the port is allocated per run.
+portal_bind_host: 127.0.0.1
+
+# Synthetic MCP client identities; these are not live vendor launch receipts.
+hand_clients: [codex, agy, grok]

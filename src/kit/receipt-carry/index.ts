@@ -1,4 +1,4 @@
-import { mainOverlap } from '../land-overlap/index.js';
+import { landOverlap, mainOverlap } from '../land-overlap/index.js';
 import { Glob } from 'bun';
 import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -9,8 +9,10 @@ import { gitAt } from '../../git-fs/smart-run.js';
 import { effectiveInstanceRoot } from '../../instance/resolve.js';
 import { putReceiptRow, readReceiptRows } from '../receipt/index.js';
 import { loadReceiptLedgerShape, receiptLedgerPath } from '../receipt/ledger-policy.js';
-import { compareIdentity, identityAt, loadReceiptIdentityPolicy, ownBase } from '../receipt-identity/index.js';
+import { compareIdentity, identityAt, loadReceiptIdentityPolicy, ownBase, type OwnIdentity, type ReceiptIdentityPolicy } from '../receipt-identity/index.js';
 import { SHA40 } from '../smart-merge/delta.js';
+import { isCode, mergedTree, ownLines, reachOf } from './reads.js';
+import { DEFAULT_CORE_PATHS } from '../../agent-mission/review-depth.js';
 
 // A serialized audit (including its writer label) cannot grant write access.
 const pendingAudits = new WeakSet<object>();
@@ -20,15 +22,22 @@ export function isPendingCarryAudit(row: object): boolean {
 
 const policies = resolve(import.meta.dir, '../../../graphs/policies');
 type Policy = {
-  kinds: Record<string, { paths: string[] | { from: string; key: string }; carry?: string; descendant_irrelevant?: boolean; rerun?: { limit: number; window_seconds: number } }>;
+  kinds: Record<string, { paths: 'pr-own' | string[] | { from: string; key: string }; also?: string[]; max_behind?: { from: string; key: string }; carry?: string; descendant_irrelevant?: boolean; rerun?: { limit: number; window_seconds: number } }>;
 };
 type Input = {
   repo: string; pr: number; oldHead: string; newHead: string; kind: string; policy?: Policy;
+  mainRange?: { from: string; to: string };
   check?: string; stateRoot?: string; waiverReason?: string; baseline?: boolean; recordedPatchId?: string;
 };
 type Evidence = {
-  sameOwnChange: 'patch-id' | 'own-lines' | 'clean-merge' | 'irrelevant-descendant' | null;
+  sameOwnChange: 'patch-id' | 'own-lines' | 'clean-merge' | 'irrelevant-descendant' | 'same-head' | null;
   mainFiles: string[]; overlap: string[];
+  /** Shared files in security-4 or review-first paths that changed and must be re-reviewed. */
+  rereviewPaths?: string[];
+  /** Always-ratchets main gained since the measurement: the only checks the receipt does not answer. */
+  newRatchets?: string[];
+  /** On a rerun: running these tests and the ratchets is enough. Absent = measure everything. */
+  tests?: string[];
 };
 type Decision = { verdict: 'carry' | 'rerun' | 'suppressed'; why: string; evidence: Evidence };
 
@@ -43,6 +52,8 @@ function pathsFor(policy: Policy, kind: string) {
   const entry = Object.hasOwn(policy.kinds, kind) && policy.kinds[kind];
   if (!entry || (entry.carry !== undefined && entry.carry !== 'receipt-carry')) throw Error('unknown policy');
   const { paths } = entry;
+  if (paths === 'pr-own' && (kind === 'review-clear' || kind === 'pregate-green' || kind === 'cheap-check')) return [];
+  if (typeof paths === 'string') throw Error('invalid scope');
   if (Array.isArray(paths)) return strings(paths);
   if (!/^[\w-]+\.yaml$/.test(paths.from)) throw Error('invalid reference');
   const source = parse(readFileSync(join(policies, paths.from), 'utf8'));
@@ -70,6 +81,10 @@ export function deniesBaseline(reason: string): boolean {
   return mentions.test(r) && negation.test(r);
 }
 
+/** `src/a.ts`, `src/a.test.ts` and `src/a.sim.test.ts` are one pair. */
+const pairOf = (path: string) => path.replace(/(?:\.sim)?(?:\.(?:test|spec))?\.[cm]?[jt]sx?$/, '');
+export const newRatchet = 'main gained an always-ratchet';
+const reads = 'main or the head changed what these tests read';
 const ownDiff = 'own change differs or unproven';
 const suppressed = 'rerun-same-head-suppressed';
 export const winCheck = 'win-real-machine';
@@ -95,6 +110,102 @@ export function recordWinReplay(root: string, pr: number, head: string, check: s
   auditRow(root, pr, head, String(request.ref), odi, suppressed, `${suppressed} · prior=${result} · ${request.why}`);
 }
 
+function diffNames(git: ReturnType<typeof gitAt>, from: string, to: string): string[] {
+  const r = git(['diff', '--no-renames', '--name-only', '-z', from, to]);
+  if (r.status !== 0 || (r.stdout && !r.stdout.endsWith('\0')) || r.stdout.includes('\uFFFD')) throw Error('unreadable diff');
+  return r.stdout.split('\0').filter(Boolean);
+}
+
+function sensitiveReviewPaths(files: readonly string[]): string[] {
+  if (!files.length) return [];
+  const norm = (f: string) => f.replace(/\\/g, '/').replace(/^(\.\/)+/, '').replace(/^\/+/, '');
+  const gate = strings(parse(readFileSync(join(policies, 'land-review-hold.yaml'), 'utf8')).require_review.gate_code_paths).map(p => new RegExp(p, 'iu'));
+  const { security4Hits } = require('../../judge-butler/done-when.js') as typeof import('../../judge-butler/done-when.js');
+  const sec4 = new Set(security4Hits(files.map(norm)).map(hit => hit.replace(/^[^:]+:/, '')));
+  return files.filter(raw => {
+    const f = norm(raw);
+    return sec4.has(f) || gate.some(g => g.test(f)) || DEFAULT_CORE_PATHS.some(p => f.startsWith(p) || f.includes(p));
+  });
+}
+
+function findLandedParent(
+  git: ReturnType<typeof gitAt>,
+  beforeMergeBase: string,
+  afterMergeBase: string,
+  oldHead: string,
+  identity: ReceiptIdentityPolicy,
+): { parentHead: string; otherMainCommits: string[] } | null {
+  const mainList = git(['rev-list', '--first-parent', '--reverse', `${beforeMergeBase}..${afterMergeBase}`]);
+  if (mainList.status !== 0) return null;
+  const mainCommits = mainList.stdout.trim().split('\n').map(s => s.trim().toLowerCase()).filter(s => SHA40.test(s));
+  if (!mainCommits.length) return null;
+  const oldFiles = new Set(diffNames(git, beforeMergeBase, oldHead));
+  if (!oldFiles.size) return null;
+
+  const ancRes = git(['rev-list', '--reverse', '--max-count=200', `${beforeMergeBase}..${oldHead}`]);
+  const ancList = ancRes.status === 0
+    ? ancRes.stdout.trim().split('\n').map(s => s.trim().toLowerCase()).filter(s => SHA40.test(s) && s !== oldHead)
+    : [];
+  const mergeRes = git(['rev-list', '--merges', '--format=%P', `${beforeMergeBase}..${oldHead}`]);
+  const mergeParents = mergeRes.status === 0
+    ? mergeRes.stdout.split('\n').filter(l => !l.startsWith('commit ')).flatMap(l => l.trim().split(/\s+/).slice(1))
+      .map(s => s.toLowerCase()).filter(s => SHA40.test(s) && s !== oldHead)
+    : [];
+
+  const isProperAncestor = (a: string, b: string) => a !== b && git(['merge-base', '--is-ancestor', a, b]).status === 0;
+  const idCache = new Map<string, OwnIdentity>();
+  const cachedId = (from: string, to: string) => {
+    const key = `${from}\0${to}`;
+    let id = idCache.get(key);
+    if (!id) { id = identityAt(git, to, from, identity); idCache.set(key, id); }
+    return id;
+  };
+
+  let currentBase = beforeMergeBase;
+  let landedCount = 0;
+  const otherMainCommits: string[] = [];
+
+  for (const m of mainCommits) {
+    const mFiles = diffNames(git, `${m}^`, m);
+    if (!mFiles.length || !mFiles.some(f => oldFiles.has(f))) { otherMainCommits.push(m); continue; }
+    const mId = cachedId(`${m}^`, m);
+    if (!mId.ok || !mId.files) { otherMainCommits.push(m); continue; }
+
+    const candidates: string[] = [];
+    const msg = git(['log', '-1', '--format=%B', m]);
+    if (msg.status === 0) {
+      const prMatch = /\(#(\d+)\)|^PR:\s*#(\d+)/mu.exec(msg.stdout);
+      const prNum = prMatch?.[1] ?? prMatch?.[2];
+      if (prNum) {
+        const ref = git(['rev-parse', '--verify', `refs/remotes/origin/pr/${prNum}^{commit}`]);
+        const sha = ref.status === 0 ? ref.stdout.trim().toLowerCase() : '';
+        if (SHA40.test(sha) && isProperAncestor(sha, oldHead)) candidates.push(sha);
+      }
+    }
+    for (const p of mergeParents) if (!candidates.includes(p)) candidates.push(p);
+    for (const a of ancList) if (!candidates.includes(a)) candidates.push(a);
+
+    let matchedParent: string | null = null;
+    for (const cand of candidates) {
+      if (currentBase !== beforeMergeBase && !isProperAncestor(currentBase, cand)) continue;
+      if (!isProperAncestor(cand, oldHead)) continue;
+      const candId = cachedId(currentBase, cand);
+      if (candId.ok && candId.files && (candId.patchId === mId.patchId || (identity.ownChangeLinesEqual && candId.lines === mId.lines))) {
+        matchedParent = cand;
+        break;
+      }
+    }
+    if (matchedParent) {
+      currentBase = matchedParent;
+      landedCount++;
+    } else {
+      otherMainCommits.push(m);
+    }
+  }
+
+  return landedCount > 0 ? { parentHead: currentBase, otherMainCommits } : null;
+}
+
 /** Audit rows never authorize a carry. */
 export function carryReceipt(input: Input): Decision {
   const { repo, pr, kind, oldHead, newHead } = input;
@@ -105,7 +216,7 @@ export function carryReceipt(input: Input): Decision {
   function measure(): string | null {
     const policy: Policy = input.policy ?? parse(readFileSync(join(policies, 'receipt-carry.yaml'), 'utf8'));
     rerun = policy.kinds.win?.rerun;
-    const patterns = pathsFor(policy, kind);
+    const patterns = [...pathsFor(policy, kind), ...(policy.kinds[kind]?.also ?? [])];
     const paths = patterns.map(pattern => new Glob(pattern));
     // Waiver reason is display-only (must be readable text), never a verdict input: authority = baseline === true ⊕ runner baseline row.
     if ('waiverReason' in input || 'baseline' in input) {
@@ -115,14 +226,115 @@ export function carryReceipt(input: Input): Decision {
       // refused (fail closed). The reason never GRANTS a carry; it can only withhold one.
       if (deniesBaseline(waiverReason)) return 'waiver reason denies baseline';
     }
-    if (!SHA40.test(oldHead) || !SHA40.test(newHead) || oldHead === newHead) return 'invalid heads';
+    if (!SHA40.test(oldHead) || !SHA40.test(newHead)) return 'invalid heads';
     const git = gitAt(repo);
+    if (input.mainRange) {
+      const { from, to } = input.mainRange;
+      if (kind !== 'cheap-check' || !SHA40.test(from) || !SHA40.test(to)) return 'invalid main carry';
+      const limit = policy.kinds[kind]?.max_behind;
+      if (!limit || !/^[\w-]+\.yaml$/.test(limit.from)) return 'missing freshness policy';
+      const values = parse(readFileSync(join(policies, limit.from), 'utf8'));
+      const raw = limit.key.split('.').reduce((v, key) => v?.[key], values);
+      if (!Number.isFinite(raw) || !Number.isFinite(values.freshness?.max_behind)) return 'invalid freshness policy';
+      const maxBehind = Math.floor(Math.max(0, Math.min(Number.MAX_SAFE_INTEGER, values.freshness.max_behind, raw)));
+      if (git(['merge-base', '--is-ancestor', from, to]).status !== 0) return 'main is not a descendant';
+      const count = git(['rev-list', '--count', from + '..' + to]);
+      if (count.status !== 0 || !/^\d+$/.test(count.stdout.trim()) || Number(count.stdout) > maxBehind) return 'main too far behind';
+      // GREEN-OUTLIVES-MAIN (대표 12-22): the PR's files, their paired tests and what the PR's tests read decide (RECEIPT-CARRY-READS). A blanket test/policy scope voided 360 of
+      // 372 GREEN checks in one night while 8 of them shared a file with main. Continuous main verification backs this after landing.
+      const names = (...args: string[]) => {
+        const r = git([...args, '-z']);
+        if (r.status !== 0 || (r.stdout && !r.stdout.endsWith('\0')) || r.stdout.includes('\uFFFD')) throw Error('unreadable diff');
+        return r.stdout.split('\0').filter(Boolean);
+      };
+      const bases = [git(['merge-base', from, oldHead]), git(['merge-base', to, newHead])].map(r => r.status === 0 ? r.stdout.trim() : '');
+      if (bases.some(b => !SHA40.test(b))) return 'main diff unmeasured';
+      const own = names('diff', '--no-renames', '--name-only', bases[1]!, newHead);
+      if (!own.length) return 'main diff unmeasured';
+      const pairs = new Set(own.map(pairOf));
+      evidence.mainFiles = names('diff', '--no-renames', '--name-only', from, to);
+      evidence.overlap = landOverlap({ files: [...own, ...evidence.mainFiles.filter(f => pairs.has(pairOf(f)))] }, { files: evidence.mainFiles }).paths;
+      // A merged head: what its author or a conflict's resolution changed, against the head that was measured.
+      let edited: string[] = [];
+      if (oldHead !== newHead) {
+        const was = ownLines(git, bases[0]!, oldHead), now = ownLines(git, bases[1]!, newHead);
+        edited = [...new Set([...was.keys(), ...now.keys()])].filter(f => was.get(f) !== now.get(f));
+      }
+      const touched = [...new Set([...edited, ...evidence.overlap])];
+      const gate = strings(parse(readFileSync(join(policies, 'land-review-hold.yaml'), 'utf8')).require_review.gate_code_paths).map(p => new RegExp(p, 'i'));
+      const { security4Hits } = require('../../judge-butler/done-when.js') as typeof import('../../judge-butler/done-when.js');
+      // Gate and security code never goes by a list: once anything it reads moved, everything runs.
+      const strict = own.some(f => gate.some(g => g.test(f))) || security4Hits(own).length > 0;
+      if (touched.length && strict) return 'gate or security code changed or overlaps main';
+      if (touched.some(f => !isCode(f))) return evidence.overlap.length ? 'main touches relevant paths' : ownDiff;
+      const tree = mergedTree(git, to, newHead);
+      if (!tree) return 'conflict with main';
+      const reach = reachOf(git, tree, [...new Set([...own, ...edited])], evidence.mainFiles);
+      const reached = reach.reached([...new Set([...evidence.mainFiles, ...touched])]);
+      if (touched.length && !reached.length) return evidence.overlap.length ? 'main touches relevant paths' : ownDiff;
+      const list = 'graphs/policies/always-ratchets.yaml';
+      const always = (main: string) => {
+        const tree = names('ls-tree', '-r', '--name-only', main);
+        if (!tree.includes(list)) return [];
+        const text = git(['show', main + ':' + list]);
+        if (text.status !== 0) throw Error('unreadable ratchet list');
+        const globs = strings(parse(text.stdout).tests).map(p => new Glob(p));
+        return tree.filter(f => globs.some(g => g.match(f)));
+      };
+      const before = new Set(always(from));
+      evidence.newRatchets = always(to).filter(f => !before.has(f));
+      if (!strict && (reached.length || evidence.newRatchets.length)) evidence.tests = reached;
+      if (reached.length) return reads;
+      if (evidence.newRatchets.length) return newRatchet;
+      evidence.sameOwnChange = 'same-head';
+      return null;
+    }
+    if (oldHead === newHead) return 'invalid heads';
     const identity = loadReceiptIdentityPolicy();
+    if ((kind === 'review-clear' || kind === 'pregate-green') && !identity.carry[kind]) return 'identity carry disabled';
     const before = ownBase(git, oldHead, identity);
     const after = ownBase(git, newHead, identity);
     if (!before.ok || !after.ok || before.main !== after.main) return 'main or head unmeasured';
     if (input.baseline && !runnerBaseline(input.stateRoot ?? effectiveInstanceRoot(), pr, oldHead, before.mergeBase)) {
       return 'no matching runner baseline for PR failures';
+    }
+    const stacked = before.mergeBase !== after.mergeBase
+      ? findLandedParent(git, before.mergeBase, after.mergeBase, before.head, identity)
+      : null;
+    if (stacked) {
+      const a = identityAt(git, before.head, stacked.parentHead, identity);
+      const b = identityAt(git, after.head, after.mergeBase, identity);
+      if (!a.ok || !b.ok || !a.files || !b.files) return 'own change unmeasured';
+      if (input.recordedPatchId !== undefined) {
+        // The receipt predates the parent's landing: its base still includes the parent change.
+        // Authenticate that original measurement separately from the child's own-change comparison.
+        const recorded = identityAt(git, before.head, before.mergeBase, identity);
+        if (!recorded.ok || !recorded.files) return 'receipt change unmeasured';
+        if (recorded.patchId !== input.recordedPatchId) return 'receipt patch mismatch';
+      }
+      patchId = b.patchId;
+      const match = compareIdentity(a, b, identity);
+      if (!match.same) return ownDiff;
+      const mt = git(['merge-tree', '--write-tree', '--no-messages', `--merge-base=${stacked.parentHead}`, before.head, after.mergeBase]);
+      const merged = mt.status === 0 ? mt.stdout.split('\n')[0]?.trim().toLowerCase() ?? '' : '';
+      const actual = git(['rev-parse', '--verify', `${after.head}^{tree}`]);
+      const actualTree = actual.status === 0 ? actual.stdout.trim().toLowerCase() : '';
+      if (!SHA40.test(merged) || !SHA40.test(actualTree) || actualTree !== merged) return ownDiff;
+      const ownFiles = diffNames(git, stacked.parentHead, before.head);
+      const otherMainFiles = [...new Set(stacked.otherMainCommits.flatMap(c => diffNames(git, `${c}^`, c)))];
+      const impact = landOverlap({ head: before.head, files: ownFiles }, { head: after.mergeBase, files: otherMainFiles }, git, patterns);
+      evidence.mainFiles = otherMainFiles;
+      evidence.overlap = impact.paths;
+      if (impact.verdict !== 'disjoint') {
+        if (kind !== 'review-clear') return 'main touches relevant paths';
+        const sensitive = sensitiveReviewPaths(impact.paths);
+        if (sensitive.length) {
+          evidence.rereviewPaths = sensitive;
+          return 'main touches security-4 or review-first paths';
+        }
+      }
+      evidence.sameOwnChange = match.via === 'patch-id' ? 'patch-id' : 'own-lines';
+      return null;
     }
     const impact = mainOverlap(git, oldHead, after.mergeBase, before.mergeBase, patterns);
     if (!impact) return 'main diff unmeasured';
@@ -160,7 +372,7 @@ export function carryReceipt(input: Input): Decision {
   let failure: string | null;
   try { failure = measure(); } catch { failure = 'policy or git unreadable'; }
   const verdict = failure ? 'rerun' : 'carry';
-  const why = [kind, failure ?? evidence.sameOwnChange, waiverReason].filter(Boolean).join(' · ').replace(/[\r\n]+/g, ' ');
+  const why = [kind, failure ?? evidence.sameOwnChange, evidence.tests && `tests=${evidence.tests.length}`, waiverReason].filter(Boolean).join(' · ').replace(/[\r\n]+/g, ' ');
   try {
     const root = input.stateRoot ?? effectiveInstanceRoot();
     if (kind === 'win' && failure === ownDiff && rerun) {
@@ -176,14 +388,14 @@ export function carryReceipt(input: Input): Decision {
       }
     } else {
       // Other refusals still have a distinct audit per decision.
-      auditRow(root, pr, newHead, oldHead, createHash('sha1').update(randomUUID()).digest('hex'), verdict, why);
+      auditRow(root, pr, newHead, input.mainRange?.from ?? oldHead, createHash('sha1').update(randomUUID()).digest('hex'), verdict, why);
     }
     if (verdict === 'carry') {
       const { appendLedger } = require('../../land-graph/land-graph.js') as typeof import('../../land-graph/land-graph.js');
       appendLedger(root, { at: new Date().toISOString(), mode: 'live', event: 'receipt.carried', pr, head: newHead,
-        from_head: oldHead, to_head: newHead, kind, patch_id: patchId, via: evidence.sameOwnChange! });
+        from_head: oldHead, to_head: newHead, ...(input.mainRange ? { carriedFrom: input.mainRange.from, main: input.mainRange.to } : {}), kind, patch_id: patchId, via: evidence.sameOwnChange! });
     }
-  } catch { return { verdict: 'rerun', why: 'carry audit unavailable', evidence }; }
+  } catch { return { verdict: 'rerun', why: 'carry audit unavailable', evidence: { ...evidence, tests: undefined } }; }
   return { verdict, why, evidence };
 }
 

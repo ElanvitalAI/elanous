@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "worker/GOAL-CAPSULE-WORKSPACE-FAULTS-DISK-FULL-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Below red the live folder stays, the harvested folder goes, the dead workspace's uncommitted work is in its salvage before the folder goes, and a new cow capsule is refused with the disk warning."
+    },
+    "worker/CAPSULE-WORKSPACE-FAULTS-CLEANUP-DEATH": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A collector that dies after salvage leaves the folder and one ledger row; the next sweep removes the folder, keeps the salvage exactly once, and a third sweep changes nothing."
+    }
+  }
+}

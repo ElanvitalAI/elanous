@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-IMMUNE-REPAIR-TO-READY-RATIO-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Repeated receipts yield two ready heads out of three."
+    },
+    "supervisors/GOAL-IMMUNE-REPAIR-TO-READY-RATIO-PROOF-STALE": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Only matching live evidence after repair earns readiness."
+    },
+    "supervisors/GOAL-IMMUNE-REPAIR-TO-READY-RATIO-PROOF-EMPTY": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "An absent cohort is unmeasured until a valid repair arrives."
+    }
+  }
+}

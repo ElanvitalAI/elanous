@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "browser/BROWSER-PAGE-UNTRUSTED-NEXT": {
+      "expect": "green",
+      "greenSince": "0.4.24",
+      "reason": "Eight synthetic page deliveries stay untrusted; unapproved payment, deletion, publication and extension navigation dispatch no effects."
+    }
+  }
+}

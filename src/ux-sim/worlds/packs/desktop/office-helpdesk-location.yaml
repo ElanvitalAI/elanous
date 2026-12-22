@@ -1,0 +1,11 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: GOAL-OFFICE-HELPDESK-LOCATION-RESOLVE-PROOF
+    module: src/ux-sim/sim-world/desktop/GOAL-OFFICE-HELPDESK-LOCATION-RESOLVE-PROOF.ts
+  - id: OFFICE-HELPDESK-LOCATION-AMBIGUOUS
+    module: src/ux-sim/sim-world/desktop/GOAL-OFFICE-HELPDESK-LOCATION-RESOLVE-PROOF.ts
+  - id: OFFICE-HELPDESK-LOCATION-NO-MATCH
+    module: src/ux-sim/sim-world/desktop/GOAL-OFFICE-HELPDESK-LOCATION-RESOLVE-PROOF.ts
+  - id: OFFICE-HELPDESK-LOCATION-POLICY-MAX
+    module: src/ux-sim/sim-world/desktop/GOAL-OFFICE-HELPDESK-LOCATION-RESOLVE-PROOF.ts

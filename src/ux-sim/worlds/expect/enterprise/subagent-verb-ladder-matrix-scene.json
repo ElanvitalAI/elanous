@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "enterprise/SUBAGENT-VERB-LADDER-MATRIX-SCENE": {
+      "expect": "green",
+      "reason": "Seven defaults and six isolation edges at the fleet batch entry.",
+      "greenSince": "2026-12-22"
+    }
+  }
+}

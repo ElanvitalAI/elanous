@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/M5-BODY-SUCCESS-RATE-WEIGHT": {
+      "expect": "green",
+      "greenSince": "2026-12-22 SCENES-M5-A",
+      "reason": "Real runElanImplementTick: recent success selects within a tier; empty/expired history, lease timeout and concurrent ownership at stale head."
+    }
+  }
+}

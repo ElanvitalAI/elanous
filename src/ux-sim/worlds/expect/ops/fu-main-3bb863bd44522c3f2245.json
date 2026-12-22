@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FU-MAIN-3BB863BD44522C3F2245": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "The focused main test and isolated doctor CLI decisions are green."
+    }
+  }
+}

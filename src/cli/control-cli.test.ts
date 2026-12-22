@@ -1,4 +1,5 @@
 import { setDefaultTimeout, afterEach, expect, spyOn, test } from 'bun:test';
+import type { PrimaryFetch } from '../control-plane/remote-primary-candidates.js';
 import { listMachineResources, runControlServe } from './control-cli.js';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -589,7 +590,7 @@ test('control serve follows the advertised HQ holder across a move and fences wh
   let generation = 7;
   let oldOffline = false;
   let newOffline = false;
-  const fetchPrimary: typeof fetch = async (input, init) => {
+  const fetchPrimary: PrimaryFetch = async (input, init) => {
     const machine = String(input).includes('msb1') ? 'msb1' : 'mbp';
     expect((init?.headers as Record<string, string>).authorization).toBe(`Bearer ${machine === 'mbp' ? candidates[0]!.token : candidates[1]!.token}`);
     if (machine === 'mbp' && oldOffline || machine === 'msb1' && newOffline) throw new Error('offline');
@@ -639,7 +640,7 @@ test('concurrent registration cannot accept an older HQ generation after the new
   ]), { mode: 0o600 });
   const delayed: Array<(response: Response) => void> = [];
   let calls = 0;
-  const fetchPrimary: typeof fetch = async input => {
+  const fetchPrimary: PrimaryFetch = async input => {
     const index = calls++;
     if (index < 2) return new Promise<Response>(resolve => { delayed.push(resolve); });
     return Response.json({ holder: 'msb1', generation: 8, known: true, serving: String(input).includes('msb1') });

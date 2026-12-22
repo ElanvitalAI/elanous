@@ -3,8 +3,11 @@
 // for idle×work matches, defer for capacity, exception rows only for refused/ambiguous work, ≤ 1 card per scope ≤ 10 lines.
 // Expected values are literals (rule 11). $SIM_OUT (optional) receives the outcome JSON.
 import { describe, expect, test } from 'bun:test';
-import { mkdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { recordWorldEvents } from '../resource-ledger/resource-ledger.js';
+import { hqNetworkStatePath } from '../kit/resource-facts/availability.js';
 import { buildWorld } from './federation-steward-ab-world.js';
 import { runSpaceTick, snapshotFromWorld, sourcesFromSnapshot } from './federation-steward-space-replay.js';
 
@@ -15,7 +18,35 @@ describe('steward space on the A/B world', () => {
     const world = buildWorld(SEED);
     const snap = snapshotFromWorld(world, 55 * 60);
     expect(snap.seats.filter((s) => s.activity === 'idle').length).toBe(6);
-    const out = runSpaceTick(sourcesFromSnapshot(snap), snap.nowMs);
+    // Exercise the real routing filter against a measured gate without a live SSH probe.
+    const root = mkdtempSync(join(tmpdir(), 'steward-routing-'));
+    const ledger = join(root, 'world.jsonl');
+    const previous = { RESOURCE_FACTS_LEDGER: process.env.RESOURCE_FACTS_LEDGER, ELANOUS_STATE_DIR: process.env.ELANOUS_STATE_DIR };
+    const at = new Date().toISOString();
+    const hosts = snap.hosts.map((view, i) => ({ ...view, host: `sim-gate-${i}` }));
+    const tick = () => runSpaceTick(sourcesFromSnapshot({ ...snap, hosts }),
+      snap.nowMs, { config: { defaultMode: 'live', pregateHosts: hosts.map(view => view.host) } });
+    let out: ReturnType<typeof tick>;
+    try {
+      process.env.RESOURCE_FACTS_LEDGER = join(root, 'missing.jsonl');
+      process.env.ELANOUS_STATE_DIR = root;
+      const network = hqNetworkStatePath(root);
+      mkdirSync(dirname(network), { recursive: true });
+      writeFileSync(network, JSON.stringify({ since: at }));
+      expect(Object.values(tick()).every(scope => !scope.counts.dispatch)).toBe(true);
+      recordWorldEvents(hosts.map(({ host }) => ({ event: 'world-actor' as const, at, by: 'loop:guardian',
+        actor: { id: `host:${host}`, kind: 'host' as const, mode: 'owner' as const, registered: true, host, owner: 'RES',
+          meta: { roles: ['gate'], health: 'healthy', diskFreeMb: 100_000,
+            readiness: { verdict: 'ready', at, failed: [], passed: ['base', 'gate_runtime', 'gate_role', 'gate_mirror', 'pty_spawn'] } } } })), ledger);
+      process.env.RESOURCE_FACTS_LEDGER = ledger;
+      out = tick();
+    } finally {
+      for (const [key, value] of Object.entries(previous)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+      rmSync(root, { recursive: true, force: true });
+    }
     if (process.env.SIM_OUT) { mkdirSync(process.env.SIM_OUT, { recursive: true }); writeFileSync(join(process.env.SIM_OUT, 'steward-space-world.json'), JSON.stringify(out, null, 1)); }
     expect(Object.keys(out)).toEqual(['JUD', 'OP', 'TC']);
     for (const scope of Object.values(out)) {

@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"supervisors/GOAL-IMMUNE-FAILURE-INBOX-ONE-DOOR-PROOF":{"expect":"green","greenSince":"2026-12-21","reason":"Three diagnostics for one PR head return one incident and dispatch one recovery goal; other heads and closed incidents remain distinct."}}}

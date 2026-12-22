@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/INCIDENT-FLOOD-NEVER-MUTES-NEW-KIND": {
+      "expect": "green",
+      "greenSince": "2026-12-22 INCIDENT-FLOOD-NEVER-MUTES-NEW-KIND",
+      "reason": "A detector over its limit still opens a kind of fault it does not hold; more of a held kind folds with a count per kind."
+    }
+  }
+}

@@ -245,6 +245,21 @@ function Resolve-InstallerProfilePath {
   return Join-Path $profileDirectory 'Microsoft.PowerShell_profile.ps1'
 }
 
+# The profile lives in Documents, which can be a network or shared folder that is offline (a company file share, a VM host
+# folder). The PATH block there is only a convenience - the user PATH below is what a new shell reads - so an unreachable
+# folder skips the profile and never rolls the install back (WIN-INSTALL-OFFLINE-DOCUMENTS).
+function Open-InstallerProfile([string] $Path) {
+  try {
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $Path) -ErrorAction Stop | Out-Null
+    if (-not (Test-Path -LiteralPath $Path -ErrorAction Stop)) { New-Item -ItemType File -Path $Path -ErrorAction Stop | Out-Null }
+    Read-Text $Path | Out-Null
+    return $Path
+  } catch {
+    [Console]::Out.WriteLine("WARN: PowerShell profile skipped, folder not reachable: $Path")
+    return $null
+  }
+}
+
 # Windows PowerShell 5.1 turns a native command's stderr into a terminating NativeCommandError under
 # ErrorActionPreference=Stop - even with 2>$null. A git probe that is allowed to fail must run outside that mode.
 function Invoke-Quiet([scriptblock] $Block) {
@@ -642,10 +657,8 @@ $pathLiteral = (Join-Path $Prefix 'bin').Replace("'", "''")
 $pathLine = '$env:PATH = ''' + $pathLiteral + ''' + [IO.Path]::PathSeparator + $env:PATH'
 if (-not $NoModifyPath) {
   $profilePath = Resolve-InstallerProfilePath
+  if ($profilePath) { $profilePath = Open-InstallerProfile $profilePath }
   if ($profilePath) {
-    $profileDirectory = Split-Path -Parent $profilePath
-    New-Item -ItemType Directory -Force -Path $profileDirectory | Out-Null
-    if (-not (Test-Path -LiteralPath $profilePath)) { New-Item -ItemType File -Path $profilePath | Out-Null }
     $profileContent = Read-Text $profilePath
     if ($profileContent.Contains($markerStart) -and -not $profileContent.Contains($pathLine)) {
       Fail 'PATH block already points to a different installation prefix' 1

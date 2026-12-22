@@ -1,0 +1,6 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-TRAIN-MANAGER-SWEEP-BUDGET-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-TRAIN-MANAGER-SWEEP-BUDGET-PROOF.ts }
+  - { id: GOAL-TRAIN-MANAGER-SWEEP-BUDGET-EDGE-CONCURRENT, module: src/ux-sim/sim-world/supervisors/GOAL-TRAIN-MANAGER-SWEEP-BUDGET-PROOF.ts }
+  - { id: GOAL-TRAIN-MANAGER-SWEEP-BUDGET-EDGE-EMPTY, module: src/ux-sim/sim-world/supervisors/GOAL-TRAIN-MANAGER-SWEEP-BUDGET-PROOF.ts }

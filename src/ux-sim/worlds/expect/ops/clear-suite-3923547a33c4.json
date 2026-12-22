@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/CLEAR-SUITE-3923547A33C4": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "gate-image-prebuild refuses explicit CLI --cut-commit while consuming pinned ELANOUS_GRAPH_CONTEXT.input.cutCommit."
+    }
+  }
+}

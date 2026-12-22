@@ -32,7 +32,7 @@ import {
 import { traceMemoryRecall } from '../seat-memory/memory-trace.js';
 import { gitWorktreeRoots, resolveMemoryStore, type MemoryStore } from '../seat-memory/memory-store.js';
 import { buildActiveDirectivesBlock } from '../directives/active-directives-block.js';
-import { readOpRolePackBootPrompt, readSeatHandoffBootPrompt } from './seat-handoff-boot.js';
+import { readOpOpsRulesBootPrompt, readOpRolePackBootPrompt, readSeatHandoffBootPrompt, type OpBootRulesDeps } from './seat-handoff-boot.js';
 import { resolveSeatIdentity, type SeatIdentitySource } from './seat-identity.js';
 import { liveSeatRoles, seatRuleOf } from '../kit/seat-area/index.js';
 import { isOpFaceSeat } from './director-seat.js';
@@ -76,6 +76,8 @@ export interface SeatBootDeps {
   seatMemoryRoot?: string;
   /** 지시 색인 경로(시험) — 기본 `directiveDbPath()`. */
   directivesDbPath?: string;
+  /** OP boot rule sources (test seams: pack/OPS-RULES paths and the reader). */
+  opBootRules?: OpBootRulesDeps;
   /** Optional hook invoked during coherence hold registration (used by tests to inject concurrent mutations or transient sync failures). */
   onCoherenceSync?: (opts: { root: string; actorId: string; cardIds: readonly string[]; attempt: number }) => void;
 }
@@ -557,7 +559,8 @@ function buildCardMessages(cwd: string, deps: SeatBootDeps): CardEntry {
   const recall = seatMemoryRecallLine(seatDir);
   const memoryImport = buildSeatMemoryImport(cwd, detection.seat, home, snapshotAt);
   const opHandoff = readSeatHandoffBootPrompt(detection.seat, home, snapshotAt, deps.env ?? process.env);
-  const opRolePack = readOpRolePackBootPrompt(detection.seat);
+  const opRolePack = readOpRolePackBootPrompt(detection.seat, deps.opBootRules);
+  const opOpsRules = readOpOpsRulesBootPrompt(detection.seat, home, deps.opBootRules);
   debug.log('dashboard.seat-boot', 'memory-import', {
     seat: detection.seat,
     chars: memoryImport.length,
@@ -581,6 +584,7 @@ function buildCardMessages(cwd: string, deps: SeatBootDeps): CardEntry {
     `${memoryImport}\n` +
     (opHandoff ? `${opHandoff}\n` : '') +
     (opRolePack ? `${opRolePack}\n` : '') +
+    (opOpsRules ? `${opOpsRules}\n` : '') +
     `${roleCard.text}\n` +
     '\n' +
     (hand

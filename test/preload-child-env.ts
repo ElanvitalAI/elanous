@@ -9,18 +9,27 @@
 //
 // This preload restores only the PATH half of Node's default for tests: when a call passes no `env`
 // and a test changed PATH, the child gets the startup env with the CURRENT PATH. Other env changes keep
-// Bun's startup semantics (existing tests depend on them — a whole-env version broke 10 git tests). A call that passes its own `env` is untouched. A test that mocks
+// Bun's startup semantics (existing tests depend on them — a whole-env version broke 10 git tests). A call that passes its own `env` only
+// gets the GitHub block added (github-block.ts). A test that mocks
 // `node:child_process` itself still wins (its mock.module replaces this one for that file).
-import { mock } from 'bun:test';
+import { afterEach, mock } from 'bun:test';
 import * as real from 'node:child_process';
 import { promisify } from 'node:util';
+import { gitLocationWasCleared } from './preload-isolation.js';
 import { pathOnlyEnv, withEnv } from './child-env-args.js';
+import { BLOCKED_BIRTH_ENV, blockOwnEnv, takeGithubCalls } from './github-block.js';
+import { isKnownGithubCaller } from './known-github-caller.js';
 
-// Bun's default child env is the startup env; keep it for everything except a changed PATH.
+// Bun's default child env is the startup env; keep it for everything except a changed PATH. This copy is taken after
+// preload-isolation.ts deleted the inherited Git location, so it is clean; the env Bun itself remembers is not.
 const STARTUP_ENV: Readonly<Record<string, string | undefined>> = { ...process.env };
+type Env = Readonly<Record<string, string | undefined>>;
+/** For a call that passes no `env`: what it got before, with GitHub blocked. Bun's own spawn gives the birth env, node:child_process the
+ *  current process.env (Bun 1.4.2: a test sets a variable, starts a child without `env`, and only the node form sees it). */
+const childEnv = (otherwise: Env): Env => pathOnlyEnv(STARTUP_ENV, process.env, gitLocationWasCleared) ?? otherwise;
+afterEach(() => { const calls = takeGithubCalls(); if (calls && !isKnownGithubCaller()) throw new Error(`TESTS-NEVER-CALL-GITHUB: ${calls}`); });
 const withCurrentEnv = (args: readonly unknown[]): unknown[] => {
-  const env = pathOnlyEnv(STARTUP_ENV, process.env);
-  return env ? withEnv(args, env) : [...args];
+  return withEnv(args, childEnv(blockOwnEnv(process.env)), blockOwnEnv);
 };
 
 type AnyFn = (...args: any[]) => any;
@@ -52,10 +61,8 @@ for (const name of ['spawn', 'spawnSync'] as const) {
   bun[name] = (first: unknown, options?: Record<string, unknown>) => {
     if (first && typeof first === 'object' && !Array.isArray(first)) {
       const spec = first as Record<string, unknown>;
-      const env = spec.env === undefined ? pathOnlyEnv(STARTUP_ENV, process.env) : null;
-      return original(env ? { ...spec, env } : spec);
+      return original({ ...spec, env: spec.env === undefined ? childEnv(BLOCKED_BIRTH_ENV) : blockOwnEnv(spec.env as Env) });
     }
-    const env = options?.env === undefined ? pathOnlyEnv(STARTUP_ENV, process.env) : null;
-    return original(first, env ? { ...(options ?? {}), env } : options);
+    return original(first, { ...(options ?? {}), env: options?.env === undefined ? childEnv(BLOCKED_BIRTH_ENV) : blockOwnEnv(options.env as Env) });
   };
 }

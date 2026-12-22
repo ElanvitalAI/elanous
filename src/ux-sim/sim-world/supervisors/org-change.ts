@@ -112,11 +112,15 @@ async function land(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutco
   if (!cards[0]!.body.includes(`근거: PR #4100${ctx.seed}`)) return fail('card-evidence', cards[0]!.body);
   if (!same(w.bus, [`org-change:pr:4100${ctx.seed}`])) return fail('one-bus', w.bus);
   if (size(w.memory) !== 2) return fail('memory-regenerated', w.memory);
-  // the real door: AUD's urgent card → router wake-now p0 → the COS door passes it to OP (① 긴급)
+  // the real door: AUD's urgent card → router wake-now p0 → the COS door delivers it as ① urgent (to OP in tab mode, or to steward in organ mode)
   const route = stewardRoute({ id: 1, from: 'AUD', to: 'OP', body: cards[0]!.body, kind: cards[0]!.kind, intent: 'info', refs: [cards[0]!.key] }, readStewardMailPolicy());
   const door = readCosDoorPolicy();
   if (!route || route.verdict !== 'wake-now' || route.reason !== 'p0') return fail('router', route);
-  if (!door || cosDoorVerdict(door, { from: 'AUD', to: 'OP', refs: [cards[0]!.key] }, { verdict: route.verdict, reason: route.reason }, 0).action !== 'pass') return fail('cos-door', 'not ① urgent');
+  const doorVerdict = door ? cosDoorVerdict(door, { from: 'AUD', to: 'OP', refs: [cards[0]!.key] }, { verdict: route.verdict, reason: route.reason }, 0) : null;
+  const urgentOk = door?.seatReader === 'organ'
+    ? doorVerdict?.action === 'steward' && doorVerdict.to === door.steward && doorVerdict.tier === 'urgent'
+    : doorVerdict?.action === 'pass';
+  if (!urgentOk) return fail('cos-door', doorVerdict ?? 'no door policy');
   // a quiet tick: nothing new
   w.seen.add(cards[0]!.id);
   await u.tick(10);

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/immune-stale-clamp-renewed": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Live clamp producer and sweep preserve renewed/live rows while treating expired rows once."
+    }
+  }
+}

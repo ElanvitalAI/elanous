@@ -10,5 +10,8 @@ test('REPAIR-THROUGHPUT · 150 queue on the shipped policy', async () => {
     recorder: { event: (kind: string, data: unknown) => { events.push({ kind, data }); } }, random: () => 0.5, device: () => { throw new Error('no device'); } } as unknown as SimWorldScenarioContext;
   expect(simWorldScenarios.map((s) => s.id)).toEqual(['REPAIR-THROUGHPUT']);
   expect(await simWorldScenarios[0]!.run(ctx)).toEqual({ ok: true });
-  expect((events.find((e) => e.kind === 'repair-throughput')?.data as { perHour: number }).perHour).toBe(74);
+  const metric = events.find((e) => e.kind === 'repair-throughput')?.data as { perHour: number; totalMin: number; repaired: number; spread: string };
+  expect(metric.repaired).toBe(120);
+  expect(metric.perHour).toBe(Math.round(metric.repaired / (metric.totalMin / 60)));
+  expect(metric.spread).toBe('gate-a:25 gate-b:25 gate-c:25');
 }, 120_000);

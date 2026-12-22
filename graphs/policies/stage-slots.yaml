@@ -113,13 +113,14 @@ stages:
     signal_max_age_min: 12
     conflict_classes: [pregate-timeout, host-overload]
     gh_min_share_left: 0
-    # KNOB-FREEZE-HOST-LOSS (OP 12-14 14:4x «값 리터럴 금지»): the ceiling in force = the pregate stage's contract knob GATE-DESK
-    # scale_slots_max (graphs/contracts/pipeline.yaml pregate · COS desired › phase table › policies) — `ceiling: 12` above is only the
-    # fallback when that is unreadable (as review's ceiling_knob). 12-14: 7 spots gave the lane 32 slots and 12 had no door.
-    ceiling_knob: { actor: GATE-DESK, name: scale_slots_max }
+    # Demand from the desk's service-rate / target-wait calculation, bounded by eligible host room.
+    # Missing demand keeps host room as the bound; a fresh empty queue returns to the floor.
+    demand_ceiling: true
     remote_lane:
       route_purpose: pregate
       slots_per_host: 4
+      ram_gb_per_slot: 16
+      cores_per_slot: 4
       min_open_hosts: 1
       incident_severity: P2
     silence: { incident_after_min: 15, owner: GUARDIAN, severity: P2 }
@@ -231,6 +232,14 @@ stages:
     silence: { incident_after_min: 30, owner: DSP, severity: P3 }
     behind_target: { target: lands_per_hour, gap_ratio: 0.5, wait_per_slot_up: 1 }
 
+  # Fleet queue uses the same allocator; measured mission bundles bound its room.
+  fleet-impl:
+    wired: true
+    ceiling: 40
+    scaler_owner: FLEET-LEAD
+    fleet: { job_kind: "*" }
+    demand: { queue: fleet, wait_p50: at }
+
   judge:
     wired: true
     ceiling: 8
@@ -243,6 +252,7 @@ stages:
     scaler_owner: RUN-DOCTOR
     fleet: { job_kind: land-repair }
     demand: { queue: fleet, wait_p50: at }
+  # Independent desk lane; hand hosts supply room, never the pregate cap.
   cheap-check:
     wired: true
     ceiling: 8
@@ -274,7 +284,7 @@ queue_defaults:
   start: 1
   wait_per_slot_up: 1
   sustain_min: 0
-  cooldown_min: 0
+  cooldown_min: 10 # Observe a full stage window before judging a capacity change.
   signal_max_age_min: 15
   conflict_classes: []
   conflict_window_min: 30
@@ -301,7 +311,7 @@ table:
 # Evidence body allocation is shared by the desk and the stage table. Signing remains fenced.
 # One body per four fresh cells; at the wait target, one per cell, bounded by measured room.
 judge_evidence:
-  start: 8 # Prior evidence admission when the source is missing/stale; never interpreted as an empty queue.
+  start: 8 # Admission floor while judge work waits, including missing/stale butler snapshots.
   per_host: 4 # Existing judge body flock share.
   max_bodies: 80
   cells_per_body: 4
@@ -311,3 +321,6 @@ judge_evidence:
 # Protect one quarter of test-capable host slots from hand leases (8 slots → 2).
 test_run:
   reserved_share: 0.25
+
+# Uniform external failures are an incident cause, not evidence against a slot raise.
+outside_failure_classes: [infra, lost, overload, host-loss, preflight]

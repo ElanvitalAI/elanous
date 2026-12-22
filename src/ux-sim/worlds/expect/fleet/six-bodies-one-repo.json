@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SIX-BODIES-ONE-REPO": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Six code subagents with a GLM brain start together in one bare repository whose config is briefly locked, and every one reaches its brain."
+    }
+  }
+}

@@ -48,7 +48,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       const judge: ReviewWait[] = [{ pr: STUCK_PR, head: stuckHead, since: '2026-12-16T05:02:34.670Z', scope: 'security-4', postLand: true }];
       const live = liveReviewLoopDeps({ stateRoot: ctx.universeRoot, card });
       const body = createReviewLoopBody({ stateRoot: ctx.universeRoot, card }, {
-        ...live,
+        ...live, hostRoom: () => null, currentHeads: () => null,
         freeSlots: () => 0,
         result: () => null,
         authorFamilies: () => [],

@@ -1,0 +1,81 @@
+{
+ "source": "https://controlplane.tailscale.com/derpmap/default",
+ "recordedAt": "2026-12-22",
+ "Regions": {
+  "1": {
+   "RegionID": 1,
+   "RegionCode": "nyc",
+   "Nodes": [
+    {
+     "HostName": "derp1f.tailscale.com"
+    },
+    {
+     "HostName": "derp1g.tailscale.com"
+    },
+    {
+     "HostName": "derp1h.tailscale.com"
+    },
+    {
+     "HostName": "derp1i.tailscale.com"
+    },
+    {
+     "HostName": "derp1j.tailscale.com"
+    },
+    {
+     "HostName": "derp1k.tailscale.com"
+    }
+   ]
+  },
+  "20": {
+   "RegionID": 20,
+   "RegionCode": "hkg",
+   "Nodes": [
+    {
+     "HostName": "derp20b.tailscale.com"
+    },
+    {
+     "HostName": "derp20c.tailscale.com"
+    },
+    {
+     "HostName": "derp20d.tailscale.com"
+    }
+   ]
+  },
+  "3": {
+   "RegionID": 3,
+   "RegionCode": "sin",
+   "Nodes": [
+    {
+     "HostName": "derp3e.tailscale.com"
+    },
+    {
+     "HostName": "derp3f.tailscale.com"
+    },
+    {
+     "HostName": "derp3g.tailscale.com"
+    },
+    {
+     "HostName": "derp3h.tailscale.com"
+    }
+   ]
+  },
+  "7": {
+   "RegionID": 7,
+   "RegionCode": "tok",
+   "Nodes": [
+    {
+     "HostName": "derp7e.tailscale.com"
+    },
+    {
+     "HostName": "derp7f.tailscale.com"
+    },
+    {
+     "HostName": "derp7g.tailscale.com"
+    },
+    {
+     "HostName": "derp7h.tailscale.com"
+    }
+   ]
+  }
+ }
+}

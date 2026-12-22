@@ -1,0 +1,12 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-BROWSER-STANDALONE-APP-PREP-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-BROWSER-STANDALONE-APP-PREP-PROOF.ts
+    packages: [apps/desktop]
+  - id: BROWSER-STANDALONE-APP-PREP-OCCUPIED
+    module: src/ux-sim/sim-world/supervisors/GOAL-BROWSER-STANDALONE-APP-PREP-PROOF.ts
+    packages: [apps/desktop]
+  - id: BROWSER-STANDALONE-APP-PREP-MISSING-SOURCE
+    module: src/ux-sim/sim-world/supervisors/GOAL-BROWSER-STANDALONE-APP-PREP-PROOF.ts
+    packages: [apps/desktop]

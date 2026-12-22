@@ -33,7 +33,7 @@ test('traffic dispatch records supply and capacity without changing request rows
   const input = { now: at, processes: [] as TrafficProcess[], caps: ORCHESTRATOR_DEFAULTS.seatCaps,
     openCells: [cell], applyDeps: { root, log: () => {} },
     finishDeps: { listStarts: () => ({ starts: [], unreadable: [] }), runGh: () => '[]' },
-    collectAuthor: () => ({ seats: [], unreadable: [], receiptCounts: { held: 0, queuedForAuthor: 0 } }),
+    collectAuthor: () => ({ proposals: [], seats: [], unreadable: [], receiptCounts: { held: 0, queuedForAuthor: 0 } }),
   };
   runTrafficTick(input);
   runTrafficTick(input);
@@ -55,7 +55,7 @@ test('a corrupt dispatch shadow ledger cannot change traffic decisions, queue co
     openCells: [] as Array<{ id: string; title: string; owner: string; status: 'yellow' }>,
     applyDeps: { root, log: () => {} },
     finishDeps: { listStarts: () => ({ starts: [], unreadable: [] }), runGh: () => '[]' },
-    collectAuthor: () => ({ seats: [], unreadable: [], receiptCounts: { held: 0, queuedForAuthor: 0 } }),
+    collectAuthor: () => ({ proposals: [], seats: [], unreadable: [], receiptCounts: { held: 0, queuedForAuthor: 0 } }),
   };
   const logs = spyOn(debug, 'log').mockImplementation(() => {});
   try {
@@ -86,7 +86,7 @@ test('torn final dispatch row is separated, valid rows deduplicate, and later cy
     caps: ORCHESTRATOR_DEFAULTS.seatCaps, openCells: [],
     applyDeps: { root, log: () => {} },
     finishDeps: { listStarts: () => ({ starts: [], unreadable: [] }), runGh: () => '[]' },
-    collectAuthor: () => ({ seats: [], unreadable: [], receiptCounts: { held: 0, queuedForAuthor: 0 } }),
+    collectAuthor: () => ({ proposals: [], seats: [], unreadable: [], receiptCounts: { held: 0, queuedForAuthor: 0 } }),
   };
   runTrafficTick(input);
   runTrafficTick(input); // same runId deduplicates despite the malformed row
@@ -119,7 +119,7 @@ test('traffic resolves one implicit root for its request and dispatch journals',
     runTrafficTick({ now, processes: [], caps: ORCHESTRATOR_DEFAULTS.seatCaps,
       openCells: [{ id: 'MK-1', title: 'one', owner: 'MK', status: 'yellow' }],
       finishDeps: { listStarts: () => ({ starts: [], unreadable: [] }), runGh: () => '[]' },
-      collectAuthor: () => ({ seats: [], unreadable: [], receiptCounts: { held: 0, queuedForAuthor: 0 } }),
+      collectAuthor: () => ({ proposals: [], seats: [], unreadable: [], receiptCounts: { held: 0, queuedForAuthor: 0 } }),
       applyDeps: { log: () => {} } });
     expect(JSON.parse(readFileSync(join(root, 'orchestrator', 'dispatch-ledger.jsonl'), 'utf8')))
       .toMatchObject({ source: 'traffic', supply: 1, mode: 'observe' });
@@ -322,7 +322,7 @@ test('throwing author shadow does not alter traffic output, queue count or exit 
     finishDeps: { listStarts: () => ({ starts: [], unreadable: [] }), runGh: () => '[]' },
     applyDeps: { root, log: () => {} },
     log: (category: string, event: string, data: Record<string, unknown>) => { events.push({ category, event, data }); } };
-  const healthy = runTrafficTick({ ...opts, collectAuthor: () => ({ seats: [], unreadable: [], receiptCounts: { held: 0, queuedForAuthor: 0 } }) });
+  const healthy = runTrafficTick({ ...opts, collectAuthor: () => ({ proposals: [], seats: [], unreadable: [], receiptCounts: { held: 0, queuedForAuthor: 0 } }) });
   const broken = runTrafficTick({ ...opts, collectAuthor: () => { throw new Error('shadow offline'); } });
   expect(broken.result).toEqual(healthy.result);
   expect(broken.authorShadow).toBeNull();
@@ -336,7 +336,7 @@ test('runTrafficTick uses the finish-adjusted launch budget for seat base shares
   const { result } = runTrafficTick({ processes: [], now, caps, openCells: cells, nextRound: [],
     finishDeps: { listStarts: () => ({ starts: [], unreadable: [] }), runGh: () => '[]' },
     applyDeps: { log: () => {} },
-    collectAuthor: () => ({ seats: [], unreadable: [], receiptCounts: { held: 0, queuedForAuthor: 0 } }),
+    collectAuthor: () => ({ proposals: [], seats: [], unreadable: [], receiptCounts: { held: 0, queuedForAuthor: 0 } }),
   });
   expect(result.finish?.advice.launchSlots).toBe(6);
   expect(result.seats[2]?.baseShare).toBe(caps.MK);
@@ -573,7 +573,7 @@ test('runTrafficTick records a 24h sample of its seat rows for the metrics journ
     openCells: [],
     applyDeps: { root, log: () => {} },
     finishDeps: { listStarts: () => ({ starts: [], unreadable: [] }), runGh: () => '[]' },
-    collectAuthor: () => ({ seats: [], unreadable: [], receiptCounts: { held: 0, queuedForAuthor: 0 } }),
+    collectAuthor: () => ({ proposals: [], seats: [], unreadable: [], receiptCounts: { held: 0, queuedForAuthor: 0 } }),
   });
   const samples = readTrafficSamples24h(root, now);
   expect(samples).toHaveLength(1);

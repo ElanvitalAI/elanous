@@ -1,0 +1,3 @@
+# Weekly cohort uses the report's previous KST calendar week.
+graph_id: hetero-union
+milestones: [make, review, verify, supervise, aggregate]

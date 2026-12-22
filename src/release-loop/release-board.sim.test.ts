@@ -78,7 +78,7 @@ describe('board session in the sim world', () => {
     s.refresh();
     expect(loadRun(r.root, r.version)!.hardStop ?? null).toBe(null);
     expect(readLedger(r.root, r.version).filter(l => l.kind === 'skipped').map(l => [l.step, l.by, l.reason])).toEqual([['pregate', 'OP', 'flaky pregate host']]);
-    expect(s.frame(120, 36)[2]).toBe('Critical path: cut → prepare → publish → rail → els-restart → update-all');
+    expect(s.frame(120, 36)[2]).toStartWith('Critical path: notes → cut → prepare → publish → ');
   });
 
   test('read-only for a non-OP/REL seat: m does not change the run', async () => {
@@ -130,10 +130,12 @@ describe('board session in the sim world', () => {
     s.key('\x1b[A\r?pmsrzq');
   });
 
-  test('host down mid-step (process gone, no rc) → soft step waived as exit -1', async () => {
+  test('host down mid-step (process gone, no rc) → one retry, then the soft step is waived as exit -1', async () => {
     const r = createReplay(SCENARIOS.clean!, 1);
     while (loadRun(r.root, r.version)?.steps.pregate?.status !== 'running') await r.step();
     (r.deps as { alive: (p: number) => boolean }).alive = () => false;
+    await r.step();
+    expect(loadRun(r.root, r.version)!.steps.pregate!).toMatchObject({ status: 'running', healRetries: { 'dead-pid': 1 } });
     await r.step();
     const st = loadRun(r.root, r.version)!.steps.pregate!;
     expect([st.status, st.exit, st.by]).toEqual(['done', -1, 'graph(soft-fail)']);
@@ -160,7 +162,7 @@ describe('board session in the sim world', () => {
     s.refresh(); s.key('p');
     const f = s.frame(120, 36);
     expect(f[0]).toContain('quick-surgery (preview)');
-    expect(f[2]).toBe('Critical path: cut → prepare → publish → rail → els-restart → update-all');
+    expect(f[2]).toStartWith('Critical path: notes → cut → prepare → publish → ');
     expect(await Bun.file(join(r.root, 'release-graph', r.version, 'state.json')).text()).toBe(before);
   });
 

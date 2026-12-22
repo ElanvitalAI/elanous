@@ -2,6 +2,17 @@
 export const OUTPUT_CARD_KIND = 'rtcu.output-card@1';
 export const REPLAY_LABEL = 'View process';
 
+export type LayerCounts = Readonly<Record<'api' | 'dom' | 'a11y' | 'screen', number>>;
+
+/** Old cards have no layer evidence; never present that as four measured zeroes. */
+export function outputCardLayerRow(counts?: LayerCounts): string {
+  if (!counts) return 'Layers: unavailable';
+  return (['api', 'dom', 'a11y', 'screen'] as const).map(layer => {
+    const n = counts[layer];
+    return `${layer} ${Number.isSafeInteger(n) && n >= 0 ? n : '?'}`;
+  }).join(' · ');
+}
+
 export type OutputCardStatus = 'done' | 'failed' | 'needs-human';
 
 /** Where this run sits in the run ledger. Supplied by the host, never parsed from the utterance. */
@@ -15,6 +26,8 @@ type Door = 'recipe' | 'weave' | 'video';
 export interface CardButton { readonly door: Door; readonly label: string; readonly runId: string; readonly disabled: boolean }
 
 export interface OutputCard {
+  /** Present only when the host requested delivery to an explicit Telegram recipient. */
+  readonly telegram?: 'sent' | 'failed';
   readonly ref: OutputRunRef;
   readonly buttons: readonly CardButton[];
   readonly irreversible: readonly string[];
@@ -26,7 +39,11 @@ export interface OutputCard {
   readonly result: string;
   readonly evidence: {
     readonly mode: string;
+    /** Completed provider steps, including preview steps when mode is dry-run. */
+    readonly layerCounts?: LayerCounts;
     readonly steps: number;
+    /** Argument-free step summaries in recorded order; absent on older cards. */
+    readonly stepLines?: readonly string[];
     readonly frameHashes: readonly string[];
     readonly stopReason: string;
     readonly startedAt: string | null;

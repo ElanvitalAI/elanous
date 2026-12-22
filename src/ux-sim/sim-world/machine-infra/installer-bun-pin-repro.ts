@@ -1,13 +1,13 @@
-// INSTALLER-BUN-PIN-MATCH-1 — Reproduce the origin/main installer .bun-version pinning regression
+// INSTALLER-BUN-PIN-MATCH-1 — Verify the sourceable installer .bun-version pinning contract
 // under isolated HOME/PREFIX with stubbed network (curl) boundaries.
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import type { SimWorldScenario } from '../types.js';
 
 const REPO_ROOT = resolve(import.meta.dir, '../../../..');
 const INSTALLER = join(REPO_ROOT, 'scripts/install.sh');
-const RED_REASON = 'installer ignored archive .bun-version (1.4.9 vs bun-v1.4.2) and reused mismatched PATH bun';
+const RED_REASON = 'installer did not select the source archive Bun pin';
 
 function shellQuote(value: string): string {
   return `'${value.replaceAll("'", "'\\''")}'`;
@@ -23,6 +23,9 @@ export function buildSourceArchive(root: string, archiveBunPin: string): string 
   const stage = join(root, 'pkg-stage');
   const pkg = join(stage, 'package');
   mkdirSync(join(pkg, 'bin'), { recursive: true });
+  mkdirSync(join(pkg, 'scripts'), { recursive: true });
+  // 12bd50abf7: the sourceable installer reads .bun-version beside its own archive.
+  copyFileSync(INSTALLER, join(pkg, 'scripts/install.sh'));
   writeFileSync(join(pkg, 'package.json'), JSON.stringify({ name: 'elanous', version: '0.4.9', bin: { elanous: 'bin/elanous.mjs' } }));
   writeFileSync(join(pkg, '.bun-version'), `${archiveBunPin}\n`);
   writeFileSync(join(pkg, 'bin/elanous.mjs'), '#!/usr/bin/env bun\n');
@@ -110,7 +113,7 @@ export function runInstallerPinProbe(root: string, opts: { readonly archivePin: 
   }
 
   const extraPath = opts.existingPathBunVersion ? `${join(root, 'path-bun-bin')}:` : '';
-  const result = spawnSync('/bin/bash', [INSTALLER, '--yes', '--no-modify-path', '--no-setup', '--source', archiveTgz], {
+  const result = spawnSync('/bin/bash', [join(root, 'pkg-stage/package/scripts/install.sh'), '--yes', '--no-modify-path', '--no-setup', '--source', archiveTgz], {
     cwd: REPO_ROOT,
     encoding: 'utf8',
     env: {
@@ -140,7 +143,7 @@ export function runInstallerPinProbe(root: string, opts: { readonly archivePin: 
 export const simWorldScenarios: readonly SimWorldScenario[] = [
   {
     id: 'INSTALLER-BUN-PIN-REPRO',
-    title: 'Origin main installer pinning regression is reproduced before changes',
+    title: 'The sourceable installer pins bootstrap and wrapper to its archive version',
     async run(ctx) {
       const missingCase = runInstallerPinProbe(join(ctx.universeRoot, 'missing-bun'), { archivePin: '1.4.9' });
       const mismatchCase = runInstallerPinProbe(join(ctx.universeRoot, 'mismatch-bun'), {
@@ -149,8 +152,12 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       });
 
       const requestedPin = missingCase.bootstrapArgs[0] ?? '';
-      const ignoredArchivePin = missingCase.status === 0 && requestedPin !== 'bun-v1.4.9' ? 1 : 0;
-      const skippedMismatchPin = mismatchCase.status === 0 && !mismatchCase.pinnedBunInstalled ? 1 : 0;
+      const ignoredArchivePin = missingCase.status !== 0 || requestedPin !== 'bun-v1.4.9'
+        || !missingCase.wrapperText.includes('/home/.bun/bin/bun') ? 1 : 0;
+      const skippedMismatchPin = mismatchCase.status !== 0 || !mismatchCase.pinnedBunInstalled
+        || mismatchCase.bootstrapArgs.join(',') !== 'bun-v1.4.2'
+        || !mismatchCase.wrapperText.includes('/home/.bun/bin/bun')
+        || mismatchCase.wrapperText.includes('path-bun-bin/bun') ? 1 : 0;
 
       ctx.recorder.event('installer-bun-pin:baseline', {
         commit: readGitCommit(),
@@ -159,6 +166,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
           archivePin: '1.4.9',
           bootstrapArgs: missingCase.bootstrapArgs,
           curlCalls: missingCase.curlCalls,
+          stderr: missingCase.stderr,
         },
         mismatchCase: {
           status: mismatchCase.status,

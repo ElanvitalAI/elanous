@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/PR-TRIAGE-COUNT-BUDGET": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "PR-TRIAGE-COUNT-BUDGET: the triage count asks the review gate and the carried receipts only for PRs whose head, inputs or rules changed, stops when its time is used up, keeps what it has and finishes in the next runs, never replaces the last whole count with a partial one, and drops every kept answer when a rule file changes."
+    },
+    "ops/PR-TRIAGE-RAW-EDIT": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "PR-TRIAGE-COUNT-BUDGET: the carried receipt verdict also reads the focused raw, so a raw rewritten in place is judged again by the real receipt pick although no receipt or folder time moved."
+    }
+  }
+}

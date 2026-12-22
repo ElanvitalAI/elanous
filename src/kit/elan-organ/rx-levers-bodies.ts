@@ -135,13 +135,17 @@ export function liveLandRepairPorts(stateRoot: string): LandRepairPorts {
 
 // ── reviewer-swap (REVIEW-LOOP) ─────────────────────────────────────────────────────────────────────────────────────────────────
 
-export interface ReviewSwapState { overload: Record<string, { streak: number; lastAt: string }>; headRuns?: Record<string, { n: number; at: string }>; picks: ReadonlyArray<{ at: string; pr: number; reviewer: string }> }
+export interface ReviewSwapState { overload: Record<string, { streak: number; lastAt: string; swap?: true }>; headRuns?: Record<string, { n: number; at: string }>; picks: ReadonlyArray<{ at: string; pr: number; reviewer: string }> }
 export interface ReviewSwapPorts {
   read(): ReviewSwapState | null;
   write(s: ReviewSwapState): boolean;
   /** overload_streak_max · overload_cool_min — the loop's own agent.yaml policies */
   policy(): { streakMax: number; coolMin: number } | null;
   reviewers: readonly string[];
+  /** Reviewers the mix gives work to that answered within the day before `now`: taking the last of these out stops every review. Absent = all of `reviewers`. */
+  usable?(now: Date): readonly string[];
+  /** Overload answers in the hour per reviewer (review ledger) · null = unreadable. Absent = the run counts below (pure tests only). */
+  overloads?(sinceMs: number): ReadonlyMap<string, number> | null;
   /** #47535 r1b must 1: the read → decide → write as ONE critical section under the review-loop state lock (withReviewLoopStateLock —
    *  the lock every review-loop writer holds) · throws when the lock stays busy · absent = no lock (pure tests only) */
   locked?<T>(fn: () => T): T;
@@ -177,33 +181,52 @@ function reviewerSwapPull(ports: ReviewSwapPorts): Lever {
     if (!s) return { ok: false, why: 'review-loop state unreadable' };
     const nowMs = now.getTime();
     const outNow = (r: string) => { const v = s.overload[r]; return !!v && v.streak >= pol.streakMax && nowMs - Date.parse(v.lastAt) < pol.coolMin * MIN_MS; };
-    const counts = [...noResultByReviewer(s, nowMs)].filter(([r]) => !outNow(r)).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+    // 12-22 07:50Z: four PRs whose head had moved were counted as terra ×9 and gemini ×3 no-result runs. Both were taken out while they
+    // answered every review they were given, no review started for half an hour, and seven waiver cards went to OP instead.
+    const failed = ports.overloads ? ports.overloads(nowMs - HOUR_MS) : noResultByReviewer(s, nowMs);
+    if (!failed) return { ok: false, why: 'review ledger unreadable — no reviewer is blamed (no swap)' };
+    const counts = [...failed].filter(([r]) => !outNow(r)).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
     if (!counts.length) return { ok: false, why: 'no reviewer failed in the hour — the held waits are cap / new-diff holds, not a reviewer (no swap)' };
     // TC-RX-MULTI-SUBJECT-AND-SUBJECT-FIELD ④: one pull takes the worst reviewer (as before) AND every other reviewer that failed as
     // a dead one does — at least overload_streak_max no-result runs in the hour (the loop's own overload bar) — so two dead reviewers
     // of the same cause go out in ONE tick (TC-FLOW S2) · a reviewer with one stray no-result run stays · never the last one standing
-    const out: Array<[string, number]> = [];
+    const usable = ports.usable?.(now) ?? ports.reviewers, out: Array<[string, number]> = [];
     for (const [who, n] of counts) {
       if (out.length && n < pol.streakMax) break;
-      if (!ports.reviewers.some(r => r !== who && !outNow(r) && !out.some(([o]) => o === r))) break;
+      if (!usable.some(r => r !== who && !outNow(r) && !out.some(([o]) => o === r))) break;
       out.push([who, n]);
     }
     if (!out.length) { const [who, n] = counts[0]!; return { ok: false, why: `${who} failed ${n}× in the hour but it is the last reviewer standing — no swap target` }; }
-    for (const [who] of out) s.overload[who] = { streak: Math.max(s.overload[who]?.streak ?? 0, pol.streakMax), lastAt: now.toISOString() };
+    for (const [who] of out) s.overload[who] = { streak: Math.max(s.overload[who]?.streak ?? 0, pol.streakMax), lastAt: now.toISOString(), swap: true };
     if (!ports.write(s)) return { ok: false, why: 'review-loop state write failed' };
-    const left = ports.reviewers.filter(r => !outNow(r) && !out.some(([o]) => o === r));
+    const left = usable.filter(r => !outNow(r) && !out.some(([o]) => o === r));
     const [who, n] = out[0]!;
     const also = out.slice(1).map(([w, k]) => `${w} (${k})`).join(' · ');
     return { ok: true, why: `${who} out for ${pol.coolMin} min (${n} no-result run(s) in the hour)${also ? ` ⊕ also out: ${also}` : ''} → the next pick takes ${left.join(' / ')}` };
   };
 }
 
-export function liveReviewSwapPorts(stateRoot: string): ReviewSwapPorts {
+/** `facts` replaces the outside readings (accounts, quota) in a scene; the decision itself is always the live one. */
+export function liveReviewSwapPorts(stateRoot: string, facts: Partial<import('../review-mix/live.js').LiveSignalDeps> = {}): ReviewSwapPorts {
   const rl = require('../review-loop/index.js') as typeof import('../review-loop/index.js');
   const { REVIEWERS } = require('../review-mix/index.js') as typeof import('../review-mix/index.js');
   const home = join(stateRoot, 'loop-agents', 'review-loop');
+  const record = (since: number) => {
+    const { liveReviewerRuns } = require('../review-mix/live.js') as typeof import('../review-mix/live.js');
+    const { reviewerRecordSince } = require('../review-mix/index.js') as typeof import('../review-mix/index.js');
+    const runs = liveReviewerRuns(stateRoot);
+    return runs && reviewerRecordSince(runs, since);
+  };
   return {
     reviewers: REVIEWERS,
+    usable: (now) => {
+      // Who the loop could start right now (accounts, quota, blocks) and who has really answered within a day.
+      const { liveReviewDecision } = require('../review-mix/live.js') as typeof import('../review-mix/live.js');
+      const day = record(now.getTime() - 24 * HOUR_MS);
+      try { return liveReviewDecision(1, { ...facts, stateRoot }).order.filter(r => day?.get(r)?.answered); }
+      catch { return []; } // nobody known to be usable: nobody is taken out
+    },
+    overloads: (since) => { const now = record(since); return now && new Map([...now].filter(([, v]) => v.overloads > 0).map(([r, v]) => [r, v.overloads])); },
     read: () => { try { JSON.parse(readFileSync(rl.reviewLoopStatePath(home), 'utf8')); return rl.readReviewLoopState(home); } catch { return null; } },
     write: (s) => rl.writeReviewLoopState(home, s as ReturnType<typeof rl.readReviewLoopState>),
     locked: (fn) => rl.withReviewLoopStateLock(home, fn),

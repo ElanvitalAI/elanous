@@ -1,0 +1,11 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-JUDGE-FACTS-TOKEN-INSTALL-STABLE-PROOF
+    module: src/ux-sim/sim-world/supervisors/judge-facts-install-stable.ts
+  - id: JUDGE-FACTS-DUE-EVIDENCE-EDGE
+    module: src/ux-sim/sim-world/supervisors/judge-facts-install-stable.ts
+  - id: JUDGE-FACTS-SUPERSESSION-EDGE
+    module: src/ux-sim/sim-world/supervisors/judge-facts-install-stable.ts
+  - id: JUDGE-FACTS-CONCURRENT-TICKS-EDGE
+    module: src/ux-sim/sim-world/supervisors/judge-facts-install-stable.ts

@@ -197,16 +197,16 @@ test('S3 stop is never pushed · done with its PR is never pushed · S4 nothing 
   expect(endAfterSalvage(e0, failed)).toMatchObject({ state: 'blocked', reason: 'tests red · salvage push failed: fatal: could not read Username for https://github.com' });
 });
 
-test('S6 real driver: agent capsule says done with no PR and leaves a dirty tree → envelope done with the salvaged draft PR', async () => {
+for (const changed of [true, false]) test(`S6 real driver: local salvage ${changed ? 'opens a draft for changes' : 'reports no-change for the assigned goal'}`, async () => {
   const repo = mkdtempSync(join(tmpdir(), 'salvage-sim-'));
   try {
-    let dirty = true; let ahead = 0;
+    let dirty = changed; let ahead = 0;
     const pushed: string[] = [];
     const host: ChildHarnessHost = {
       git: (_cwd, args) => {
         if (args[0] === 'worktree' && args[1] === 'add') { mkdirSync(args[4]!, { recursive: true }); return ''; }
         if (args[0] === 'worktree' && args[1] === 'remove') { rmSync(args.at(-1)!, { recursive: true, force: true }); return ''; }
-        if (args[0] === 'rev-parse') return 'base0\n';
+        if (args[0] === 'rev-parse') return 'a'.repeat(40) + '\n';
         if (args[0] === 'status') return dirty ? ' M src/x.ts\n' : '';
         if (args.includes('commit')) { dirty = false; ahead = 1; return ''; }
         if (args[0] === 'rev-list') return args[1] === '--count' ? `${ahead}\n` : '';
@@ -226,13 +226,19 @@ test('S6 real driver: agent capsule says done with no PR and leaves a dirty tree
     };
     const d = createChildHarnessFleetDriver(host);
     const policy = loadWorkerFleetPolicy().drivers['child-harness']!;
-    const s = await d.spawn({ goal: 'port the scene', owner: 'sim', params: { repo, runtime: 'eln' } }, policy, () => {});
+    const s = await d.spawn({ goal: 'port the scene', owner: 'sim', params: { repo, runtime: 'eln', goalId: 'SYNTHETIC-PATCH' } }, policy, () => {});
     const clean = await d.cleanup!(s.ref, policy);
     const e = d.end(s.ref)!;
-    expect(e.state).toBe('done');
-    expect(e.reason.startsWith('salvaged to https://github.com/o/r/pull/50002 (draft · capsule/')).toBe(true);
-    expect(pushed).toEqual([`HEAD:refs/heads/capsule/${s.ref}`]);
-    expect(clean.removed.length).toBe(1);
+    if (changed) {
+      expect(e.state).toBe('done');
+      expect(e.reason.startsWith('salvaged to https://github.com/o/r/pull/50002 (draft · capsule/')).toBe(true);
+      expect(pushed).toEqual([`HEAD:refs/heads/capsule/${s.ref}`]);
+    } else {
+      expect(e.state).toBe('blocked');
+      expect(e.reply).toContain(`CAPSULE_NO_CHANGE SYNTHETIC-PATCH base=${'a'.repeat(40)}`);
+      expect(pushed).toEqual([]);
+    }
+    expect(clean.removed.length).toBe(changed ? 1 : 0);
   } finally { rmSync(repo, { recursive: true, force: true }); }
 });
 

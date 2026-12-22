@@ -44,4 +44,15 @@ post_land_review:
   # (owner fu_owner · cc above) ⊕ ONE security-only review request, highest score first · below → closed, no FU, no review.
   windows_kst: ["02:00", "14:00"]
   window_min: 120
+  # FLEET-CANDIDATES-TRUTH: how far back the pass reads main itself for security-4 lands no row has scored (hours · must span
+  # several windows, so a missed one is caught up). A land still owed after that is not dropped: the read reaches back to the oldest one
+  # owed, the status line shows how many and how old, and they go first in the next window.
+  main_lookback_h: 72
+  # When the pass's own record exists but cannot be read, what it owed is unknown: read this far back instead (hours).
+  main_lost_record_h: 720
+  # Paths that only hold scene fixtures: a land whose every security-4 hit is one of them is counted, not scored (12-22: 11 of 39 were
+  # hit by a scene's file name alone).
+  scene_paths: ["src/ux-sim/"]
+  # The most reviews (and follow-ups) one window may open · the rest wait for the next window. Moved by `eln ops-value set`.
+  max_per_window: 8
   fu_owner: TC

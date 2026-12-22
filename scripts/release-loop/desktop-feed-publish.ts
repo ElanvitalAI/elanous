@@ -10,6 +10,10 @@ import { userConfigPath } from '../../src/user-config/path.js';
 import { checkoutNotes, parseNotesIndex, planUserNotes, type LiveNotes } from './desktop-user-notes.js';
 
 export interface FeedPolicy {
+  mac: { path: string; manifest: string; first_stable: string };
+  promised_platforms: string[];
+  /** Platform → the release step that publishes it (the resume target when its feed check is RED). */
+  resume_steps: Record<string, string>;
   notes: { publish_index_path: string; publish_version_path: string; publish_staged_dir: string; publish_index_limit: number };
   windows_authenticode: {
     osslsigncode: string; powershell: string; verify_script: string;

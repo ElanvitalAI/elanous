@@ -18,6 +18,10 @@ export interface ArgRule {
 }
 
 export interface SmartMergeGraphPolicy {
+  headMoveCooldownMin: number;
+  headMoveBackoffMaxMin: number;
+  /** the same refusal this many times in a row → one signal to the landing owner */
+  headMoveSameRefusalSignal: number;
   autoMergeTarget: number;
   merge: { maxMainMoves: number; llmRetries: number; staleBehind: number };
   semantic: { minSharedSymbols: number };
@@ -72,6 +76,9 @@ export function parseSmartMergeGraphPolicy(text: string): SmartMergeGraphPolicy 
   const brains = Array.isArray(y.llm?.brains) ? y.llm.brains.map((b: unknown, i: number) => str(b, `llm.brains[${i}]`)) : [];
   if (!brains.length) throw new Error('smart-merge-graph policy: llm.brains must list at least one brain');
   return {
+    headMoveCooldownMin: Math.max(1, Math.min(60, num(y.head_move_cooldown_min, "head_move_cooldown_min"))),
+    headMoveBackoffMaxMin: Math.max(60, Math.min(1440, num(y.head_move_backoff_max_min, "head_move_backoff_max_min"))),
+    headMoveSameRefusalSignal: Math.max(2, Math.min(20, y.head_move_same_refusal_signal === undefined ? 3 : num(y.head_move_same_refusal_signal, 'head_move_same_refusal_signal'))),
     autoMergeTarget: Math.min(1, num(y.auto_merge_target, 'auto_merge_target')),
     merge: { maxMainMoves: num(y.merge?.max_main_moves, 'merge.max_main_moves'), llmRetries: num(y.merge?.llm_retries, 'merge.llm_retries'), staleBehind: num(y.merge?.stale_behind, 'merge.stale_behind') },
     semantic: { minSharedSymbols: num(y.semantic?.min_shared_symbols, 'semantic.min_shared_symbols') },

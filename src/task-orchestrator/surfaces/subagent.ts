@@ -20,6 +20,7 @@ import type { DispatchContext, DispatchResult } from '../surface-registry.js';
 
 export interface SubagentCallable {
   (input: {
+    checkpointId?: string;
     definitionName: string;
     prompt: string;
     model?: string;
@@ -33,6 +34,7 @@ export interface SubagentCallable {
       tokenUsage?: { input: number; output: number };
       costUsd?: number;
       modelId?: string;
+      checkpointReceipt?: import('../../agent/checkpoint.js').CheckpointReceipt;
       durationMs: number;
     }>;
   }>;

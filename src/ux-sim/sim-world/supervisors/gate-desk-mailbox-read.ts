@@ -1,10 +1,11 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { liveDeskStore } from '../../../kit/gate-desk/live.js';
 import { mailAddressesOverrideFile } from '../../../kit/mail-door/addresses.js';
 import { defaultMsgStorePath, openMsgStore } from '../../../msg/msg-store.js';
 import { KIND_RUNNERS } from '../../../loop-agent/v3/kind-runners.js';
+import { agentHome } from '../../../loop-agent/memory.js';
 import type { SimWorldScenario } from '../types.js';
 
 export async function gateDeskMailboxScene() {
@@ -12,6 +13,10 @@ export async function gateDeskMailboxScene() {
   const prior = process.env.ELANOUS_STATE_DIR;
   process.env.ELANOUS_STATE_DIR = stateRoot;
   try {
+    // TC-ORG-REPARENT (#47064): replies reach TC only while its reader body is alive.
+    const tcHome = agentHome(stateRoot, 'tc-super-agent');
+    mkdirSync(tcHome, { recursive: true });
+    writeFileSync(join(tcHome, 'last-tick.json'), JSON.stringify({ at: new Date().toISOString() }));
     const mail = openMsgStore(defaultMsgStorePath(stateRoot));
     try {
       const head = 'a'.repeat(40);

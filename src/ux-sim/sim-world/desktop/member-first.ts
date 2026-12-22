@@ -1,3 +1,4 @@
+import { wrapRecovery } from '../../../cli/backup-handoff.js';
 // UX-MAIL-382379 — MEMBER-FIRST (대표 12-15 «Evidence command missing for MEMBER-FIRST» JUDGE-BUTLER bounce): the first-run
 // account question («Do you have an Elanous account?» · Sign in · Create account · Later) as a registered desktop sim scene on
 // the real setup state machine — the same real parts first-run-member.test.ts drives (fake CLI, fake browser pane, fake clock),
@@ -58,7 +59,7 @@ function world(o: { signsIn?: boolean; consent?: SetupConsent | null; remote?: '
     detect: async () => ({ state: 'healthy' as const, bin: '/h/bin/elanous', baseUrl: 'http://127.0.0.1:7777' }),
     httpGet: async () => ({ status: 404, location: null, body: new Uint8Array() }),
     saveInstaller: () => '/tmp/x',
-    run: async (_command, args) => {
+    run: async (_command, args, o) => {
       const line = args.join(' ');
       if (line === 'secret shell-keys') return { code: 0, stdout: `${JSON.stringify({ found: [] })}\n` };
       if (line === 'secret list') return { code: 0, stdout: 'no secrets\n' };
@@ -68,7 +69,7 @@ function world(o: { signsIn?: boolean; consent?: SetupConsent | null; remote?: '
       if (line === 'secret backup restore --json') return { code: 0, stdout: 'noise line\n{"ok":false,"code":"BACKUP_IMPORT_CONFLICT"}\n' };
       if (line === 'secret backup restore --recovery-key-stdin --json') return { code: 0, stdout: 'noise line\n{"ok":true,"count":2,"generation":3}\n' };
       if (line === 'secret backup push --json') { state.pushed = true; return { code: 0, stdout: 'noise line\n{"ok":true,"id":"x","generation":1}\n' }; }
-      if (line === 'secret backup recovery-key --json') return { code: 0, stdout: `noise line\n${JSON.stringify({ ok: true, recoveryKey: SHOWN_KEY })}\n` };
+      if (line === 'secret backup recovery-key --json') return { code: 0, stdout: `noise line\n${JSON.stringify({ ok: true, wrapped: wrapRecovery(SHOWN_KEY, o.input!) })}\n` };
       return { code: 1, stdout: '' };
     },
     spawnSignIn: (_bin, args, onLine) => {

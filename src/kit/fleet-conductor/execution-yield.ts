@@ -1,9 +1,19 @@
-import type { FleetConductorPolicy } from './index.js';
+import type { ResidenceReceipt } from '../../worker/residence.js';
+import type { FailureOutcome, FleetConductorPolicy } from './index.js';
 
-export type ExecutionPath = 'mission' | 'capsule';
+export type ExecutionPath = 'mission' | 'capsule' | 'subagent';
 export type HostClass = 'local' | 'spot';
 
+export interface GoalOutcome {
+  goal: string; class: 'no-change' | 'environment' | 'pr' | 'closed-with-evidence' | 'verified-elsewhere' | 'lost' | FailureOutcome;
+  reason: string; wallMin: number | null; peakRssMb: number | null; body: 'child-harness' | 'subagent';
+  failureClass?: string;
+  /** The process this body lived in; goals with the same id shared it. */
+  residence?: ResidenceReceipt;
+}
+
 export interface ExecutionBatch {
+  outcomes?: GoalOutcome[];
   at: string;
   finishedAt?: string;
   executionPath?: ExecutionPath;
@@ -27,11 +37,12 @@ export function executionYield(batches: readonly ExecutionBatch[], since: string
     for (const [id, kind] of Object.entries(b.goalKinds ?? {})) {
       const paths = kinds[kind] ??= {
         capsule: { goals: 0, outputs: 0, rate: null },
+        subagent: { goals: 0, outputs: 0, rate: null },
         mission: { goals: 0, outputs: 0, rate: null },
       };
       const path = paths[b.executionPath];
       path.goals++;
-      const evidence = b.produced?.[id];
+      const evidence = b.produced?.[id] ?? (b.outcomes?.some(r => r.goal === id && r.class === 'closed-with-evidence') ? `evidence:${id}` : undefined);
       if (evidence && !seen.has(evidence)) {
         path.outputs++;
         seen.add(evidence);
@@ -47,6 +58,7 @@ export function preferredExecution(
   previous: ExecutionPath | undefined,
   policy: FleetConductorPolicy['yield'],
 ): { path: ExecutionPath; reason: string } {
+  if (previous === 'subagent') previous = 'capsule';
   const mission = rates?.mission.rate ?? null;
   const capsule = rates?.capsule.rate ?? null;
   if (mission === null || capsule === null || mission === capsule) {

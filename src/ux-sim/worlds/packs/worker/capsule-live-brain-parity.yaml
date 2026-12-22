@@ -1,0 +1,9 @@
+schema: 1
+world: worker
+scenarios:
+  - id: GOAL-CAPSULE-LIVE-BRAIN-PARITY-PROOF
+    module: src/ux-sim/sim-world/worker/GOAL-CAPSULE-LIVE-BRAIN-PARITY-PROOF.ts
+  - id: GOAL-CAPSULE-LIVE-BRAIN-PARITY-PROOF-LOGIN-LOSS
+    module: src/ux-sim/sim-world/worker/GOAL-CAPSULE-LIVE-BRAIN-PARITY-PROOF.ts
+  - id: GOAL-CAPSULE-LIVE-BRAIN-PARITY-PROOF-NO-CREDENTIAL
+    module: src/ux-sim/sim-world/worker/GOAL-CAPSULE-LIVE-BRAIN-PARITY-PROOF.ts

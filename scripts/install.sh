@@ -738,6 +738,11 @@ if [ -n "$INSTALLED_VERSION" ]; then
   fi
 fi
 VERSION_NAME="$PACKAGE_VERSION${VERSION_SUFFIX:-}"
+# A dev update owns publication. Never exchange an already pinned realpath.
+case "${ELANOUS_DEV_STAGE:-}" in *[!a-f0-9-]*) echo "Invalid dev stage" >&2; exit 1 ;; esac
+if [ -n "${ELANOUS_DEV_STAGE:-}" ] && [ -e "$PREFIX/versions/$VERSION_NAME" ]; then
+  VERSION_NAME="$PACKAGE_VERSION-$ELANOUS_DEV_STAGE${VERSION_SUFFIX:-}"
+fi
 VERSION_DIR="$PREFIX/versions/$VERSION_NAME"
 # LAND-RUN-NO-RESULT-VERSION-DIR-SWAP (12-17 21:20 · 4 land jobs «no land result»): reinstalling the same name used to
 # `bun add` into the live folder, and land-run/finisher jobs started from it died on ENOENT (land-desk.ts · uv_cwd ·
@@ -888,6 +893,14 @@ bun -e '
   "$VERSION_DIR/node_modules/elanous/src/version/packed-revision.json" > "$PREFIX/.install-$$.json"
 # 판 폴더에도 같은 것을 둔다 — `elanous --version` 은 «자기 판»의 것을 읽는다(롤백한 판이 마지막 설치의 커밋을 말하지 않게).
 cp "$PREFIX/.install-$$.json" "$VERSION_DIR/install.json"
+if [ -n "${ELANOUS_DEV_STAGE:-}" ]; then
+  mv -f "$PREFIX/.install-$$.json" "$PREFIX/.stage-$ELANOUS_DEV_STAGE.json"
+  VERSION_ACTIVATED=1
+  if [ "$(uname -s)" = Darwin ]; then
+    chmod +x "$VERSION_DIR"/node_modules/node-pty/prebuilds/*/spawn-helper 2>/dev/null || true
+  fi
+  exit 0
+fi
 # Publish one complete dependency tree and identity. Pinned graph jobs keep their old realpath.
 bun -e '
   const fs = require("node:fs");

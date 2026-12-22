@@ -8,10 +8,10 @@ test('fake Google world completes a three-member referral chain through real HTT
   const now = '2026-11-12T01:00:00.000Z';
   const world = createFakeMemberOidcWorld({ now: () => Date.parse(now) });
   world.memberStore.provisionEventCode({ code: 'EVENT', maxUses: ['a', 'b', 'c'].length, startsAt: '2026-11-11T00:00:00Z', endsAt: '2026-11-13T00:00:00Z' });
-  async function signup(referralCode?: string, eventCode?: string) {
+  async function signup(referrerMemberId?: string, eventCode?: string) {
     const started = await world.membersApi.handle(new Request(endpoint, {
       method: 'POST', headers: { origin, 'content-type': 'application/json' },
-      body: JSON.stringify({ consents: { privacy: 'v1', terms: 'v1' }, referralCode, eventCode }),
+      body: JSON.stringify({ consents: { privacy: 'v1', terms: 'v1' }, referrerMemberId, eventCode }),
     }), '203.0.113.11');
     expect(started?.status).toBe(201);
     const authorizationUrl = (await started?.json() as { authorizationUrl: string }).authorizationUrl;
@@ -37,12 +37,14 @@ test('fake Google world completes a three-member referral chain through real HTT
     return { ...(await profile!.json() as { member: { id: string }; inviteLink: string }), sessionCookie, homeHtml };
   }
   try {
+    const handleFromInvite = (inviteLink: string) => decodeURIComponent(new URL(inviteLink).pathname.replace(/^\/r\//, ''));
     const a = await signup();
-    const b = await signup(new URL(a.inviteLink).searchParams.get('referralCode')!, 'EVENT');
-    const c = await signup(new URL(b.inviteLink).searchParams.get('referralCode')!);
+    const aHandle = handleFromInvite(a.inviteLink);
+    const b = await signup(aHandle, 'EVENT');
+    const c = await signup(handleFromInvite(b.inviteLink));
     expect(a.inviteLink).not.toContain(a.member.id);
     expect(world.memberStore.referralsForMember(a.member.id)).toEqual([{
-      inviteeId: b.member.id, referralCode: new URL(a.inviteLink).searchParams.get('referralCode')!, eventCode: 'EVENT', invitedAt: now,
+      inviteeId: b.member.id, referralCode: expect.any(String), eventCode: 'EVENT', invitedAt: now,
     }]);
     expect(world.memberStore.referralsForMember(b.member.id)[0]?.inviteeId).toBe(c.member.id);
     const memberA = world.memberStore.memberForSession(a.sessionCookie.split('=', 2)[1]!);
@@ -88,10 +90,11 @@ test('fake Google world completes a three-member referral chain through real HTT
     }));
     expect(revoked?.status).toBe(200);
     expect(world.memberStore.memberForKey(replacement.key)).toBeNull();
+    const oldReferralCode = world.memberStore.rotateReferralCode(a.member.id);
     world.memberStore.rotateReferralCode(a.member.id);
     const stale = await world.membersApi.handle(new Request(endpoint, {
       method: 'POST', headers: { origin, 'content-type': 'application/json' },
-      body: JSON.stringify({ consents: { privacy: 'v1', terms: 'v1' }, referralCode: new URL(a.inviteLink).searchParams.get('referralCode') }),
+      body: JSON.stringify({ consents: { privacy: 'v1', terms: 'v1' }, referralCode: oldReferralCode }),
     }));
     expect(stale?.status).toBe(400);
   } finally { world.close(); }

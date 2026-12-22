@@ -24,7 +24,7 @@ describe('CLOUD-VM-ROSTER policy & sim scenes', () => {
   test('graphs/policies/vm-roster.yaml carries the 12-01 numbers and rejects malformed fields', () => {
     const raw = readFileSync(vmRosterPolicyPath(), 'utf8');
     const p = loadVmRosterPolicy();
-    expect([p.ownerlessMin, p.idleMin, p.sampleMin, p.cpuBusyRatio, p.dailyCostCapUsd]).toEqual([15, 30, 10, 0.05, 30]);
+    expect([p.ownerlessMin, p.idleMin, p.sampleMin, p.cpuBusyRatio, p.cost.warnAtRatio, p.cost.warnSeverity]).toEqual([15, 30, 10, 0.05, 0.8, 'P2']);
     expect(p.protect).toEqual(['dream', 'members', 'relay', 'elanous-dream', 'elanous-members', 'relay-edge-seoul-1']);
     expect(p.keepReasonPrefix).toBe('keep:');
     expect(p.incident).toEqual({ owner: 'GUARDIAN', coordinator: 'OP', severity: 'P1' });

@@ -8,6 +8,7 @@ import { appendFileSync, existsSync, mkdirSync, statSync, writeFileSync } from '
 import { dirname, join } from 'node:path';
 import { debug, redactSecretText } from '../debug/log.js';
 import { AGY_ACP_HAND_SPEC, runAcpHandTurn, type AcpHandTurnOpts } from '../acp/acp-hand-runner.js';
+import { catalogRouteModelId } from '../kit/resource-facts/llm-catalog.js';
 import { missionChildEnv, type MissionOutRecord } from './mission-out.js';
 
 export function handEventsPath(root: string, missionId: string): string {
@@ -41,11 +42,11 @@ export async function runAgyAcpMission(
   let turns = 0;
   const ledger = createHandEventLedger(root, record.missionId);
   const result = await (deps.runTurn ?? runAcpHandTurn)({
-    spec: AGY_ACP_HAND_SPEC, cwd: record.cwd, prompt, env, emit: (kind, payload) => { if (kind === 'turn.provider_started' || kind === 'message.delta' || kind === 'tool.updated') turns = 1; ledger(kind, payload); },
+    spec: AGY_ACP_HAND_SPEC, cwd: record.cwd, prompt, env, requireTools: true, watchFiles: true, model: catalogRouteModelId('mission.agy'), emit: (kind, payload) => { if (kind === 'turn.provider_started' || kind === 'message.delta' || kind === 'tool.updated') turns = 1; ledger(kind, payload); },
   });
   if (!result.ok) {
     const reason = result.failure
-      ? `${result.failure.class}${result.failure.resetAt ? ` resetAt=${result.failure.resetAt}` : ''}: ${result.failure.message}`
+      ? `${result.failure.class}${result.failure.pool ? ` pool=${result.failure.pool}` : ''}${result.failure.resetAt ? ` resetAt=${result.failure.resetAt}` : ''}: ${result.failure.message}`
       : `stopReason=${result.stopReason ?? 'unknown'}`;
     return { code: 1, stderr: redactSecretText(`agy acp ${reason}`).slice(0, 2000), failureClass: result.failure?.class, turns };
   }

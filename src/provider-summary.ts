@@ -18,7 +18,7 @@ import { loadTokens, isExpiringSoon } from './oauth/store.js';
 import { CODEX_REFRESH_BUFFER_MS } from './oauth/codex.js';
 import { findCodexModel } from './codex/models.js';
 import { getLocalLLMUrl } from './config.js';
-import { zaiCodingPlanAvailable } from './llm/zai-coding-plan.js';
+import { zaiCodingPlanAvailable, ZAI_CODING_DEFAULT_MODEL } from './llm/zai-coding-plan.js';
 import { ACP_LLM_BACKENDS, parseAcpModelRef } from './llm/acp-llm/backends.js';
 
 export type AuthKind = 'oauth' | 'apikey' | 'local' | 'none';
@@ -46,6 +46,16 @@ export function inspectActiveProvider(
   const acp = parseAcpModelRef(acpModel);
   if (acp) {
     return { provider: `acp:${acp.backend}`, model: acpModel!, auth: 'oauth', authDetail: `${ACP_LLM_BACKENDS[acp.backend].product} subscription sign-in` };
+  }
+  if ((cfg.llm.provider as string) === 'glm') {
+    const model = runtimeModel?.trim() || cfg.llm.model || ZAI_CODING_DEFAULT_MODEL;
+    const auth: AuthKind = zaiCodingPlanAvailable() ? 'apikey' : 'none';
+    return {
+      provider: 'glm',
+      model,
+      auth,
+      authDetail: authDetailForDecision({ provider: 'glm' as ProviderDecision['provider'], model, auth }, { apiKey: cfg.llm.apiKey, baseUrl: cfg.llm.baseUrl }),
+    };
   }
   const decision = decideProviderForConfig(cfg);
   const { apiKey, baseUrl } = cfg.llm;

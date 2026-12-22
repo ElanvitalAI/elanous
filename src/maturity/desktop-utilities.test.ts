@@ -12,11 +12,12 @@ import {
 // DESKTOP-UTILITIES-MENU — expectations are literal here, not read back from the registry (rule 11).
 const registry = parseDesktopUtilities(registryDoc);
 
-test('the shipped registry offers Absorb and Notes to a normal user, under «Utilities»', () => {
+test('the shipped registry offers Absorb and Notes to a normal user, under «Utilities» · Fleet comes with Advanced', () => {
   expect(registry.sectionLabel).toBe('Utilities');
   expect(registry.notes).toEqual({ listMax: 5000, resultsMax: 300, searchFileBytesMax: 1000000, searchTotalBytesMax: 20000000, noteBytesMax: 5000000,
     assetBytesMax: 15000000, assetExtensions: ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp', 'avif'] });
   expect(shownUtilities(registry, { advanced: false }).map((u) => u.id)).toEqual(['absorb', 'notes']);
+  expect(shownUtilities(registry, { advanced: true }).map((u) => u.id)).toContain('fleet');
   expect(utilityCommandItems(registry, { advanced: false })).toEqual([
     { label: 'Absorb', href: '/utility/?id=absorb', kind: 'utility' },
     { label: 'Notes', href: '/utility/?id=notes', kind: 'utility' },
@@ -36,7 +37,7 @@ test('a manifest added to the registry appears everywhere; an unverified one sta
   const next = parseDesktopUtilities(doc);
   expect(utilityCommandItems(next, { advanced: false }).map((i) => i.label)).toEqual(['Absorb', 'Notes', 'Clipper']);
   expect(utilityHref(next.utilities.find((u) => u.id === 'clipper')!)).toBe('/scraps');
-  expect(utilityMenuRoutes(next, { advanced: true }).map((i) => i.label)).toEqual(['Absorb', 'Notes', 'Stock indicators', 'Clipper', 'Voice memo']);
+  expect(utilityMenuRoutes(next, { advanced: true }).map((i) => i.label)).toEqual(['Absorb', 'Notes', 'Stock indicators', 'Fleet', 'Clipper', 'Voice memo']);
 });
 
 test('an unmet need is a setup step, never an error', () => {

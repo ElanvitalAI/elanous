@@ -2,7 +2,7 @@
 // folder with no seat-state folder binds its mail · the manifest seat stamp is compare-and-set. Literal expectations (rule 11) ·
 // test-universe seat names only.
 import { afterEach, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { MsgStore } from '../msg/msg-store.js';
@@ -82,4 +82,38 @@ test('stampPtyManifestSeat: fills an empty seat on a live TUI row once · never 
   expect([stampPtyManifestSeat('tui:test-1', 'TEST-HAND-6'), stampPtyManifestSeat('tui:test-1', 'TEST-HAND-6'), stampPtyManifestSeat('tui:test-2', 'TEST-HAND-6'), stampPtyManifestSeat('tui:test-1', 'bad')])
     .toEqual([true, false, false, false]);
   expect([getPtyManifest('tui:test-1')?.seat, getPtyManifest('tui:test-2')?.seat]).toEqual(['TEST-HAND-6', 'TEST-HAND-5']);
+});
+
+// #43475 keeps inherited identities out of fake CLI sessions. A simulation must opt in
+// with its own seat, home and state root; no normal identity source may supply it.
+test('fake simulation seat is explicit, isolated, and never inherited by a child', () => {
+  const base = tmp('seat-identity-sim-');
+  const home = join(base, 'home');
+  const cwd = join(base, 'seats', 'SIM-TEST');
+  mkdirSync(home, { recursive: true });
+  mkdirSync(cwd, { recursive: true });
+  const env = { ELANOUS_LLM_MODE: 'fake', ELANOUS_TEST_SEAT: 'SIM-TEST',
+    ELANOUS_TEST_SEAT_ROOT: base, HOME: home, ELANOUS_STATE_DIR: cwd,
+    ELANOUS_CONFIG_DIR: cwd, ELANOUS_STATE_DIR_SOURCE: 'test', ELANOUS_NEST_DEPTH: '0',
+    ELANOUS_TRACK: 'OP', ELANOUS_SEAT: 'TC', COORD_ID: 'UX', ELANOUS_ELS_PANE: 'real-pane' };
+  const identify = (patch: Record<string, string | undefined> = {}, folder = cwd) =>
+    resolveSeatIdentity({ cwd: folder, home, env: { ...env, ...patch },
+      registry: () => { throw new Error('fake identity must not read the real registry'); } });
+  expect(identify()).toEqual({ seat: 'SIM-TEST', source: 'cwd:seats' });
+  for (const patch of [
+    { ELANOUS_TEST_SEAT: undefined }, { ELANOUS_TEST_SEAT: 'OP' },
+    { ELANOUS_TEST_SEAT_ROOT: undefined }, { ELANOUS_STATE_DIR_SOURCE: 'explicit' },
+    { HOME: base }, { ELANOUS_STATE_DIR: base }, { ELANOUS_CONFIG_DIR: base },
+    { ELANOUS_NEST_DEPTH: '1' }, { ELANOUS_ELS_PARENT_PANE: 'parent' }, { ELANOUS_SEAT_PASSIVE: '1' },
+  ]) expect(identify(patch)).toBeNull();
+  expect(identify({}, join(base, 'seats', 'OP'))).toBeNull();
+  expect(identify({}, join(cwd, 'child'))).toBeNull();
+  const realRole = join(base, 'seats', 'OP');
+  mkdirSync(realRole, { recursive: true });
+  expect(identify({ ELANOUS_TEST_SEAT: 'OP', ELANOUS_STATE_DIR: realRole, ELANOUS_CONFIG_DIR: realRole }, realRole)).toBeNull();
+  // Real mode still uses the original folder rule; the simulation marker grants no authority.
+  expect(identify({ ELANOUS_LLM_MODE: 'real' }, base)).toEqual({ seat: 'OP', source: 'env:ELANOUS_TRACK' });
+  rmSync(home, { recursive: true });
+  symlinkSync(tmp('seat-identity-other-home-'), home, 'dir');
+  expect(identify()).toBeNull();
 });

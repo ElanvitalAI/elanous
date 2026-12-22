@@ -1,0 +1,45 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SUBAGENT-WATCHDOG-SUPERVISOR-PROOF": {
+      "expect": "green",
+      "reason": "Synthetic tool, timeout, heap and cancellation events at the live supervisor entry; checkpoint and effect assertions.",
+      "greenSince": "2026-12-21"
+    },
+    "supervisors/SUBAGENT-WATCHDOG-TIMEOUT": {
+      "expect": "green",
+      "reason": "Synthetic tool, timeout, heap and cancellation events at the live supervisor entry; checkpoint and effect assertions.",
+      "greenSince": "2026-12-21"
+    },
+    "supervisors/SUBAGENT-WATCHDOG-OUTPUT": {
+      "expect": "green",
+      "reason": "Synthetic tool, timeout, heap and cancellation events at the live supervisor entry; checkpoint and effect assertions.",
+      "greenSince": "2026-12-21"
+    },
+    "supervisors/SUBAGENT-WATCHDOG-MEMORY": {
+      "expect": "green",
+      "reason": "Synthetic tool, timeout, heap and cancellation events at the live supervisor entry; checkpoint and effect assertions.",
+      "greenSince": "2026-12-21"
+    },
+    "supervisors/SUBAGENT-WATCHDOG-CANCEL": {
+      "expect": "green",
+      "reason": "Synthetic tool, timeout, heap and cancellation events at the live supervisor entry; checkpoint and effect assertions.",
+      "greenSince": "2026-12-21"
+    },
+    "supervisors/SUBAGENT-WATCHDOG-UNQUIESCENT": {
+      "expect": "green",
+      "reason": "Synthetic tool, timeout, heap and cancellation events at the live supervisor entry; checkpoint and effect assertions.",
+      "greenSince": "2026-12-21"
+    },
+    "supervisors/SUBAGENT-WATCHDOG-HEALTHY": {
+      "expect": "green",
+      "reason": "Synthetic tool, timeout, heap and cancellation events at the live supervisor entry; checkpoint and effect assertions.",
+      "greenSince": "2026-12-21"
+    },
+    "supervisors/SUBAGENT-WATCHDOG-DOOR": {
+      "expect": "green",
+      "reason": "Real graphSubagentDoor with synthetic repeated Read calls must restart from checkpoint.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

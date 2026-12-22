@@ -82,6 +82,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
               }
               return { status: 0, stdout: '', stderr: '' };
             }),
+            sign: async () => { throw new Error('Scene has no signing host'); },
             logError: line => logLines.push(line),
             secrets: { APPLE_SIGN_KEYCHAIN_PASSWORD: secretPassword },
           });
@@ -96,6 +97,13 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     assert.equal(jobs.length, 1);
     await jobs.shift()!();
     await tickRelease(version, executor);
+    // Windows signing does not need the Mac receipt (#48996): it starts at once and the Mac stop waits for its result.
+    const signing = loadRun(root, version)!;
+    assert.equal(signing.steps[SIGN]!.status, 'running', 'win-sign must not be silently skipped on desktop-build failure');
+    assert.equal(signing.hardStop, null);
+    assert.equal(jobs.length, 1);
+    await jobs.shift()!();
+    await tickRelease(version, executor);
 
     const after = loadRun(root, version)!;
     const rows = readLedger(root, version);
@@ -106,7 +114,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
 
     assert.equal(buildStep.status, 'failed');
     assert.notEqual(buildStep.by, 'graph(soft-fail)');
-    assert.equal(signStep.status, 'pending', 'win-sign must not be silently skipped on desktop-build failure');
+    assert.equal(signStep.status, 'failed');
+    assert.ok(rows.some(r => r.step === SIGN && r.kind === 'windows-held'));
     assert.equal(stageStep.status, 'pending');
     assert.equal(publishStep.status, 'pending');
     assert.ok(after.hardStop, 'desktop-build failure must raise hardStop');

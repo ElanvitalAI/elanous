@@ -139,6 +139,7 @@ export interface WorldScenarioResult {
   devices: string[];
   /** Redacted cassette request hashes used by this world, for scoped E4.5 downgrades. */
   recordingIds?: string[];
+  llmReceipts?: SimLlmRouter['receipts'];
   load?: SimLoadResult;
   recovery?: WorldChaosRun;
   verdict?: 'green' | 'yellow' | 'red';
@@ -858,6 +859,9 @@ function worldInjectionEvents(world: SimWorld, runId: string, injectedRows: RunL
 /** Resolve aliases against the checked-in device catalog and construct existing in-process fakes. */
 type SimWorldLlmRuntimeOptions = { sharedCredentialProvider?: import('../llm.js').LLMProvider; fakeProvider?: import('../llm.js').LLMProvider; now?: () => number };
 
+// A launcher handing off an already assembled world must share its spent budget.
+const worldBrains = new WeakMap<object, SimLlmRouter>();
+
 export function assembleWorld(world: Pick<SimWorld, 'spec'> & Partial<Pick<SimWorld, 'root'>> & { llmRuntime?: SimWorldLlmRuntimeOptions }, clock?: SimClock): AssembledWorld {
   const catalog = world.spec.devices.some((name) => name !== 'fake-llm') ? loadMockScenarioCatalog() : undefined;
   const devices = new Map<string, unknown>();
@@ -876,6 +880,7 @@ export function assembleWorld(world: Pick<SimWorld, 'spec'> & Partial<Pick<SimWo
     ...(world.llmRuntime?.now ? { now: world.llmRuntime.now } : {}),
     ...(world.root ? { recordingFile: join(world.root, 'llm-cassette.json') } : {}),
   }) : undefined;
+  if (llm && llmConfig?.budget) worldBrains.set(world, llm);
   for (const requestedName of world.spec.devices) {
     const id = requestedName === 'fake-gh' ? 'fake-github' : requestedName === 'mail' ? 'sim-mailbox' : requestedName;
     const row = catalog?.devices.find((candidate) => candidate.id === id);
@@ -1575,7 +1580,8 @@ export async function executeWorldScenario(world: SimWorld, scenarioFile: string
       const llmDevice = assembled.devices.get('fake-llm') as { response?: (nodeId: string, messages: LLMMessage[]) => Promise<string> } | undefined;
       if (!llmDevice?.response) throw new Error('scenario llm step requires the fake-llm response boundary');
       const response = await llmDevice.response(call.node, call.messages as LLMMessage[]);
-      return { pass: response.includes(expected.responseContains), devices: [...assembled.devices.keys()], recordingIds: [...(assembled.llm?.recordingIds ?? [])], observations: [
+      return { pass: response.includes(expected.responseContains), devices: [...assembled.devices.keys()], recordingIds: [...(assembled.llm?.recordingIds ?? [])],
+        llmReceipts: assembled.llm?.receipts, observations: [
         { event: `llm-node-${call.node}`, verdict: `response-sha256:${createHash('sha256').update(response).digest('hex')}` },
       ] };
     }
@@ -2358,9 +2364,12 @@ function invokeSandboxedWorldRunner(
   const command = sandbox.command;
   const args = [...sandbox.args, runner, `--sim-launcher-pid=${process.pid}`];
   const killMs = scenarioKillMs();
+  const brain = world.spec.llm?.budget && !networkProbe
+    ? worldBrains.get(world) ?? createSimWorldLlm(world.spec.llm, { recordingFile: join(world.root, 'llm-cassette.json') })
+    : undefined;
   const child = childProcess.spawnSync(command, args, {
     cwd, encoding: 'utf8', timeout: killMs, killSignal: 'SIGKILL',
-    env: { ...process.env, ...(sandbox.env ?? {}), ELANOUS_SIM_WORLD_PARENT_PID: String(process.pid),
+    env: { ...process.env, ...(sandbox.env ?? {}), ...brain?.childEnvironment(), ELANOUS_SIM_WORLD_PARENT_PID: String(process.pid),
       ELANOUS_SIM_WORLD_STATE_ROOT: testRoot, ELANOUS_SIM_WORLD_ID: world.id,
       ELANOUS_SIM_WORLD_SCENARIO: resolve(scenarioFile), ELANOUS_SIM_WORLD_OS_SANDBOXED: '1',
       ELANOUS_SIM_WORLD_NETWORK_PROBE: networkProbe ? '1' : '0',

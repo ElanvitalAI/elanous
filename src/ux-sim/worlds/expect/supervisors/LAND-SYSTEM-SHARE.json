@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LAND-SYSTEM-SHARE": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "At share 0 the train records verdicts and never merges."
+    },
+    "supervisors/LAND-SYSTEM-SHARE-INDIVIDUAL": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "The individual lane obeys the same switch."
+    },
+    "supervisors/LAND-VERDICT-ROW-RED-TRAIN": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "The merge door reads the desk row of the same head and refuses a missing or RED row."
+    },
+    "supervisors/LAND-VERDICT-ROW-RED-INDIVIDUAL": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "The merge door reads the desk row of the same head and refuses a missing or RED row."
+    },
+    "supervisors/LAND-VERDICT-ROW-NONE-TRAIN": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "The merge door reads the desk row of the same head and refuses a missing or RED row."
+    },
+    "supervisors/LAND-VERDICT-ROW-NONE-INDIVIDUAL": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "The merge door reads the desk row of the same head and refuses a missing or RED row."
+    }
+  }
+}

@@ -1,0 +1,15 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-WATCH-DISPATCHES-HEAL-AND-VERIFIES-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-WATCH-DISPATCHES-HEAL-AND-VERIFIES-PROOF.ts
+  - id: watch-heal-ineffective
+    module: src/ux-sim/sim-world/supervisors/GOAL-WATCH-DISPATCHES-HEAL-AND-VERIFIES-PROOF.ts
+  - id: watch-heal-dead-healer
+    module: src/ux-sim/sim-world/supervisors/GOAL-WATCH-DISPATCHES-HEAL-AND-VERIFIES-PROOF.ts
+  - id: watch-heal-approval
+    module: src/ux-sim/sim-world/supervisors/GOAL-WATCH-DISPATCHES-HEAL-AND-VERIFIES-PROOF.ts
+  - id: watch-heal-unknown
+    module: src/ux-sim/sim-world/supervisors/GOAL-WATCH-DISPATCHES-HEAL-AND-VERIFIES-PROOF.ts
+  - id: watch-heal-no-recipe
+    module: src/ux-sim/sim-world/supervisors/GOAL-WATCH-DISPATCHES-HEAL-AND-VERIFIES-PROOF.ts

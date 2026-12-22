@@ -1,0 +1,7 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-BROWSER-AUTOFILL-CANARY-SWEEP-PROOF
+    module: src/ux-sim/sim-world/supervisors/browser-autofill-canary-sweep.ts
+  - id: BROWSER-AUTOFILL-CANARY-SWEEP-LEAK
+    module: src/ux-sim/sim-world/supervisors/browser-autofill-canary-sweep.ts

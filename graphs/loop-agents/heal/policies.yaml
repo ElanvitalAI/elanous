@@ -5,5 +5,3 @@ gap_age_max_min: 30
 recovery_max_min: 30
 ready_return_min: 0.8
 hosts_capable_min: 2
-intake_max: 8
-kpi_window_min: 1440

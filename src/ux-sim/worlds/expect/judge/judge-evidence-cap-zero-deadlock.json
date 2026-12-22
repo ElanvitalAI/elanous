@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/JUDGE-EVIDENCE-CAP-ZERO-DEADLOCK": {
+      "expect": "green",
+      "reason": "Desk and facts demand survive empty ticks and zero body allocation. Forced closure records an incident.",
+      "greenSince": "JUDGE-EVIDENCE-CAP-ZERO-DEADLOCK"
+    }
+  }
+}

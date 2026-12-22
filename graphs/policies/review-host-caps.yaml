@@ -57,6 +57,12 @@ placement:
     route_purposes: [review, hand-placement]   # role:review spots ⊕ the hand spots (they hold the brain-relay lease)
     cap: 1                                     # review bodies at once on one relay host with no POOL-CAPS review_cap row
     backends: { claude-acp: claude, gemini-acp: agy, terra: codex }
+  # REVIEW-ROOM-OWN-LOGIN (12-22): the review route held two hosts, both over the load line → 0 review room while signed-in hand
+  # hosts sat free. A permanent host on these routes takes a review with its own sign-in (the brain door names the account).
+  # cap also covers a host that joined after the POOL-CAPS review_cap table was written (its raise door needs an existing row).
+  own_login:
+    route_purposes: [review, hand-placement]
+    cap: 1
 # REVIEW-REMOTE-OUTBOX (대표 12-06 «정본 하나 · 쓰는 문 하나»): a placed review body never writes the review host's ledgers. Its rows
 # (stage-ledger review request·assign·start·result · waiver issue/consume · hot-record review rows) go to a per-call outbox the
 # caller seeded with its own rows for those PRs; they travel back and the caller appends them to ITS ledgers (exact-row dedupe =

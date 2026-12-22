@@ -1,0 +1,7 @@
+schema: 1
+world: ops
+scenarios:
+  - id: PR-TRIAGE-COUNT-BUDGET
+    module: src/ux-sim/sim-world/ops/pr-triage-count-budget.ts
+  - id: PR-TRIAGE-RAW-EDIT
+    module: src/ux-sim/sim-world/ops/pr-triage-count-budget.ts

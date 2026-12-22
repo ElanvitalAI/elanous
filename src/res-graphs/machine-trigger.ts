@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
 import type { SweepReport } from '../kit/host-readiness/live.js';
 import { resourceFacts, type HostFact } from '../kit/resource-facts/index.js';
-import { machinePlan, type MachineEvent } from './machine-lifecycle.js';
+import { lifecycleHost, machinePlan, type MachineEvent } from './machine-lifecycle.js';
 import { recoverMachines } from './machine-recovery.js';
 import { observeMachine } from './machine-live.js';
 import { liveDeps, loadFleet, type SpotDeps } from './spot-workers.js';
@@ -34,14 +34,14 @@ export async function machineTrigger(ctx: Context, dryRun: boolean, d: SpotDeps 
   for (const [host, event] of latest) {
     try {
       const h = facts.get(host);
-      if (pending.has(host) || !h?.paid || !h.paidApproved || h.hq || (h.state && h.state !== 'active') || protectedHosts.includes(host)) continue;
+      const worker = fleet.get(host);
+      if (pending.has(host) || !h || !(h.paid || worker) || !h.paidApproved || h.hq || (h.state && h.state !== 'active') || protectedHosts.includes(host)) continue;
       const at = Date.parse(event.measuredAt);
       if (d.now.getTime() - at > d.policy.launchWhen.maxFactAgeMin * 60_000 || at < Date.parse(h.registryHealthAt ?? '')) continue;
-      const worker = fleet.get(host);
-      const next = machinePlan(root, worker ? { ...h, preemptible: worker.market === 'spot' } : h, event);
+      const next = machinePlan(root, lifecycleHost(h, worker), event);
       if (!next) continue;
       const action = next.reason === 'recover' ? 'restore and recheck readiness' : next.reason === 'repair' ? 'repair in place'
-        : next.reason === 'keep' ? 'keep' : next.reason === 'idle' ? 'drain and retire' : 'provision, enroll, verify, drain and retire';
+        : next.reason === 'keep' ? 'keep' : next.reason === 'idle' || next.reason === 'succeeded' ? 'drain and retire' : next.reason === 'disk' ? 'grow, and replace from the size threshold' : 'provision, enroll, verify, drain and retire';
       plan.push({ host, reason: next.reason, failures: next.failures, action });
       if (!dryRun) await observe(root, h, event, d);
     } catch { failed.push(host); }

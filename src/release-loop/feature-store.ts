@@ -151,12 +151,18 @@ export function crossVersionStatusMap(root = releaseLedgerRoot(), opts: { readon
   return out;
 }
 
-export function writeSchedule(version: string, patch: { cutAt?: string; landBy?: string; freezeFrom?: string; freezeUntil?: string; publishAt?: string; rehearsalAt?: string }, by: string, root?: string): ScheduleRow {
+export function writeSchedule(version: string, patch: { cutAt?: string; landBy?: string; freezeFrom?: string; freezeUntil?: string; publishAt?: string; rehearsalAt?: string }, by: string, root?: string,
+  approveIfScheduled?: () => void): ScheduleRow {
   validateVersion(version);
   const db = open(root);
   try {
     return transaction(db, () => {
       const previous = db.query('SELECT * FROM release_schedules WHERE version = ?').get(version) as StoredSchedule | null;
+      // The flip owns only an absent row. BEGIN IMMEDIATE serializes the check with manual edits.
+      if (approveIfScheduled && previous) {
+        approveIfScheduled();
+        return scheduleRow(previous);
+      }
       const cutAt = patch.cutAt ?? previous?.cut_at;
       if (!cutAt) throw new CliUserError('새 판에는 --cut-at 이 필요하다');
       const landBy = patch.landBy ?? previous?.land_by ?? null;
@@ -179,6 +185,8 @@ export function writeSchedule(version: string, patch: { cutAt?: string; landBy?:
       ] as const) {
         if (from !== to) record(db, version, { at, by, id: '@version', field, from, to, released: releasedVersion(root), dev: devVersion() });
       }
+      // A failed config rename aborts both the insert and its history.
+      approveIfScheduled?.();
       return { version, cutAt, landBy, ...(publishAt ? { publishAt } : {}), ...(rehearsalAt ? { rehearsalAt } : {}), updatedAt: at, updatedBy: by };
     });
   } finally { db.close(); }

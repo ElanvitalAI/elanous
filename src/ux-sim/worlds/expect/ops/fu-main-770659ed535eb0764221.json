@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FU-MAIN-770659ED535EB0764221": {
+      "expect": "green",
+      "reason": "Legacy rows normalize aliases and retain fields through the real ledger sweep.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

@@ -1,0 +1,3 @@
+# Layer ordering reuses RTCU SCREEN_LAYERS (API > DOM > accessibility > pixel).
+# Only confirmed failures without effects may move down; clamp to at most one layer.
+maxFallbacks: 1

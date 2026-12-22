@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "entries": {
+    "worker/GOAL-CAPSULE-WORKSPACE-WINDOWS-PROOF": {
+      "expect": "green",
+      "reason": "ReFS clone and NTFS readonly links fit simulated disk/time budget; snapshot preserved",
+      "greenSince": "2026-12-22 CAPSULE-WORKSPACE-WINDOWS"
+    },
+    "worker/CAPSULE-WINDOWS-LONG-PATH": {
+      "expect": "green",
+      "reason": "Long path refused before any promotion write",
+      "greenSince": "2026-12-22 CAPSULE-WORKSPACE-WINDOWS"
+    },
+    "worker/CAPSULE-WINDOWS-LOCKED-FILE": {
+      "expect": "green",
+      "reason": "Job termination before cleanup; locked delete tombstoned and retried next tick",
+      "greenSince": "2026-12-22 CAPSULE-WORKSPACE-WINDOWS"
+    },
+    "worker/CAPSULE-WINDOWS-BUDGET-DOCTOR": {
+      "expect": "green",
+      "reason": "Copy budget refusal; case collision refusal; ProjFS report and AV proposal only",
+      "greenSince": "2026-12-22 CAPSULE-WORKSPACE-WINDOWS"
+    }
+  }
+}

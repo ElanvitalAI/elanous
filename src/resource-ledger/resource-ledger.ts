@@ -384,13 +384,15 @@ const KNOWN_RESOURCE_LEDGER_EVENT_TYPES = new Set([
   ...HAND_LEDGER_EVENT_TYPES,
 ]);
 
-export function parseResourceLedgerEvents(text: string): ResourceLedgerEvent[] {
-  const parsed = parseResourceLedgerEventsWithObservations(text);
+/** `skipNewerObservations`: a resident process reads rows that a newer build writes. An observation row whose shape it does not know is
+ *  counted and skipped, as a new event type already is (LEDGER-NEWER-ROW: the relay lost every ledger host to one such row on 12-22). */
+export function parseResourceLedgerEvents(text: string, o: { skipNewerObservations?: boolean } = {}): ResourceLedgerEvent[] {
+  const parsed = parseResourceLedgerEventsWithObservations(text, o.skipNewerObservations);
   logUnknownResourceLedgerEvents(parsed.unknownEvents);
   return parsed.events;
 }
 
-function parseResourceLedgerEventsWithObservations(text: string): {
+function parseResourceLedgerEventsWithObservations(text: string, skipNewerObservations = false): {
   events: ResourceLedgerEvent[];
   unknownEvents: UnknownResourceLedgerEventObservation[];
 } {
@@ -591,8 +593,11 @@ function parseResourceLedgerEventsWithObservations(text: string): {
       throw new Error(`resource ledger invalid LLM policy event at line ${index + 1}`);
     if ((ALLOC_LEDGER_EVENT_TYPES as readonly string[]).includes(eventType) && !validAllocLedgerEvent(row))
       throw new Error(`resource ledger invalid alloc event at line ${index + 1}`);
-    if ((RESOURCE_OBSERVATION_EVENT_TYPES as readonly string[]).includes(eventType) && !validResourceObservationEvent(row))
-      throw new Error(`resource ledger invalid resource observation at line ${index + 1}`);
+    if ((RESOURCE_OBSERVATION_EVENT_TYPES as readonly string[]).includes(eventType) && !validResourceObservationEvent(row)) {
+      if (!skipNewerObservations) throw new Error(`resource ledger invalid resource observation at line ${index + 1}`);
+      unknownCounts.set(eventType, (unknownCounts.get(eventType) ?? 0) + 1);
+      continue;
+    }
     if ((HAND_LEDGER_EVENT_TYPES as readonly string[]).includes(eventType) && !validHandLedgerEvent(row))
       throw new Error(`resource ledger invalid hand event at line ${index + 1}`);
     if (eventType === 'guardian-cost-snapshot' && !validGuardianCostSnapshot(row.snapshot))

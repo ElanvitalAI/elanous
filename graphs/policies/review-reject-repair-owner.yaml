@@ -10,15 +10,18 @@
 #    write one `repair` row into the receipt ledger — the PR card shows {s, owner, batch}. Read by name; change a value here, not in TS.
 version: 1
 # Most decisions that act (assign · close · exhausted) in one review-waiver run.
-per_tick_max: 5
+# 2 = after a stall the waiting repairs come back a few at a time (REPAIR-PATH-UNIVERSE-REALPATH).
+per_tick_max: 2
 # Author classes, first match wins (`branch` / `title` regex — either matching is enough). A PR that matches no class keeps its author's
 # hand: the system never assigns it (E1). grace_min = minutes after the FAIL the author may still answer before the system takes the
 # repair — 0 = at once (a capsule ends with its batch · a fleet branch has no author left).
 # alive_push_min (REVIEW-REJECT-OWNER-IDEMPOTENT C2 · 12-15: the worker-unify supervisor's own #46625 got 15 requests while it kept
 # pushing): the PR's head commit younger than this = its author is still at work — no system request, whatever the FAIL's age.
+# 360 for op (12-22): heads a person had cleared waited hours in the check queue with a FAIL still on file. A repair pushed onto one would
+# throw its checks away.
 classes:
   - { name: fleet, branch: '^(fleet|capsule|self-impl)/', grace_min: 0 }
-  - { name: op, branch: '^(OP|op|claude-op)/', title: '^\[OP\]', grace_min: 60, alive_push_min: 90 }
+  - { name: op, branch: '^(OP|op|claude-op)/', title: '^\[OP\]', grace_min: 360, alive_push_min: 360 }
 # Repair rounds the system takes on one PR (distinct heads with a requested / launched repair row) — past it: one notice, no runaway.
 max_rounds: 2
 launch:

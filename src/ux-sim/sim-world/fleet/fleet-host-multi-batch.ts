@@ -23,7 +23,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       goals[id] = { id, title: id, version: 'sim', kind: 'implement', world: 'ops', priority: 'P0', route: 'goal',
         done: '', why: '', status: 'verified', attempts: 0, at: now.toISOString(), triedHosts: [], goal: 'Make it real. Commit; push; gh pr create --draft.' };
     }
-    // 28 / 32 exceeds the shared capacity limit and still leaves measured CPU slots.
+    // 28 / 32 exceeds the shared capacity limit; the hot host must launch nothing.
     for (const [load1, expected, waiting] of [[4, 5, 2], [28, 0, 7]] as const) {
       const dir = mkdtempSync(join(ctx.universeRoot, 'msb1-'));
       const runId = 'tick';
@@ -38,6 +38,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         batchHost: () => ({ hostname: host, cpus: 32, load1, totalRamMb: 131072, freeRamMb: 120000 }),
         accountPin: () => ({ account: null, why: 'sim' }), readBatch: unexpected, launch: unexpected,
         missionAvailable: () => ({ door: 'native', why: 'sim' }),
+        readMission: (_host, _batch, id) => ({ status: 'running', id }),
         launchMission: () => ({ ok: true, id: `mission-${++launches}` }),
       } };
       const { slots } = hostBatchCapacity(d, host);
@@ -46,7 +47,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const placed = Object.values(ledger.batches).filter(b => b.host === host && b.state === 'placed');
       const queued = Object.values(ledger.goals).filter(g => g.status === 'verified').length;
       ctx.recorder.event('fleet.placement', { host, load1, slots, launches, queued, placed: placed.length });
-      if (slots <= 0 || launches !== expected || placed.length !== expected || queued !== waiting) {
+      if ((expected > 0 && slots <= 0) || launches !== expected || placed.length !== expected || queued !== waiting) {
         return simWorldFailure(JSON.stringify({ load1, slots, expected, launches, queued, out }));
       }
       if (expected === 5) {

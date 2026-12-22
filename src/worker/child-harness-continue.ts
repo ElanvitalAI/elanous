@@ -25,9 +25,16 @@ export interface ChildHarnessTurn {
   /** `eln agent --json` session id. Later turns pass it back as `--session`. */
   readonly sessionId: string | null;
   readonly exitCode: number | null;
+  /** The brain the turn says really answered. `eln agent --json` also prints the asked `provider` and `model`; those are no proof. */
+  readonly answeredBy?: import('../agent/types.js').AnsweredBrain;
 }
 
 export interface ChildHarnessContinueResult {
+  /** The brains that answered, when the body can name them. The last one gave the last answer. */
+  readonly brains?: readonly import('../agent/types.js').AnsweredBrain[];
+  readonly resumeCount?: number;
+  /** Upper bound including restart delay. */
+  readonly lostMinutes?: number;
   readonly state: ChildHarnessEndState;
   readonly turns: number;
   readonly sessionId: string | null;
@@ -62,6 +69,12 @@ export function childHarnessEndLine(reply: string): { readonly state: ChildHarne
   return match ? { state: match[1] as ChildHarnessEndState, text: (match[2] ?? '').trim() } : null;
 }
 
+/** The body says there is nothing to ship (`CHILD_RESULT <id> pr=none …`). Running out of tool calls is a pause, not such an end. */
+export function childResultWithoutPr(reply: string): boolean {
+  const line = /^CHILD_RESULT \S+ pr=none\b.*$/m.exec(reply)?.[0];
+  return line !== undefined && (/\bneeds-decompose\b/.test(line) || !(/\binterim\b/i.test(line) || TOOL_CAP.test(reply)));
+}
+
 /** What every turn's child is told (the driver hands it in as the child's harness policy — the goal argv stays the goal). */
 export const CHILD_HARNESS_END_INSTRUCTION = [
   'You are a child harness working one cell in your own worktree.',
@@ -74,12 +87,14 @@ export const CHILD_HARNESS_END_INSTRUCTION = [
 export function parseChildHarnessTurn(out: string, exitCode: number | null): ChildHarnessTurn {
   for (const line of out.trim().split('\n').reverse()) {
     try {
-      const parsed = JSON.parse(line) as { reply?: unknown; sessionId?: unknown };
+      const parsed = JSON.parse(line) as { reply?: unknown; sessionId?: unknown; answeredBy?: { provider?: unknown; model?: unknown } };
       if (typeof parsed.reply === 'string') {
+        const by = parsed.answeredBy;
         return {
           reply: parsed.reply,
           sessionId: typeof parsed.sessionId === 'string' && parsed.sessionId ? parsed.sessionId : null,
           exitCode,
+          ...(typeof by?.provider === 'string' && typeof by.model === 'string' ? { answeredBy: { provider: by.provider, model: by.model } } : {}),
         };
       }
     } catch { /* not JSON */ }
@@ -132,6 +147,13 @@ export async function continueChildHarness(opts: {
    */
   readonly rejectDone?: (reply: string) => string | null;
 }): Promise<ChildHarnessContinueResult> {
+  let last: import('../agent/types.js').AnsweredBrain | undefined;
+  const end = await runContinues({ ...opts, run: async argv => { const ran = await opts.run(argv); last = parseChildHarnessTurn(ran.out, ran.exitCode).answeredBy; return ran; } });
+  // Only the last turn's brain: a turn that named none leaves none, whoever answered before it.
+  return last ? { ...end, brains: [last] } : end;
+}
+
+async function runContinues(opts: Parameters<typeof continueChildHarness>[0]): Promise<ChildHarnessContinueResult> {
   const cap = opts.policy.continueCap;
   let sessionId: string | null = null;
   let reply = '';
@@ -171,6 +193,7 @@ export async function continueChildHarness(opts: {
       const gap = opts.rejectDone?.(reply) ?? null;
       if (!gap) return { state: 'done', turns, sessionId, reply, reason: end.text || 'done' };
       if (i + 1 >= limit) return { state: 'blocked', turns, sessionId, reply, reason: end.text ? `${gap} (${end.text})` : gap };
+      feedback = `Your last turn said done, but the delivery is not complete: ${gap}`;
       continue;
     }
     // Only override a blocked line whose own reason is a per-turn tool cap. A historical

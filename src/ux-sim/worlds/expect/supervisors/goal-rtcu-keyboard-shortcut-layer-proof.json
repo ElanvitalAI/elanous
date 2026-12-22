@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-RTCU-KEYBOARD-SHORTCUT-LAYER-PROOF": {
+      "expect": "green",
+      "reason": "Target OS shortcut advice reaches the planner; pinned Windows/macOS chords pass the live drive gates, unknown OS gets no advice, and scope loss and irreversible confirmation still block delivery.",
+      "greenSince": "2026-12-21"
+    },
+    "supervisors/GOAL-RTCU-KEYBOARD-SHORTCUT-LAYER-FIX-PROOF": {
+      "expect": "green",
+      "reason": "Merged-main planner payload advertises target OS shortcuts and unknown OS fallback remains within the captured screen.",
+      "greenSince": "2026-12-21"
+    },
+    "supervisors/RTCU-KEYBOARD-SHORTCUT-SCOPE-LOSS": {
+      "expect": "green",
+      "reason": "Target-app loss blocks all input and aborts the ledger after shortcut advertisement.",
+      "greenSince": "2026-12-21"
+    },
+    "supervisors/RTCU-KEYBOARD-SHORTCUT-CONFIRMATION": {
+      "expect": "green",
+      "reason": "Irreversible hotkeys are advertised but cannot execute without supervisor confirmation.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

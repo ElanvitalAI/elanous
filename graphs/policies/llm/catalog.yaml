@@ -22,9 +22,29 @@
 #  - price = USD / 1M 토큰(input · output · cached_input) · 확인 못 한 값은 적지 않는다(null).
 #  - defaults = 코드가 «슬롯 이름»으로만 부르는 기본 모델. 코드에 모델 id 를 쓰지 않는다.
 version: 1
+
+# Vendor quota pools by catalog family; shared with usage row ids and review-adaptive keys.
+pools:
+  agy:
+    gemini: Gemini Models
+    claude: Claude and GPT models
+    gpt: Claude and GPT models
 owner: GUARDIAN
 
 models:
+  # Responses audio/video route; official model and pricing docs verified 2026-12-21.
+  gpt-6.3-astra:
+    family: gpt
+    version: '6.3'
+    label: GPT-6.3 Astra
+    aliases: []
+    status: active
+    brain_grade: apex
+    context: 1050000
+    price: { input: 8, output: 40, cached_input: 0.4 }
+    routes:
+      - { name: av-responses, provider: openai, channel: api, billing: credit }
+    notes: 'Responses input_audio and server video_read; Standard long-context rates 16 input / 60 output.'
   # ── OpenAI (codex 구독 · OpenRouter 크레딧) ──────────────────────────────────────────────────────────────────────────
   gpt-6.1-sol:
     family: gpt
@@ -332,7 +352,11 @@ defaults:
   chain.or-luna: or-luna
   chain.or-glm: or-glm
   # HQ-ACP-RELAY 백엔드 경로(graphs/policies/llm/mix.yaml hq_relay.backends.*.route · src/llm/brain-relay/policy.ts).
-  relay.agy: agy-claude-sonnet
+  # RELAY-AGY-HYDROGEN (대표 12-22 «agy 는 구현 시 hydrogen 으로 주로» · «구독을 다양하게 — agy·GLM»): the agy relay backend thinks on
+  # the agy Gemini pool (hydrogen) — the Claude/GPT pool hits its weekly cap first and took the whole agy backend off with it.
+  relay.agy: gemini-acp-medium
+  # 대표 12-22 «구현은 hydrogen»: the model of an `eln mission run --agent agy` hand (src/agent-mission/agy-acp-mission.ts).
+  mission.agy: gemini-acp-medium
   # REVIEW-AGY-CLAUDE (대표 12-17 02:2x «agy 안에서도 neon 과 claude 둘 다»): the review mix's agy-claude reviewer (resource-facts route agy-claude-acp).
   review.agy-claude: agy-claude-acp
   # LAUNCH-ON-LIVE-SUPPLY 두뇌 사다리 경로(graphs/policies/supply-contracts.yaml shapes.*.brain.ladder · src/kit/brain-supply).

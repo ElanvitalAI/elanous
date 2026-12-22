@@ -553,18 +553,26 @@ export function createBody(env: BodyEnv, deps: DspDeps = liveDeps(env.stateRoot,
       };
       const handBySeat = new Map(hands.filter(h => !h.judge).map(h => [h.seat.toUpperCase(), h] as const));
       const stoppedMap = new Map<string, { seat: string; cell: string | null; why: string; noPane: boolean }>();
+      const heldCellOf = (seat: string): string | null =>
+        hands.find(h => h.seat.toUpperCase() === seat)?.cell
+        ?? board.cells.find(c => !c.coordinatorHeld && c.status !== 'green' && c.status !== 'done' && c.owner?.toUpperCase() === seat)?.id
+        ?? null;
       const addStopped = (seatRaw: string, cell: string | null, why: string, opts?: { noPane?: boolean; ageMin?: number | null }) => {
         const seat = seatRaw.toUpperCase();
         // Skip every seat governed by release-unhealthy-lease (including keep-waiting/ask-owner) plus judge/quarantined seats.
         if (!seat || unhealthySeats.has(seat) || isExcludedStalledSeat(seat) || stoppedMap.has(seat)) return;
         const known = handBySeat.get(seat);
-        const resolvedCell = cell ?? known?.cell ?? null;
         const noPane = Boolean(opts?.noPane || known?.state === 'no-pane');
+        // The hand pool can miss a cell whose board owner is this seat; with no pane left, the board is the only place that says so.
+        const resolvedCell = cell ?? known?.cell ?? (noPane ? heldCellOf(seat) : null);
+        // DSP-ACTS-ON-REAL-HANDS: a seat without a pane is a hand only while it holds a cell. An empty one is a registry row, whichever
+        // reading named it: 12-22, 23 of 28 acts went to eight of them (mail nobody reads · wake skipped), the same ready cells every tick.
+        if (noPane && !resolvedCell) return;
         const ageMin = opts?.ageMin ?? (known?.since !== undefined ? (nowMs - known.since) / 60_000 : null);
         if (!noPane && resolvedCell && policies && ageMin !== null && ageMin < policies.release) return;
         stoppedMap.set(seat, { seat, cell: resolvedCell, why, noPane });
       };
-      for (const h of hands) if (h.state === 'no-pane' && !h.judge && !isJudgeHand(h.seat) && !h.unobserved && (Boolean(h.cell) || (idle.length === 0 && ready.length > 0))) addStopped(h.seat, h.cell ?? null, `${h.seat} stopped (no-pane)`, { noPane: true });
+      for (const h of hands) if (h.state === 'no-pane' && !h.judge && !isJudgeHand(h.seat) && !h.unobserved) addStopped(h.seat, h.cell ?? null, `${h.seat} stopped (no-pane)`, { noPane: true });
       for (const s of (lastStuck as StuckRead | null)?.tally.hands ?? []) if (!askingSeats.has(s.seat.toUpperCase())) addStopped(s.seat, null, `${s.seat} blocked ${Math.round(s.ageMs / 60_000)}m (${s.sources.join('·')})`, { ageMin: s.ageMs / 60_000 });
 
       // Only the joined hand pool establishes a reachable seat. A registry id is not a pane address.
@@ -588,10 +596,6 @@ export function createBody(env: BodyEnv, deps: DspDeps = liveDeps(env.stateRoot,
       }
       const hasStalledSource = stalledNamed !== null || censusStalled !== null;
       const allStalled = hasStalledSource ? [...new Set([...(stalledNamed ?? []), ...(censusStalled ?? [])].map(s => s.toUpperCase()))].sort() : [];
-      const heldCellOf = (seat: string): string | null =>
-        hands.find(h => h.seat.toUpperCase() === seat)?.cell
-        ?? board.cells.find(c => !c.coordinatorHeld && c.status !== 'green' && c.status !== 'done' && c.owner?.toUpperCase() === seat)?.id
-        ?? null;
       const closedForStalled = new Set(board.cells.filter(c => c.status === 'green' || c.status === 'done').map(c => c.id));
       const stalledPool = board.cells.filter(c => isReady(c, closedForStalled) && !hints[c.id] && !heldWhy(c));
       lastStalled = stoppedEmergency ? [] : allStalled.filter(s => !unhealthySeats.has(s) && !stoppedMap.has(s) && !heldCellOf(s));
@@ -922,6 +926,9 @@ export function createBody(env: BodyEnv, deps: DspDeps = liveDeps(env.stateRoot,
           if (!entry) return { ok: false, line: `${p.seat}: 이번 틱의 멈춤·막힘 복구 대상이 아니다` };
           return runThreaded('claim', t, async (): Promise<ActionResult> => {
             const released = entry.cell && p.cell === entry.cell ? Boolean(deps.unclaim?.(p.cell, p.seat)) : false;
+            // nobody reads mail or wakes at a seat without a pane: recovering it is freeing its cell, and a cell that stays held is a failure
+            if (entry.noPane && entry.cell) return { ok: released, line: `${p.seat} (${entry.why}) · ${p.cell} ${released ? '임대 회수' : '임대를 풀지 못했다'}`,
+              ...(released ? { ref: `cell:${p.cell}`, undo: `claim-for ${t}`, before: entry.why, after: `freed ${p.cell}` } : {}) };
             const id = deps.post(`dsp-recover-stopped:${p.cell}:${p.seat}:${ctx.now.toISOString().slice(0, 13)}`, p.seat,
               `[${ctx.card.address} · 복구] ${p.seat} (${entry.why})${released ? ` · ${p.cell} 임대 회수` : ''} — 지금 복구 후 eln work next · ${RECIPE_DOOR_LINE}`);
             const woke = typeof id === 'number' ? await deps.wake(p.seat, p.cell, id) : noWake(id);

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/JUDGE-LANDED-CELL-EVIDENCE-PROOF": {
+      "expect": "green",
+      "greenSince": "JUDGE-LANDED-CELL-EVIDENCE",
+      "reason": "A cell whose PR landed gets no request for an evidence command; its red receipt is measured again within the limit. A cell without its own landed PR is still asked."
+    }
+  }
+}

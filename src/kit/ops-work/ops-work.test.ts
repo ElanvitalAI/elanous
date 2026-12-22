@@ -185,7 +185,7 @@ describe('E4 rail graph (fake ports — install never runs for real)', () => {
     const u = universe(); const w = world();
     const run = await runGraph(graph('rail'), { quiet: true, deps: runDeps(u, w) });
     expect(run.status).toBe('done');
-    expect(w.calls.map(c => c.node)).toEqual(['fetch', 'install', 'trigger-register', 'ledger-rc', 'update-all', 'els-restart']);
+    expect(w.calls.map(c => c.node)).toEqual(['fetch', 'install', 'trigger-register', 'ledger-rc', 'update-all', 'els-restart', 'all-hosts']);
     expect(existsSync(join(u.root, 'ops-graphs', 'rail.done'))).toBe(true);
     expect(existsSync(join(u.root, 'ops-graphs', 'locks', 'rail'))).toBe(false);
     expect(u.incidents).toEqual([]);
@@ -235,7 +235,7 @@ describe('E4 rail graph (fake ports — install never runs for real)', () => {
     expect(r.verdict).toEqual({ disposition: 'apply', effectiveCap: 2, required: 1 });
     expect(r.resumed?.status).toBe('done');
     expect(r.resumed?.runId).toBe(first.runId);
-    expect(w.calls.map(c => c.node)).toEqual(['fetch', 'install', 'fetch', 'install', 'trigger-register', 'ledger-rc', 'update-all', 'els-restart']);
+    expect(w.calls.map(c => c.node)).toEqual(['fetch', 'install', 'fetch', 'install', 'trigger-register', 'ledger-rc', 'update-all', 'els-restart', 'all-hosts']);
     expect(readArgLedger(ledger).map(x => [x.phase, x.effect ?? null])).toEqual([['decided', null], ['applied', null], ['effect', 'helped']]);
   });
 

@@ -7,6 +7,18 @@ ops_paths: ['**']
 excluded: ['**/docs/**', '**/*.md', '**/*.test.*', '**/fixtures/**', 'test/**', 'src/ux-sim/**']
 risky:
   security4: security4-paths.yaml
+  # RAIL-COUNCIL-SEES-LOGIN-FILES: files the shared table does not match (`auth` counts there only at the start of a name, so codex-auth.ts is
+  # not one), but which choose the account, open a door or decide who reviews. Only the install council reads this list. The shared table also
+  # drives reviews and goal checks, so a longer list there would slow every landing.
+  security4_extra:
+    - '{src,graphs,scripts,apps}/**/*{-auth,-oauth,-login,-logins,-permission,-permissions,-allowlist,-sandbox}{.,-}*'
+    - 'src/{auth,chat,cli,control-plane,els,mail-plugin,nexus,relay}/**/*-token{,s}{.,-}*'
+    - 'src/channel-bot-token.ts'
+    - '{src,graphs,scripts,apps}/**/*{site-vault,boot-vault,vault-api,vault-handles,external-vault,config-vault,cred-vault}*'
+    - 'src/kit/{body-login,crown-directive}/**'
+    - 'src/agent-mission/codex-cli-home.ts'
+    - '{src,graphs,seat-state}/**/*{waiver,security-review,security-hold,security4,-authority}*'
+    - 'graphs/policies/{body-login,mission-cli-auth,rail-on-landing,crown-directives}.yaml'
   irreversible: ['**/irreversible/**', '**/*rollback*', '**/*destructive*']
   data-migration: ['**/migrations/**', '**/*migrat*', '**/*.sql']
 council:

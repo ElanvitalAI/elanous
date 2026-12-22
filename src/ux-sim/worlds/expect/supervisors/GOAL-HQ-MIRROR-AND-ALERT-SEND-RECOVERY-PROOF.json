@@ -1,0 +1,40 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-HQ-MIRROR-AND-ALERT-SEND-RECOVERY-PROOF-killed": {
+      "expect": "green",
+      "reason": "Real recovery entry with synthetic killed; requires resumed complete copy, retained last good mirror and one delivered incident alert.",
+      "greenSince": "2026-12-22 HQ-MIRROR-AND-ALERT-SEND-RECOVERY"
+    },
+    "supervisors/GOAL-HQ-MIRROR-AND-ALERT-SEND-RECOVERY-PROOF-overload": {
+      "expect": "green",
+      "reason": "Real recovery entry with synthetic overload; requires resumed complete copy, retained last good mirror and one delivered incident alert.",
+      "greenSince": "2026-12-22 HQ-MIRROR-AND-ALERT-SEND-RECOVERY"
+    },
+    "supervisors/GOAL-HQ-MIRROR-AND-ALERT-SEND-RECOVERY-PROOF-send-failed": {
+      "expect": "green",
+      "reason": "Real recovery entry with synthetic send-failed; requires resumed complete copy, retained last good mirror and one delivered incident alert.",
+      "greenSince": "2026-12-22 HQ-MIRROR-AND-ALERT-SEND-RECOVERY"
+    },
+    "supervisors/GOAL-HQ-MIRROR-AND-ALERT-SEND-RECOVERY-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22 HQ-MIRROR-AND-ALERT-SEND-RECOVERY",
+      "reason": "Overrun enters the real copier, preserves last good mirror and closes only on remeasured freshness."
+    },
+    "supervisors/GOAL-HQ-MIRROR-AND-ALERT-SEND-RECOVERY-PROOF-push-cut": {
+      "expect": "green",
+      "greenSince": "2026-12-22 MIRROR-RECOVERY-SAYS-WHY",
+      "reason": "L2: rsync gives up during the push. The ledger, the incident and the mail all name the step, its message and the peer load, and the next copy closes the incident. RED before: no reason anywhere and a mail that said no attempt was made."
+    },
+    "supervisors/GOAL-HQ-MIRROR-AND-ALERT-SEND-RECOVERY-PROOF-apply-cut": {
+      "expect": "green",
+      "reason": "#50624 review: the apply step fails after an earlier step said something harmless. The ledger, the event and the mail carry what apply said. RED before: the words of the earlier step.",
+      "greenSince": "2026-12-22 MIRROR-REASON-KEPT"
+    },
+    "supervisors/GOAL-HQ-MIRROR-AND-ALERT-SEND-RECOVERY-PROOF-stage-then-hash": {
+      "expect": "green",
+      "reason": "#50624 review: the stage step and then the hash fail. The first failure stays in the ledger, the event and the mail. RED before: only «hash-failed».",
+      "greenSince": "2026-12-22 MIRROR-REASON-KEPT"
+    }
+  }
+}

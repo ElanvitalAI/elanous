@@ -31,7 +31,7 @@ loop:
   managed_by: trigger-registry
   description: "건강하지 않은 손탭 0 · 15분 넘게 아픈 손탭 0 — 화면 분류 → LLM 오류 멈춤 이어가기 · 같은 세션 재기동 → work next 깨움 → 2회 실패면 사건 · 유료 크레딧 손은 OP 카드만"
   owner: OP   # exception cards (no tick · goal missed) and the KPI breach card — OP is run-doctor's coordinator for hand tabs
-  trigger: { cron: '*/5 * * * *' }
+  trigger: { cron: '12,42 * * * *' }   # TRIGGER-CADENCE-FITS (12-22): one run takes 7.3 min · */5 really ran every 60 min
   goal: { kind: file-mtime, path: '{stateRoot}/loop-agents/hand-tab-health/last-tick.json' }
   failure: { goal_deadline_min: 8, max_attempts: 2, backoff_sec: [60] }
 body:   # graph body (src/loop-agent/v3/graph-body.ts) — numbers only, no identity
@@ -47,14 +47,14 @@ body:   # graph body (src/loop-agent/v3/graph-body.ts) — numbers only, no iden
     never_auto: ["일하는 손·진행 중 bg 작업 강제 중단","칸 반납·주인 변경(반납 의식)","pkill·패턴 kill","새 손 열기(손 풀 크기는 수호자)","HANDOFF 없이 세션 새로 시작","유료 크레딧 손 깨우기·이어가기(대표 결정)"]
     max_per_tick: 16
     cooldown_min: 5
-  heartbeat_every_min: 5
+  heartbeat_every_min: 30
   escalate_after_min: 30
   policies:
     hand_tab_healthy_max: 0
     max_per_tick: 16
     cooldown_min: 5
     escalate_after_min: 30
-    heartbeat_every_min: 5
+    heartbeat_every_min: 30
     subject_lost_ticks: 3
     tab_mail_unread_min: 10            # 안 읽은 우편이 10분 = 우편 감시 미연결
     tab_queue_stuck_min: 5             # 입력 대기열이 쉬는 탭에 5분 = 막힘

@@ -43,6 +43,7 @@ describe('runClaudeHeadless', () => {
       sessionId: 'session-1', isError: false, numTurns: 3, durationMs: 1200,
       durationApiMs: 900, totalCostUsd: 0.12, usage: { input_tokens: 42, output_tokens: 17 },
       toolEvents: 2, malformedLines: 1,
+      heldMs: expect.any(Number), endReason: 'completed',
     });
   });
 

@@ -40,12 +40,20 @@ export interface HeteroBodyContract {
   };
   readonly salvage: { readonly onStopPrefixes: readonly string[]; readonly neverOnPrefixes: readonly string[]; readonly partialOutcome: string };
   readonly doors: Readonly<Record<string, HeteroDoor>>;
+  /** Bodies that may be launched now and hand back a CODE branch through the fleet batch door (`--kind <body>`), in takeover order. */
+  readonly codeSlice: readonly string[];
+  /** Every union member the contract names, in takeover order. */
+  readonly members: readonly UnionMemberBody[];
   readonly refuseUnknownBody: string;
   readonly receiptFields: readonly string[];
   /** Why a body try did not end ok — first matching class wins (case-insensitive phrases on word edges). */
   readonly probeReasons: readonly ProbeReason[];
   /** The harness writes an envelope per deliverable when the body wrote none (envelope_fallback). */
   readonly envelopeFallback: { readonly department: string; readonly by: string; readonly defaultKind: string; readonly kinds: Readonly<Record<string, string>> };
+}
+export interface UnionMemberBody {
+  readonly body: string; readonly state: 'on' | 'registered'; readonly order: number; readonly launch: string; readonly needs: string;
+  readonly why?: string; readonly proof?: string; readonly conditions?: readonly string[];
 }
 export interface ProbeReason { readonly class: string; readonly startFailure: boolean; readonly phrases: readonly string[] }
 
@@ -88,6 +96,18 @@ export function parseHeteroBodyContract(source: string): { contract: HeteroBodyC
   const d = obj(doc.doors) ? doc.doors : {};
   if (!Object.keys(d).length) errors.push('doors: body → door');
   for (const [body, door] of Object.entries(d)) if (!DOORS.includes(door as HeteroDoor)) errors.push(`doors.${body}: one of ${DOORS.join(' · ')}`);
+  const members: UnionMemberBody[] = [];
+  // A contract written before the members had rows lists the bodies that are on, in their order. It keeps that meaning.
+  const listed = Array.isArray(doc.code_slice) ? doc.code_slice as unknown[] : null;
+  if (listed ? !listed.every(b => text(b) && Object.hasOwn(d, b)) : doc.code_slice !== undefined && !obj(doc.code_slice)) errors.push('code_slice: body → row, or a list of bodies that have a door');
+  else for (const [i, body] of (listed as string[] ?? []).entries()) members.push({ body, state: 'on', order: i + 1, launch: `eln fleet batch --kind ${body}`, needs: 'not said' });
+  for (const [body, row] of Object.entries(obj(doc.code_slice) ? doc.code_slice : {})) {
+    if (!obj(row) || !['on', 'registered'].includes(row.state as string) || !Number.isSafeInteger(row.order) || !text(row.launch) || !text(row.needs)
+      || (row.state === 'registered' && (!text(row.why) || !text(row.proof))) || (row.conditions !== undefined && !texts(row.conditions)))
+      errors.push(`code_slice.${body}: { state: on or registered, order, launch, needs } · a registered body also why and proof`);
+    else members.push({ ...row, body } as unknown as UnionMemberBody);
+  }
+  members.sort((a, b) => a.order - b.order);
   if (!text(doc.refuse_unknown_body)) errors.push('refuse_unknown_body: text');
   const rc = obj(doc.receipt) ? doc.receipt : {};
   if (!texts(rc.fields) || !rc.fields.includes('body') || !rc.fields.includes('handoff')) errors.push('receipt.fields: list with body and handoff');
@@ -110,6 +130,7 @@ export function parseHeteroBodyContract(source: string): { contract: HeteroBodyC
       hash: 'sha256', maxFiles: h.max_files as number, refusals: r as HeteroBodyContract['handoff']['refusals'] },
     salvage: { onStopPrefixes: s.on_stop_prefixes as string[], neverOnPrefixes: s.never_on_prefixes as string[], partialOutcome: s.partial_outcome as string },
     doors: d as Record<string, HeteroDoor>,
+    codeSlice: members.filter(m => m.state === 'on').map(m => m.body), members,
     refuseUnknownBody: doc.refuse_unknown_body as string,
     receiptFields: rc.fields as string[],
     probeReasons,
@@ -351,6 +372,14 @@ export function salvageWritesHandoff(c: HeteroBodyContract, stopReason: string |
 export function doorFor(c: HeteroBodyContract, body: string): { door: HeteroDoor } | { refused: string } {
   const door = c.doors[body];
   return Object.hasOwn(c.doors, body) ? { door } : { refused: fill(c.refuseUnknownBody, { body, known: Object.keys(c.doors).join(' · ') }) };
+}
+
+/** The batch kind that runs this body and hands its CODE branch back. A body that cannot is refused before anything starts. */
+export function codeSliceBody(c: HeteroBodyContract, body: string): string {
+  const known = c.members.find(m => m.body === body);
+  if (known?.state === 'registered') throw new Error(`body ${body} is registered and not launched yet: ${known.why} (turn it on in graphs/contracts/hetero-body.yaml code_slice.${body}.state after the scene ${known.proof} is green)`);
+  if (!known) throw new Error(`body ${body} hands back no CODE slice (graphs/contracts/hetero-body.yaml code_slice: ${c.codeSlice.join(' · ')})`);
+  return body;
 }
 
 const edge = (p: string): string => {

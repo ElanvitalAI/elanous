@@ -19,7 +19,7 @@ import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, r
 import { join, win32 } from 'node:path';
 import profiles from '../../graphs/policies/shell-profiles.yaml';
 import lockYaml from '../../graphs/policies/win-pwsh-runtime.lock.yaml';
-import { legacyPowerShell, spawnWindowsPowerShell } from './win-powershell-child.cjs';
+import { legacyPowerShell, refuseBundledPowerShell, spawnWindowsPowerShell } from './win-powershell-child.cjs';
 
 export const PWSH_RUNTIME_LOCK_PATH = 'graphs/policies/win-pwsh-runtime.lock.yaml';
 /** Marker inside `<root>\<version>\` — written last, after hash and signature checks passed. */
@@ -215,6 +215,8 @@ export function pwshRuntimeDoctor(env: Env, deps: Pick<PwshRuntimeDeps, 'baselin
   const root = deps.root === undefined ? pwshRuntimeRoot(env, lock) : deps.root;
   const dir = env[bundlePolicy.bundled_env];
   const bundle = dir && win32.isAbsolute(dir) ? inspectBundle(dir, arch, lock, deps.signatures ?? (() => null)) : undefined;
+  // Not «ok» = this process stops using it now, whether or not the flag below can be written for the others.
+  if (bundle) refuseBundledPowerShell(dir!, bundle.status !== 'ok');
   if (bundle && root) {
     // The desktop directory can be read-only. Persist rejection before any repair or other shell probe.
     const flag = join(root, bundlePolicy.bundled_skip);

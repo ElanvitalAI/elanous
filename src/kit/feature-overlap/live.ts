@@ -109,8 +109,10 @@ export function prepareOverlapWalk(o: LiveOverlapOpts, remainingMs?: () => numbe
   // fed-state: work events ⊕ released rituals ─────────────────────────────────────────────────────────────────────────
   const claims = new Map<string, { seat: string; cell: string; at: number }>();
   try {
-    const facts = req<typeof import('../../fed-state/ledger.js')>('../../fed-state/ledger.js').readFacts().facts;
-    const events = req<typeof import('../../fed-state/work-event.js')>('../../fed-state/work-event.js').handWorkEvents(facts);
+    const we = req<typeof import('../../fed-state/work-event.js')>('../../fed-state/work-event.js');
+    const facts = req<typeof import('../../fed-state/ledger.js')>('../../fed-state/ledger.js')
+      .readFacts({ only: { types: [...we.HAND_WORK_FACTS.types, 'hand'], states: [...we.HAND_WORK_FACTS.states!, 'released'] } }).facts;
+    const events = we.handWorkEvents(facts);
     for (const e of events) {
       const k = `${e.seat}|${e.cell}`;
       if (e.event === 'claimed') claims.set(k, { seat: e.seat, cell: e.cell, at: ms(e.ts) ?? nowMs });

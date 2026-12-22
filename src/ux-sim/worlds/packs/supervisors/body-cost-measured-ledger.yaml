@@ -1,0 +1,11 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-BODY-COST-MEASURED-LEDGER-PROOF
+    module: src/ux-sim/sim-world/supervisors/body-cost-measured-ledger.ts
+  - id: BODY-COST-STALE
+    module: src/ux-sim/sim-world/supervisors/body-cost-measured-ledger.ts
+  - id: BODY-COST-OOM
+    module: src/ux-sim/sim-world/supervisors/body-cost-measured-ledger.ts
+  - id: BODY-COST-WASTE
+    module: src/ux-sim/sim-world/supervisors/body-cost-measured-ledger.ts

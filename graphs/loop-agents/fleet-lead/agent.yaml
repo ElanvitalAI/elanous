@@ -39,7 +39,13 @@ levels: { start: live, values: [live, off] }
 wake:
   registered_as: fleet-conductor
   owner: FLEET-LEAD
-  trigger: { cron: '3-59/10 * * * *' }
+  trigger:
+    condition:
+      when:
+        event: { ledger: '{stateRoot}/loops/trigger-events.jsonl', match: { topic: fleet.body-ended } }
+      max_wait_min: 10
+      on_max_wait: fire
+      cooldown_min: 3
 soul:
   purpose: Restore fleet supply.
   values: [Verified installations, Complete probes]

@@ -13,8 +13,12 @@ export interface SiteCredential { username?: string; password?: string }
 
 /** The vault seam. `has` answers from secret ids only (no value is read); `read` is called after consent, right before filling. */
 export interface SiteVault {
-  has(host: string): Promise<{ username: boolean; password: boolean }>;
+  has(host: string): Promise<{ username: boolean; password: boolean; pendingRotation?: true }>;
   read(host: string): Promise<SiteCredential>;
+  /** Hands a generated password to `inject`. The saved sign-in keeps the old password until `settleRotation` says the site took it. */
+  rotate?(host: string, inject: (previous: string, next: string) => Promise<void>): Promise<string>;
+  /** The person's answer for the pending change. `kept-other` = the saved password was changed elsewhere meanwhile and stays. */
+  settleRotation?(host: string, accepted: boolean): Promise<{ revision: string; outcome: 'accepted' | 'rejected' | 'kept-other' }>;
 }
 
 export interface CredentialRules {

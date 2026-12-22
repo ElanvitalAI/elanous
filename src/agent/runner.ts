@@ -1,3 +1,5 @@
+import { AgentCheckpoint } from './checkpoint.js';
+import { SubagentBrain, liveSubagentBrainWorld, type SubagentBrainWorld } from './brain.js';
 import type { LLMToolSpec } from '../llm/tool-spec.js';
 // ── Agent runner ──
 //
@@ -13,14 +15,17 @@ import type { LLMToolSpec } from '../llm/tool-spec.js';
 // Every early exit path (abort, throw, done) closes the queue so the
 // generator terminates instead of hanging.
 
-import { inferProviderFromModel, isModelCompatible, resolveDefaultProvider, streamLLMWithTools, type LLMMessage } from '../llm.js';
+import { maybeImageBearingResult, inferProviderFromModel, isModelCompatible, resolveDefaultProvider, streamLLMWithTools, type LLMMessage } from '../llm.js';
 import { debug } from '../debug/log.js';
 import * as gb from './graph-body.js';
+import { recoverSubagent, loadRecoveryPolicy, SubagentFailure, type RecoveryBrain } from './recovery.js';
+import { HeavyMake } from './heavy-make.js';
+import { createSubagentContext, contextTool, CONTEXT_TOOL } from './context.js';
 import { createRequestSizeGuard } from '../session/request-size-guard.js';
 import { buildUniversalPreamble } from '../prompt-library/universal-preamble.js';
 import { getModelFamily } from '../models/prompts.js';
 import { resolveModelAlias } from '../intelligence-map/model-alias.js';
-import type {
+import type { AnsweredBrain,
   AgentDefinition, AgentEvent, AgentSpawnOpts, AgentTask,
 } from './types.js';
 import { AGENT_STEER_SYSTEM_NOTE, drainAgentSteer, hasAgentSteer } from './agent-steer.js';
@@ -445,24 +450,27 @@ async function runEncapsulated(task: AgentTask, runOnce: () => Promise<string>, 
 /** SUBAGENT-GRAPH-BODY (대표 12-04 00:23): a structured task (numbered steps · declared outputs — graphs/policies/subagent-graph-body.yaml)
  *  runs its body as a graph through runGraph (work = model · tools = code handler · route = a decision node · verify = declared outputs),
  *  leaving a graph run ledger; a plain question keeps runEncapsulated. A missing template falls back before execution. */
-async function runBody(task: AgentTask, runOnce: gb.SubagentGraphBodyDeps['runOnce'], step: SubagentStepBuffer): Promise<string> {
+async function runBody(task: AgentTask, runOnce: gb.SubagentGraphBodyDeps['runOnce'], step: SubagentStepBuffer, signal = task.controller.signal,
+  delivery?: gb.SubagentDelivery, toolNames: ReadonlySet<string> = new Set(), activity?: gb.SubagentGraphBodyDeps['activity']): Promise<string> {
   const { policy, errors } = gb.loadSubagentGraphBodyPolicy();
-  const pick = gb.chooseSubagentBody(task.prompt, policy);
+  const pick = gb.chooseSubagentBody(task.prompt, policy, !!delivery);
   debug.log('agent.body', 'picked', { taskId: task.id, agent: task.definition.name, body: pick.body, reason: pick.reason, ...(errors.length ? { errors: errors.slice(0, 5) } : {}) });
   if (pick.body !== 'graph' || !policy) return runEncapsulated(task, runOnce, step);
   try {
     const r = await gb.runSubagentGraphBody(task.prompt, pick, policy, {
-      taskId: task.id, agent: task.definition.name, signal: task.controller.signal,
+      taskId: task.id, agent: task.definition.name, signal,
       parentTaskId: task.parentTaskId, parentSessionId: task.parentSessionId,
       runOnce: (toolBatch, signal) => { step.reset(); return runOnce(toolBatch, signal); },
       pushUser: (text) => { task.messages.push({ role: 'user', content: text }); },
-      toolCount: () => task.toolCallCount ?? 0,
+      toolCount: () => task.toolCallCount ?? 0, activity,
+      ...(delivery ? { delivery, edited: () => policy.editTools.some(name => toolNames.has(name)) } : {}),
       classify: (text, toolsDelta) => (toolsDelta === 0 && isPrefaceOnly(text) ? 'preface' : classifySubagentExit(text)),
       continuePrompt: SUBAGENT_CONTINUE_INSIDE_PROMPT, prefacePrompt: SUBAGENT_PREFACE_CONTINUE_PROMPT,
       continueCap: subagentContinueInsideCap(), incompleteLine: subagentIncompleteLine,
     });
     return r.text;
   } catch (error) {
+    if (error instanceof gb.SubagentStepStillRunning) task.stillRunning = true;
     if (!(error instanceof gb.SubagentGraphBodyNotStarted)) throw error;
     debug.log('agent.body', 'fallback', { taskId: task.id, reason: error.message.slice(0, 200) }, { level: 'warn' });
     return runEncapsulated(task, runOnce, step);
@@ -499,6 +507,8 @@ export async function* runAgent(
     onProgress?: (event: Extract<AgentEvent, { type: 'tool_call' }> | { type: 'text'; accumulated: string }) => void;
     /** AGENT-STEER — continue `task.messages` as they are (registry.resume appended the new user message). */
     resume?: boolean;
+    /** Synthetic world at the real runner entry; pinned providers otherwise retain caller ownership. */
+    brainWorld?: SubagentBrainWorld;
   },
 ): AsyncGenerator<AgentEvent, void, unknown> {
   const queue = new AsyncEventQueue<AgentEvent>();
@@ -523,9 +533,14 @@ export async function* runAgent(
   // the same provider/model decision path as the parent.
   const modelResolution = resolveAgentModelObserved(task.definition, opts.provider?.name);
   // HARNESS-CHILD-PROVIDER-PASSTHROUGH: one line per Agent child launch naming the provider it inherits.
+  let childProvider = opts.provider;
   let grokChild = opts.provider?.name === 'grok';
   try {
-    const child = opts.provider ?? resolveDefaultProvider(modelResolution.model);
+    childProvider ??= opts.brainWorld
+      ? opts.brainWorld.inheritedProvider?.()
+      : resolveDefaultProvider(modelResolution.model);
+    const child = childProvider;
+    if (!child) throw new Error('No inherited provider');
     grokChild = child.name === 'grok';
     debug.log('child.provider', 'resolve', {
       mode: 'passthrough', kind: 'agent', agent: task.definition.name,
@@ -548,15 +563,23 @@ export async function* runAgent(
       ...(tools ? { enabledTools: tools.map(t => t.name) } : {}),
     },
   );
-  const dispatchTool = opts.dispatchTool ?? (async (name: string) => {
+  const context = createSubagentContext(task.id, task.messages);
+  const hostDispatch = opts.dispatchTool ?? (async (name: string) => {
     throw new Error(`agent '${task.definition.name}' has no dispatchTool but invoked '${name}'`);
   });
+
+  let heavy: HeavyMake | undefined;
+  const dispatchTool = (name: string, args: Record<string, unknown>) => heavy
+    ? heavy.tool(signal => hostDispatch(name, args, signal))
+    : hostDispatch(name, args);
 
   // Kick off the LLM call. Callbacks push events to the queue; the
   // promise's resolution/rejection closes the queue.
   // SUBAGENT-ENCAPSULATION — 한 번의 tool loop 를 «한 걸음»으로 두고, 그 답이 «못 했다»형이면 안에서 잇는다(아래 runEncapsulated).
   // 걸음별 스트림 버퍼 — 판정 전 텍스트는 부모에게 흘리지 않는다(runEncapsulated 가 밖으로 낼 걸음만 flush).
   let stepDeltas: string[] = [];
+  const toolNames = new Set<string>();
+  let moves = 0, open = 0;   // words, tool calls and tool results so far · tools that have not answered
   const stepBuffer: SubagentStepBuffer = {
     reset: () => { const dropped = stepDeltas.join('').length; stepDeltas = []; return dropped; },
   };
@@ -564,7 +587,27 @@ export async function* runAgent(
     for (const delta of stepDeltas) queue.push({ type: 'text', delta });
     stepDeltas = [];
   };
-  const runOnce: gb.SubagentGraphBodyDeps['runOnce'] = (toolBatch, signal) => streamLLMWithTools(
+  let recoveryPolicy = opts.recovery?.policy;
+  let activeBrain: RecoveryBrain;
+  let initialBrain: RecoveryBrain | undefined;
+  let recoverySignal = task.controller.signal;
+  let bodyFailure: unknown;
+  let brain: SubagentBrain | undefined;
+  const runOnce: gb.SubagentGraphBodyDeps['runOnce'] = async (toolBatch, signal) => {
+    const toolFailures = new Map<string, SubagentFailure>();
+    const calls = new Map<string, { name: string; args: Record<string, unknown> }>();
+    let receipts = '';
+    const before = task.toolCallCount ?? 0;
+    const execute = (pick?: { model: string; provider: import('../llm.js').LLMProvider }) => {
+      const provider = pick?.provider ?? activeBrain.provider;
+      // The router names its choice before the call and a relay names the real one after it, so the last name before output counts.
+      let brain: AnsweredBrain = { provider: provider.name, model: pick?.model ?? activeBrain.model ?? provider.defaultModel ?? null };
+      const answered = () => {
+        if (!task.answeredBy?.some(b => b.provider === brain.provider && b.model === brain.model)) (task.answeredBy ??= []).push(brain);
+      };
+      stepBuffer.reset(); open = 0;
+      if (pick) debug.log('child.provider', 'resolve', { mode: 'difficulty', kind: 'agent', taskId: task.id, childProvider: pick.provider.name, childModel: pick.model });
+      return streamLLMWithTools(
     task.messages,
     {
       // ⛔⭐⭐ 빈 델타는 «에이전트 이벤트»가 아니다 — LLM 층의 «표식»이다.
@@ -582,13 +625,19 @@ export async function* runAgent(
       //        ⇒ 그건 «별개 결손»이고 이 줄이 고치지 않는다. AgentEvent 에 지움 의미가 생겨야 닫힌다.
       onText: (delta, accumulated) => {
         if (delta === '') return;
+        answered(); moves++;
+        try { opts.onActivity?.(); } catch { /* observer isolation */ }
         stepDeltas.push(delta);
         try { opts.onProgress?.({ type: 'text', accumulated }); } catch { /* observer isolation */ }
       },
       onToolCall: (call) => {
+        answered(); moves++;
+        try { opts.onActivity?.(); } catch { /* observer isolation */ }
         // 도구 호출 앞 텍스트는 걸음의 «답»이 아니라 진행 서술이다 — 순서를 지켜 바로 흘린다.
         //   붙들어 두는 것은 마지막 도구 라운드 뒤의 텍스트(= 이 걸음의 답)뿐이다.
-        flushStep();
+        flushStep(); open++;
+        calls.set(call.id, call);
+        toolNames.add(call.name);
         task.toolCallCount = (task.toolCallCount ?? 0) + 1;
         queue.push({ type: 'status', stage: 'tool' });
         const event = { type: 'tool_call' as const, id: call.id, name: call.name, args: call.args };
@@ -596,44 +645,119 @@ export async function* runAgent(
         try { opts.onProgress?.(event); } catch { /* observer isolation */ }
       },
       onToolResult: ({ id, name, result }) => {
+        const call = calls.get(id);
+        const key = `${name}:${JSON.stringify(call?.args ?? {})}`;
+        if (recoveryPolicy) receipts = `${receipts}\n${key}: ${JSON.stringify(result)}`.slice(-recoveryPolicy.receiptChars);
+        if (result && typeof result === 'object') {
+          const r = result as { exitCode?: number; error?: unknown; isError?: boolean };
+          const failed = (typeof r.exitCode === 'number' && r.exitCode !== 0) || r.error || r.isError;
+          if (failed) toolFailures.set(key, new SubagentFailure(
+            !r.error && !r.isError && /\b(?:bun|npm|pnpm|yarn) (?:run )?test\b/.test(String(call?.args.command ?? '')) ? 'test-red' : 'tool-error', `${name} failed`));
+          else toolFailures.delete(key);
+        } else toolFailures.delete(key);
+        moves++; open--;
+        try { opts.onActivity?.(); } catch { /* observer isolation */ }
         queue.push({ type: 'tool_result', id, name, result });
         queue.push({ type: 'status', stage: 'thinking' });
       },
-      dispatchTool,
+      dispatchTool: async (name, args) => {
+        if (name === CONTEXT_TOOL && !opts.exactToolCatalog) return context.dispatch(args);
+        const result = await dispatchTool(name, args);
+        return maybeImageBearingResult(result) ? result : context.truncate(result);
+      },
+      onUsage: usage => heavy?.usage(usage),
+      refuseToolCall: opts.refuseToolCall,
       toolBatch,
       // 이 걸음의 새 메시지(도구 호출·결과·답)를 이력에 이어 둔다 — 안에서 이어갈 때 앞 걸음을 잊지 않게.
-      onTurnComplete: (newMessages) => { task.messages.push(...newMessages); },
+      onHistoryChanged: (history) => { context.rebind(history); task.messages = history; },
+      onTurnComplete: (newMessages, history) => { task.messages = history ?? [...task.messages, ...newMessages]; },
     },
     {
-      model: modelResolution.model,
+      model: pick?.model ?? activeBrain.model,
+      onResolvedProvider: (name, model) => { brain = { provider: name, model }; },
       // AGENT-STEER — parent corrections join right before the child's next model request.
       drainPendingUserInput: () => drainSteerLogged(task, 'mid-run'),
-      tools,
-      signal: signal ?? task.controller.signal,
-      provider: opts.provider,
-      maxTurns: opts.maxTurns,
+      tools: tools && !opts.exactToolCatalog ? [...tools.filter(t => t.name !== CONTEXT_TOOL), contextTool] : tools,
+      sessionId: task.id,
+      contextStrategy: context.strategy,
+      signal: heavy ? AbortSignal.any([heavy.signal, signal ? AbortSignal.any([signal, recoverySignal]) : recoverySignal])
+        : signal ? AbortSignal.any([signal, recoverySignal]) : recoverySignal,
+      provider: pick?.provider ?? activeBrain.provider,
+      maxTurns: opts.maxTurns ?? recoveryPolicy?.maxTurns,
       // Match the seat turn: spill large tool results and guard serialized Codex requests.
       // OP 11-24 cache audit: a child sent >1.4M chars and consumed >600k uncached tokens.
       toolResultInlineLimitBytes: 50 * 1024,
-      requestSizeGuard: createRequestSizeGuard({ compactOptions: () => ({ sessionId: task.id, ...(modelResolution.model ? { activeModelId: modelResolution.model } : {}) }) }),
+      requestSizeGuard: { ...createRequestSizeGuard({ compactOptions: () => ({ sessionId: task.id, ...((pick?.model ?? activeBrain.model) ? { activeModelId: pick?.model ?? activeBrain.model } : {}) }) }),
+        ...(opts.exactToolCatalog ? { recoverToolOutput: undefined } : {}) },
     },
   );
+    };
+    try {
+      // A selected parent brain, or a brain chosen by recovery escalation, owns the child.
+      // Otherwise the difficulty draw (SubagentBrain) picks and retries a bad exit inside the step.
+      const text = childProvider || activeBrain !== initialBrain ? await execute()
+        : await (brain ??= new SubagentBrain(task.id, task.definition.effort, opts.brainWorld ?? liveSubagentBrainWorld())).run(execute,
+          text => !text.trim() || classifySubagentExit(text) !== 'done' || ((task.toolCallCount ?? 0) === before && isPrefaceOnly(text)),
+          () => !(signal ?? task.controller.signal).aborted && (task.toolCallCount ?? 0) === before,
+          () => {
+            if ((signal ?? task.controller.signal).aborted) throw new Error('Subagent cancelled');
+            task.messages.push({ role: 'user', content: SUBAGENT_CONTINUE_INSIDE_PROMPT });
+          });
+      if (recoveryPolicy && toolFailures.size) throw toolFailures.values().next().value;
+      if (recoveryPolicy && /^TEST(?:S)? RED\b/im.test(text)) throw new SubagentFailure('test-red', text);
+      return text;
+    } catch (error) {
+      if (receipts.length) task.messages.push({ role: 'user', content: `Completed tool receipts before interruption:\n${receipts}` });
+      // A graph node's own time limit ends that node, not the body: the walk goes on and the finished work stays.
+      if ((signal?.reason as Error | undefined)?.name !== 'TimeoutError' || recoverySignal.aborted) bodyFailure = error;
+      throw error;
+    }
+  };
+  let stepRunner: typeof runOnce = runOnce;
+  const recoverBody = () => recoverSubagent(task, activeBrain, async (brain, signal) => {
+    activeBrain = brain; recoverySignal = signal; bodyFailure = undefined; stepBuffer.reset();
+    const text = await runBody(task, stepRunner, stepBuffer, signal, opts.delivery?.open() ? opts.delivery : undefined, toolNames, () => ({ moves, running: open > 0 }));
+    if (bodyFailure) throw bodyFailure;
+    return text;
+  }, { ...opts.recovery, policy: recoveryPolicy });
   // AGENT-STEER — a correction that arrived during the child's last request (no further request to drain it)
   // becomes one more step instead of being lost: the old answer is superseded by the latest instruction.
   const runPromise = (async () => {
-    // Inherited and TOX-pinned providers bypass the graph draw. Refuse before the first model call.
-    if (grokChild) {
-      const { livePayerCurve } = await import('../kit/resource-facts/llm-mix.js');
-      if (livePayerCurve('grok') <= 0) throw new Error('Grok usage curve is closed for this subagent');
-    }
-    let text = await runBody(task, runOnce, stepBuffer);
-    while (!task.controller.signal.aborted && hasAgentSteer(task.id)) {
-      const message = buildInterjectionMessage(drainSteerLogged(task, 'after-step'), 'mid-turn', undefined, null); // a subagent's steer is not the seat's digest (no fold-once claim)
-      if (!message) break;
-      task.messages.push({ role: 'user', content: message });
-      text = await runEncapsulated(task, runOnce, stepBuffer);
-    }
-    return text;
+    task.controller.signal.throwIfAborted();
+    if (opts.checkpointId && !task.cwd) throw new Error('Checkpoint requires a dedicated cwd');
+    const checkpoint = opts.checkpointId ? new AgentCheckpoint(task, opts.checkpointId, task.cwd!, opts.resume) : undefined;
+    // Recovery attempts run their steps through the durable checkpoint boundary.
+    stepRunner = (batch, signal) => checkpoint
+      ? checkpoint.step(() => runOnce(batch, signal), signal ?? task.controller.signal)
+      : runOnce(batch, signal);
+    try {
+      if (checkpoint?.result !== undefined) return checkpoint.result;
+      if (opts.recovery) recoveryPolicy ??= loadRecoveryPolicy();
+      activeBrain = initialBrain = { provider: childProvider ?? resolveDefaultProvider(modelResolution.model), model: modelResolution.model };
+      // Inherited and TOX-pinned providers bypass the graph draw. Refuse before the first model call.
+      if (grokChild && childProvider && !opts.brainWorld) {
+        const { livePayerCurve } = await import('../kit/resource-facts/llm-mix.js');
+        if (livePayerCurve('grok') <= 0) throw new Error('Grok usage curve is closed for this subagent');
+      }
+      if (opts.heavyMake) {
+        if (task.definition.permissionMode === 'read-only' || task.definition.permissionMode === 'plan'
+          || !tools?.some(tool => tool.name === 'Bash' || tool.name === 'PtyShell'))
+          throw new Error('Heavy make requires an execution-capable agent');
+        heavy = new HeavyMake(opts.heavyMake, task.cwd ?? process.cwd(), task.controller.signal);
+        task.messages.push({ role: 'user', content: `Heavy make: edit the implementation, then repair test failures until GREEN. Always run tests with explicit file lists: ${heavy.files.join(', ')}. Preserve the patch for harvest; do not publish it yourself.` });
+        return heavy.run(() => { stepBuffer.reset(); return runOnce(undefined, heavy!.signal); },
+          text => { task.messages.push({ role: 'user', content: text }); });
+      }
+      let text = await recoverBody();
+      while (!task.controller.signal.aborted && hasAgentSteer(task.id)) {
+        const message = buildInterjectionMessage(drainSteerLogged(task, 'after-step'), 'mid-turn', undefined, null); // a subagent's steer is not the seat's digest (no fold-once claim)
+        if (!message) break;
+        task.messages.push({ role: 'user', content: message });
+        text = await recoverBody();
+      }
+      if (!task.controller.signal.aborted && !text.startsWith('[subagent incomplete')) checkpoint?.finish(text);
+      return text;
+    } finally { checkpoint?.close(); }
   })();
 
   runPromise.then(

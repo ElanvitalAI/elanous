@@ -18,7 +18,7 @@ owner_seat: RUN-DOCTOR            # ① 단일 책임자 — 그래프 body.addr
 owner_loop: loop:run-doctor@1     # supervisors primary — run-doctor agent.yaml supervises 가 이 그래프를 되찾는다
 escalation_seat: OP               # 인계 종착 — 그래프 loop.owner(예외·KPI 카드) · incident coordinator
 kpi: hand_tab_healthy
-tick_cron: '*/5 * * * *'          # 감지 주기(틱)
+tick_cron: '12,42 * * * *'         # 감지 주기(틱) — TRIGGER-CADENCE-FITS
 guardian_boundary: host-sanitize-only
 guardian_not_owner_of:            # ③ 이 그래프들은 guardian agent.yaml supervises 에 있으면 안 된다
   - hand-tab-health

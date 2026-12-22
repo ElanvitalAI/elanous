@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { defaultLandDeps } from '../../cli/land-graph-cli.js';
+import { liveGreenDir } from '../../commitment/pregate-receipt-dir.js';
 import { localGitLatestPath } from '../../kit/gh-governor/open-pr-snapshot.js';
 import { findSameHeadPregateReceipt, writePregateReceipt } from '../../kit/receipt/index.js';
 import { landMergeLocked, livePaths, resolveCars } from './live.js';
@@ -41,7 +42,7 @@ export async function exerciseSameHeadRetry(root: string) {
     reviewHold: () => ({ admit: true, via: 'clear', why: 'fixture review' }) });
   const resolve = () => resolveCars([1], paths, deps, undefined, () => null);
   const before = await resolve();
-  const dir = join(root, 'RES', 'evidence', 'PREGATE-GREEN', `1-${head.slice(0, 12)}-fixture`);
+  const dir = join(liveGreenDir(root, {}), `1-${head.slice(0, 12)}-fixture`);
   const mark = { pr: 1, head, host: 'fixture', status: 'LIGHT_PASS_NOT_FULL_GATE' };
   writePregateReceipt(dir, { ...mark, focused: ['a.test.ts'], steps: [{ name: 'focused', exit: 0 }],
     security: { scanned: true, status: 'CLEAR', candidates: [] } }, mark);

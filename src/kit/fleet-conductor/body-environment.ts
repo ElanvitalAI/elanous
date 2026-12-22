@@ -1,0 +1,58 @@
+// BODY-ENVIRONMENT-ERROR (12-22: 24 subagent goals and 4 child harness goals ran against a fake brain or a refused boot and were read as
+// goal failures). An environment error means the body never had what it needs to try the goal: no attempt is spent, the goal waits, it
+// is outside every success rate, and a body whose last runs all ended this way gets no further batch until one goal proves it again.
+import { noChange } from './harvest-outcomes.js';
+import { brainPairRefusal } from '../../worker/fleet-capsule-brain.js';
+import type { BatchRow } from './graph-nodes.js';
+import type { BatchEnvelopeLite, FleetConductorPolicy } from './index.js';
+import type { ExecutionPath } from './execution-yield.js';
+import type { UniverseCapture } from '../../worker/remote-universe.js';
+
+/** The first word of every refusal this check writes; `environment.patterns` reads it back. */
+export const ENVIRONMENT_REFUSAL = 'environment: real work would run with a fake brain or in a test universe';
+
+export const BRAIN_PAIR_REFUSAL = 'environment: the model and the provider name two different brains';
+
+/** Before any body starts on a pad — mission, child harness and subagent run these same lines in the shell that starts them. */
+export const BODY_ENVIRONMENT_GUARD = [
+  'if [ "${ELANOUS_LLM_MODE:-}" = fake ] || [ "${ELANOUS_TEST_FAKE_LLM:-}" = 1 ] || [ "${ELANOUS_SIM_UNIVERSE:-}" = 1 ] || [ -n "${ELANOUS_REMOTE_UNIVERSE:-}" ]; then',
+  `  echo "${ENVIRONMENT_REFUSAL}" >&2; exit 1`, 'fi'].join('\n');
+
+/** The same rule on HQ, before the pad is touched: a production dispatch never leaves in a universe that pins the fake brain. */
+export function dispatchRefusal(universe: UniverseCapture, env: Readonly<Record<string, string>>): string | null {
+  if (env.ELANOUS_CAPSULE_PROD_DISPATCH !== '1') return null;
+  if (universe.stamp.kind !== 'prod') return `${ENVIRONMENT_REFUSAL} (${universe.stamp.kind})`;
+  const pair = brainPairRefusal(env);
+  return pair ? `${BRAIN_PAIR_REFUSAL}: ${pair}` : null;
+}
+
+/** goal → why, for the goals of a finished batch that never had a working environment. */
+export function environmentErrors(b: BatchRow, died: string | null, envelopes: readonly BatchEnvelopeLite[], p: FleetConductorPolicy['environment']): Map<string, string> {
+  const match = (text: string) => p.patterns.find(r => r.test(text))?.exec(text)?.[0];
+  const dead = died === null ? undefined : match(died);
+  if (dead) return new Map(b.goals.map(id => [id, dead]));
+  const own = envelopes.filter(e => b.goals.includes(e.id));
+  // Several goals that all ended at once with nothing changed say something about the body, not about each goal.
+  const burst = b.goals.length >= p.burstGoals && b.goals.every(id => own.some(e => e.id === id && noChange(e)
+    && typeof e.measurement?.minutes === 'number' && e.measurement.minutes < p.burstMinutes));
+  return new Map(own.flatMap(e => {
+    const why = e.state === 'done' ? undefined : match(e.summary) ?? (burst ? `all ${b.goals.length} goals ended within ${p.burstMinutes} min without a change` : undefined);
+    return why ? [[e.id, why] as const] : [];
+  }));
+}
+
+/** held = this body gets no batch now · probe = the hold is over, one goal may prove the body again · open = place as usual. */
+export function bodyGate(batches: readonly BatchRow[], path: ExecutionPath, now: Date, p: FleetConductorPolicy['environment']): 'open' | 'probe' | 'held' {
+  const own = batches.filter(b => b.executionPath === path && !b.gateway);
+  const ended = own.filter(b => b.finishedAt && b.outcomes?.length).sort((a, b) => b.finishedAt!.localeCompare(a.finishedAt!));
+  let streak = 0;
+  for (const b of ended) {
+    if (!b.outcomes!.every(o => o.class === 'environment')) break;
+    streak += b.outcomes!.length;
+    if (streak >= p.burstGoals) break;
+  }
+  if (streak < p.burstGoals) return 'open';
+  const last = ended[0]!.finishedAt!;
+  if (now.getTime() - Date.parse(last) < p.holdMin * 60_000) return 'held';
+  return own.some(b => b.state === 'placed' && b.at > last) ? 'held' : 'probe';
+}

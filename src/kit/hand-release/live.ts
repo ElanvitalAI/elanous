@@ -3,16 +3,17 @@
 // Every live dep touches only the hand's own things: its board claim (compare-and-swap), its seat folder's worktrees, processes
 // whose cwd is inside those worktrees (exact PID · never self or an ancestor), and mail addressed to it.
 import { closeCellBlock } from '../work-pull/block-close.js';
-import { appendFileSync, existsSync, mkdirSync, readdirSync } from 'node:fs';
+import { appendFileSync, lstatSync, mkdirSync, readdirSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { elanousStateRoot } from '../../autopilot/state-paths.js';
-import { effectiveInstanceRoot } from '../../instance/resolve.js';
+import { stateDirSourceForChild } from '../../agent/identity-env.js';
+import { effectiveInstanceRoot, prodInstanceRoot } from '../../instance/resolve.js';
 import { recordFact } from '../../fed-state/ledger.js';
 import {
   formatReleaseClaim, loadHandReleasePolicy, releaseHand, releaseHeldBoards,
   type HandBlockRow, type HandMail, type HandReleaseDeps, type HandReleaseEvent, type HandReleasePolicy, type HandReleaseReport,
 } from './index.js';
-import { archiveWorktree, findWorktrees, removeLinkedWorktree } from './worktrees.js';
+import { archiveWorktree, findWorktrees, removeLinkedWorktree, trustedHandDir } from './worktrees.js';
 import { processesUnder, stopPid } from './processes.js';
 
 export { archiveWorktree, findWorktrees, removeLinkedWorktree, trustedHandDir, worktreeBranchFromFiles, type FindWorktreesOpts } from './worktrees.js';
@@ -33,7 +34,15 @@ export function liveHandReleaseDeps(policy: HandReleasePolicy, opts: { version?:
   const req = <T>(p: string): T => require(p) as T;
   const checklist = req<typeof import('../../release-loop/checklist.js')>('../../release-loop/checklist.js');
   const version = opts.version ?? req<typeof import('../../release-loop/working-version.js')>('../../release-loop/working-version.js').liveWorkingVersion().version;
-  const seatStateRoot = opts.seatStateRoot ?? req<typeof import('../../knowledge/docs-roots.js')>('../../knowledge/docs-roots.js').defaultSeatStateRoot();
+  const { defaultSeatStateRoot } = req<typeof import('../../knowledge/docs-roots.js')>('../../knowledge/docs-roots.js');
+  const instance = effectiveInstanceRoot();
+  const prod = prodInstanceRoot();
+  const seatStateRoot = opts.seatStateRoot ?? defaultSeatStateRoot(instance === prod ? process.env : { ELANOUS_STATE_DIR: instance, ELANOUS_STATE_DIR_SOURCE: stateDirSourceForChild(instance) });
+  const seatRoots = new Set([join(dirname(seatStateRoot), policy.seatsDir)]);
+  // A production state stamp masks HQ. Never widen an isolated or explicitly supplied root.
+  if (!opts.seatStateRoot && instance === prod && dirname(seatStateRoot) === prod) {
+    seatRoots.add(join(dirname(defaultSeatStateRoot({})), policy.seatsDir));
+  }
   const msg = req<typeof import('../../msg/msg-store.js')>('../../msg/msg-store.js');
   // HAND-RELEASE-MULTI-BOARD ① — every board the ritual reads: the one it was called for, the working board, every
   // scheduled board (releaseHeldBoards · liveCellBoard already walks the same boards for the version resolution).
@@ -95,10 +104,8 @@ export function liveHandReleaseDeps(policy: HandReleasePolicy, opts: { version?:
       if (owner && canon(owner) !== canon(seat)) return owner;
       return req<typeof import('../../msg/hand-raise-ladder.js')>('../../msg/hand-raise-ladder.js').loadFederationLadder().parentOf(seat);
     },
-    // HAND-RELEASE ③ — the seat folder sits beside seat-state. A remote hand's defaultSeatStateRoot is
-    // ~/.elanous/seat-state, whose parent has no seats/ — that ENOENT made reset=unknown. Prefer the folder that
-    // exists; the HQ root is defaultSeatStateRoot() with isolation off (already the registry path, no new literal).
     seatDir: (seat) => {
+      if (seat.includes('/') || seat.includes('\\')) throw new Error('invalid hand folder name');
       const reg = req<typeof import('../../loops/seat-registry.js')>('../../loops/seat-registry.js');
       const read = reg.readSeatRegistry(reg.seatRegistryPath(seatStateRoot));
       const row = read.status === 'ready' && read.registry.seats.find(r => r.address === seat);
@@ -111,13 +118,25 @@ export function liveHandReleaseDeps(policy: HandReleasePolicy, opts: { version?:
         remote.set(dir, remoteInventory(f, false));
         return dir;
       }
-      const beside = join(dirname(seatStateRoot), policy.seatsDir, seat);
-      if (existsSync(dirname(beside))) return beside;
-      const docs = req<typeof import('../../knowledge/docs-roots.js')>('../../knowledge/docs-roots.js');
-      const hq = join(dirname(docs.defaultSeatStateRoot()), policy.seatsDir, seat);
-      return existsSync(dirname(hq)) ? hq : beside;
+      for (const root of seatRoots) {
+        // Only the seat folder itself being absent permits fallback; a broken or unreadable parent `seats` link must throw.
+        if (!lstatSync(root, { throwIfNoEntry: false })) continue;
+        if (!statSync(root).isDirectory()) throw new Error(`seats root ${root} is not a directory`);
+        const dir = join(root, seat);
+        // Only absence permits fallback. A link or an unreadable folder must fail closed.
+        if (!lstatSync(dir, { throwIfNoEntry: false })) continue;
+        trustedHandDir(dir, root);
+        return dir;
+      }
+      throw new Error(`no seat directory for ${seat} under ${[...seatRoots].join(' or ')}`);
     },
-    worktrees: (dir) => remote.get(dir)?.trees.map(t => ({ ...t, remote: true as const })) ?? findWorktrees(dir, policy.worktreeDepth, join(dirname(seatStateRoot), policy.seatsDir)),
+    worktrees: (dir) => {
+      const remoteTrees = remote.get(dir)?.trees.map(t => ({ ...t, remote: true as const }));
+      if (remoteTrees) return remoteTrees;
+      const root = dirname(dir);
+      if (!seatRoots.has(root)) throw new Error('untrusted seats root');
+      return findWorktrees(dir, policy.worktreeDepth, root);
+    },
     archive: (wt, branch) => archiveWorktree(wt, branch, `hand-release: kept unsaved work (${branch})`),
     removeWorktree: removeLinkedWorktree,
     processesUnder: (roots) => processesUnder(roots),

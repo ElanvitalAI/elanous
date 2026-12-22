@@ -1,5 +1,6 @@
 import type { InProcessHandlerContext } from '../graph-runner/in-process-registry.js';
 import type { DecomposeGoal, DecomposePlan, FleetDecomposePolicy, SizeVerdict, SubCell } from './fleet-decompose.js';
+import type { CarriedCell } from '../kit/fleet-conductor/split-harvest.js';
 import type { MapReducePolicy } from './map-reduce.js';
 import type { SubagentScaleOutPolicy } from './subagent-scale-out.js';
 
@@ -23,7 +24,7 @@ export interface FleetDecomposePorts {
   readonly pastFailures: (cellId: string) => number;
   /** The brain layer: one completion (system, user) → text. */
   readonly llm: (system: string, user: string) => Promise<string>;
-  readonly register: (sub: SubCell, parent: DecomposeGoal, plan: DecomposePlan) => Promise<{ ok: boolean; detail: string }>;
+  readonly register: (sub: SubCell, parent: DecomposeGoal, plan: DecomposePlan) => Promise<{ ok: boolean; detail: string; cell?: CarriedCell }>;
   readonly runSubCell: (sub: SubCell, attempt: number, parent: DecomposeGoal, plan: DecomposePlan) => Promise<{ ok: boolean; pr: number | null; summary: string }>;
   readonly onInfraRetry?: (sub: string, cause: string) => void;
   readonly verifyParent: (parent: DecomposeGoal, prs: Readonly<Record<string, number | null>>) => Promise<{ verdict: 'pass' | 'fail' | 'unverified'; detail: string }>;

@@ -1,0 +1,31 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-ACP-HAND-FAILURE-CLASS-POOL-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-ACP-HAND-FAILURE-CLASS-POOL-PROOF.ts
+  - id: ACP-HAND-SERVER-NOT-AUTH
+    module: src/ux-sim/sim-world/supervisors/GOAL-ACP-HAND-FAILURE-CLASS-POOL-PROOF.ts
+  - id: ACP-HAND-LOGIN
+    module: src/ux-sim/sim-world/supervisors/GOAL-ACP-HAND-FAILURE-CLASS-POOL-PROOF.ts
+  - id: ACP-HAND-EXPIRED
+    module: src/ux-sim/sim-world/supervisors/GOAL-ACP-HAND-FAILURE-CLASS-POOL-PROOF.ts
+  - id: ACP-HAND-UNAUTHORIZED
+    module: src/ux-sim/sim-world/supervisors/GOAL-ACP-HAND-FAILURE-CLASS-POOL-PROOF.ts
+  - id: ACP-HAND-POOL-REROUTE
+    module: src/ux-sim/sim-world/supervisors/GOAL-ACP-HAND-FAILURE-CLASS-POOL-PROOF.ts
+  - id: ACP-HAND-TIMEOUT
+    module: src/ux-sim/sim-world/supervisors/GOAL-ACP-HAND-FAILURE-CLASS-POOL-PROOF.ts
+  - id: ACP-HAND-PROTOCOL
+    module: src/ux-sim/sim-world/supervisors/GOAL-ACP-HAND-FAILURE-CLASS-POOL-PROOF.ts
+  - id: ACP-HAND-GATEKEEPER
+    module: src/ux-sim/sim-world/supervisors/GOAL-ACP-HAND-FAILURE-CLASS-POOL-PROOF.ts
+  - id: ACP-HAND-REFUSAL
+    module: src/ux-sim/sim-world/supervisors/GOAL-ACP-HAND-FAILURE-CLASS-POOL-PROOF.ts
+  - id: ACP-HAND-TURN-CAP
+    module: src/ux-sim/sim-world/supervisors/GOAL-ACP-HAND-FAILURE-CLASS-POOL-PROOF.ts
+  - id: ACP-HAND-TOKEN-CAP
+    module: src/ux-sim/sim-world/supervisors/GOAL-ACP-HAND-FAILURE-CLASS-POOL-PROOF.ts
+  - id: ACP-HAND-ZERO-TOOLS
+    module: src/ux-sim/sim-world/supervisors/GOAL-ACP-HAND-FAILURE-CLASS-POOL-PROOF.ts
+  - id: ACP-HAND-TEXT-ONLY
+    module: src/ux-sim/sim-world/supervisors/GOAL-ACP-HAND-FAILURE-CLASS-POOL-PROOF.ts

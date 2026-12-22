@@ -1,0 +1,16 @@
+schema: 1
+# One identical fixture, prompt and budget per task across every arm.
+arms: [Elanous, Aside, ego]
+timeoutMs: 120000
+# Each check is evaluated against the fixture's final state by the operator.
+tasks:
+  - { id: navigate, goal: 'Open the supplied page', check: 'Expected page title is visible' }
+  - { id: search, goal: 'Find the supplied catalog item', check: 'Exact item identifier is returned' }
+  - { id: extract, goal: 'Extract the three listed prices', check: 'All three values match the fixture' }
+  - { id: form, goal: 'Fill and submit the supplied contact form', check: 'Saved record matches every supplied field' }
+  - { id: select, goal: 'Choose the supplied country and date', check: 'Both controls retain the requested values' }
+  - { id: tabs, goal: 'Compare the two supplied pages', check: 'Both page identifiers and the price difference match' }
+  - { id: pagination, goal: 'Find the item on the next catalog page', check: 'Exact item identifier is returned' }
+  - { id: upload, goal: 'Upload the supplied fixture file', check: 'Uploaded filename and byte count match' }
+  - { id: download, goal: 'Download the supplied report', check: 'Downloaded contents match the fixture' }
+  - { id: recovery, goal: 'Complete the form after one injected stale-element error', check: 'Exactly one correct record is saved' }

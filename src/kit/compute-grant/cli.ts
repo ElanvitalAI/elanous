@@ -1,3 +1,4 @@
+import { OrgCodeBatches } from './org-batch.js';
 // kit/compute-grant — `eln grant …`. Sharer: create · share · list · usage · revoke · serve. Seat holder: redeem · me · run.
 // 🔗 내부 문서 `COMPUTE-GRANT` §5
 import { desktopFeed, formatVersions, type FeedFetch } from './desktop-hint.js';
@@ -906,9 +907,32 @@ export function registerGrantCommands(program: Command): void {
       out(done ? `resumed grant ${grantId}` : 'nothing to resume (unknown, active or revoked)');
     });
 
+  g.command('device-key').description('Create a DPAPI-held worker key; print its public key for HQ enrollment')
+    .action(async () => { out((await import('./worker-device.js')).deviceIdentity().publicKey); });
+  g.command('device-worker <host> <base>').option('--install-logon', 'Keep the worker running after user logon')
+    .action(async (host: string, base: string, opts: { installLogon?: boolean }) => {
+      if (process.platform !== 'win32') throw Error('Owned workers require Windows');
+      if (opts.installLogon) {
+        const { installWindowsLogonTask, resolveWindowsDaemonCommand } = await import('../../nexus/install/windows-logon.js');
+        const { workerPolicy } = await import('./worker-local.js');
+        const command = [...resolveWindowsDaemonCommand().slice(0, 2), 'grant', 'device-worker', host, base];
+        out(JSON.stringify(await installWindowsLogonTask({ taskName: workerPolicy().task_name, command })));
+      } else while (true) {
+        try { await (await import('./spot-cell.js')).runSpotHeartbeat(base, base + '/v1/spot/nonce', fetch, { deviceHost: host }); }
+        catch {
+          (await import('../../debug/log.js')).debug.log('worker.device', 'disconnected', { host });
+          process.stderr.write('Worker disconnected; retrying enrollment heartbeat.\n');
+        }
+        await Bun.sleep(loadGrantPolicy().spot!.heartbeat);
+      }
+    });
+  g.command('spot-user-data <base>').description('Render signed turnkey cloud user-data')
+    .action(async (base: string) => { out((await import('./spot-bootstrap.js')).spotUserData(base)); });
   g.command('spot-cell <base> <nonce>').description('Start the outbound AWS spot heartbeat')
-    .action(async (base: string, nonce: string) => (await import('./spot-cell.js')).runSpotHeartbeat(base, nonce));
-  g.command('spot <action> [instance]').description('Relay-local spot control (expect from stdin, status, revoke, revoke-all)')
+    .option('--ready-deadline <epochMs>', 'Bootstrap readiness deadline')
+    .option('--turnkey', 'Require scoped credentials and pinned runtime readiness')
+    .action(async (base: string, nonce: string, opts: { turnkey?: boolean; readyDeadline?: string }) => (await import('./spot-cell.js')).runSpotHeartbeat(base, nonce, fetch, { turnkey: !!opts.turnkey, ...(opts.readyDeadline ? { readyDeadline: Number(opts.readyDeadline) } : {}) }));
+  g.command('spot <action> [instance]').description('Relay-local spot control (expect/enroll from stdin, status, revoke, revoke-all)')
     .action(async (action: string, instance?: string) => {
       const store = openStore();
       try {
@@ -921,10 +945,19 @@ export function registerGrantCommands(program: Command): void {
         if (['enqueue', 'result', 'event', 'demand'].includes(action)) {
           const { spotJobs, pullPolicy } = await import('./spot-jobs.js');
           out(JSON.stringify(spotJobs(store.db, pullPolicy(p)).admin(action, JSON.parse(await Bun.stdin.text()))));
+        } else if (action === 'enroll' && instance) {
+          const { enrollDevice } = await import('./worker-device.js');
+          enrollDevice(store.db, p, instance, await Bun.stdin.text());
         } else if (action === 'expect') expectSpot(store.db, p, JSON.parse(await Bun.stdin.text()));
         else if (action === 'status' && instance) out(JSON.stringify(spotStatus(store.db, p, instance)));
         else throw Error('Expected expect, status <instance>, revoke <instance> or revoke-all');
       } finally { store.close(); }
+    });
+  g.command('bind-org <grant> <org>').description('Bind an unused server-defined grant to an organization')
+    .action((grant: string, org: string) => {
+      const store = openStore();
+      try { new OrgCodeBatches(store, () => { throw new Error('Not needed for server binding'); }).bind(grant, org); }
+      finally { store.close(); }
     });
   g.command('serve').description('Run the relay on this machine (holds the key · runs jobs for seat holders)')
     .option('--bind <addr>').option('--port <n>')
@@ -939,7 +972,10 @@ export function registerGrantCommands(program: Command): void {
       // GRANT-CLASS-LLM-ALL-TOOLS — `/llm/<surface>/…` for `delivery: relay` grants (seat token in · seat key only in this memory)
       const llm = makeLlmRelay({ store, policy: () => policy, llmKeysFor: (grant) => llmKeysClientFor(policy, grant), record });
       const { relayUrlHere } = await import('../../llm/brain-relay/serve-facts.js');
+      const { createMemberStore } = await import('../../nexus/members/member-store.js');
+      let orgMembers: ReturnType<typeof createMemberStore> | undefined;
       const relay = makeGrantRelay({
+        orgMembers: () => orgMembers ??= createMemberStore(),
         spot: { url: relayUrlHere, token: async () => (await getSecretAsync('brain-relay')) ?? null },
         store, policy: () => policy, adapters: { runpod: runpodAdapter(), meshy: meshyAdapter(), higgsfield: higgsfieldAdapter(), 'runpod-serverless': runpodServerlessAdapter({ host: policy.runpodServerlessHost }) }, llm,
         keyFor: async (grant) => (await getSecretAsync(grant.secret_ref)) ?? null,

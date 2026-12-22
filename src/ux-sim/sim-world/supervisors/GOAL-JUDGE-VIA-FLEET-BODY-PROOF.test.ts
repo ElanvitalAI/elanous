@@ -1,9 +1,12 @@
+import { opsNumber } from '../../../kit/ops-values/reader.js';
+import { liveWriteRows } from '../../../kit/host-readiness/live.js';
+import { resetResourceFactsCache } from '../../../kit/resource-facts/facts.js';
 import { writeHostFacts } from '../../../guardian-agent/hosts.js';
 import { expect, spyOn, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { sceneTransportPending, collect, finish, submit, type Job } from '../../../kit/gate-desk/index.js';
+import { sceneTransportPending, cancel, collect, finish, submit, type Job } from '../../../kit/gate-desk/index.js';
 import { liveDeskStore, liveDispatch, loadJobKinds, runJobOnce } from '../../../kit/gate-desk/live.js';
 import { butlerHome, fileMemory } from '../../../judge-butler/memory.js';
 import { createPrFactsPort } from '../../../kit/pr-facts/port.js';
@@ -32,7 +35,7 @@ test('GOAL-JUDGE-VIA-FLEET-BODY-PROOF · fleet-only room, interrupted worker, fr
     const bodies = Array.from({ length: 10 }, (_, i) => ({ host: 'body-' + i, free: 1 }));
     for (const { host } of bodies) {
       const result = writeHost({ op: 'add', host, by: 'GUARDIAN', health: 'ready', reason: 'synthetic admission',
-        addTags: ['role:hand', 'capability:userns'] }, { ledgerPath, now: new Date(now) });
+        addTags: ['role:hand', 'capability:userns'] }, { ledgerPath, now: new Date(now - 1) });
       expect(result.result).toBe('applied');
     }
     writeHostFacts(bodies.map(({host}) => ({ host, reachable: true, ncpu: 16, load1: 1, memAvailGb: 32, diskFreeMb: 60000 })), new Date(now), ledgerPath);
@@ -78,8 +81,17 @@ test('GOAL-JUDGE-VIA-FLEET-BODY-PROOF · fleet-only room, interrupted worker, fr
       if (i % 2) submit(store, kinds, { by, kind: 'e4-evidence', params: { cell, build: head, version: 'test' } }, now);
       else submit(store, kinds, { by, kind: 'sim-scene', params: { cell, review_fleet: '1', world: 'worker', scene: 'RTU-CACHE-LRU', pr: '1', head } }, now);
     }
+    // HEAL-SANITY-ACTS (#49233): a declared tag cannot replace a fresh probe.
+    expect(liveDispatch(root, now, boundary).running).toBe(0);
+    expect(liveWriteRows(bodies.map(({ host }) => ({ host, row: {
+      at: new Date(now).toISOString(), verdict: 'ready' as const, passed: ['base', 'userns', 'git_identity', 'gh', 'codex', 'work_tree', 'eln_version'], failed: [],
+      reason: 'synthetic hand readiness probes',
+    } })), ledgerPath, new Date(now))).toBe(bodies.length);
+    resetResourceFactsCache();
     const report = liveDispatch(root, now, boundary);
-    expect(report.running).toBe(8);
+    // STAGE-ELASTIC-JUDGE-FLEET-SHARE (#49532): demand fills the measured room.
+    expect(report.running).toBe(bodies.length);
+    expect(new Set(report.launched.map(j => j.host))).toEqual(new Set(bodies.map(b => b.host)));
     expect(new Set(report.launched.map(j => j.kind))).toEqual(new Set(['e4-evidence', 'sim-scene']));
     expect(report.launched.every(j => j.host?.startsWith('body-'))).toBe(true);
     expect(liveDispatch(root, now, boundary).launched).toHaveLength(0);
@@ -94,12 +106,20 @@ test('GOAL-JUDGE-VIA-FLEET-BODY-PROOF · fleet-only room, interrupted worker, fr
       const judge = snapshot.stages.judge!;
       return { judge, extra: demandExtra({ stages: { judge } }, loadSpotPolicy())?.extra };
     };
-    // NORMAL phase on the 300-cell contract fixture.
+    // Aged demand saturates the configured ceiling, independently of available bodies.
     const full = demand(queue);
     expect(full.judge.queueDepth).toBe(300);
     expect(full.judge.oldestAgeMin).toBe(299);
-    expect(full.judge.cap).toBe(8);
-    expect(full.extra).toBe(8);
+    expect(full.judge.cap).toBe(opsNumber('stage-slots.yaml#judge_evidence.max_bodies', root));
+    expect(full.judge.cap).toBeGreaterThan(bodies.length);
+    expect(full.judge.localRoom).toBe(0);
+    expect(full.extra).toBe(full.judge.cap);
+    // #49852: queued desk work remains demand even with an empty/stale butler snapshot.
+    const withoutSnapshot = demand([]);
+    expect(withoutSnapshot.extra).toBeGreaterThanOrEqual(opsNumber('stage-slots.yaml#judge_evidence.start', root));
+    expect(demand(queue, now - 86_400_000).extra).toBe(withoutSnapshot.extra);
+    for (const job of store.list()) cancel(store, job.key, now);
+    expect(store.list().some(j => j.status === 'queued' || j.status === 'running')).toBe(false);
     expect(demand([]).extra).toBe(0);
     expect(demand(queue, now - 86_400_000).extra).toBe(0);
   } finally {

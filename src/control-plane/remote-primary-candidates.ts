@@ -1,5 +1,6 @@
 import { debug } from '../debug/log.js';
 
+export type PrimaryFetch = (url: string, init: RequestInit) => Promise<Response>;
 export interface RemotePrimaryCandidate { machine: string; url: string; token: string; egressIp?: string }
 export type RemotePrimarySelection =
   | { kind: 'present'; holder: string; generation: number; url: string }
@@ -26,7 +27,7 @@ export function validateRemotePrimaryCandidates(candidates: readonly RemotePrima
 }
 
 /** Re-read all candidate advertisements for every write; never fall back to a stale URL. */
-export async function selectRemotePrimary(candidates: readonly RemotePrimaryCandidate[], fetcher: typeof fetch = fetch,
+export async function selectRemotePrimary(candidates: readonly RemotePrimaryCandidate[], fetcher: PrimaryFetch = fetch,
   minimumGeneration = 0): Promise<RemotePrimarySelection> {
   const checked = validateRemotePrimaryCandidates(candidates);
   const serving = (await Promise.all(checked.map(async candidate => {

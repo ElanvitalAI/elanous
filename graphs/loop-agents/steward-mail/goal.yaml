@@ -26,6 +26,7 @@ rights:
   actions:
     - answer
     - delegate
+    - forward
     - brief
     - fold
     - close
@@ -77,6 +78,7 @@ policies:
   info_consume_after_min: 120
   thread_classify_budget_sec: 75
   thread_delegate_budget_sec: 15
+  hand_ask_due_min: 60
   thread_delegate_items_max: 40
   thread_delegate_lag_target_min: 15
   thread_calibrate_lag_target_min: 70
@@ -104,6 +106,7 @@ authority:
   executes:
     - answer
     - delegate
+    - forward
     - brief
     - fold
     - close
@@ -112,6 +115,7 @@ authority:
   undo:
     answer: reopen
     delegate: reopen
+    forward: observe-only
     brief: reopen
     fold: reopen
     close: reopen

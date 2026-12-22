@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SUBAGENT-ASKED-BRAIN-L0": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Subagents without a folder are handed the provider and model their goal asked for, or refused."
+    },
+    "fleet/SUBAGENT-ASKED-BRAIN-L2B": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Code subagents are handed the provider and model their goal asked for, or refused."
+    }
+  }
+}

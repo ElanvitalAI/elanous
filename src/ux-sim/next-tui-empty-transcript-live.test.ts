@@ -26,9 +26,10 @@ test("next TUI PTY boots without the empty transcript placeholder and keeps the 
     // and cursor keep their places: the draft sits on the composer row and the placeholder is that single row.
     const draftLines = draft.split("\n");
     expect(draftLines.map((line) => line.trim()).filter((line) => line === "No chat history")).toEqual(["No chat history"]);
-    expect(draftLines.at(-2)?.trimEnd()).toBe("❯ x");
+    // TUI-STATUS-3ROW v1 (#40004) added a 2nd footer row below the cwd/build row, so the composer sits at -3.
+    expect(draftLines.at(-3)?.trimEnd()).toBe("❯ x");
     expect(receipt.exitCode).toBe(0);
-    console.log("next TUI empty transcript PTY:", JSON.stringify({ host: receipt.actualHost, rows: receipt.rows, cols: receipt.cols, bootHidesEmpty: !boot.includes("No chat history"), draftOnComposer: draft.split("\n").at(-2)?.trimEnd() === "❯ x", exitCode: receipt.exitCode }));
+    console.log("next TUI empty transcript PTY:", JSON.stringify({ host: receipt.actualHost, rows: receipt.rows, cols: receipt.cols, bootHidesEmpty: !boot.includes("No chat history"), draftOnComposer: draft.split("\n").at(-3)?.trimEnd() === "❯ x", exitCode: receipt.exitCode }));
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

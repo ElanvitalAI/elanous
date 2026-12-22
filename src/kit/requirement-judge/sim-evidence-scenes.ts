@@ -117,6 +117,11 @@ export function simWorldScenes(world: string): ReadonlySet<string> | undefined {
   return registeredScenes().byWorld.get(world);
 }
 
+/** Every world with a loadable pack. */
+export function simWorldNames(): readonly string[] {
+  return [...registeredScenes().byWorld.keys()];
+}
+
 /** JUDGE-C0-BUILD-SIM-DEVICE-UNSETTLEABLE (대표 OP 12-12 정본): the reserved scene id of a contract's C0 «build sim device <device>» row. */
 export const DEVICE_SCENE = 'BUILD-SIM-DEVICE';
 /** Is `world/scene` registered — keyed by the PAIR (one scene id lives in several worlds: BUILD-SIM-DEVICE in desktop·op·ops·

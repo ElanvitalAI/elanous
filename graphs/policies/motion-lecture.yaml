@@ -1,0 +1,5 @@
+version: 1
+min_chapters: 5
+subtitle_tolerance_s: 0.5
+max_duration_s: 14400
+max_events: 20000

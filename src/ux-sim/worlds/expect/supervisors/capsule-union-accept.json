@@ -1,0 +1,45 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CAPSULE-UNION-LIVE-ACCEPT-AND-PACK-PROOF": {
+      "expect": "green",
+      "reason": "Three spots produce CODE slices; captain merges and obtains exactly one normal landing receipt after cheap checks.",
+      "greenSince": "2026-12-21 union acceptance"
+    },
+    "supervisors/GOAL-CAPSULE-UNION-LIVE-ACCEPT-AND-PACK-RECLAIM": {
+      "expect": "green",
+      "reason": "Mid-slice reclaim fences the lost host before retry; one PR is accepted.",
+      "greenSince": "2026-12-21 union acceptance"
+    },
+    "supervisors/GOAL-CAPSULE-UNION-LIVE-ACCEPT-AND-PACK-VERIFY": {
+      "expect": "green",
+      "reason": "Failed verification selects the next brain rung before accepting one PR.",
+      "greenSince": "2026-12-21 union acceptance"
+    },
+    "supervisors/GOAL-CAPSULE-UNION-LIVE-ACCEPT-AND-PACK-QUEUE": {
+      "expect": "green",
+      "reason": "No capacity queues without dispatch or publication.",
+      "greenSince": "2026-12-21 union acceptance"
+    },
+    "supervisors/GOAL-CAPSULE-UNION-LIVE-ACCEPT-AND-PACK-CHEAP-RED": {
+      "expect": "green",
+      "reason": "Red cheap checks prevent landing.",
+      "greenSince": "2026-12-21 union acceptance"
+    },
+    "supervisors/GOAL-CAPSULE-UNION-LIVE-ACCEPT-AND-PACK-STALE-HEAD": {
+      "expect": "green",
+      "reason": "Changed PR head prevents landing.",
+      "greenSince": "2026-12-21 union acceptance"
+    },
+    "supervisors/GOAL-CAPSULE-UNION-LIVE-ACCEPT-AND-PACK-BAD-RECEIPT": {
+      "expect": "green",
+      "reason": "Mismatched merge receipt cannot claim acceptance.",
+      "greenSince": "2026-12-21 union acceptance"
+    },
+    "supervisors/GOAL-CAPSULE-UNION-LIVE-ACCEPT-AND-PACK-PR-ONLY": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A union that does not own the landing ends as PASS at its open PR and never starts the train."
+    }
+  }
+}

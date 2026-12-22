@@ -3,10 +3,12 @@
 // stayed `placed` on hosts the guardian had already reclaimed, a harvest that shipped four branches died at its 600 s bound before its
 // one ledger save (the lock then held 30 min), and every «no slots» refusal burned an attempt of all six goals.
 import { describe, expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { readBatchOutcome, readBatchScript } from './batch-read.js';
 import { loadFleetConductorPolicy, nodeAutopsy, nodeHarvest, nodePlace, nodeRoute, readLedger, takeLock, type ConductorPorts } from './graph-nodes.js';
+import { conductorTestDir } from './conductor-test-dir.js';
 import { classifyEnvelope } from './index.js';
 
 const policy = loadFleetConductorPolicy();
@@ -21,7 +23,7 @@ const events = (dir: string) => readFileSync(join(dir, 'events.jsonl'), 'utf8').
 
 describe('FLEET-UNCLASSIFIED-RECLASSIFY', () => {
   test('GOAL-LAND-REPAIR-45887-PROOF: autopsy retries a brain supply failure and route recovers an existing card', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'fc-brain-supply-'));
+    const dir = conductorTestDir('fc-brain-supply-');
     try {
       const goals = {
         fresh: row('fresh', { status: 'autopsy', summary: 'brain supply: no brain supplied for code (fleet-batch · capsule)' }),
@@ -58,7 +60,7 @@ describe('FLEET-UNCLASSIFIED-RECLASSIFY', () => {
   });
 
   test('route: gone repair targets dropped · retry classes routed again (≤ recard_per_tick) · a person\'s class named, still carded', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'fc-reclass-'));
+    const dir = conductorTestDir('fc-reclass-');
     try {
       const goals = {
         'LAND-REPAIR-40568': row('LAND-REPAIR-40568', { kind: 'land-repair', summary: 'child-harness spawn: repair target #40568 is CLOSED — nothing to repair' }),
@@ -93,7 +95,7 @@ describe('FLEET-SPOT-IDLE-LOST-BATCH', () => {
   const placed = (id: string, over: Record<string, unknown>) => row(id, { status: 'placed', why: 'w', cls: undefined, ...over });
 
   test('harvest: a batch on a host gone from placement past lost_after_min is lost (goals placed again, no attempt, host never read) · no slots spends no attempt', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'fc-lost-'));
+    const dir = conductorTestDir('fc-lost-');
     try {
       const goals = {
         G1: placed('G1', { batch: 'fc-old', host: 'spot-gone', attempts: 1 }),
@@ -128,8 +130,61 @@ describe('FLEET-SPOT-IDLE-LOST-BATCH', () => {
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
+  // 12-22 13:57: one of eight batches on a 16-core host failed to start (credential mirror) and the host sat out 20 minutes as «no slots».
+  const harvestPair = (bad: string, good: string | null, goodAt = '2026-12-06T09:15:29.282Z') => {
+    const dir = conductorTestDir('fc-onefault-');
+    try {
+      const goals = { A1: placed('A1', { batch: 'fc-a', host: 'pad', attempts: 1 }), A2: placed('A2', { batch: 'fc-b', host: 'pad', attempts: 0 }) };
+      const batches = {
+        'fc-a': { id: 'fc-a', host: 'pad', goals: ['A1'], at: '2026-12-06T09:15:29.282Z', state: 'placed', account: null },
+        'fc-b': { id: 'fc-b', host: 'pad', goals: ['A2'], at: goodAt, state: 'placed', account: null },
+      };
+      writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ goals, batches, pregates: {} }));
+      const ports = { hosts: () => ['pad'], readBatch: (_h: string, id: string) =>
+        id === 'fc-b' ? good : readBatchOutcome({ status: 0, stdout: bad }) } as unknown as ConductorPorts;
+      nodeHarvest({ now: NOW, dir, runId: 'r1', policy, ports });
+      const l = readLedger({ dir });
+      return { held: l.hostHolds?.pad?.why, goal: l.goals.A1!, not: events(dir).find(e => e.kind === 'host-fault-not-held') };
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  };
+  const MIRROR = 'FLEET_BATCH_EXIT 87\ncredential-mirror failed: refusing to start';
+  const DONE = JSON.stringify({ plan: { slots: { slots: 2 } }, envelopes: [{ goal: 'A2', state: 'failed', summary: 'agent gave up' }] });
+
+  test('one failed launch does not hold a host whose other batch came back, and the event names the real reason', () => {
+    const r = harvestPair(MIRROR, DONE);
+    expect(r.held).toBeUndefined();
+    expect(String(r.not?.why)).toContain('credential-mirror failed');
+    expect(r.goal).toMatchObject({ status: 'verified', attempts: 1, triedHosts: ['pad'] });
+  });
+
+  test('the read of a batch that ended with no output carries the last error line', () => {
+    const home = mkdtempSync(join(tmpdir(), 'fc-readerr-'));
+    try {
+      const work = join(home, 'work'); mkdirSync(work);
+      writeFileSync(join(work, 'batch.rc'), '87\n'); writeFileSync(join(work, 'batch.out'), '');
+      writeFileSync(join(work, 'batch.err'), 'first line\ncredential-mirror failed: refusing to start\n');
+      const read = () => { const r = Bun.spawnSync(['bash', '-c', readBatchScript('~/work', 'fc-a')], { env: { ...process.env, HOME: home } });
+        return readBatchOutcome({ status: r.exitCode, stdout: r.stdout.toString() }); };
+      expect(read()).toEqual({ died: 'remote batch exit 87 without a usable outcome: credential-mirror failed: refusing to start' });
+      writeFileSync(join(work, 'batch.err'), ''); // nothing said
+      expect(read()).toEqual({ died: 'remote batch exit 87 without a usable outcome' });
+      writeFileSync(join(work, 'batch.out'), DONE);
+      expect(read()).toBe(DONE);
+    } finally { rmSync(home, { recursive: true, force: true }); }
+  });
+
+  test('with no other batch back the host is held, under the real reason instead of «no slots»', () => {
+    const r = harvestPair(MIRROR, null);
+    expect(r.held).toContain('credential-mirror failed');
+    expect(r.held).not.toContain('no slots');
+  });
+
+  test('a named host fault holds the host even when another batch came back', () => {
+    expect(harvestPair('FLEET_BATCH_EXIT 1\nwrite failed: No space left on device', DONE).held).toContain('no space left');
+  });
+
   test('FLEET-SLOTS0-WITH-ENVELOPES: a plan that read slots 0 but launched and wrote envelopes is harvested, not refused · no host hold', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'fc-slots0-'));
+    const dir = conductorTestDir('fc-slots0-');
     try {
       const goals = { S1: placed('S1', { batch: 'fc-aws', host: 'aws2', attempts: 0 }) };
       const batches = { 'fc-aws': { id: 'fc-aws', host: 'aws2', goals: ['S1'], at: '2026-12-06T09:15:29.282Z', state: 'placed', account: null } };
@@ -146,7 +201,7 @@ describe('FLEET-SPOT-IDLE-LOST-BATCH', () => {
   });
 
   test('harvest: the ledger is saved before shipping · no new ship past ship.budget_sec (the rest wait for the next tick)', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'fc-ship-'));
+    const dir = conductorTestDir('fc-ship-');
     try {
       const ship = (id: string) => row(id, { status: 'ship', why: 'w', host: 'spot-a', ship: { host: 'spot-a', branch: `capsule/${id.toLowerCase()}`, tries: 0 } });
       writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ goals: { S1: ship('S1'), S2: ship('S2'), S3: ship('S3') }, batches: {}, pregates: {} }));
@@ -173,7 +228,7 @@ describe('FLEET-SPOT-IDLE-LOST-BATCH', () => {
   });
 
   test('lock: a holder whose graph run has ended is taken over at once (a node killed at its bound never released it)', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'fc-lock-'));
+    const dir = conductorTestDir('fc-lock-');
     try {
       writeFileSync(join(dir, 'conductor.lock'), JSON.stringify({ run: 'dead-run', at: '2026-12-06T09:35:00.000Z' }));
       const alive = takeLock({ now: NOW, dir, runId: 'r1', policy, ports: { runEnded: () => false } as unknown as ConductorPorts });

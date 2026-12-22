@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-RTCU-DEMO-SCENE-4-REAL-3X-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Synthetic transport at the production runner verifies three fresh consecutive receipts, stops on failure or UAC, and rejects dry runs and skipped steps. This is mechanism evidence, not physical-device evidence."
+    }
+  }
+}

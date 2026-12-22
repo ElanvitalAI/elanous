@@ -80,6 +80,23 @@ doors:
   child-harness: fleet-child-harness
   elanous: native
   subagent: subagent
+# (4a) Members of an Elan union: bodies that hand back a slice (a CODE branch, never a PR) through the fleet batch door. The name is the
+#   worker's --kind. state on = it may be launched. state registered = the union knows it and refuses it by its reason; a takeover passes it
+#   by. A body goes on by this one word, after its proof scene is green. order = its place in a takeover, lightest first.
+code_slice:
+  subagent:
+    { state: on, order: 1, launch: 'eln fleet batch --kind subagent', needs: 'about 1.7 GB in the batch process · a brain the process can call' }
+  child-harness:
+    { state: on, order: 2, launch: 'eln fleet batch --kind child-harness', needs: 'about 1 to 4.6 GB · one process of its own' }
+  mission:
+    { state: on, order: 3, launch: 'eln fleet batch --kind mission', needs: 'a CLI (codex, claude, agy or grok) signed in on that host' }
+  hand:
+    { state: registered, order: 4, launch: 'eln fleet batch --kind hand', needs: 'about 350 MB · a tab only the fleet uses',
+      why: 'its slice hand-back is not proven', proof: UNION-MEMBER-HAND-TAB,
+      conditions: ['never a tab a person uses', 'on a Mac only a tab made for the fleet', 'on a spot or a fixed server a resident process without a screen'] }
+  ta:
+    { state: registered, order: 5, launch: 'eln fleet batch --kind ta', needs: '2 to 32 GB in a Pod',
+      why: 'its slice hand-back is not proven', proof: UNION-MEMBER-TA-POD, conditions: ['only for work that needs a lot of memory'] }
 # (4b) 봉투 대행 — 몸이 산출물은 썼는데 봉투(<id>.artifact.json)를 안 썼으면 하니스가 산출물마다 봉투를 써서 인계한다
 #   (HETERO-ENVELOPE-FALLBACK · 12-06 HQ agy launch-6795f5c3: 골 «Write only that file» 을 글자 그대로 따라 brief.md 만 쓰고 봉투를 빼
 #   인계가 거절됐다 · codex·claude 는 같은 골에서 봉투를 썼다). 산출물 계약이 골 문구보다 위다 — 브리프 머리에도 그 문장을 먼저 둔다.

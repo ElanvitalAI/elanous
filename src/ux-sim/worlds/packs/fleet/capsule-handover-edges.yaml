@@ -1,0 +1,13 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: CAPSULE-HANDOVER-NO-NOTICE
+    module: src/ux-sim/sim-world/fleet/capsule-handover-edges.ts
+  - id: CAPSULE-HANDOVER-TWICE
+    module: src/ux-sim/sim-world/fleet/capsule-handover-edges.ts
+  - id: CAPSULE-HANDOVER-OLD-BODY-RETURNS
+    module: src/ux-sim/sim-world/fleet/capsule-handover-edges.ts
+  - id: CAPSULE-HANDOVER-BROKEN-CHECKPOINT
+    module: src/ux-sim/sim-world/fleet/capsule-handover-edges.ts
+  - id: CAPSULE-HANDOVER-FIXED-HOST
+    module: src/ux-sim/sim-world/fleet/capsule-handover-edges.ts

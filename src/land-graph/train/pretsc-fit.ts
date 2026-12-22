@@ -23,6 +23,10 @@ export interface PretscHostFitPolicy {
   benchAfter: number;
   benchMin: number;
   repick: number;
+  /** full type checks one host runs at a time · absent = no bound (every car picks for itself, the old behaviour) */
+  perHost?: number;
+  /** how often a car waiting for a free host looks again */
+  waitPollSec?: number;
 }
 
 /** `rc` = the runner's exit code (rows since TRAIN-PRETSC-HOST-FIT) · absent on older rows. */
@@ -115,4 +119,75 @@ export async function pretscWithRepick(hosts: readonly string[], prePool: readon
     r = await run(left, prePool.filter(h => !tried.has(h)));
   }
   return r;
+}
+
+// TRAIN-TSC-ONE-HEAVY-SLOT (12-22 20:24 landing audit top-1 «other:hold»). Cars run their pre-tsc side by side and each ranked the hosts
+// alone, so all of them chose the same first host: 18:58 nine on aws8 (all cut at 599 s), 20:00 eight on msb1, 20:43 four on minim5 and
+// three on aws8 — 20 `pretsc-timeout` and no landing in two hours, while one check alone takes 37–90 s on those hosts.
+// One process shares one PretscHosts: a car takes the first host in its own order that runs fewer than perHost of our checks and holds no
+// other full type check (`occupied`), waits when there is none, and spends that wait inside its own wall. The wall is not raised.
+export class PretscHosts {
+  private readonly mine = new Map<string, number>();
+  private readonly wake = new Set<() => void>();
+  constructor(private readonly occupied: (host: string, limit: { timeoutMs: number; signal?: AbortSignal }) => Promise<boolean> = async () => false) {}
+
+  running(host: string): number { return this.mine.get(host) ?? 0; }
+
+  private leave(host: string): void {
+    this.mine.set(host, this.running(host) - 1);
+    for (const w of [...this.wake]) w();
+  }
+
+  /** One look at a host, never past the car's wall or its abort. An unreadable host counts as free: the runner's own slot gate decides. */
+  private async probe(host: string, deadlineMs: number, signal?: AbortSignal): Promise<boolean> {
+    if (signal?.aborted) return false; // an abort that came first fires no event
+    const timeoutMs = Math.max(1, deadlineMs - Date.now());
+    let end!: () => void;
+    const stopped = new Promise<boolean>(done => { end = () => done(false); });
+    const timer = setTimeout(end, timeoutMs);
+    signal?.addEventListener('abort', end, { once: true });
+    try { return await Promise.race([this.occupied(host, { timeoutMs, ...(signal ? { signal } : {}) }).then(x => !x, () => true), stopped]); }
+    finally { clearTimeout(timer); signal?.removeEventListener('abort', end); }
+  }
+
+  /** The first free host in `hosts`, already counted as ours · null = the wall or the signal ended the wait. */
+  private async take(hosts: readonly string[], perHost: number, pollMs: number, deadlineMs: number, signal?: AbortSignal): Promise<string | null> {
+    for (;;) {
+      for (const host of hosts) {
+        if (this.running(host) >= perHost) continue;
+        this.mine.set(host, this.running(host) + 1);   // counted before the probe: a second car must not pass it meanwhile
+        const free = await this.probe(host, deadlineMs, signal);
+        if (free && !signal?.aborted && Date.now() < deadlineMs) return host;
+        this.leave(host);
+        if (signal?.aborted || Date.now() >= deadlineMs) return null;
+      }
+      const left = deadlineMs - Date.now();
+      if (signal?.aborted || left <= 0) return null;
+      await new Promise<void>((done) => {
+        const end = () => { clearTimeout(timer); this.wake.delete(end); signal?.removeEventListener('abort', end); done(); };
+        const timer = setTimeout(end, Math.min(pollMs, left));
+        this.wake.add(end);
+        signal?.addEventListener('abort', end, { once: true });
+      });
+    }
+  }
+
+  /** Run on one free host. An answer that measured nothing for a reason of the host (not our wall: rc 124 is `pretscWithRepick`'s) moves
+   *  on to the next free host while time is left. */
+  async run(hosts: readonly string[], policy: PretscHostFitPolicy, opts: { signal?: AbortSignal; deadlineMs: number },
+    check: (host: string) => Promise<ShardResult>, note: (row: { event: 'train.pretsc-host-wait'; waitedSec: number; host: string | null }) => void): Promise<ShardResult> {
+    const tried = new Set<string>();
+    let last: ShardResult | null = null;
+    while (tried.size < hosts.length) {
+      const from = Date.now();
+      const host = await this.take(hosts.filter(h => !tried.has(h)), policy.perHost!, policy.waitPollSec! * 1000, opts.deadlineMs, opts.signal);
+      const waitedSec = Math.round((Date.now() - from) / 1000);
+      if (waitedSec >= policy.waitPollSec! || !host) note({ event: 'train.pretsc-host-wait', waitedSec, host });
+      if (!host) return last ?? { verdict: 'unmeasured', detail: `pre-tsc@- rc=124 · no free host in ${waitedSec} s`, signature: 'tsc:124' };
+      try { last = await check(host); } finally { this.leave(host); }
+      if (last.verdict !== 'unmeasured' || pretscAttemptOf(last.detail)?.rc === 124) return last;
+      tried.add(host);
+    }
+    return last ?? { verdict: 'unmeasured', detail: 'tsc: no eligible shard host', signature: 'tsc:no-eligible-host' };
+  }
 }

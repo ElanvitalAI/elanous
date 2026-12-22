@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SKYDIVE-REMOTE-WIN-ACT-PROOF": {
+      "expect": "green",
+      "reason": "Real remote-act receiver with synthetic member events; asserts input count and joined receipts.",
+      "greenSince": "2026-12-21 SKYDIVE-REMOTE-WIN-ACT"
+    },
+    "supervisors/SKYDIVE-REMOTE-WIN-OFFLINE": {
+      "expect": "green",
+      "reason": "Real remote-act receiver with synthetic member events; asserts input count and joined receipts.",
+      "greenSince": "2026-12-21 SKYDIVE-REMOTE-WIN-ACT"
+    },
+    "supervisors/SKYDIVE-REMOTE-WIN-STOP": {
+      "expect": "green",
+      "reason": "Real remote-act receiver with synthetic member events; asserts input count and joined receipts.",
+      "greenSince": "2026-12-21 SKYDIVE-REMOTE-WIN-ACT"
+    },
+    "supervisors/SKYDIVE-REMOTE-WIN-RETRY": {
+      "expect": "green",
+      "reason": "Real remote-act receiver with synthetic member events; asserts input count and joined receipts.",
+      "greenSince": "2026-12-21 SKYDIVE-REMOTE-WIN-ACT"
+    },
+    "supervisors/SKYDIVE-REMOTE-WIN-UNCERTAIN": {
+      "expect": "green",
+      "reason": "Real remote-act receiver with synthetic member events; asserts input count and joined receipts.",
+      "greenSince": "2026-12-21 SKYDIVE-REMOTE-WIN-ACT"
+    }
+  }
+}

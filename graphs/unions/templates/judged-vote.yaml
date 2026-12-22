@@ -1,0 +1,15 @@
+# Several independent answers, one judge.
+apiVersion: elanous/v1
+kind: Union
+metadata: { name: judged-vote }
+spec:
+  goal: Replaced by the mission.
+  scope: { paths: [.], risk: low }
+  bodies:
+    planner: { needs: { verbs: [decide], level: L0, brain: deep }, only: [subagent, child-harness] }
+    judge: { needs: { verbs: [verify], level: L2b, brain: deep } }
+  topology:
+    pattern: vote
+    map: { body: planner, replicas: 3 }
+    reduce: { strategy: k-of-n, k: 2, judge: judge }
+  output: { kind: report }

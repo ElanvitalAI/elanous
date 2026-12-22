@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-BODY-COST-MEASURED-LEDGER-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Synthetic completion events enter the real recorder, ledger and reservation reader; stale/OOM edges and bounded replay-safe capacity action."
+    },
+    "supervisors/BODY-COST-STALE": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Synthetic completion events enter the real recorder, ledger and reservation reader; stale/OOM edges and bounded replay-safe capacity action."
+    },
+    "supervisors/BODY-COST-OOM": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Synthetic completion events enter the real recorder, ledger and reservation reader; stale/OOM edges and bounded replay-safe capacity action."
+    },
+    "supervisors/BODY-COST-WASTE": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Synthetic completion events enter the real recorder, ledger and reservation reader; stale/OOM edges and bounded replay-safe capacity action."
+    }
+  }
+}

@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-GUARDIAN-BODY-ROOM-TABLE-PROOF": {
+      "expect": "green",
+      "reason": "12-22: no subagent seat anywhere is written as a known fact with each reason (RAM floor, missing data disk). Without the pulse row the reader cannot tell: RED.",
+      "greenSince": "2026-12-22 GUARDIAN-BODY-ROOM-SELF-HEAL"
+    },
+    "supervisors/GUARDIAN-BODY-ROOM-OPEN": {
+      "expect": "green",
+      "reason": "A free spot: the table shows the seats and the next placement launches there; code subagents stay closed by the ceiling.",
+      "greenSince": "2026-12-22 GUARDIAN-BODY-ROOM-SELF-HEAL"
+    },
+    "supervisors/GUARDIAN-BODY-ROOM-OLD": {
+      "expect": "green",
+      "reason": "L2: an hour-old row counts neither as free nor as full.",
+      "greenSince": "2026-12-22 GUARDIAN-BODY-ROOM-SELF-HEAL"
+    },
+    "supervisors/GUARDIAN-BODY-ROOM-UNMEASURED": {
+      "expect": "green",
+      "reason": "L2: a host whose load was last read three hours ago is unknown, not full.",
+      "greenSince": "2026-12-22 GUARDIAN-BODY-ROOM-SELF-HEAL"
+    }
+  }
+}

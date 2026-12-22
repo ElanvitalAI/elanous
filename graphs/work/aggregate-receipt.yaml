@@ -1,0 +1,41 @@
+# M5: one receipt for the member outputs supplied by the caller.
+# Inputs: context.parts (OrganPart[]), context.units, context.receipt_ledger, context.cell.
+# Member identity and evidence links come from world facts, never provider names.
+graph_id: aggregate-receipt
+version: 1
+entry_node: aggregate
+terminal_nodes: [done, needs-human]
+nodes:
+  - node_id: aggregate
+    kind: subgraph
+    call: aggregate@1
+    recipe: none
+    max_visits: 1
+    budget: { inner_steps: 2 }
+    input:
+      context:
+        parts: '$input.context.parts'
+        units: '$input.context.units'
+        aggregate:
+          merge: [files, evidence]
+          checks:
+            - { check: all-parts-done, onFail: needs-human }
+            - { check: units-covered, onFail: needs-human }
+            - { check: members-linked, onFail: needs-human }
+    contract: { inputs: [ask, context, prior], tools: none, outputs: [result, evidence] }
+  - node_id: receipt
+    kind: kit:receipt
+    recipe: none
+    max_visits: 1
+    input:
+      action: append
+      ledgerPath: '$input.context.receipt_ledger'
+      status: PASS
+      details:
+        cell: '$input.context.cell'
+        aggregate: '$aggregate.result'
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: needs-human, kind: gate, recipe: none, max_visits: 1 }
+edges:
+  - { from: aggregate, on: outcome, map: { done: receipt, conflict: needs-human, needs-human: needs-human } }
+  - { from: receipt, on: outcome, map: { ok: done, fail: needs-human } }

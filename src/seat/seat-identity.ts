@@ -18,6 +18,7 @@
 //    Judging ANOTHER process by its working folder (seat control · update-all) passes `env: {}` — only the folder speaks.
 // 관측: callers log `source` (which fact named the seat) · 판단 근거: the order above · 수복과 인계: an unnamed eln tab is reported
 //    by update-all as «unidentified tab», never skipped silently.
+import { realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
@@ -67,10 +68,30 @@ export function seatOfElsPane(pane: string, rows: readonly { readonly address: s
   return hit.length === 1 ? asSeat(hit[0]!.address) : null; // two rows on one pane = not an identity
 }
 
+/** A fake CLI may name only its explicitly provisioned simulation seat, never a real identity source.
+ * Only SIM- names are accepted. The canonical sibling layout pins mail/state and HOME to the same world and rejects symlink escapes.
+ * A missing or inconsistent fixture stays seatless; the real identity order below is unchanged. */
+function simulationSeat(input: SeatIdentityInput, env: SeatIdentityEnv): SeatIdentity | null {
+  const seat = asSeat(clean(env.ELANOUS_TEST_SEAT));
+  const base = clean(env.ELANOUS_TEST_SEAT_ROOT);
+  const depth = clean(env.ELANOUS_NEST_DEPTH);
+  if (!seat || !seat.startsWith('SIM-') || !base || env.ELANOUS_STATE_DIR_SOURCE !== 'test' || (depth && depth !== '0')
+    || clean(env.ELANOUS_ELS_PARENT_PANE) || clean(env.ELANOUS_SEAT_PASSIVE)) return null;
+  try {
+    const world = realpathSync(base);
+    const cwd = join(world, 'seats', seat);
+    const home = join(world, 'home');
+    if (realpathSync(input.cwd) !== cwd || realpathSync(clean(env.ELANOUS_STATE_DIR)) !== cwd
+      || realpathSync(clean(env.ELANOUS_CONFIG_DIR)) !== cwd || realpathSync(clean(env.HOME)) !== home
+      || realpathSync(input.home ?? clean(env.HOME)) !== home) return null;
+    return { seat, source: 'cwd:seats' };
+  } catch { return null; } // Incomplete fixture paths cannot grant a seat.
+}
+
 /** Resolve the seat (first match of {@link SEAT_IDENTITY_ORDER}) — null = this is not a seat. Never reads seat-state/<SEAT>. */
 export function resolveSeatIdentity(input: SeatIdentityInput): SeatIdentity | null {
   const env = input.env ?? process.env;
-  if (env.ELANOUS_LLM_MODE === 'fake') return null; // Isolated CLI launches cannot inherit seat authority.
+  if (env.ELANOUS_LLM_MODE === 'fake') return simulationSeat(input, env); // No fallback to real authority.
   if (clean(env.ELANOUS_ELS_PARENT_PANE)) return null; // a worker child shares its parent's folder but is not that seat
   // SEAT-TUI-SINGLETON-PASSIVE — a TUI that found its seat already driven (seat-drive-lease.ts) marks its own env: it and
   // its children are «not a seat» (no seat mail, loops, steward). Judging another process passes `env: {}` — unaffected.

@@ -1,0 +1,6 @@
+# M6 bridge, L1: local composition with synthetic bodies and real graph execution.
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-M5-UNION-ONE-MACHINE-PACK-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-M5-UNION-ONE-MACHINE-PACK-PROOF.ts

@@ -47,11 +47,11 @@ test('OP-ELAN-BOTTLENECK-DOCTOR · seeds 1..5 green · S1·S3·S4 · baseline eq
       r.brainWakeups,
       r.missedDrops,
     ])).toEqual([
-      [1, true, 'supply', false, 'done', 'REVIEW-LOOP', 'land', 'TRAIN-MANAGER', 0, 0],
-      [2, true, 'supply', false, 'done', 'REVIEW-LOOP', 'land', 'TRAIN-MANAGER', 0, 0],
-      [3, true, 'supply', false, 'done', 'REVIEW-LOOP', 'land', 'TRAIN-MANAGER', 0, 0],
-      [4, true, 'supply', false, 'done', 'REVIEW-LOOP', 'land', 'TRAIN-MANAGER', 0, 0],
-      [5, true, 'supply', false, 'done', 'REVIEW-LOOP', 'land', 'TRAIN-MANAGER', 0, 0],
+      [1, true, 'review', false, 'done', 'REVIEW-LOOP', 'land', 'TRAIN-MANAGER', 0, 0],
+      [2, true, 'review', false, 'done', 'REVIEW-LOOP', 'land', 'TRAIN-MANAGER', 0, 0],
+      [3, true, 'review', false, 'done', 'REVIEW-LOOP', 'land', 'TRAIN-MANAGER', 0, 0],
+      [4, true, 'review', false, 'done', 'REVIEW-LOOP', 'land', 'TRAIN-MANAGER', 0, 0],
+      [5, true, 'review', false, 'done', 'REVIEW-LOOP', 'land', 'TRAIN-MANAGER', 0, 0],
     ]);
   } finally {
     rmSync(root, { recursive: true, force: true });

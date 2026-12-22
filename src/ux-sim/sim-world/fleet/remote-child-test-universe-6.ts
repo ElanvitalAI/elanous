@@ -93,7 +93,7 @@ process.exitCode = result.envelopes.some(e => e.state === 'failed') ? 1 : 0;
       const mirror = mirrors.find((row: { id: string }) => row.id === goal.goal);
       const expectedMirror = kind === 'sim' ? join(expectedRoot, 'remote-parent-credentials', 'cli-mirror', 'auth.json') : mirrorPath;
       if (envelope.id !== goal.id || envelope.workerId !== goal.goal || envelope.state !== (index === 1 ? 'failed' : 'done')
-        || boot?.kind !== kind || boot.root !== expectedRoot || boot.head !== (kind === 'prod' ? null : universe.stamp.headSha)
+        || boot?.kind !== kind || boot.root !== expectedRoot || boot.head !== universe.stamp.headSha
         || boot.config !== (kind === 'prod' ? null : universe.stamp.configDirId) || mirror?.path !== expectedMirror) {
         throw new Error(`Mismatched fleet child records for ${kind}/${size}/${goal.id}: ${JSON.stringify({ envelope, boot, mirror })}`);
       }

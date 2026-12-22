@@ -1,0 +1,11 @@
+schema: 1
+world: gate-host
+scenarios:
+  - id: DESK-COLLECT-FINISHED
+    module: src/ux-sim/sim-world/gate-host/desk-collect-finished.ts
+  - id: DESK-COLLECT-FINISHED-CAP
+    module: src/ux-sim/sim-world/gate-host/desk-collect-finished.ts
+  - id: DESK-COLLECT-FINISHED-REUSED-PID
+    module: src/ux-sim/sim-world/gate-host/desk-collect-finished.ts
+  - id: DESK-COLLECT-FINISHED-CLAIMED
+    module: src/ux-sim/sim-world/gate-host/desk-collect-finished.ts

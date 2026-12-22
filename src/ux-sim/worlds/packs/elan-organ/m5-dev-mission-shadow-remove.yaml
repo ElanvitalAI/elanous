@@ -1,0 +1,5 @@
+schema: 1
+world: elan-organ
+scenarios:
+  - id: M5-DEV-MISSION-SHADOW-REMOVE
+    module: src/ux-sim/sim-world/elan-organ/m5-dev-mission-shadow-remove.ts

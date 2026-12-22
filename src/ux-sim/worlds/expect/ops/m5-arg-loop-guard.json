@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/M5-ARG-LOOP-GUARD": {
+      "expect": "green",
+      "reason": "Real ARG supervisor rejects a cycle before mutation or persistence; valid edits execute, exhausted capacity requests input, and unproven throughput rolls back.",
+      "greenSince": "2026-12-22 M5-ARG-LOOP-GUARD"
+    }
+  }
+}

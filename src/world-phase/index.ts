@@ -141,7 +141,7 @@ export function recordWorldPhaseFact(input: {
 export function readWorldPhaseRows(opts: { readonly root?: string; readonly path?: string } = {}):
   Array<{ readonly phase: WorldPhase; readonly writer?: string; readonly ref?: string; readonly ts: string }> {
   const ledgerPath = opts.path ?? (opts.root ? fedStatePath(opts.root) : fedStatePath());
-  return readFacts({ path: ledgerPath }).facts
+  return readFacts({ path: ledgerPath, only: { types: ['phase'] } }).facts
     .filter(f => f.type === 'phase' && f.kind === 'world.phase' && isWorldPhase(f.state))
     .map(f => ({ phase: f.state as WorldPhase, ts: f.ts, ...(f.source ? { writer: f.source } : {}),
       ...(typeof f.ref === 'string' && f.ref ? { ref: f.ref } : {}) }));
@@ -156,7 +156,7 @@ export function readWorldPhase(opts: {
   const policy = loadWorldPhasePolicy(opts.policyPath);
   const ledgerPath = opts.path ?? (opts.root ? fedStatePath(opts.root) : fedStatePath());
   try {
-    const { facts } = readFacts({ path: ledgerPath });
+    const { facts } = readFacts({ path: ledgerPath, only: { types: ['phase'] } });
     for (let i = facts.length - 1; i >= 0; i -= 1) {
       const f = facts[i]!;
       if (f.type === 'phase' && f.kind === 'world.phase' && isWorldPhase(f.state)) {

@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-COEVO-WEAVE-LEDGER-TO-NODE-LIVE-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-COEVO-WEAVE-LEDGER-TO-NODE-LIVE-PROOF.ts

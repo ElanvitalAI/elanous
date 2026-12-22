@@ -15,6 +15,11 @@
       "expect": "green",
       "reason": "The three landed commits reach the summary graph, and its What you get section reaches the public notes artifact.",
       "greenSince": "2026-12-14 RELEASE-NOTES-EMPTY-HEADS"
+    },
+    "release/RELEASE-NOTES-NOT-YET": {
+      "expect": "green",
+      "reason": "A feature listed as not working yet stays out of the public notes, and an emptied summary does not stop the release.",
+      "greenSince": "2026-12-22 RELEASE-NOTES-NOT-YET"
     }
   }
 }

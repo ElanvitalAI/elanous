@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FU-RECOVERY-9CFE6E3D609617A556B3-1328": {
+      "expect": "green",
+      "reason": "Terminal failed worker rows (such as exited seat-tab panes) are ignored by field captains while live stalled workers are still handed off.",
+      "greenSince": "2026-12-22 FU-RECOVERY-9CFE6E3D609617A556B3-1328"
+    }
+  }
+}

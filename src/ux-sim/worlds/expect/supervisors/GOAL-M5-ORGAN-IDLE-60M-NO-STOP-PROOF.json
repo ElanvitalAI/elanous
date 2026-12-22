@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-M5-ORGAN-IDLE-60M-NO-STOP-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22 M5-ORGAN-IDLE-60M-NO-STOP",
+      "reason": "Idle records a persisted progress check without stopping the live worker; real progress resets the observation."
+    },
+    "supervisors/GOAL-M5-ORGAN-IDLE-60M-NO-STOP-PROOF-HOST-WAIT": {
+      "expect": "green",
+      "greenSince": "2026-12-22 M5-ORGAN-IDLE-60M-NO-STOP",
+      "reason": "Host capacity waits survive idle expiry and the assignment door retries when capacity returns."
+    },
+    "supervisors/GOAL-M5-ORGAN-IDLE-60M-NO-STOP-PROOF-SOURCE-OUTAGE": {
+      "expect": "green",
+      "greenSince": "2026-12-22 M5-ORGAN-IDLE-60M-NO-STOP",
+      "reason": "An unreadable source records unknown progress without stopping; source recovery resumes the same worker."
+    },
+    "supervisors/GOAL-M5-ORGAN-IDLE-60M-NO-STOP-PROOF-BLOCKED-HANDOFF": {
+      "expect": "green",
+      "greenSince": "2026-12-22 M5-ORGAN-IDLE-60M-NO-STOP repair",
+      "reason": "Blocked work hands off after card delivery and live peer completion, after the owner response window, without treating idle as failure."
+    },
+    "supervisors/GOAL-M5-ORGAN-IDLE-60M-NO-STOP-PROOF-BLOCKED-LIVE-PEER": {
+      "expect": "green",
+      "greenSince": "2026-12-22 M5-ORGAN-IDLE-60M-NO-STOP repair",
+      "reason": "Blocked work hands off after card delivery and live peer completion, after the owner response window, without treating idle as failure."
+    }
+  }
+}

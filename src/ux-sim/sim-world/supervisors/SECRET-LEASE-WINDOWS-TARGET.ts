@@ -34,6 +34,7 @@ export const simWorldScenarios: SimWorldScenario[] = [{
     const deps: StaticLeaseDeps = {
       configDir: () => universeRoot,
       now: () => now,
+      spotHost: () => false,
       tailnetStatus: () => ({
         Peer: {
           windows: { HostName: host, DNSName: dnsName, PublicKey: 'synthetic-windows-node' },

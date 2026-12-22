@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-READINESS-VERIFY-BUDGET-PROOF": {
+      "expect": "green",
+      "reason": "12-22: the process needs 5.6 s to start on a loaded HQ and still gives its answer. RED before: stopped at 5 s.",
+      "greenSince": "2026-12-22 READINESS-VERIFY-BUDGET"
+    },
+    "supervisors/GOAL-READINESS-VERIFY-BUDGET-PROOF-STUCK": {
+      "expect": "green",
+      "reason": "L2: a start that never ends is still stopped.",
+      "greenSince": "2026-12-22 READINESS-VERIFY-BUDGET"
+    },
+    "supervisors/GOAL-READINESS-VERIFY-BUDGET-PROOF-FITS-THE-LANE": {
+      "expect": "green",
+      "reason": "L2: sweep, verify and autopsy together stay inside the reflex lane limit.",
+      "greenSince": "2026-12-22 READINESS-VERIFY-BUDGET"
+    }
+  }
+}

@@ -88,7 +88,7 @@ test('three train lands feed one check-scored post-land review and one security 
     expect(readLedger(root)).toContainEqual(expect.objectContaining({
       event: 'post-land-review-recovered', pr: 102, head: queue[1]!.head, why: `${sec.receiptLine} · land-train`,
     }));
-    expect(postLandSecurityStatus(root, sec.receiptLine)).toBe('사후 보안 리뷰 대기 1 · 보안 FU 대기 1 · 최고 점수 1');
+    expect(postLandSecurityStatus(root, sec.receiptLine)).toBe('사후 보안 리뷰 대기 1 · 보안 FU 대기 1 · 최고 점수 1 · main 보안 착지 미측정 (읽은 기록 없음)');
     reviews.set(101, { verdict: 'fail', securityFindings: ['auth: missing guard', 'auth: unchecked target'] });
     reviews.set(102, { verdict: 'fail', securityFindings: ['unclassified finding'] });
     await tickLand(deps);
@@ -103,6 +103,6 @@ test('three train lands feed one check-scored post-land review and one security 
     expect(posts.filter(body => /revert|post-land security/i.test(body))).toEqual([]);
     expect(readLedger(root).filter(r => r.pr === 102 && r.event === 'landed')).toHaveLength(1);
     expect(readLedger(root).filter(r => r.pr === 102 && r.event === 'post-land-review-recovered')).toHaveLength(1);
-    expect(postLandSecurityStatus(root, sec.receiptLine)).toBe('사후 보안 리뷰 대기 0 · 보안 FU 대기 1 · 최고 점수 1');
+    expect(postLandSecurityStatus(root, sec.receiptLine)).toBe('사후 보안 리뷰 대기 0 · 보안 FU 대기 1 · 최고 점수 1 · main 보안 착지 미측정 (읽은 기록 없음)');
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

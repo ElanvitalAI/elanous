@@ -469,13 +469,11 @@ export function readPulls(root: string, nowMs: number): Record<string, number> {
   const path = pullLedgerPath(root);
   if (!existsSync(path)) return {};
   const out: Record<string, number> = {};
-  for (const line of readFileSync(path, 'utf8').split('\n')) {
-    if (!line.trim()) continue;
-    try {
-      const row = JSON.parse(line) as { seat?: unknown; at?: unknown };
-      const at = typeof row.at === 'string' ? Date.parse(row.at) : NaN;
-      if (typeof row.seat === 'string' && Number.isFinite(at) && nowMs - at <= 2 * 3_600_000 && at > (out[row.seat] ?? 0)) out[row.seat] = at;
-    } catch { /* a torn line is skipped */ }
+  // The ledger is 739 MB on 12-22; two hours of it are 1-5 MB, inside the 16 MB tail.
+  const { readJsonlTail } = require('../../kit/work-pull/hand-switch-live.js') as typeof import('../../kit/work-pull/hand-switch-live.js');
+  for (const row of readJsonlTail(path)) {
+    const at = typeof row.at === 'string' ? Date.parse(row.at) : NaN;
+    if (typeof row.seat === 'string' && Number.isFinite(at) && nowMs - at <= 2 * 3_600_000 && at > (out[row.seat] ?? 0)) out[row.seat] = at;
   }
   return out;
 }

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/OPS-M5-DEV-MISSION-SHADOW-REMOVE": {
+      "expect": "green",
+      "greenSince": "2026-12-22 M5-DEV-MISSION-SHADOW-REMOVE",
+      "reason": "Compatibility ops shard running elan-organ/M5-DEV-MISSION-SHADOW-REMOVE."
+    }
+  }
+}

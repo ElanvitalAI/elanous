@@ -69,3 +69,12 @@ utilities:
     entry: { view: stock }
     visible: false
     requires: [advanced]
+  # Capsules exist only where a fleet runs: a person with one machine would open an empty «Not measured» screen.
+  - id: fleet
+    title: Fleet
+    summary: Live capsules and measured fleet output.
+    icon: globe
+    entry: { view: fleet }
+    needs: [daemon]
+    visible: false
+    requires: [advanced]

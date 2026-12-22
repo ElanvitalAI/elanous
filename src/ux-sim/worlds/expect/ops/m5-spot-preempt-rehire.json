@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/M5-SPOT-PREEMPT-REHIRE": {
+      "expect": "green",
+      "reason": "Synthetic preemption drains the old instance; guardian supply admits one distinct replacement and repeated ticks do not duplicate it.",
+      "greenSince": "2026-12-22"
+    }
+  }
+}

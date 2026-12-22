@@ -119,7 +119,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
           policy: { ...p, placement: { ...p.placement, remoteRepo: spot }, ship: { ...p.ship, gitSsh: hop } },
           repoDir: spot, artifactRoot: root,
           pin: () => accountPinFor(true, p.placement.account, provider => ({ verdict: 'picked', provider, account: null, model: brain.model, why: 'sim' }),
-            undefined, { url: 'http://hq', backend: relay.slice(3), why: 'sim' }),
+            { url: 'http://hq', backend: relay.slice(3), why: 'sim' }),
           gh(args) {
             calls.push(args);
             return { ok: true, exitCode: 0, maybeTruncated: false, stderr: Buffer.alloc(0),

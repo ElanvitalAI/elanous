@@ -1,0 +1,15 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-BROWSER-HUB-COMPANION-RECONNECT-PROOF
+    module: src/ux-sim/sim-world/browser-companion/hub-reconnect.ts
+  - id: GOAL-BROWSER-HUB-COMPANION-RECONNECT-REPEATED-LOSS
+    module: src/ux-sim/sim-world/browser-companion/hub-reconnect.ts
+  - id: GOAL-BROWSER-HUB-COMPANION-RECONNECT-PROFILE-HANDOFF
+    module: src/ux-sim/sim-world/browser-companion/hub-reconnect.ts
+  - id: GOAL-BROWSER-HUB-COMPANION-RECONNECT-RETRY-AFTER-HANDOFF
+    module: src/ux-sim/sim-world/browser-companion/hub-reconnect.ts
+  - id: GOAL-BROWSER-HUB-COMPANION-RECONNECT-STALE-WELCOME
+    module: src/ux-sim/sim-world/browser-companion/hub-reconnect.ts
+  - id: GOAL-BROWSER-HUB-COMPANION-RECONNECT-DENIED
+    module: src/ux-sim/sim-world/browser-companion/hub-reconnect.ts

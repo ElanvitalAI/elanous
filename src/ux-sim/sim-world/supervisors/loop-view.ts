@@ -29,7 +29,7 @@ const T0 = Date.parse('2026-11-30T08:30:00Z');
 const fail = (reason: string, diff: unknown): SimWorldScenarioOutcome => ({ ok: false, reason, diff: typeof diff === 'string' ? diff : JSON.stringify(diff) });
 const sorted = (o: Record<string, unknown>): Array<[string, unknown]> => Object.entries(o).sort(([a], [b]) => a.localeCompare(b));
 const seeds = (ctx: SimWorldScenarioContext): number[] => [ctx.seed, ctx.seed + 1, ctx.seed + 2, ctx.seed + 3, ctx.seed + 4];
-const WORKSPACES = [{ id: 'w-op', name: 'OP' }, { id: 'w-sup', name: 'SUP' }, { id: 'w-hnd', name: 'HND' }, { id: 'w-tc', name: 'TC' }];
+const WORKSPACES = [{ id: 'w-op', name: 'OP' }, { id: 'w-grd', name: 'GRD' }, { id: 'w-hnd', name: 'HND' }, { id: 'w-tc', name: 'TC' }];
 
 /** Run a commander door in-process, capturing stdout lines. */
 async function door(register: (p: Command) => void, argv: string[]): Promise<string[]> {
@@ -42,17 +42,17 @@ async function door(register: (p: Command) => void, argv: string[]): Promise<str
 
 /** Seed → one declaration change and the whole expected membership (literal). */
 const SPACE_CASES: ReadonlyArray<{ change: string; edit: (root: string) => void; want: Record<string, [string, boolean]> }> = [
-  // DSP-DISPATCHER (대표 11-30 10:1x): dsp (DSP) declares space OP — OP's direct loop agent, like COS · HND = workers only.
+  // Exercise explicit space overrides and their removal independently of shipped card defaults.
   { change: 'steward-mail space removed → its L0 OP', edit: r => strip(r, 'steward-mail'),
-    want: { 'steward-mail': ['OP', false], guardian: ['SUP', true], 'dsp': ['OP', true], 'release-rocket': ['OP', false] } },
+    want: { 'steward-mail': ['OP', false], guardian: ['GRD', true], 'dsp': ['OP', true], 'release-rocket': ['OP', false] } },
   { change: 'guardian moved to HND', edit: r => setSpace(r, 'guardian', 'HND'),
     want: { 'steward-mail': ['OP', true], guardian: ['HND', true], 'dsp': ['OP', true], 'release-rocket': ['OP', false] } },
   { change: 'release-rocket declares TC', edit: r => setSpace(r, 'release-rocket', 'TC'),
-    want: { 'steward-mail': ['OP', true], guardian: ['SUP', true], 'dsp': ['OP', true], 'release-rocket': ['TC', true] } },
+    want: { 'steward-mail': ['OP', true], guardian: ['GRD', true], 'dsp': ['OP', true], 'release-rocket': ['TC', true] } },
   { change: 'dsp space removed → its L0 (board → OP)', edit: r => strip(r, 'dsp'),
-    want: { 'steward-mail': ['OP', true], guardian: ['SUP', true], 'dsp': ['OP', false], 'release-rocket': ['OP', false] } },
+    want: { 'steward-mail': ['OP', true], guardian: ['GRD', true], 'dsp': ['OP', false], 'release-rocket': ['OP', false] } },
   { change: 'dsp moved to HND', edit: r => setSpace(r, 'dsp', 'HND'),
-    want: { 'steward-mail': ['OP', true], guardian: ['SUP', true], 'dsp': ['HND', true], 'release-rocket': ['OP', false] } },
+    want: { 'steward-mail': ['OP', true], guardian: ['GRD', true], 'dsp': ['HND', true], 'release-rocket': ['OP', false] } },
 ];
 const yamlOf = (root: string, id: string): string => join(root, 'graphs', 'loop-agents', id, 'agent.yaml');
 function strip(root: string, id: string): void { writeFileSync(yamlOf(root, id), readFileSync(yamlOf(root, id), 'utf8').replace(/^space: [A-Z]+$/mu, '')); }
@@ -67,6 +67,9 @@ async function space(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutc
     const root = join(ctx.universeRoot, `space-${seed}`); const state = join(root, 'state');
     for (const id of Object.keys(c.want)) cpSync(join(CARDS, id), join(root, 'graphs', 'loop-agents', id), { recursive: true });
     mkdirSync(state, { recursive: true });
+    // Explicit fixture declarations keep the removal cases meaningful even when shipped cards derive their space.
+    setSpace(root, 'steward-mail', 'OP');
+    setSpace(root, 'dsp', 'OP');
     c.edit(root);
     const owners = JSON.parse((await door(p => registerOwnersCommand(p.command('loop')), ['loop', 'owners', '--repo', root, '--state-root', state, '--json'])).join('\n')) as { members: Array<{ id: string; space: string; declared: boolean }> };
     const org = JSON.parse((await door(p => registerOrgCommands(p, { repoRoot: () => root, cwd: () => root, home: () => root, stateRoot: () => state }), ['org', 'show', '--json'])).join('\n')) as { loopMembers: Array<{ id: string; space: string; declared: boolean }> };

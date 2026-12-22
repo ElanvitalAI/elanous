@@ -81,9 +81,9 @@ function runSeed(root: string, seed: number): Record<string, unknown> | SimWorld
   const diagA = diagnoseBottleneck(makeFacts(baseAt, multiMetricsA), config);
   const diagB = diagnoseBottleneck(makeFacts(baseAt, multiMetricsB), config);
   if (JSON.stringify(diagA) !== JSON.stringify(diagB) ||
-      diagA.selection.candidates[0]?.stage !== 'supply' ||
+      diagA.selection.candidates[0]?.stage !== 'review' ||
       diagA.selection.ignite !== false ||
-      diagA.prescription?.owner !== 'DSP') {
+      diagA.prescription?.owner !== 'REVIEW-LOOP') {
     return fail('multi-red earliest selection was non-deterministic or woke brain unexpectedly', JSON.stringify({ diagA, diagB }));
   }
 
@@ -201,7 +201,7 @@ function runSeed(root: string, seed: number): Record<string, unknown> | SimWorld
 
 // Fixed, main-compatible literals (never read back from the product).
 const E1_OUT_OF_CONDITION = '{"selection":{"candidates":[],"ignite":false},"prescription":null}';
-const C1_ROW = ['supply', false, 'done', 'REVIEW-LOOP', 'land', 'TRAIN-MANAGER', 0, 0] as const;
+const C1_ROW = ['review', false, 'done', 'REVIEW-LOOP', 'land', 'TRAIN-MANAGER', 0, 0] as const;
 
 async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcome> {
   // U1: temporary --config-dir isolation inside the test universe, parsed through the real flag extractor.

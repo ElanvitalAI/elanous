@@ -85,6 +85,7 @@ function proveArbiterEntry(kind: ChaosHqMoveKind, repetition: 1 | 2 | 3, clock: 
         events: ['arbiter-entry:holder-mshq'] };
     }
     const target = kind === 'gorilla' ? 'msb1' : 'aws1';
+    const targetConfig = { hostName: target, arbiter: 'local', standby: deps.config.standby } as const;
     const events: string[] = [];
     let staleHeld = false;
     const checks = repetition === 2 ? 3 : 2;
@@ -96,7 +97,7 @@ function proveArbiterEntry(kind: ChaosHqMoveKind, repetition: 1 | 2 | 3, clock: 
         events.push('candidate-view:stale');
       } else {
         const heartbeat = hqHeartbeat({ ...deps,
-          config: { hostName: target, arbiter: 'local', standby: 'msb1' },
+          config: targetConfig,
           hostPath: join(root, `host-${target}`), localPath: join(root, `local-${target}.json`),
           seenPath: join(root, `seen-${target}`),
         });
@@ -111,8 +112,16 @@ function proveArbiterEntry(kind: ChaosHqMoveKind, repetition: 1 | 2 | 3, clock: 
       if (tick < checks && check.promoted) throw new Error('real arbiter promoted before two fresh checks');
     }
     const lease = current();
-    if (lease.holder !== target || lease.generation !== 8 || promoted.length !== 1 || promoted[0] !== target) {
+    if (lease.holder !== target || lease.generation !== 8) {
       throw new Error(`real hqArbiterCheck chose ${lease.holder}; expected ${target}`);
+    }
+    const targetHeartbeat = hqHeartbeat({ ...deps,
+      config: targetConfig,
+      hostPath: join(root, `host-${target}`), localPath: join(root, `local-${target}.json`),
+      seenPath: join(root, `seen-${target}`), promotionMarkerDir: join(root, 'promo'),
+    });
+    if (targetHeartbeat.outcome !== 'renewed' || promoted.length !== 1 || promoted[0] !== target) {
+      throw new Error(`real hqHeartbeat partial promotion chose ${promoted[0] ?? 'none'}; expected ${target}`);
     }
     const oldFence = decideFence({ me: 'mshq', now,
       local: { holder: 'mshq', generation: 7, confirmedAt: start / 1_000 }, record: lease, seenGeneration: 7 });

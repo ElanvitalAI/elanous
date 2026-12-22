@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-WATCH-STOPPED-LOOP-PROOF": {
+      "expect": "green",
+      "reason": "12-22 17:22 replay: the triage loop is stopped. The watch says so by name, starts nothing and does not fail. RED before: «WATCH delivery pending».",
+      "greenSince": "2026-12-22 WATCH-STOPPED-LOOP"
+    },
+    "supervisors/GOAL-WATCH-STOPPED-LOOP-PROOF-LIVE": {
+      "expect": "green",
+      "reason": "a live loop is asked once.",
+      "greenSince": "2026-12-22 WATCH-STOPPED-LOOP"
+    },
+    "supervisors/GOAL-WATCH-STOPPED-LOOP-PROOF-ALREADY-ASKED": {
+      "expect": "green",
+      "reason": "L2: the loop already has a request in this minute: it is not a failure and not asked twice. RED before.",
+      "greenSince": "2026-12-22 WATCH-STOPPED-LOOP"
+    },
+    "supervisors/GOAL-WATCH-STOPPED-LOOP-PROOF-UNKNOWN-LOOP": {
+      "expect": "green",
+      "reason": "L2: a loop the registry does not know still fails the watch.",
+      "greenSince": "2026-12-22 WATCH-STOPPED-LOOP"
+    },
+    "supervisors/GOAL-WATCH-STOPPED-LOOP-PROOF-MAIL-DOOR-DOWN": {
+      "expect": "green",
+      "reason": "L2: a message that really cannot be delivered still fails the watch.",
+      "greenSince": "2026-12-22 WATCH-STOPPED-LOOP"
+    }
+  }
+}

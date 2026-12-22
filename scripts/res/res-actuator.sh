@@ -83,7 +83,10 @@ case $step in
     az vm list -d -g "$AZRG" --query '[].[name,powerState,hardwareProfile.vmSize]' -o tsv 2>/dev/null \
       | awk -F'\t' 'NF>=2{s=($2 ~ /running$/)?"running":(($2 ~ /stopped$/)?"stopped(billing)":"deallocated"); printf "azure\t%s\t%s\t%s\n",$1,s,$3}' || { print "#probe-failed\tazure"; bad=$((bad+1)); }
     [ $bad -lt 3 ] ;;
-  signal) ssh_ 'cat /proc/loadavg; nproc; ps -eo comm= | sort | uniq -c' ;;
+  # Work started by hand over ssh is in no HQ ledger. Such a run writes ~/.cache/elanous-hand-work/<its pid>; only a live pid counts.
+  # «hand-work N» has no leading count on purpose: the lines above it are «count process», read by parseWorkSignal.
+  signal) ssh_ 'cat /proc/loadavg; nproc; ps -eo comm= | sort | uniq -c
+      n=0; for f in "$HOME"/.cache/elanous-hand-work/[0-9]*; do [ -e "$f" ] || continue; if [ -d "/proc/${f##*/}" ]; then n=$((n+1)); else rm -f "$f"; fi; done; echo "hand-work $n"' ;;
   # GUARDIAN-HOST-ONBOARD-DOOR: one ssh round trip — os · cpus · ram · container runtime · wsl (JSON on the last line).
   # The onboarding driver (src/res-graphs/onboard-door.ts) reads it; a non-zero exit (ssh refused) = incident(detect).
   detect)

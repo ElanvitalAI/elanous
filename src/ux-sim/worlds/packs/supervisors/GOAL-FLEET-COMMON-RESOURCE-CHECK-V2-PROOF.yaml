@@ -1,0 +1,9 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-FLEET-COMMON-RESOURCE-CHECK-V2-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-FLEET-COMMON-RESOURCE-CHECK-V2-PROOF.ts
+  - id: FLEET-COMMON-V2-WITHDRAW
+    module: src/ux-sim/sim-world/supervisors/GOAL-FLEET-COMMON-RESOURCE-CHECK-V2-PROOF.ts
+  - id: FLEET-COMMON-V2-STALE
+    module: src/ux-sim/sim-world/supervisors/GOAL-FLEET-COMMON-RESOURCE-CHECK-V2-PROOF.ts

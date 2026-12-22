@@ -40,7 +40,7 @@ test('a measured RED is reused until the policy retry window expires', () => {
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('a held host RED with output is requeued and all avoid hosts are retained', () => {
+test('a held host RED with output is requeued with the latest explicit avoidance and the failed host', () => {
   const dir = mkdtempSync(join(tmpdir(), 'gate-desk-'));
   try {
     const kinds = parseJobKinds(readFileSync('graphs/policies/job-kinds.yaml', 'utf8'));
@@ -52,7 +52,8 @@ test('a held host RED with output is requeued and all avoid hosts are retained',
     writeFileSync(join(dir, 'runner-loss-holds.json'), JSON.stringify({ [host!]: { losses: [], holdUntil: kinds.desk.runnerLossWindowMin! * 60_000 } }));
     const result = submit(store, kinds, { ...input, params: { ...input.params, avoid_hosts: requestedHost! } }, 0);
     expect(result).toMatchObject({ reused: false, requeued: true, reason: 'host-held-red', job: { status: 'queued', attempt: initial.attempt + 1 } });
-    expect(result.job.params.avoid_hosts?.split(',')).toEqual([oldHost, requestedHost, host]);
+    expect(result.job.params.avoid_hosts?.split(',')).toEqual([requestedHost, host]);
+    expect(result.job.params.avoid_log).toBe(host!);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

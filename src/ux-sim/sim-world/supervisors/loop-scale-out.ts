@@ -52,7 +52,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         return fail('judge-butler agent.yaml scale lint failed', { ok: lint.ok, errors: lint.errors, scale: lint.compiled?.scale });
       }
       const agent = lint.compiled;
-      const scaleLiteralExpected = { queueAgeTargetMin: 10, maxParallel: 8, perHost: 4, shardBy: 'cell+head', leaseTtlMin: 2 };
+      // b149fd19ae / #43006: retry and parking policy are part of the compiled scale contract.
+      const scaleLiteralExpected = { queueAgeTargetMin: 10, maxParallel: 8, perHost: 4, shardBy: 'cell+head', leaseTtlMin: 2,
+        retryMax: 2, retryBackoffMin: 10, parkMin: 240, elan: { template: 'scale-capsule-task', kinds: ['judge-candidate', 'e4-run'] } };
       if (JSON.stringify(agent.scale) !== JSON.stringify(scaleLiteralExpected)) {
         return fail('judge-butler scale policy mismatch', { got: agent.scale, expected: scaleLiteralExpected });
       }

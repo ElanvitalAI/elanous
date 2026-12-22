@@ -9,7 +9,7 @@ import { mockSeatPtySequence } from '../../mock-seat-pty-sequence.js';
 import { PASSIVE_RESULT_IDLE_WAKE_MS } from '../../../tui/core/queue.js';
 import type { SimWorldScenario } from '../types.js';
 
-const SEAT = 'SIMSEAT';
+const SEAT = 'SIM-C4';
 const PARENT_LIMIT_MS = 20_000;
 const URGENT_LIMIT_MS = 20_000;
 // A silent 20-minute fake provider response trips the model stream idle
@@ -68,6 +68,7 @@ const c4Agent: SimWorldScenario = {
         root, rows: 40, cols: 100,
         artifactPath: join(ctx.universeRoot, 'c4-agent-seat-pty.json'),
         env: { HOME: home, ELANOUS_SESSION_ROOT: join(root, 'sessions'), ELANOUS_CONFIG_DIR: root,
+          ELANOUS_TEST_SEAT: SEAT, ELANOUS_TEST_SEAT_ROOT: ctx.universeRoot,
           ELANOUS_TEST_FAKE_LLM: '1', ELANOUS_TEST_FAKE_LLM_AS_PROVIDER: '1',
           ELANOUS_TEST_FAKE_LLM_RESPONSE: 'C4_REPLY', ELANOUS_TEST_FAKE_LLM_CAPTURE: capture,
           ELANOUS_TEST_FAKE_LLM_DELAY_MS: REALTIME ? '0' : String(AGENT_HOLD_MS),

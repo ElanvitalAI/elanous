@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CLEAR-TYPECHECK-1B79A7A3C358-PROOF": {
+      "expect": "green",
+      "reason": "Focused boundary types compile and a retried capsule retains its placement through PR harvest.",
+      "greenSince": "2026-12-22"
+    }
+  }
+}

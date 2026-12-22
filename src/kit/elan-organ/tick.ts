@@ -14,7 +14,7 @@
 //    split by hot-file lanes (worker/fleet-batch hotFileLanes — units sharing a file ride one slot) onto new task Elans while
 //    slots ≤ max ∧ runs < budget · hands come from one shared board (the lower priority number takes a free hand first ·
 //    never two claims on one hand) · budget out with work left = the captain's closed choice (extend is `paid` → fenced) ·
-//    dissolve: all done | budget | wall | idle → release hands · close the channel · memory note.
+//    idle: observe progress without stopping; dissolve: all done | budget | wall → release hands · close the channel · memory note.
 //    Shadow level = every move carries `shadow: true` (decided and recorded, nothing launched).
 //
 // 세 얼굴: 관측 = moves (signals on the organ channel) ⊕ `line` ⊕ `eln elan organs` / 판단 근거 = organ.yaml (every number a
@@ -125,7 +125,7 @@ export const dormantState = (organ: string): OrganState => ({
 });
 
 export type OrganMoveKind = 'convene' | 'open-channel' | 'elect' | 'split' | 'resplit' | 'reap' | 'bind' | 'rebind' | 'stage' | 'claim-hand' | 'hand-wait'
-  | 'unit.retry-deferred' | 'unit.blocked' | 'stop' | 'kill'
+  | 'unit.retry-deferred' | 'unit.blocked' | 'progress-check' | 'stop' | 'kill'
   | 'release-hand' | 'decide' | 'dissolve' | 'close-channel' | 'run' | 'arg-edit' | 'supervisor-fallback'
   /** aggregate@1 — the captain's package moves (aggregate.ts) */
   | import('./aggregate-package.js').AggregateMoveKind;
@@ -205,12 +205,18 @@ export interface OrganTickResult {
 const MIN_MS = 60_000; // not-policy: unit conversion
 const clone = <T>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
 
+/** A stale slot heartbeat cannot overrule a confirmed body/host loss. */
+const slotUp = (s: OrganSlot, facts: OrganFacts): boolean =>
+  s.status === 'running' && facts.members[s.id] !== 'down' &&
+  !(s.body && facts.bodies?.[s.body] === 'down') &&
+  !(s.body && facts.hosts?.[facts.placement?.[s.body] ?? ''] === 'down');
+
 /** The captain: first role in `captain.order` with an up member · the task role = its running slot with the most headroom. */
 export function electCaptain(spec: OrganSpec, slots: readonly OrganSlot[], facts: OrganFacts): OrganCaptain | null {
   const first = taskRoleOf(spec).role;
   for (const role of spec.captain.order) {
     if (taskRolesOf(spec).some(m => m.role === role)) {
-      const up = slots.filter(s => s.status === 'running' && (s.role ?? first) === role && facts.members[s.id] !== 'down')
+      const up = slots.filter(s => slotUp(s, facts) && (s.role ?? first) === role)
         .sort((a, b) => (facts.headroom?.[b.id] ?? 0) - (facts.headroom?.[a.id] ?? 0) || a.id.localeCompare(b.id));
       if (up[0]) return { role, key: up[0].id };
       continue;
@@ -220,7 +226,7 @@ export function electCaptain(spec: OrganSpec, slots: readonly OrganSlot[], facts
   return null;
 }
 const captainUp = (c: OrganCaptain | null, slots: readonly OrganSlot[], facts: OrganFacts): boolean =>
-  !!c && (slots.some(s => s.id === c.key) ? slots.find(s => s.id === c.key)!.status === 'running' && facts.members[c.key] !== 'down' : facts.members[c.key] === 'up');
+  !!c && (slots.some(s => s.id === c.key) ? slotUp(slots.find(s => s.id === c.key)!, facts) : facts.members[c.key] === 'up');
 const who = (c: OrganCaptain | null): string => (c ? `${c.role}:${c.key}` : 'organ');
 
 export async function organTick(spec: OrganSpec, prev: OrganState | null, facts: OrganFacts, boardIn: HandBoard, now: Date, deps: OrganTickDeps = {}): Promise<OrganTickResult> {
@@ -243,19 +249,49 @@ export async function organTick(spec: OrganSpec, prev: OrganState | null, facts:
   const doctor = doctorOf(spec); const handRole = handRoleOf(spec);
   const backlogKpi = spec.contract.kpis[0]?.name ?? 'organ_backlog';
   st.lastTickAt = nowIso;
+  const idleMin = Math.min(spec.budget.wallMin, Math.max(0, spec.dissolve.idleMin));
   const finish = (contract: ContractVerdict | null, note: OrganMemoryNote | null, line: string): OrganTickResult => {
+    // The YAML idle threshold asks for evidence, never permission to stop a worker.
+    if (spec.level !== 'off' && st.phase === 'active' && !st.stoppingReason && st.lastProgressAt &&
+        nowMs - Date.parse(st.lastProgressAt) >= idleMin * MIN_MS) {
+      const left = Object.entries(st.units).filter(([, u]) => !u.done).map(([id]) => id);
+      const why = `Progress check: idle >= ${idleMin}m; last progress ${st.lastProgressAt}; ` +
+        `${left.length} unit(s) pending; ${st.slots.filter(s => s.status === 'running').length} task Elan(s) running; ` +
+        `source ${facts.pending === null ? 'unreadable' : 'observed'}; supervisor ${spec.supervisor.ref}`;
+      mv({ kind: 'progress-check', by: who(st.captain), units: left, why });
+      line += ` · ${why}`;
+    }
     st.lastLine = line;
     return { state: st, board, moves, contract, missing, decisions, note, line };
   };
 
+  const electIfDown = (): void => {
+    if (!captainUp(st.captain, st.slots, facts)) {
+      const was = st.captain;
+      st.captain = electCaptain(spec, st.slots, facts);
+      if (st.captain) {
+        if (was) st.stats.reelections += 1;
+        st.stats.captains.push(who(st.captain));
+        mv({ kind: 'elect', by: who(st.captain), why: was ? `captain ${who(was)} down → ${who(st.captain)} (order ${spec.captain.order.join(' → ')})` : `first up in ${spec.captain.order.join(' → ')}` });
+      }
+    }
+  };
+
   if (spec.level === 'off') return finish(null, null, 'off');
   if (facts.pending === null) {
+    // Source outages freeze work, not leadership recovery from independent host facts.
+    if (st.phase === 'active') electIfDown();
     const why = `source ${spec.form.source} unreadable this tick${facts.unreadable ? `: ${facts.unreadable}` : ''}`;
     const contract = evaluateContract(spec.contract, { kpis: spec.contract.kpis.map(k => ({ ...k, reading: unobservable(why) })), acts: [], available: new Set(), declined: {}, brainMissing: [], excluded: {} });
-    return finish(st.phase === 'active' ? contract : null, null, `${st.phase} · ${why} — no move`);
+    return finish(st.phase === 'active' ? contract : null, null, `${st.phase} · ${why} — ${moves.length ? 'captain recovered; work paused' : 'no move'}`);
   }
   const windowFrom = nowMs - spec.form.windowMin * MIN_MS;
-  const inWindow = facts.pending.filter(u => Date.parse(u.since) >= windowFrom);
+  // Seat cells are an open backlog already bounded by the source's board window.
+  // Their assignment timestamp measures waiting time, not a recent arrival: dropping
+  // old cells here prevents the organ from ever observing their completion.
+  const inWindow = spec.form.source.startsWith('seat-cells:')
+    ? facts.pending
+    : facts.pending.filter(u => Date.parse(u.since) >= windowFrom);
 
   // ── formation ──
   if (st.phase === 'dormant') {
@@ -337,15 +373,7 @@ export async function organTick(spec: OrganSpec, prev: OrganState | null, facts:
   }
 
   // ── captain: elect at formation · re-elect when down ──
-  if (!captainUp(st.captain, st.slots, facts)) {
-    const was = st.captain;
-    st.captain = electCaptain(spec, st.slots, facts);
-    if (st.captain) {
-      if (was) st.stats.reelections += 1;
-      st.stats.captains.push(who(st.captain));
-      mv({ kind: 'elect', by: who(st.captain), why: was ? `captain ${who(was)} down → ${who(st.captain)} (order ${spec.captain.order.join(' → ')})` : `first up in ${spec.captain.order.join(' → ')}` });
-    }
-  }
+  electIfDown();
 
   // A down convener is answered only by an actual move this tick: the captain re-election above (an `elect` move).
   // A live captain alone is no answer — without that move the down member stays silence (E1).
@@ -414,8 +442,7 @@ export async function organTick(spec: OrganSpec, prev: OrganState | null, facts:
   /** units that wait only because max task Elans of their role are running — a queue, not a missing organ. */
   let queued: string[] = [];
   // one task member per department lane: units split by their role first, hot-file lanes inside a role (one role = the old organ)
-  const expired = st.stoppingReason || (st.formedAt && nowMs - Date.parse(st.formedAt) > spec.budget.wallMin * MIN_MS) ||
-    (st.lastProgressAt && nowMs - Date.parse(st.lastProgressAt) > spec.dissolve.idleMin * MIN_MS);
+  const expired = st.stoppingReason || (st.formedAt && nowMs - Date.parse(st.formedAt) > spec.budget.wallMin * MIN_MS);
   splitting: for (const member of taskRolesOf(spec)) {
     if (expired) break splitting;
     const prerequisitesMet = (member.after ?? []).every(role => {
@@ -450,7 +477,7 @@ export async function organTick(spec: OrganSpec, prev: OrganState | null, facts:
           slot.status = 'failed';
           for (const id of slot.units) st.units[id]!.slot = null;
           // a busy world host (capacity) spends no task-Elan run (12-04 run5 aws2: six «no organ capacity» refusals on a busy host spent
-          // 6 of the 10 runs and the organ dissolved on budget with 4 units left) — wall and idle still bound the wait; any other refusal spends one
+          // 6 of the 10 runs and the organ dissolved on budget with 4 units left) — the wall budget still bounds the wait; any other refusal spends one
           if (got && typeof got === 'object') { st.runsUsed -= 1; declined.split = `the world host is busy for ${member.role} (${member.template}) on ${slot.id}: ${got.wait} — waits · no run spent`; }
           else declined.split = `the assignment door opened no body for ${member.role} (${member.template}) on ${slot.id}`;
         }
@@ -497,7 +524,12 @@ export async function organTick(spec: OrganSpec, prev: OrganState | null, facts:
   let reason: string | null = null;
   if (st.stoppingReason) reason = st.stoppingReason;
   else if (!left.length && !running().length && spec.dissolve.whenAllDone) reason = deps.undelivered ? `package not delivered — ${deps.undelivered}` : 'goal met — every unit done';
-  else if (left.length && !running().length && st.runsUsed >= spec.budget.elanRunsMax && spec.dissolve.onBudgetExhausted) {
+  // Exhausted retries hand control to the owner once every remaining unit has a delivered card.
+  // Keep the owner response window; idle alone never ends live work or undelivered outboxes.
+  else if (left.length && !running().length && st.lastProgressAt && nowMs - Date.parse(st.lastProgressAt) >= idleMin * MIN_MS &&
+      left.every(id => st.units[id]!.retry?.blocked && st.units[id]!.retry?.notification))
+    reason = 'needs human — remaining units blocked; owner notified';
+  else if (!expired && left.length && !running().length && st.runsUsed >= spec.budget.elanRunsMax && spec.dissolve.onBudgetExhausted) {
     const choices = { 'dissolve-keep-memory': 'dissolve now, keep the memory, leave the units to the next formation', 'ask-owner': 'stay formed and ask the owner', 'extend-budget': 'launch more task Elans past the budget' };
     const input: ElanDecisionInput = { site: 'elan.organ.budget-out', choices, classes: { 'extend-budget': ['paid'] }, fenceAnswer: 'ask-owner',
       rule: () => ({ choice: 'dissolve-keep-memory', why: 'dissolve.on_budget_exhausted' }), state: { organ: spec.id, left, runs: st.runsUsed, max: spec.budget.elanRunsMax } };
@@ -506,7 +538,6 @@ export async function organTick(spec: OrganSpec, prev: OrganState | null, facts:
     mv({ kind: 'decide', by: who(st.captain), why: `${d.site} → ${d.choice} (${d.path}) · ${d.why}` });
     if (d.choice === 'dissolve-keep-memory') reason = `budget exhausted (${st.runsUsed}/${spec.budget.elanRunsMax}) — ${left.length} unit(s) left`;
   } else if (st.formedAt && nowMs - Date.parse(st.formedAt) > spec.budget.wallMin * MIN_MS) reason = `wall budget ${spec.budget.wallMin}m`;
-  else if (st.lastProgressAt && nowMs - Date.parse(st.lastProgressAt) > spec.dissolve.idleMin * MIN_MS) reason = `idle ${spec.dissolve.idleMin}m`;
   // TC-ELAN-ACTS-ON-MAIL: a slot that never had a body, a hand or a work run has nothing whose end could be observed — retaining it
   // re-emitted a «kill» every tick forever (TC 12-11..12: slot-3/slot-4 × 166 ticks) and the organ never dissolved. Close it once.
   if (reason && spec.level === 'live') for (const s of running().filter(x => !x.body && !x.hand && !x.run && !x.bodies?.length)) {
@@ -514,7 +545,7 @@ export async function organTick(spec: OrganSpec, prev: OrganState | null, facts:
     for (const id of s.units) if (!st.units[id]!.done) st.units[id]!.slot = null;
     mv({ kind: 'kill', by: who(st.captain), slot: s.id, units: s.units, why: `${reason} · no body was ever bound — closed, units back to the board` });
   }
-  // A live slot may still be writing even after wall/idle expiry; retain its identity until its end is observed.
+  // A live slot may still be writing even after wall expiry; retain its identity until its end is observed.
   if (reason && spec.level === 'live' && running().length) {
     st.stoppingReason = reason;
     st.stoppingSince ??= now.toISOString();

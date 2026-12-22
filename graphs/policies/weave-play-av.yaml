@@ -1,0 +1,8 @@
+version: 1
+pacing_tolerance_ms: 80
+max_duration_ms: 300000
+max_events: 1000
+allowed_engines: { manim: MIT, three.js: MIT, chatterbox: MIT }
+denied_engines: [remotion, fish-speech, audiocraft]
+# Paid access and the monthly ops-value cap belong exclusively to perceive.av.
+spend_meter: WEAVE-PERCEIVE-AV-ADAPTER

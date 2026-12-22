@@ -95,9 +95,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
 
       ctx.recorder.step('active-slot-fold-once');
       let folds = 0;
+      const nowMs = Date.parse(at);
       const records = (e: readonly ResourceLedgerEvent[]) => { folds++; return slotLeaseRecords(e); };
       for (let lane = 0; lane < 2; lane++) {
-        const active = activeHostSlots(ledger.events, records);
+        const active = activeHostSlots(ledger.events, records, nowMs);
         if (active.size !== 1 || active.get('host-00') !== 1) return fail('active-count', 'expected one lease on host-00');
       }
       if (folds !== 1) return fail('active-folds', `active-slot fold ran ${folds} times for 2 lanes (want 1)`);

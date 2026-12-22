@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-BROWSER-VOICE-COMMAND-BROWSER-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21 BROWSER-VOICE-COMMAND-BROWSER",
+      "reason": "One synthetic addressed final transcript opens the real BrowserPane exactly once. Disabling the browser routing branch makes this scene RED. Process lifecycle edges are n/a: no processes are created."
+    },
+    "supervisors/BROWSER-VOICE-PARTIAL-ASSISTANT": {
+      "expect": "green",
+      "greenSince": "2026-12-21 BROWSER-VOICE-COMMAND-BROWSER",
+      "reason": "Partial, assistant and empty events do nothing; a final transcript then opens exactly once. Disabling the browser routing branch makes this scene RED. Process lifecycle edges are n/a: no processes are created."
+    },
+    "supervisors/BROWSER-VOICE-AMBIENT-RECOVERY": {
+      "expect": "green",
+      "greenSince": "2026-12-21 BROWSER-VOICE-COMMAND-BROWSER",
+      "reason": "Ambient, reported and mixed speech do nothing; an addressed Korean command recovers and opens exactly once. Disabling the browser routing branch makes this scene RED. Process lifecycle edges are n/a: no processes are created."
+    }
+  }
+}

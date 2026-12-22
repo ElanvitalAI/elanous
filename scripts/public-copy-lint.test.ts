@@ -260,7 +260,7 @@ describe('public copy warning-only shadow lint', () => {
     const result = JSON.parse(output) as {
       documentsScanned: number;
       findings: Array<{ source: string; line: number; rule: string }>;
-      documents: Array<{ source: string; companyNameMentions: number }>;
+      documents: Array<{ source: string; findings: number; companyNameMentions: number; placeholderMentions: number }>;
     };
     expect(result.documentsScanned).toBe(2);
     expect(result.documents.reduce((sum, document) => sum + document.companyNameMentions, 0)).toBeGreaterThan(0);
@@ -311,7 +311,7 @@ describe('public copy warning-only shadow lint', () => {
     } finally { console.log = originalLog; }
 
     const result = JSON.parse(output) as {
-      documents: Array<{ source: string; companyNameMentions: number }>;
+      documents: Array<{ source: string; findings: number; companyNameMentions: number; placeholderMentions: number }>;
       findings: Array<{ source: string; line: number; rule: string }>;
     };
     expect(result.documents).toEqual([{ source: 'README.md', findings: 1, companyNameMentions: 1, placeholderMentions: 0 }]);

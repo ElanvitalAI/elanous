@@ -1,5 +1,5 @@
 import { once } from 'node:events';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { psProcessStartMs, START_TOLERANCE_MS } from '../process/ps-start.js';
 
@@ -47,10 +47,15 @@ export function stopTick(pid: number, started: string) {
 }
 
 // Both scheduler doors detach with closed stdio and no extra descriptors.
+/** A cron tick starts with PATH=/usr/bin:/bin, so `lsof` and `sysctl` were «not found» in every scheduled run: the worktree reclaimer
+ *  read «process cwd unknown» and removed nothing in 28 straight runs (12-14 → 12-21). Existing entries keep their order. */
+export const withSystemDirs = (path: string | undefined): string =>
+  [...new Set([...(path ?? '').split(delimiter).filter(Boolean), '/usr/sbin', '/sbin'])].join(delimiter);
+
 export async function spawnTick(pinned: string, stateRoot: string, args: string[]) {
   const { spawnElanous } = await import('../instance/spawn-elanous.js');
   const child = spawnElanous(['loop', 'trigger', ...args, '--state-root', stateRoot],
-    { bin: join(pinned, 'bin', 'elanous.mjs'), cwd: pinned, stateDir: stateRoot, detached: true, stdio: 'ignore' });
+    { bin: join(pinned, 'bin', 'elanous.mjs'), cwd: pinned, stateDir: stateRoot, ...(process.platform === 'win32' ? {} : { env: { ...process.env, PATH: withSystemDirs(process.env.PATH) } }), detached: true, stdio: 'ignore' });
   await once(child, 'spawn'); // rejects on asynchronous spawn error
   child.unref();
   const pid = child.pid;

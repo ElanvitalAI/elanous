@@ -1,0 +1,9 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-CLOUD-SPOT-PRICE-STABILITY-SCORE-V2-PROOF
+    module: src/ux-sim/sim-world/supervisors/goal-cloud-spot-price-stability-score-v2-proof.ts
+  - id: GOAL-PR49730-SPLIT-ONBOARDED-AT-PREEMPT
+    module: src/ux-sim/sim-world/supervisors/goal-cloud-spot-price-stability-score-v2-proof.ts
+  - id: GOAL-PR49730-SPLIT-ONBOARDED-AT-LEGACY
+    module: src/ux-sim/sim-world/supervisors/goal-cloud-spot-price-stability-score-v2-proof.ts

@@ -45,3 +45,10 @@ heavy_budget_minutes_at_least: 30
 size:
   stateful_minutes_at_least: 120
   heavy_ram_mb_at_least: 8192
+
+# Admission policy, not operating overrides. Incremental RSS samples arrive as host world facts.
+subagent_memory:
+  headroom_ratio: 0.1
+  sample_max_age_s: 90
+  # Conservative unmeasured reservations: existing child-harness / pod budgets above.
+  missing_rss_mb: { L0: 900, L1: 900, L2a: 900, L2b: 2048, L3: 2048 }

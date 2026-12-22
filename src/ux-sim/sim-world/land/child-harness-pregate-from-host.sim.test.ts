@@ -144,6 +144,8 @@ describe('CHILD-HARNESS-PREGATE-FROM-HOST-3 land registration', () => {
       runId: 'child-harness-pregate-from-host-sim',
       stateRoot,
       isolate: 'inline',
+      // A worker's command-level signing policy must not require keys in the synthetic HOME.
+      env: { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'commit.gpgsign', GIT_CONFIG_VALUE_0: 'true' },
     });
     expect(summary.scenarios).toMatchObject(['legacy', 'graph'].map(engine => ({
       scenario: scene, engine, expected: 'green', actual: 'pass', verdict: 'pass',

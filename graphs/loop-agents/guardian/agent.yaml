@@ -255,7 +255,7 @@ policies:   # tier ① — the only numbers (src/guardian-agent/def.ts gp() · c
   elan_silence_bus_every_min: 60   # silence / blind defects reach the bus at most once per this window
   elan_activation_grace_min: 20   # a deploy not running in this process after this long = one repair card (RUN-DOCTOR)
   elan_contract_defects_max: 0   # KPI: per tick, breaches with a silent organ ⊕ readings with no value and no reason (`?`)
-  elan_kpi_max_age_min: 60   # a KPI file whose `at` is older than this is unobservable (stale), not today's value
+  elan_kpi_max_age_min: &guardian_kpi_max_age 60   # a KPI file whose `at` is older than this is unobservable (stale), not today's value
   # ── VM 감각 (vm sub · kit/res-organs) ──
   vm_every_min: 10
   vm_ttl_min: 5
@@ -338,7 +338,7 @@ phase:
     # PIPELINE-RNR-ONE-STREAM: no `queue` here — a stage's demand has one writer, its A (graphs/contracts/pipeline.yaml demand) · the guardian
     # publishes supply (room · ceiling) and reads the A's queue
     # COS-CALIBRATE-AUTO-ADOPT ⑤: RES-PLANNER rate_per_h was null (no source declared) — the land lane's rate = the hourly verdict's lands/h
-    rate_per_h: { file: '{stateRoot}/loops/throughput-controller.jsonl', path: [lands], jsonl: true }
+    rate_per_h: { file: '{stateRoot}/loops/throughput-controller.jsonl', path: [lands], jsonl: true, stale_after_min: *guardian_kpi_max_age }   # its writer (op-pulse) retired 12-18: an old row is «unknown», not today's rate
 # FEDERATION-HOMEOSTASIS (대표 12-05 crown 7911): tier: primary = 이 주인이 책임지는 «흐름» 주 KPI(liaison-map actors.<주소>.primary_kpi 와 같다) ·
 # tier: info = 옛 재고·생존 KPI(지우지 않고 정보 줄로) · source: pending = 측정원이 아직 없다(note = 누가 짓나 · 꾸미지 않는다).
 kpis:
@@ -444,6 +444,7 @@ supervises:
   - { graph: knowhow-harvest, kpis: [] }
   - { graph: host-registry-reconcile, kpis: [subs_kpi_breached] }    # 임대관(lease) · HOSTS-FROM-REGISTRY-TAGS — 원장 ↔ 클라우드 실측 드리프트(안전 자가수복 · 나머지 제안 · 실패 시 대표)
   - { graph: host-change-react, kpis: [subs_kpi_breached] }          # 임대관(lease) · HOST-CHANGE-RECORD — 머신 변경 기록 → 수호자 인지 행 ⊕ 원장 health/retire ⊕ 미터 행(대표 12-06)
+  - { graph: auth-capability-restore, kpis: [subs_kpi_breached] }
   - { graph: host-readiness, kpis: [subs_kpi_breached] }             # 임대관(lease) · HOST-READINESS-GATE — 신병 준비 점검(node·bun·체크아웃·node_modules·디스크·시계) → 자동 수리 → 격리 · 배치 관문(대표 12-19)
   - { graph: guardian-machine-lifecycle, kpis: [subs_kpi_breached] }
   - { graph: gh-budget-forecast, kpis: [subs_kpi_breached] }         # 연료(fuel) · GitHub API 예산 예측 고갈 (TRIGGER-PREDICATES-V2)

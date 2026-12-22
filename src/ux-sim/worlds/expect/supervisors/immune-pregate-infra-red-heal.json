@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-IMMUNE-PREGATE-INFRA-RED-HEAL-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Host failure retries elsewhere once. A mixed TypeScript diagnostic stays RED."
+    },
+    "supervisors/IMMUNE-PREGATE-SSH-LOSS": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Host failure retries elsewhere once. A mixed TypeScript diagnostic stays RED."
+    },
+    "supervisors/IMMUNE-PREGATE-CONNECT-TIMEOUT": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Host failure retries elsewhere once. A mixed TypeScript diagnostic stays RED."
+    }
+  }
+}

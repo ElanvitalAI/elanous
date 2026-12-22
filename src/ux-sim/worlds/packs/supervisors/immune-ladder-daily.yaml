@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-IMMUNE-LADDER-L1-L5-DRILL-DAILY-PROOF, module: src/ux-sim/sim-world/supervisors/immune-ladder-daily.ts }

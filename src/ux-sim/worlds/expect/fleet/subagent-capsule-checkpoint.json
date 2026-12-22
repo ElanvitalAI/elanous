@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/GOAL-SUBAGENT-CAPSULE-CHECKPOINT-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A code capsule on a reclaimed host leaves a checkpoint that a second checkout continues from."
+    },
+    "fleet/SUBAGENT-CAPSULE-CHECKPOINT-FINISHED": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A finished capsule drops its checkpoint, so nothing is left behind."
+    },
+    "fleet/SUBAGENT-CAPSULE-CHECKPOINT-LAST-FILE": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A body that fails right after writing a new file leaves that file in its checkpoint."
+    }
+  }
+}

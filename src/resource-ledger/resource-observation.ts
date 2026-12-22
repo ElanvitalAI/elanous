@@ -49,8 +49,10 @@ export interface ImagePinObservation extends ObservationBase { event: 'image-pin
 /** GUARDIAN-BRAIN-ROUTER — one brain supply fact on one host (kit/brain-door): a sign-in check, a call that worked, or a call
  *  that failed (classified). `provider` = the usage-snapshot provider (codex · claude · agy · grok · zai · openrouter). */
 export interface BrainObservation extends ObservationBase {
-  event: 'brain-observed'; host: string; provider: string; fact: 'signin' | 'ok' | 'fail';
+  event: 'brain-observed'; host: string; provider: string; fact: 'signin' | 'ok' | 'fail' | 'work';
   account?: string; route?: string; signedIn?: boolean; class?: string; error?: string; resetAt?: string | null; consumer?: string;
+  /** a one-way short name of the vendor account behind the login (never the mail or the id) */ login?: string;
+  /** fact `work`: a finished piece of work of this kind (implement · write · judge) and whether it succeeded — it holds and clears nothing */ work?: string; done?: boolean;
 }
 
 export type ResourceObservationEvent =
@@ -83,9 +85,10 @@ export function validResourceObservationEvent(row: Record<string, unknown>): boo
         && (row.resetAt === undefined || row.resetAt === null || ts(row.resetAt));
     case 'image-pin-observed': return host(row.host) && text(row.digest);
     case 'brain-observed':
-      return host(row.host) && text(row.provider) && (row.fact === 'signin' || row.fact === 'ok' || row.fact === 'fail')
+      return host(row.host) && text(row.provider) && (row.fact === 'signin' || row.fact === 'ok' || row.fact === 'fail' || (row.fact === 'work' && text(row.work) && typeof row.done === 'boolean'))
         && (row.fact !== 'signin' || typeof row.signedIn === 'boolean') && (row.fact !== 'fail' || text(row.class))
-        && (['account', 'route', 'consumer'] as const).every(k => row[k] === undefined || text(row[k]))
+        && (['account', 'route', 'consumer', 'work'] as const).every(k => row[k] === undefined || text(row[k]))
+        && (row.login === undefined || (typeof row.login === 'string' && /^[0-9a-f]{8}$/u.test(row.login)))
         && (row.error === undefined || (typeof row.error === 'string' && row.error.length <= 500))
         && (row.resetAt === undefined || row.resetAt === null || ts(row.resetAt));
   }

@@ -1,0 +1,4 @@
+# Retry attempts after the initial rollout, per PC. Policy bounds are read together.
+retry:
+  maxRetriesPerPC: 2
+  maxAllowed: 10

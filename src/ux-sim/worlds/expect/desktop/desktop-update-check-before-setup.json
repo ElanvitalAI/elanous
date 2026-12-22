@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-UPDATE-CHECK-BEFORE-SETUP": {
+      "expect": "green",
+      "reason": "A PC stuck in first setup sees a new version, the menu check always answers, and no install starts during a running step.",
+      "greenSince": "2026-12-22"
+    }
+  }
+}

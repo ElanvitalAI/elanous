@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/GOAL-SUBAGENT-FLEET-SIM-EDGE-PACK-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Host loss resumes elsewhere and rejects stale completion."
+    },
+    "elan-organ/SUBAGENT-FLEET-BRAIN-QUOTA": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Zero brain quota defers work until recovery without blocking independent work."
+    },
+    "elan-organ/SUBAGENT-FLEET-CONCURRENT-WRITER": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Concurrent writers serialize on the landed shared Git snapshot worktree interface."
+    },
+    "elan-organ/SUBAGENT-FLEET-STALE-HEAD": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Dispatched SHA remains pinned despite moving main."
+    }
+  }
+}

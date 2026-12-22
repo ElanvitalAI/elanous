@@ -180,6 +180,32 @@ judge_llm:
 # refreshed by fleet jobs) and read fresh once per `inactive_refresh_ticks` sweep passes · 1 = every pass.
 pr_facts_cache:
   inactive_refresh_ticks: 6
+  # JUDGE-FACTS-LOCAL-BATCH (src/kit/pr-facts/local-batch.ts): after signing, one tick reads missing facts of merged PRs from the local
+  # git mirror for at most this long (12-22: 846 unread PRs · ~0.5 s each) · at most local_rest_max PRs whose title/body
+  # is not cached are asked of GitHub, many per call; the first refusal ends the pass (12-22 19:55 KST: 200 single reads, none answered).
+  local_batch_sec: 120
+  local_rest_max: 60
+
+# JUDGE-POSTLAND-REVIEW-SUPPLY (src/judge-butler/postland-review.ts): each tick the judge requests the core review a waiting cell's
+# landed PR never had · at most this many new requests per tick · none while this many judge requests are still open.
+postland_review:
+  open_max: 40
+  per_tick: 20
+
+# JUDGE-LIVE-PROOF-DECLARED (DIRECTOR 12-22 · src/kit/requirement-judge/live-proof.ts): a cell whose contract declares `live_proof`
+# rows is not signed on synthetic scenes alone — each kind needs one evidence line «실제 증명 <kind> — <scheme>:<id> · 칸 <id> · rc 0».
+#   kinds          what a contract may ask for (a kind not listed = «모름», held)
+#   doubt_markers  a criterion with one of these words and no `live_proof` field = «모름», held until the contract says which
+live_proof:
+  #                  mac · windows = the device names of cell-hold.yaml · hq-live = one run on the installed HQ build · remote-union = a run
+  #                  whose members work on more than one host
+  kinds: [mac, windows, hq-live, remote-union]
+  doubt_markers: [live, 라이브, 실기, 실제 기기]
+  #   refs           scheme → the run's file under the state root ({ref} = the written id); a line whose file is missing or empty proves nothing
+  refs:
+    run: "graph-runs/{ref}.json"
+    mission: "agent-missions/{ref}.json"
+    harness: "run-ledger/{ref}.jsonl"
 
 # Default lifetime of newly created HOLDs; explicit TTLs remain supported (JUDGE-LOAD-REDUCTION §0b · J10).
 hold:

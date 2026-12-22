@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-BROWSER-RECIPE-WEAVE-PLAY-AB-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Two account/data-row assumption sets execute the same browser recipe; one comparison card identifies both persisted Play outcomes."
+    }
+  }
+}

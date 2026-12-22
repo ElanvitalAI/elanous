@@ -1,4 +1,3 @@
-import { testJob } from '../gate-desk/cheap-check.js';
 // GUARDIAN-KNOB-NOEFFECT-FALSE-FREEZE — sample the queues for queue baselines and due cap rows.
 import { readFileSync } from 'node:fs';
 import { dispatchLaneRoom, type Job, type JobKinds, type RoomHost } from '../gate-desk/index.js';
@@ -41,13 +40,15 @@ export function stageVerification(source: () => VerificationSource, now: number)
       return { demand, hostRoom, capRoom: Math.max(0, cap - occupied) };
     }
     const kind = s.kinds.kinds.get('pregate-light')!;
-    const demand = s.jobs.filter(j => testJob(j.kind) && runnable(j)).length;
+    const demand = s.jobs.filter(j => j.kind === 'pregate-light' && runnable(j)).length;
     const room = dispatchLaneRoom(kind.lane, s.hosts, running, s.kinds, cap);
     return { demand, hostRoom: [...room.free.values()].reduce((a, b) => a + b, 0), capRoom: room.budget ?? null };
   };
 }
 
 export function liveStageVerification(root: string, now: number, actions: string[]): VerifyStage {
+  const { liveStageWork } = require('./live.js') as typeof import('./live.js');
+  const work = liveStageWork(root, now);
   let cached: VerificationSource | undefined;
   const verify = stageVerification(() => {
     if (cached) return cached;
@@ -64,7 +65,15 @@ export function liveStageVerification(root: string, now: number, actions: string
       get hosts() { return desk.liveDispatchRoom(root, now, store).room('pregate'); } };
   }, now);
   return (...args) => {
-    try { return verify(...args); }
+    try {
+      const reading = verify(...args);
+      const measured = work(args[0], args[4] ?? now);
+      if (!measured) actions.push(`knob ${args[0]} verification unavailable: throughput source missing or stale`);
+      const adjusted = reading && measured && args[0] === 'fleet-impl' && reading.capRoom !== null
+        ? { ...reading, capRoom: Math.max(0, reading.capRoom - measured.running),   // cap and host room both count what runs
+          hostRoom: reading.hostRoom === null ? null : Math.max(0, reading.hostRoom - measured.running) } : reading;
+      return adjusted && measured ? { ...adjusted, work: measured } : null;
+    }
     catch (e) {
       actions.push(`knob ${args[0]} verification unavailable: ${String(e).slice(0, 160)}`);
       return null;

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/M5-DEV-MISSION-SHADOW-REMOVE": {
+      "expect": "green",
+      "greenSince": "2026-12-22 M5-DEV-MISSION-SHADOW-REMOVE",
+      "reason": "M5-DEV-MISSION-SHADOW-REMOVE: dev-mission organ and template carry zero shadow policies, shadow spec is refused, tick refuses unbound stage advancement, runOrganWork completes 1 live run with shadow:false, and repeated zero-output generations escalate to run-doctor."
+    }
+  }
+}

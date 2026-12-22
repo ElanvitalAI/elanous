@@ -143,6 +143,21 @@ describe('sameProcess (lstart one-second tolerance)', () => {
 });
 
 describe('honest results', () => {
+  test('a group whose leader already exited is still killed, with nothing reported as skipped', async () => {
+    const sent: string[] = [];
+    let alive = true;
+    const tables = ['50 1 A\n51 50 A\n', '51 1 A\n52 51 A\n']; // the leader 50 is gone and 52 was born after the snapshot
+    const r = await terminateTree({ pid: 50 }, { group: true, descendants: true, graceMs: 0, killWaitMs: 0, platform: 'linux',
+      processTable: () => tables.shift() ?? '', sleep: async () => {},
+      sendSignal: (pid, signal) => {
+        if (!alive) throw Object.assign(new Error('gone'), { code: 'ESRCH' });
+        if (signal !== 0) sent.push(`${signal}:${pid}`);
+        if (signal === 'SIGKILL' && pid === -50) alive = false;
+      } });
+    expect(sent).toContain('SIGKILL:-50');
+    expect(r).toMatchObject({ terminated: true, errors: [] });
+  });
+
   test('a failed descendants snapshot never reports the tree terminated, even when the root is gone', async () => {
     const r = await terminateTree({ pid: 80 }, { group: false, descendants: true, graceMs: 0, killWaitMs: 0,
       processTable: () => { throw new Error('ps missing'); }, sleep: async () => {},

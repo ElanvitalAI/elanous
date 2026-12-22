@@ -12,7 +12,7 @@ import type { SimWorldScenario } from '../types.js';
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'GOAL-RECOVERY-TRIAGE-DESK-PROOF', title: 'RECOVERY restores service and registers durable repairs',
   async run({ universeRoot: root }) {
-    const file = landTrainQueuePath(root, {});
+    const file = landTrainQueuePath(root, { NODE_ENV: 'test' });
     mkdirSync(dirname(file), { recursive: true });
     writeFileSync(file, '1|pending\n3|pending\n');
     const lines = ['Direct landing refused', 'Gate hosts down', 'Recheck spinning', 'TMPDIR side effect', 'Batch requeued'];

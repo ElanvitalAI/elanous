@@ -48,12 +48,12 @@ describe('capacity keys are registered and exist in their YAML', () => {
 
 describe('one ledger row moves each capacity reader (no PR · no rail)', () => {
   test('tick-spawn: max_children · ceiling · a stage share', async () => {
-    expect(tickLoadPolicy().max).toBe(6);
+    expect(tickLoadPolicy().max).toBe(4); // 6 less the CEO tick's slot and the urgent slot (from_ordinary)
     expect((await set('tick-spawn.yaml#max_children_ceiling', '40')).ok).toBe(true);
     expect((await set('tick-spawn.yaml#max_children', '12')).ok).toBe(true);
     expect((await set('tick-spawn.yaml#stage_shares.review.max_children', '1')).ok).toBe(true);
     const p = tickLoadPolicy();
-    expect([p.max, p.ceiling]).toEqual([12, 40]);
+    expect([p.max, p.ceiling]).toEqual([10, 38]);
   });
   test('tick-spawn stage share: a ledger value is the share admission cap · 0 keeps the share with no room (r1 C1)', async () => {
     expect((await set('tick-spawn.yaml#stage_shares.judge.max_children', '3')).ok).toBe(true);
@@ -86,12 +86,13 @@ describe('one ledger row moves each capacity reader (no PR · no rail)', () => {
   });
   test('stage slots: land queue bar · behind-target bar · unmeasured share · pregate per-host · per-reviewer', async () => {
     for (const [k, v] of [['stages.land.wait_per_slot_up', '1'], ['stages.land.behind_target.wait_per_slot_up', '0.5'], ['stages.land.remote_lane.unmeasured_cpu_share', '0.5'],
-      ['stages.test.remote_lane.slots_per_host', '6'], ['stages.review.per_reviewer_slots', '6']] as const) expect((await set(`stage-slots.yaml#${k}`, v)).ok).toBe(true);
+      ['stages.test.remote_lane.slots_per_host', '6'], ['stages.test.remote_lane.ram_gb_per_slot', '8'], ['stages.test.remote_lane.cores_per_slot', '2'], ['stages.review.per_reviewer_slots', '6']] as const) expect((await set(`stage-slots.yaml#${k}`, v)).ok).toBe(true);
     const p = liveStageSlotsPolicy();
     expect(p.stages.land!.waitPerSlotUp).toBe(1);
     expect(p.stages.land!.behind!.waitPerSlotUp).toBe(0.5);
     expect(p.stages.land!.remoteLane!.unmeasuredCpuShare).toBe(0.5);
     expect(p.stages.test!.remoteLane!.slotsPerHost).toBe(6);
+    expect(p.stages.test!.remoteLane).toMatchObject({ ramGbPerSlot: 8, coresPerSlot: 2 });
     expect(p.stages.review!.perReviewerSlots).toBe(6);
   });
   test('spot fleet module: max_workers · scale_up.step_max', async () => {

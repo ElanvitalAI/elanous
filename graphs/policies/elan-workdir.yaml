@@ -25,6 +25,16 @@ dirs:
 env:
   # The ONLY parent env names a body inherits (everything else is dropped · secrets arrive as `eln secret` leases, never env).
   keep:
+    # Windows native capsule: private PS7 discovery and OS/.NET runtime paths (no credentials).
+    - USERPROFILE
+    - APPDATA
+    - LOCALAPPDATA
+    - SystemRoot
+    - SYSTEMROOT
+    - WINDIR
+    - PROCESSOR_ARCHITECTURE
+    - PROCESSOR_ARCHITEW6432
+    - ELANOUS_BUNDLED_PWSH_DIR
     - HOME
     - USER
     - LOGNAME
@@ -59,8 +69,11 @@ env:
     - ELANOUS_LLM_MODEL
     # HQ-ACP-RELAY: where the relayed brain lives and the brain a refused / failed relayed turn falls back to — an address and a
     # model id, never a credential (the relay token is an `eln secret lease brain-relay`, read from the key cache).
+    - ELANOUS_CAPSULE_PROD_DISPATCH
     - ELANOUS_BRAIN_RELAY_URL
     - ELANOUS_BRAIN_RELAY_FALLBACK_MODEL
+    # The time floors HQ sent with this body (work-limits.yaml): four whole numbers. Without it they stop at the batch process.
+    - ELANOUS_WORK_LIMITS
   # Names the contract itself writes (the validator allows these on top of `keep`). PATH is rebuilt (shim dir first).
   contract_vars:
     - PATH

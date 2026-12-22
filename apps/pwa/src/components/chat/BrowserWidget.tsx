@@ -67,6 +67,7 @@ export function BrowserWidget({ data, streaming }: { data: BrowserWidgetData; st
         {line && <span data-elanous-browser-step className="min-w-0 truncate">{line}</span>}
         {streaming && <button type="button" data-elanous-action="browser-widget-stop" onClick={stop} className="ml-auto shrink-0 rounded border border-border px-1.5 py-0.5">Stop</button>}
         <BrowserActorLine view={actor} />
+        {data.chips.map(chip => <span key={chip} data-elanous-recipe-badge className="mx-2.5 rounded border px-1.5 py-0.5">{chip}</span>)}
       </div>
     );
   }
@@ -93,6 +94,7 @@ export function BrowserWidget({ data, streaming }: { data: BrowserWidgetData; st
         {streaming && <button type="button" data-elanous-action="browser-widget-stop" onClick={stop} className="shrink-0 rounded border border-border px-1.5 py-0.5 font-medium">Stop</button>}
       </div>
       <BrowserActorLine view={actor} />
+      {data.chips.map(chip => <span key={chip} data-elanous-recipe-badge className="mx-2.5 rounded border px-1.5 py-0.5">{chip}</span>)}
       {data.handoff && (
         <button type="button" onClick={expand} data-elanous-browser-handoff
           className="flex w-full items-center gap-2 border-t border-[var(--status-need,#e2412f)] bg-[var(--status-need,#e2412f)]/10 px-2.5 py-1.5 text-left font-medium">

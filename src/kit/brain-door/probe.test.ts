@@ -30,3 +30,41 @@ test('agy silent sign-in failure becomes a host-scoped login block; a timeout st
   expect(second.map(r => [r.signedIn, r.ping, r.detail])).toEqual([[null, 'fail', error]]);
   expect(door.status({ host: 'host-b' }).find(r => r.provider === 'agy')?.signedIn).toBeNull();
 });
+
+// minih 12-22: `claude auth status` said loggedIn true while every turn answered «session has expired»; each such status lifted the hold.
+test.each([true, null])('an expired login the CLI calls %p stays held until a turn is answered', async loggedIn => {
+  const root = mkdtempSync(join(tmpdir(), 'claude-expired-'));
+  const ledgerPath = join(root, 'resource-ledger.jsonl');
+  let now = Date.parse('2026-12-22T06:13:00Z');
+  const door = new BrainDoor({ ledgerPath, now: () => now,
+    gradeSteps: () => [], append: fact => appendFileSync(ledgerPath, `${JSON.stringify(fact)}\n`),
+    buildFacts: () => ({ usage: [], caps: {}, defaultCapPct: 95, pace: {}, routerUses: {}, routerRoutes: {} }) });
+  const policy = door.policy().policy!;
+  let error: string | null = 'Claude Code is not signed in on this machine. To use it, run `claude` in a terminal and use /login, then try again.';
+  let turns = 0;
+  const ports: ProbePorts = {
+    detect: async () => [{ provider: 'claude', available: true, agent: { cli: 'claude', loggedIn } }],
+    ping: async () => { turns++; return error; },
+    pingModel: () => 'claude:synthetic',
+  };
+  const probe = async (ping = true) => (await probeHere(door, policy, 'host-a', ports, { ping, nowMs: now }))[0]!;
+  const held = () => door.status({ host: 'host-a' }).find(r => r.provider === 'claude')!.hold;
+  expect(await probe()).toMatchObject({ signedIn: false, ping: 'fail' });
+  expect(held()).not.toBeNull();
+  now += 60_000;                                                   // the next probe comes while that failure is still fresh
+  expect(await probe()).toMatchObject({ signedIn: false, ping: 'fail' });
+  expect(turns).toBe(2);
+  expect(held()).not.toBeNull();
+  now += 60_000;
+  expect((await probe(false)).signedIn).toBeNull();               // no turn asked = not known, never «signed in»
+  expect(held()).not.toBeNull();
+  error = 'timed out after 60s'; now += 60_000;                    // says nothing about the login: the refusal stands
+  expect(await probe()).toMatchObject({ signedIn: null, ping: 'fail' });
+  now += 60_000;
+  expect(await probe()).toMatchObject({ signedIn: null, ping: 'fail' });
+  expect(turns).toBe(4);
+  expect(held()).not.toBeNull();
+  error = null; now += 60_000;
+  expect(await probe()).toMatchObject({ signedIn: true, ping: 'ok' });
+  expect(held()).toBeNull();
+});

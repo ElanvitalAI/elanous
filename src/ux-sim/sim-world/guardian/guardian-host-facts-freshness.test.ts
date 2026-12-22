@@ -15,8 +15,9 @@ test('Guardian refreshes stale and missing HQ facts once per incident', async ()
     expect(scene).toMatchObject({ actual: 'pass', verdict: 'pass' });
     const events = readFileSync(join(scene.dir, 'events.jsonl'), 'utf8').trim().split('\n')
       .map(line => JSON.parse(line)).filter(event => event.kind === 'guardian.pulse');
+    expect(events[2].data.stale).toEqual([{ kind: 'facts-stale', host: 'sim-hq', ageMin: 'Infinity', lastFactsAt: null }]);
     expect(events.map(({ data }) => [data.written, data.probes.length, data.cards.length])).toEqual([
-      [1, 1, 1], [0, 1, 1], [1, 2, 2],
+      [1, 1, 1], [0, 1, 1], [0, 2, 2], // identical fresh measurements coalesce even on a new incident
     ]);
   } finally {
     rmSync(root, { recursive: true, force: true });

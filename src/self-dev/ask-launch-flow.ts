@@ -10,6 +10,7 @@
 //   (바꾸면 이 추출이 회귀인지 개선인지 사후에 못 가른다.)
 // ⛔ 종료(`process.exit`)는 여기가 «안» 한다 — 호출자가 자기 표면에 맞게 끝낸다.
 //   그래서 결과를 «세 값»으로 낸다: 발사 / 저작 전 중단 / 전제 검사 중단.
+import { GIT_LOCATION_ENV_KEYS } from '../git-fs/location-env.js';
 import { applyCoreSplit, relaxSecurityOverSpec, renderRubricLines, scoreGoalRubric, type RubricResult } from './goal-rubric.js';
 import { goalDeclaredTargetPaths, precheckGoalDocument, recordGoalPrecheck } from './goal-precheck.js';
 import { linesOutsideFencedCode, readGoalAuthorGroundingTimebox, type GoalAuthorGroundingTimebox } from '../self-implement/goal-author.js';
@@ -108,11 +109,6 @@ export type InvokerBehindDefaultBranch =
   | { readonly state: 'unmeasurable'; readonly reason: string };
 
 /** Ambient git location vars override `git -C <cwd>`; the invoker tree is the given cwd only. */
-const GIT_LOCATION_ENV_KEYS = [
-  'GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE',
-  'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES',
-] as const;
-
 function gitReadEnv(): NodeJS.ProcessEnv {
   const env = { ...process.env };
   for (const key of GIT_LOCATION_ENV_KEYS) delete env[key];

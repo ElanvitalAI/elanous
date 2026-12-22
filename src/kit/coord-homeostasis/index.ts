@@ -641,16 +641,39 @@ export function escalationText(p: Prescription, voice: string): string {
   return `[${voice} · ${isReroute(p) ? '처방 재배정(수호자 집행 불가)' : '처방 기한 넘김'}] ${p.address} ${p.sign} — ${p.verifyWhy ?? p.why} · 처방 ${p.action} → ${p.restorer}(대리 ${p.deputy}) · 열림 ${p.openedAt.slice(11, 16)}Z · 기한 ${p.deadline.slice(11, 16)}Z${p.rung ? ` · Rung: ${p.rung}` : ''}`;
 }
 
-/** The one-table page of the cycle (grade per coordinator ⊕ signs · hosts ⊕ classes). */
-export function renderHomeostasisMd(d: Diagnosis): string {
+const rank = (g: Grade | null): number => (g ? GRADE_RANK[g] : -1);
+function sortedHealth(d: Diagnosis): AgentHealth[] {
+  return [...d.health].sort((a, b) => rank(b.grade) - rank(a.grade) || a.address.localeCompare(b.address));
+}
+
+/** Shared by WATCH and loop probe. Keep the escalation guard separate from the seven vital signs. */
+export function homeostasisView(d: Diagnosis) {
+  // Active episodes must stay visible on quiet cycles; this cycle's transitions override their prior state.
+  const prescriptions = new Map(Object.values(d.state.prescriptions).map(p => [p.finding, p]));
+  for (const p of d.prescriptions) prescriptions.set(p.finding, p);
+  const signs = SIGNS.filter(s => s !== 'escalation_route');
+  const vitals = sortedHealth(d).flatMap(h => signs.map(sign => {
+    const r = h.signs.find(x => x.sign === sign);
+    return { address: h.address, sign, state: r?.state ?? 'unknown', why: r?.why ?? 'No reading', grade: h.grade };
+  }));
+  return { vitals, prescriptionRows: [...prescriptions.values()] };
+}
+
+export function renderHomeostasisMd(d: Diagnosis, view = homeostasisView(d)): string {
   const sym: Readonly<Record<SignState, string>> = { ok: '·', warn: '△', fail: '✕', unknown: '?' };
   const cell = (r: { state: SignState; why: string } | undefined): string => (!r ? '' : r.state === 'ok' ? sym.ok : `${sym[r.state]} ${r.why.replace(/\|/gu, '/')}`);
-  const rank = (g: Grade | null): number => (g ? GRADE_RANK[g] : -1);
-  const out = [`# 연방 항상성 — ${d.at}`, '', `- ${homeostasisLine(d, 20)}`, `- 새 징후 ${d.newFindings.length} · 나빠짐 ${d.worsened.length} · 회복 ${d.cleared.length} · 처방 행 ${d.prescriptions.length}`,
+  const health = sortedHealth(d);
+  const out = [`# 연방 항상성 — ${d.at}`, '', `- ${homeostasisLine(d, 20)}`, `- 새 징후 ${d.newFindings.length} · 나빠짐 ${d.worsened.length} · 회복 ${d.cleared.length} · Prescription rows ${view.prescriptionRows.length}`,
     ...(d.unmeasured.length ? [`- 미측정(원천 없음): ${d.unmeasured.map(c => INFRA_KO[c]).join(' · ')}`] : []), '',
-    `## 조율자 활력 징후 ${SIGNS.length}`, '', `| 등급 | 주소 | ${SIGNS.map(s => SIGN_KO[s]).join(' | ')} |`, `|---|---|${SIGNS.map(() => '---').join('|')}|`];
-  for (const h of [...d.health].sort((a, b) => rank(b.grade) - rank(a.grade) || a.address.localeCompare(b.address))) {
-    out.push(`| ${gradeCell(h.grade)} | ${h.address} | ${SIGNS.map(s => cell(h.signs.find(x => x.sign === s))).join(' | ')} |`);
+    '## Coordinator vital signs', '', '| Address | Sign | State | Evidence | Grade |', '|---|---|---|---|---|'];
+  const safe = (text: string): string => text.replace(/\|/gu, '/').replace(/[\r\n]+/gu, ' ');
+  for (const r of view.vitals) {
+    out.push(`| ${safe(r.address)} | ${r.sign} | ${r.state} | ${safe(r.why)} | ${r.grade ?? 'unknown'} |`);
+  }
+  out.push('', '## Escalation route', '', '| Address | State | Evidence |', '|---|---|---|');
+  for (const h of health) {
+    const r = h.signs.find(x => x.sign === 'escalation_route');
+    out.push(`| ${safe(h.address)} | ${r?.state ?? 'unknown'} | ${safe(r?.why ?? 'No reading')} |`);
   }
   if (d.hosts.length) {
     const cls = INFRA_CLASSES.filter(c => c !== 'ledger' && d.hosts.some(h => h.readings.some(r => r.cls === c)));
@@ -664,7 +687,9 @@ export function renderHomeostasisMd(d: Diagnosis): string {
     const src = d.hosts.find(h => h.kind === 'source');
     if (src) out.push('', `원천: ${src.readings.map(r => r.why).join(' · ')}`);
   }
-  if (d.prescriptions.length) out.push('', '## 처방 (수호자 원장)', '', ...d.prescriptions.map(p => `- ${p.state} · ${p.address} ${p.sign} → ${p.action} · 기한 ${p.deadline.slice(11, 16)}Z${p.verifyWhy ? ` · ${p.verifyWhy}` : ''}`));
+  if (view.prescriptionRows.length) out.push('', '## Prescriptions', '',
+    '| Finding | State | Action | Restorer | Deputy | Deadline | Evidence |', '|---|---|---|---|---|---|---|',
+    ...view.prescriptionRows.map(p => `| ${safe(p.finding)} | ${p.state} | ${safe(p.action)} | ${safe(p.restorer)} | ${safe(p.deputy)} | ${p.deadline} | ${safe(p.verifyWhy ?? p.why)} |`));
   return `${out.join('\n')}\n`;
 }
 

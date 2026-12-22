@@ -266,17 +266,21 @@ function mirrorExpiry(payload: MirrorPayload): number {
 }
 
 /** Reuse the owner fence and account lock of the existing prerefresh path. The receipt contains metadata only. */
-export async function pushFreshCodexMirrors(accounts: readonly string[], ports: Pick<PrerefreshPorts, 'refresh' | 'isLeaseHolder' | 'lockPath'> & {
+export async function pushFreshCodexMirrors(named: readonly string[], ports: Pick<PrerefreshPorts, 'refresh' | 'isLeaseHolder' | 'lockPath'> & {
   readonly read: (account: string) => MirrorPayload;
   readonly deliver: (mirrors: readonly MirrorDelivery[]) => void;
   readonly minLeftH: number;
   readonly now?: () => number;
   readonly allowEmpty?: boolean;
+  /** why HQ bans this account now (null = it may leave) — a banned login is never copied to another host */
+  readonly refused?: (account: string) => string | null;
 }): Promise<{ delivered: MirrorExpiry[]; skipped: import('../../oauth/codex-owner-mirror.js').CodexMirrorSkippedAccount[] }> {
   const { PodCodexExpiringError, podCodexCredentialWithPrerefresh } = await import('../../task-orchestrator/surfaces/self-implement-pod.js');
   const { collectCodexMirrorCredentials } = await import('../../oauth/codex-owner-mirror.js');
   const now = ports.now ?? Date.now;
   const ready = new Map<string, (MirrorDelivery & { expiresAt: number }) | Error>();
+  const banned = named.filter(account => ports.refused?.(account));
+  const accounts = named.filter(account => !banned.includes(account));
   for (const account of accounts) {
     try {
       const credentials = await podCodexCredentialWithPrerefresh(account, {
@@ -304,5 +308,5 @@ export async function pushFreshCodexMirrors(accounts: readonly string[], ports: 
     if (!await ports.isLeaseHolder()) throw new Error('Codex mirror delivery requires the current owner lease');
     ports.deliver(mirrors.map(({ account, elanousAuth, codexAuth }) => ({ account, elanousAuth, codexAuth })));
   }
-  return { delivered: mirrors.map(({ account, expiresAt }) => ({ account, expiresAt })), skipped };
+  return { delivered: mirrors.map(({ account, expiresAt }) => ({ account, expiresAt })), skipped: [...banned.map(account => ({ account, reason: 'policy-refused' as const })), ...skipped] };
 }

@@ -28,10 +28,37 @@ export interface MetricRow {
   readonly detail?: Record<string, number | string>;
 }
 
+export interface AcpTurnMetrics {
+  provider: string;
+  pool: string | null;
+  model: string | null;
+  turns: number;
+  succeeded: number;
+  successRate: number;
+}
+
+function acpTurnMetrics(rows: readonly SupervisorLogRow[]): AcpTurnMetrics[] {
+  const groups = new Map<string, AcpTurnMetrics>();
+  for (const row of rows) {
+    const d = row.data;
+    if (row.category !== 'llm.acp' || row.event !== 'turn-outcome' || !d || typeof d.provider !== 'string' || typeof d.ok !== 'boolean') continue;
+    const pool = typeof d.pool === 'string' ? d.pool : null;
+    const model = typeof d.model === 'string' ? d.model : null;
+    const key = JSON.stringify([d.provider, pool, model]);
+    const group = groups.get(key) ?? { provider: d.provider, pool, model, turns: 0, succeeded: 0, successRate: 0 };
+    group.turns++;
+    if (d.ok) group.succeeded++;
+    group.successRate = group.succeeded / group.turns;
+    groups.set(key, group);
+  }
+  return [...groups.values()];
+}
+
 export interface SupervisorMetricsReport {
   readonly since: string;
   readonly sinceMs: number;
   readonly missions: number;
+  readonly acpTurns: readonly AcpTurnMetrics[];
   readonly status: 'measured' | 'no-missions';
   readonly metrics: readonly MetricRow[];
 }
@@ -100,12 +127,14 @@ export function aggregateSupervisorMetrics(
   const results = rows.filter((row) => row.category === RESULT_CATEGORY && row.event === RESULT_EVENT);
   const missionIds = new Set(results.map((row) => missionKey(row.data)).filter((key): key is string => key !== null));
   const missions = results.length;
+  const acpTurns = acpTurnMetrics(rows);
   if (missions === 0) {
     const reason = '미션 없음';
     return {
       since,
       sinceMs: opts.sinceMs,
       missions: 0,
+      acpTurns,
       status: 'no-missions',
       metrics: [
         { id: 'completion', label: '완주율', status: 'no-missions', reason },
@@ -177,6 +206,7 @@ export function aggregateSupervisorMetrics(
     since,
     sinceMs: opts.sinceMs,
     missions,
+    acpTurns,
     status: 'measured',
     metrics: [completion, questionsAnswered, unnecessaryInterventions, stall, ladderHits],
   };
@@ -188,7 +218,7 @@ export function readSupervisorLogsFromStore(path: string = logsDbPath()): ReadSu
     const store = LogStore.openReadOnly(path);
     try {
       const queried: LogStoreRow[] = store.queryAll({
-        exactCategories: [RESULT_CATEGORY, DECISION_CATEGORY, CONTROL_CATEGORY, STALL_CATEGORY, LADDER_CATEGORY],
+        exactCategories: [RESULT_CATEGORY, DECISION_CATEGORY, CONTROL_CATEGORY, STALL_CATEGORY, LADDER_CATEGORY, 'llm.acp'],
         sinceMs,
         untilMs: nowMs,
       });
@@ -196,6 +226,7 @@ export function readSupervisorLogsFromStore(path: string = logsDbPath()): ReadSu
         .filter((row) => row.ts_ms >= sinceMs && row.ts_ms <= nowMs)
         .filter((row) =>
           (row.category === RESULT_CATEGORY && row.event === RESULT_EVENT)
+          || (row.category === 'llm.acp' && row.event === 'turn-outcome')
           || (row.category === DECISION_CATEGORY && row.event === ANSWER_EVENT)
           || (row.category === CONTROL_CATEGORY && row.event === CONTROL_END_EVENT)
           || (row.category === STALL_CATEGORY && row.event === STALL_EVENT)
@@ -218,6 +249,9 @@ export function loadSupervisorMetrics(
 
 export function formatSupervisorMetrics(report: SupervisorMetricsReport): string {
   const lines = [`agent-mission metrics · since ${report.since} · 미션 ${report.missions}`];
+  for (const group of report.acpTurns) {
+    lines.push(`ACP ${group.provider} · pool ${group.pool ?? 'unattributed'} · model ${group.model ?? 'unreported'}: ${group.succeeded}/${group.turns} (${(group.successRate * 100).toFixed(1)}%)`);
+  }
   if (report.status === 'no-missions') {
     lines.push('미션 없음');
     return lines.join('\n');

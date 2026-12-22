@@ -7,6 +7,7 @@
 //                 window HQ itself needs
 //   cooldown      a backend that answered 429 / quota is refused for `cooldown_sec`
 //   queue         FIFO per backend, bounded by `queue_wait_sec` → «saturated» (the capsule falls back · never an unbounded wait)
+import { relayPayerFactor } from './policy.js';
 import type { RelayPolicy } from './policy.js';
 
 export type AdmitRefusal = 'unknown-backend' | 'disabled' | 'payer-at-cap' | 'cooling-down' | 'saturated' | 'capsule-busy' | 'aborted';
@@ -48,7 +49,7 @@ export class RelayAdmission {
     return this.snapshot().map(({ backend, running, max, coolingDownSec }) => {
       const payer = this.policy.backends[backend]!.payer;
       return { backend, payer, inUse: running, max, coolingDownSec, active: this.active.has(backend),
-        refusedSaturated: this.refused.get(backend) ?? 0, paceFactor: this.deps.payerFactor?.(payer) ?? null };
+        refusedSaturated: this.refused.get(backend) ?? 0, paceFactor: relayPayerFactor(payer, this.deps.payerFactor) };
     });
   }
 
@@ -76,6 +77,8 @@ export class RelayAdmission {
 
   /** A backend answered 429 / quota: refuse it for `cooldown_sec` (queued waiters are told now — they fall back, not wait). */
   coolDown(backend: string, why: string, until = this.now() + this.policy.cooldownSec * 1000): void {
+    const payer = this.policy.backends[backend]?.payer;
+    if (payer?.includes(':')) this.exhaust(backend, new Date(until).toISOString());
     this.coolUntil.set(backend, Math.max(this.coolUntil.get(backend) ?? 0, until));
     this.refuseQueue(backend, why);
   }
@@ -137,7 +140,7 @@ export class RelayAdmission {
     if (!this.policy.enabled || !b.enabled) return { ok: false, refusal: 'disabled', detail: `hq_relay backend ${backend} is off` };
     const cool = this.cooldownEnd(backend, b.payer);
     if (cool > this.now()) return { ok: false, refusal: 'cooling-down', detail: `${backend} answered a limit · ${Math.ceil((cool - this.now()) / 1000)} s left` };
-    const factor = this.deps.payerFactor?.(b.payer) ?? null;
+    const factor = relayPayerFactor(b.payer, this.deps.payerFactor);
     if (factor === 0) return { ok: false, refusal: 'payer-at-cap', detail: `payer ${b.payer} is at its cap (mix.yaml pace factor 0)` };
     return null;
   }

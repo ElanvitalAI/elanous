@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/OFFICE-ROLLOUT-PROGRESS-VIEW": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Main already implements mountOfficeRolloutProgress; ops scene verifies 4-PC real-time stage progression, 1 failure reason + retry button, 1 human link, and final receipt."
+    }
+  }
+}

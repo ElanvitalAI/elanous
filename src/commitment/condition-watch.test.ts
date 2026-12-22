@@ -199,7 +199,7 @@ describe('MsgPost --watch', () => {
       followUp: (m: Parameters<typeof armMessageFollowUp>[0], pr: number | undefined, _d: unknown, watch?: string) =>
         armMessageFollowUp(m, pr, { ledger: w.ledger, timer: w.deps, launch: async () => { launched++; } }, watch),
     };
-    const res = await dispatchMsgPost({ from: 'OP', to: 'TC', body: 'Run pregate on #40062', intent: 'request', watch: 'pregate-receipt:40062' }, deps);
+    const res = await dispatchMsgPost({ from: 'OP', to: 'TC', refs: ['act:rail-now'], body: 'Run pregate on #40062', intent: 'request', watch: 'pregate-receipt:40062' }, deps);
     expect(res.message!.body).toContain('Run pregate on #40062');
     expect(res.message!.body).toContain('— no reply needed — produce a pregate GREEN receipt for PR #40062');
     expect(res.followUp).toMatchObject({ condition: 'pregate-receipt:40062', watch: true, merged: false });
@@ -231,11 +231,12 @@ describe('MsgPost --watch', () => {
     expect(suggestWatch({ kind: 'request', refs: ['pr:40063'] })).toBeNull();
     expect(suggestWatch({ kind: 'pregate' })).toBeNull();
     const w = world();
-    const res = await dispatchMsgPost({ from: 'OP', to: 'TC', body: 'pregate 영수 #40064 회신해 달라', intent: 'request', kind: 'pregate', waitForPr: 40064 },
+    // #40211: OP requests require an explicit watch; suggestions remain available to other senders.
+    const res = await dispatchMsgPost({ from: 'UX', to: 'TC', refs: ['act:rail-now'], body: 'pregate 영수 #40064 회신해 달라', intent: 'request', kind: 'pregate', waitForPr: 40064 },
       { openStore: () => new MsgStore(join(w.root, 'messages.db')), followUp: async () => ({ commitmentId: 'c', wakerId: 'w', condition: 'pr-merged:40064', merged: false, watch: false }) });
     expect(res.suggestedWatch).toBe('pregate-receipt:40064');
     expect(res.output).toContain('suggest watch pregate-receipt:40064');
-    const plain = await dispatchMsgPost({ from: 'REL', to: 'TC', body: 'pregate 영수 #40065 회신해 달라', intent: 'request' },
+    const plain = await dispatchMsgPost({ from: 'UX', to: 'TC', refs: ['act:rail-now'], body: 'pregate 영수 #40065 회신해 달라', intent: 'request' },
       { openStore: () => new MsgStore(join(w.root, 'messages.db')), followUp: async () => ({ commitmentId: 'c', wakerId: 'w', condition: 'mail-reply:9', merged: false, watch: false }) });
     expect(plain.suggestedWatch).toBeUndefined();
   });

@@ -11,6 +11,7 @@ import { simWorldScenarios as lookaheadScenarios } from '../../ux-sim/sim-world/
 import { simWorldScenarios as yieldScenarios } from '../../ux-sim/sim-world/fleet/fleet-yield-capacity-mix.js';
 import { simWorldScenarios as poolGateRoomScenarios } from '../../ux-sim/sim-world/fleet/pool-gate-room.js';
 import type { SimWorldScenarioContext } from '../../ux-sim/sim-world/types.js';
+import { conductorTestDir } from './conductor-test-dir.js';
 import { DEAD_BATCH_OUT, loadFleetConductorPolicy, nodePlace, nodeRoute, nodeWrite, readLedger, type ConductorPorts } from './graph-nodes.js';
 import { simCellContract } from '../../ux-sim/sim-world/fleet/cell-contract.js';
 import {
@@ -114,7 +115,7 @@ describe('fleet conductor verbs', () => {
   });
 
   test('re-card: a carded goal whose failure the current policy retries is routed again (rewritten) · at most recard_per_tick · P0 first', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'fleet-recard-'));
+    const dir = conductorTestDir('fleet-recard-');
     try {
       const row = (id: string, priority: string, summary: string, cls: string, attempts: number) => ({
         id, version: '0.4.5', kind: 'land-repair', world: 'land', priority, title: 't', done: 'd', route: 'goal', why: 'blocked',
@@ -144,7 +145,7 @@ describe('fleet conductor verbs', () => {
   });
 
   test('FLEET-WRITE-PER-TICK: P0 first · at most per_tick goals · a hung brain = template · the ledger keeps every goal written', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'fc-write-'));
+    const dir = conductorTestDir('fc-write-');
     try {
       const row = (id: string, priority: string, at: string) => ({ id, version: '0.4.7', kind: 'implement', world: 'ops', priority, title: 'small fix', done: 'd',
         route: 'goal', why: 'w', status: 'routed', attempts: 0, at, triedHosts: [] });
@@ -167,7 +168,7 @@ describe('fleet conductor verbs', () => {
   });
 
   test('FLEET-WRITE-PER-TICK: a timed-out brain turn keeps its slot — in-flight turns never exceed write.concurrency', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'fc-slot-'));
+    const dir = conductorTestDir('fc-slot-');
     try {
       const goals: Record<string, unknown> = {};
       for (let i = 0; i < 6; i++) goals[`G-${i}`] = { id: `G-${i}`, version: '0.4.7', kind: 'implement', world: 'ops', priority: 'P0', title: 't', done: 'd',
@@ -229,7 +230,7 @@ describe('fleet scene FLEET-CONDUCTOR-AS-ELAN', () => {
       const ctx = { universeRoot: root, recorder: { step: () => undefined, event: (_k: string, v: unknown) => { events.push(v); } } } as unknown as SimWorldScenarioContext;
       const out = await simWorldScenarios[0]!.run(ctx);
       expect(out).toEqual({ ok: true });
-      expect(events.length).toBe(13);
+      expect(events.length).toBe(14);
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 });

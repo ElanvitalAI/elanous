@@ -16,19 +16,19 @@ import { git, rig } from './spot-edge-conductor.js';
 import { runFleetBatch, loadFleetBatchPolicy, liveBatchHost } from '../../../worker/fleet-batch.js';
 import { liveBatchRemote } from '../../../worker/fleet-batch-remote.js';
 
-export async function canaryScene(root: string, mode: 'spot' | 'open' | 'fault' | 'short' | 'wrong' | 'drift' | 'race' | 'foreign' | 'retry' | 'one' | 'infra',
+export async function canaryScene(root: string, mode: 'spot' | 'open' | 'fault' | 'short' | 'wrong' | 'drift' | 'race' | 'foreign' | 'retry' | 'one' | 'infra' | 'fixed',
   create?: (repo: string, number: number, ...args: Parameters<NonNullable<CanaryHost['gh']>>) => string) {
   mkdirSync(root,{ recursive: true });
   const devices: CapsuleDevice[] = [];
   for (const i of [0,1,2]) {
-    if (i === 2 && (mode === 'short' || mode === 'retry')) break;
+    if (i === 2 && (mode === 'short' || mode === 'retry' || mode === 'fixed')) break;
     if (i === 1 && mode === 'one') break;
     await capsule(root,i === 2 && mode === 'fault' ? 'repo' : 'implement','bash','',
       { spot: mode === 'spot', origin: devices[0]?.origin, ready: d => devices.push(d) });
   }
   const allSpot = mode === 'spot';
   // FLEET-CANARY-ONE-PROBE: fault breaks an observe (repair) probe only — the gating implement probe passes, so bulk opens.
-  const opens = mode === 'infra' || allSpot || mode === 'open' || mode === 'race' || mode === 'fault' || mode === 'one';
+  const opens = mode === 'infra' || allSpot || mode === 'open' || mode === 'race' || mode === 'fault' || mode === 'one' || mode === 'fixed';
   const worker = devices[allSpot ? 2 : Math.min(1, devices.length - 1)]!.seams.policy!.placement.remoteRepo;
   const before = git(worker,['rev-parse','HEAD']).trim();
   if (allSpot || mode === 'wrong') {
@@ -43,9 +43,9 @@ export async function canaryScene(root: string, mode: 'spot' | 'open' | 'fault' 
     git(worker,['config','url.' + join(root,'offline') + '.insteadOf',devices[0]!.origin]);
   }
   if (mode === 'drift') writeFileSync(join(devices[1]!.hq,'..','drift'),'');
-  // short/retry: two hosts but no spot host (min_spot 1) → canary-short · one: a single spot host is enough for the gating probe.
+  // short/retry: no host takes work → canary-short · fixed: two hosts and no spot (min_spot 1), as on 12-22 → a fixed server stands in · one: a single spot host is enough for the gating probe.
   const hosts = devices.map(({host},i) => ({ host, preemptible: allSpot || i === 2 || mode === 'one', source: 'ledger' as const, roles: ['hand' as const],
-    readiness: { verdict: 'ready' as const, failed: [], passed: ['base','work_tree','git_identity','eln_version','gh','codex'], at: new Date().toISOString() }, hq: false, paid: false, paidApproved: false, health: 'healthy' as const, priority: i, ncpu: 8, note: null }));
+    readiness: { verdict: mode === 'short' || mode === 'retry' ? 'not-ready' as const : 'ready' as const, failed: [], passed: ['base','work_tree','git_identity','eln_version','gh','codex'], at: new Date().toISOString() }, hq: false, paid: false, paidApproved: false, health: 'healthy' as const, priority: i, ncpu: 8, note: null }));
   const facts = { ...resourceFacts({ ledgerPath: join(root,'world'), policyFile: join(root,'policy') }), hosts };
   if (allSpot) {
     assert.notEqual(before,sha);
@@ -117,7 +117,7 @@ export async function canaryScene(root: string, mode: 'spot' | 'open' | 'fault' 
       await assert.rejects(install(), /Interrupted harvest/);
       assert.deepEqual(launched.splice(0).sort(), hosts.map(h => h.host).sort());
       assert.equal(ledger.query('SELECT count(*) FROM results').values()[0]![0], 0);
-      assert(bulkHeld(root));
+      assert(!bulkHeld(root));
       ledger.exec('DROP TRIGGER interrupt');
       if (postPush) {
         const { origin, hq } = devices[1]!;
@@ -144,7 +144,7 @@ export async function canaryScene(root: string, mode: 'spot' | 'open' | 'fault' 
   }
   if (refuse) {
     await assert.rejects(install(), /clock_min/);
-    assert(bulkHeld(root));
+    assert(!bulkHeld(root));
     refuse = false;
   }
   assert.equal(await install(),0);
@@ -153,11 +153,12 @@ export async function canaryScene(root: string, mode: 'spot' | 'open' | 'fault' 
   const rows = (db.query('SELECT row FROM results').all() as { row: string }[]).map(r => JSON.parse(r.row));
   const factsSeen = db.query('SELECT fact FROM installs').values().flat();
   db.close();
-  assert.deepEqual(factsSeen,[opens ? 'fleet-canary-open' : 'fleet-bulk-hold'],JSON.stringify(rows));
+  assert.deepEqual(factsSeen,[opens ? 'fleet-canary-open' : 'fleet-canary-pending'],JSON.stringify(rows));
   if (mode === 'infra') {
-    assert.equal(launched.length,2);
-    assert.notEqual(launched[0],launched[1]);
-    assert.deepEqual(rows.map(r => [r.host,r.reason]),[[launched[1],'ok']]);
+    // The failed preflight, the two observe probes, then the retry of the gating one. None goes back to the host that failed.
+    assert.equal(launched.length,4);
+    assert(!launched.slice(1).includes(launched[0]!));
+    assert.deepEqual(rows.filter(r => !r.observed).map(r => [r.host,r.reason]),[[launched[3],'ok']]);
     assert(!bulkHeld(root));
     return rows;
   }
@@ -165,6 +166,14 @@ export async function canaryScene(root: string, mode: 'spot' | 'open' | 'fault' 
     // One eligible host: the gating implement probe alone runs and opens · no observe probe is launched.
     assert.deepEqual(rows.map(r => [r.goal.split('-')[0], r.stage, r.reason, !!r.sha, !!r.pr]),[['implement','S10','ok',true,true]]);
     assert.deepEqual(launched,[hosts[0]!.host]);
+    assert(!bulkHeld(root));
+    return rows;
+  }
+  if (mode === 'fixed') {
+    assert(rows.every(r => !r.spot));
+    const gating = rows.find(r => r.goal.startsWith('implement'));
+    assert.deepEqual([gating.stage,gating.reason],['S10','ok']);
+    assert.match(gating.detail,/0 spot host\(s\), 1 wanted: a fixed server stood in/);
     assert(!bulkHeld(root));
     return rows;
   }
@@ -185,7 +194,7 @@ export async function canaryScene(root: string, mode: 'spot' | 'open' | 'fault' 
     assert.deepEqual([stage,reason,owner],mode === 'wrong' ? ['S3','launch/spot-refused','TC'] : ['S9','pr/head-mismatch','OP']);
     assert.match(detail,mode === 'wrong' ? /launch refused: Error: head-mismatch/ : /^Error: head-mismatch$/);
     assert.deepEqual(closed.sort(),[1,3]);
-    assert(bulkHeld(root));
+    assert(!bulkHeld(root));
     return rows;
   }
   if (allSpot) {
@@ -207,16 +216,18 @@ export async function canaryScene(root: string, mode: 'spot' | 'open' | 'fault' 
     assert.deepEqual(cards,[row.owner]);
     assert(!bulkHeld(root),'an observe probe failure must not hold the fleet');
   } else assert.deepEqual(cards,[]);
-  let claimed = '', locked = false;
+  let claimed = '', registered = false;
   const repair = 'LAND-REPAIR-71';
   const r = rig(join(root,'loop-agents','fleet-conductor'),'QUEUED',() => false,{
     launch: (host,batch,goals) => {
       if (goals.some(g => g.id === 'QUEUED')) {
+        // 3316f70f3f: SSH runs without the write lock; the dispatch leaves a row that a later install waits for.
         const contender = canaryLedger(root);
         try {
           contender.exec('PRAGMA busy_timeout=0');
-          try { contender.exec('BEGIN IMMEDIATE'); }
-          catch (e) { locked = String(e).includes('locked'); }
+          contender.exec('BEGIN IMMEDIATE');
+          registered = !!contender.query('SELECT 1 FROM launching WHERE until>?').get(Date.now());
+          contender.exec('ROLLBACK');
         } finally { contender.close(); }
       }
       r.launches.push({ host, batch, goals });
@@ -244,19 +255,21 @@ export async function canaryScene(root: string, mode: 'spot' | 'open' | 'fault' 
   }
   writeFileSync(join(d.dir,'ledger.json'),JSON.stringify(ledger));
   nodePlace(d);
-  assert.deepEqual(r.launches.flatMap(l => l.goals.map(g => g.id)).sort(), allSpot || mode === 'open' || mode === 'fault' ? [repair,'QUEUED'] : [repair]);
+  assert.deepEqual(r.launches.flatMap(l => l.goals.map(g => g.id)).sort(), [repair,'QUEUED']);
   if (mode === 'race') {
-    assert(claimed && bulkHeld(root));
-    assert.equal(readLedger(d).goals.QUEUED!.status,'verified');
+    assert(claimed && !bulkHeld(root));
+    assert.equal(readLedger(d).goals.QUEUED!.status,'placed');
     await runCanaryRail(root, async out => { out(`rail-request=${claimed}`); return 0; },{ facts: { ...facts, hosts: [] }, incident: { stateRoot: root, policy, fanout: e => cards.push(e.owner) } });
     assert.equal(cards.length,1);
-    assert(bulkHeld(root));
+    assert(!bulkHeld(root));
     assert.equal(await install(),0);
     assert(!bulkHeld(root));
     assert.equal(launched.length,3);
     nodePlace(d);
-    assert.deepEqual(r.launches.flatMap(l => l.goals.map(g => g.id)),[repair,'QUEUED']);
+    assert.deepEqual(r.launches.flatMap(l => l.goals.map(g => g.id)).sort(),[repair,'QUEUED']);
   }
-  if (mode !== 'fault') assert(locked,'dispatch must exclude another SQLite writer');
+  if (mode !== 'fault') assert(registered,'a dispatch must be registered while it runs and leave the database writable');
+  const after = canaryLedger(root);
+  try { assert.equal(after.query('SELECT 1 FROM launching').get(),null); } finally { after.close(); }
   return rows;
 }

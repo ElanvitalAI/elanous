@@ -67,6 +67,11 @@ providers:
 # = an account allowed above goes on with paid credits before anything external (dropped while no account may).
 # Live 11-27: llm.fallbackChain [openrouter] with codexQuotaPolicy=credits — the same order, now stated in one place.
 fallback: [codex-credits, openrouter]
+# May a run that began on a subscription go on with a paid step (openrouter · an API key) by itself, once every other subscription is
+# out? true = yes, and the screen says so · false = it stops and says it waits. A paid model somebody picked is not touched by this.
+# A run that began on agy, Claude or Grok never goes on with a paid step, whatever this says (CEO 12-03): only the subscriptions in
+# uses.yaml `subscription_fallback.order` follow it. A Pod child follows its host's answer; without one it stops.
+fallback_credits: true
 levels:
   # A resource stays at least this long in a level before it may move again (no flapping around a watermark).
   dwell_min: 15
@@ -75,6 +80,8 @@ levels:
   # first · credits only on a confirmed exhaustion), drop its phase, keep the credit safety stops, and ONE incident
   # (guardian-llm-state-stale · owner RUN-DOCTOR · P0) is raised (src/kit/resource-facts/llm-state-watch.ts).
   state_max_age_min: 45
+  credit_burn_alert_min: 5
+  credit_burn_sibling_level: 2
   # Watermarks on the REMAINING share of the subscription window (cap − used). Enter a level when remaining drops
   # below `below`; leave it only once remaining is back at or above `exit_at` (exit_at > below = hysteresis).
   # L3 = exhausted (remaining ≤ 0 or the provider said quota reached).

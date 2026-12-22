@@ -1,0 +1,5 @@
+schema: 1
+world: enterprise
+scenarios:
+  - id: SUBAGENT-FLEET-AUTOPSY-ROW
+    module: src/ux-sim/sim-world/enterprise/subagent-fleet-autopsy-row.ts

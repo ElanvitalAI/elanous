@@ -1,0 +1,15 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-BROWSER-EXTERNAL-VAULT-BITWARDEN-PROOF
+    module: src/ux-sim/sim-world/browser/bitwarden-vault.ts
+  - id: GOAL-BROWSER-EXTERNAL-VAULT-BITWARDEN-LOCKED
+    module: src/ux-sim/sim-world/browser/bitwarden-vault.ts
+  - id: GOAL-BROWSER-EXTERNAL-VAULT-BITWARDEN-WRONG-SITE
+    module: src/ux-sim/sim-world/browser/bitwarden-vault.ts
+  - id: GOAL-BROWSER-EXTERNAL-VAULT-BITWARDEN-DENIED
+    module: src/ux-sim/sim-world/browser/bitwarden-vault.ts
+  - id: GOAL-BROWSER-EXTERNAL-VAULT-BITWARDEN-OVERSIZED
+    module: src/ux-sim/sim-world/browser/bitwarden-vault.ts
+  - id: GOAL-BROWSER-EXTERNAL-VAULT-BITWARDEN-REDIRECT
+    module: src/ux-sim/sim-world/browser/bitwarden-vault.ts

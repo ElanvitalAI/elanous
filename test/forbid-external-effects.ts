@@ -16,9 +16,13 @@ export function withoutExternalEffects<T>(decide: () => T): T {
     spyOn(fs, 'statSync').mockImplementation(() => forbidden('fs.statSync')),
     spyOn(childProcess, 'spawn').mockImplementation(() => forbidden('child_process.spawn')),
     spyOn(childProcess, 'spawnSync').mockImplementation(() => forbidden('child_process.spawnSync')),
-    spyOn(childProcess, 'execFile').mockImplementation(() => forbidden('child_process.execFile')),
+    spyOn(childProcess, 'execFile').mockImplementation(Object.assign(
+      () => forbidden('child_process.execFile'), { __promisify__: () => forbidden('child_process.execFile.__promisify__') },
+    )),
     spyOn(childProcess, 'execFileSync').mockImplementation(() => forbidden('child_process.execFileSync')),
-    spyOn(globalThis, 'fetch').mockImplementation(() => forbidden('fetch')),
+    spyOn(globalThis, 'fetch').mockImplementation(Object.assign(
+      () => forbidden('fetch'), { preconnect: () => forbidden('fetch.preconnect') },
+    )),
     spyOn(Bun, 'spawn').mockImplementation(() => forbidden('Bun.spawn')),
     spyOn(Bun, 'spawnSync').mockImplementation(() => forbidden('Bun.spawnSync')),
     spyOn(Bun, 'file').mockImplementation(() => forbidden('Bun.file')),

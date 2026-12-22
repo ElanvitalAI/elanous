@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-M5-TC-UX-ORGAN-UNITS-DONE-PROOF, module: src/ux-sim/sim-world/supervisors/m5-tc-ux-organ-units-done.ts }

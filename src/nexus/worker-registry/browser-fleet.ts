@@ -68,8 +68,7 @@ export interface BrowserFleetOptions {
 
 const graph = resolve(import.meta.dir, '../../../graphs/browser-world/browser-fleet.yaml');
 const outcome = (name: string, result?: Record<string, unknown>) => ({ ok: name !== 'fail', outcome: name, result });
-export function fleetHosts(selector: string): string[] {
-  const facts = resourceFacts({ fresh: true });
+export function fleetHosts(selector: string, facts = resourceFacts({ fresh: true })): string[] {
   const local = hostname().toLowerCase().split('.')[0];
   return hostsByTag(selector, { facts: {
     ...facts,

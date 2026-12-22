@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/RELAY-SPARE-KEY-EXPIRED": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A relayed turn is not stopped by the ended lease of a brain it does not use."
+    },
+    "fleet/RELAY-SPARE-KEY-ALIVE": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A lease that is alive still leaves the spare brain available."
+    },
+    "fleet/RELAY-SPARE-KEY-IN-USE": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A turn that runs on the brain whose lease ended still stops with that reason."
+    },
+    "fleet/SCENE-REAL-KEY-IN-REACH": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A scene that can read a key of its machine fails and does not say the key."
+    },
+    "fleet/RELAY-SPARE-NEEDED": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A relay failure names why the spare brain could not start either."
+    },
+    "fleet/CHILD-BRAIN-NEVER-STARTED": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A child with no tool call and no end of its own is filed as a brain that never started, with its own words first."
+    }
+  }
+}

@@ -204,6 +204,7 @@ function setupUniverse(universeRoot: string, seed: number): UniverseLayout {
       '#!/bin/sh',
       'if [ "$1" = "install" ]; then',
       '  mkdir -p node_modules',
+      `  ln -sfn "${join(repoRoot, 'node_modules/yaml')}" node_modules/yaml`,
       '  exit 0',
       'fi',
       'exec "$SIM_REAL_BUN" "$@"',
@@ -375,7 +376,7 @@ function setupUniverse(universeRoot: string, seed: number): UniverseLayout {
   mkdirSync(join(seedRepo, 'test'), { recursive: true });
   mkdirSync(join(seedRepo, 'graphs', 'policies'), { recursive: true });
   mkdirSync(join(seedRepo, 'scripts/ratchets'), { recursive: true });
-  for (const file of ['scripts/ratchets/always-ratchets.ts', 'graphs/policies/pregate-light.yaml']) {
+  for (const file of ['scripts/ratchets/always-ratchets.ts', 'scripts/ratchets/path-required-scenes.ts', 'graphs/policies/pregate-light.yaml']) {
     copyFileSync(join(repoRoot, file), join(seedRepo, file));
   }
   writeFileSync(join(seedRepo, 'bun.lock'), '{}\n');
@@ -384,8 +385,9 @@ function setupUniverse(universeRoot: string, seed: number): UniverseLayout {
     "// PLUGIN-ONLY-RATCHET · NUMGUARD · R-LIVE10\nimport { expect, test } from 'bun:test';\ntest('ok', () => expect(1).toBe(1));\n",
   );
   writeFileSync(join(seedRepo, 'graphs', 'policies', 'always-ratchets.yaml'), 'schema: 1\ntests:\n  - test/rules-contract.test.ts\n');
+  writeFileSync(join(seedRepo, 'graphs', 'policies', 'path-required-scenes.yaml'), 'schema: 1\nrules:\n  - id: sim-default\n    paths: [src/never-matches/]\n    scenes: [test/rules-contract.test.ts]\n');
   runGit(seedRepo, baseEnv, 'add', '.');
-  runGit(seedRepo, baseEnv, 'commit', '-qm', `seed-${seed}-base`);
+  runGit(seedRepo, baseEnv, 'commit', '--no-gpg-sign', '-qm', `seed-${seed}-base`);
   runGit(seedRepo, baseEnv, 'push', '-q', 'origin', 'main');
   const mainSha = runGit(seedRepo, baseEnv, 'rev-parse', 'HEAD');
 
@@ -416,7 +418,7 @@ function createPrFixture(layout: UniverseLayout, tag: string, pr: number): PrFix
     `import { expect, test } from 'bun:test';\ntest('${tag}-${pr}', () => expect(true).toBe(true));\n`,
   );
   runGit(layout.seedRepo, layout.baseEnv, 'add', changedFile);
-  runGit(layout.seedRepo, layout.baseEnv, 'commit', '-qm', `commit-${tag}-${pr}`);
+  runGit(layout.seedRepo, layout.baseEnv, 'commit', '--no-gpg-sign', '-qm', `commit-${tag}-${pr}`);
   const head = runGit(layout.seedRepo, layout.baseEnv, 'rev-parse', 'HEAD');
   runGit(layout.seedRepo, layout.baseEnv, 'push', '-q', 'origin', branch, `HEAD:refs/pull/${pr}/head`);
   runGit(layout.seedRepo, layout.baseEnv, 'checkout', '-q', 'main');

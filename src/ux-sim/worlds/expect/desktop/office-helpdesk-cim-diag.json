@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/OFFICE-HELPDESK-CIM-DIAG": {
+      "expect": "green",
+      "greenSince": "2026-12-22 OFFICE-HELPDESK-CIM-DIAG",
+      "reason": "Synthetic CIM facts (Win32_Printer, Win32_Service, NetAdapter) plus a short System/Application window injected at diagnoseOfficeCim return three ranked findings, each with an evidence id. Healthy facts return none."
+    },
+    "desktop/OFFICE-HELPDESK-CIM-DIAG-EVENT-DENIED": {
+      "expect": "green",
+      "greenSince": "2026-12-22 OFFICE-HELPDESK-CIM-DIAG",
+      "reason": "Event log access denied returns a partial diagnosis with reason event-log-access-denied and still ranks the CIM findings."
+    },
+    "desktop/OFFICE-HELPDESK-CIM-DIAG-EVENT-CAP": {
+      "expect": "green",
+      "greenSince": "2026-12-22 OFFICE-HELPDESK-CIM-DIAG",
+      "reason": "A huge event log is sliced to CIM_DIAG_EVENT_CAP newest rows. Ranking still completes; error evidence stays inside the cap."
+    }
+  }
+}

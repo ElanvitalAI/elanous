@@ -10,7 +10,7 @@ import { Option, type Command } from 'commander';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
 import { DEFAULT_CONTROL_PORT, ensureControlTokens, startControlServer } from '../control-plane/server.js';
 import { readPrimaryJoin, resolvePrimary } from '../control-plane/primary.js';
-import { selectRemotePrimary, validateRemotePrimaryCandidates, type RemotePrimaryCandidate } from '../control-plane/remote-primary-candidates.js';
+import { selectRemotePrimary, validateRemotePrimaryCandidates, type PrimaryFetch, type RemotePrimaryCandidate } from '../control-plane/remote-primary-candidates.js';
 import { runLightMember, type LightResource } from '../control-plane/light-member.js';
 import { RESOURCE_KINDS, type ResourceKind } from '../control-plane/ledger.js';
 import { runControlJoin, type ControlJoinOptions } from './control-join-cli.js';
@@ -176,7 +176,7 @@ async function readRemotePrimary(url: string, token: string): Promise<RoleLeaseR
 }
 
 export async function runControlServe(options: { port?: string; host?: string; allowClusterBind?: boolean; followLease?: boolean; followHqLease?: boolean; bucket?: string;
-  followRemotePrimary?: string; primaryTokenFile?: string; primaryCandidatesFile?: string; fetchPrimary?: typeof fetch;
+  followRemotePrimary?: string; primaryTokenFile?: string; primaryCandidatesFile?: string; fetchPrimary?: PrimaryFetch;
   read?: (bucket: string) => RoleLeaseRead | Promise<RoleLeaseRead>; machine?: string;
   readHq?: typeof readControlHqLease; hqHostName?: string;
   /** 시험 seam — 이 신호로 멈춘다. ⛔ 시험이 `process.emit('SIGTERM')` 로 멈추면 같은 프로세스의 다른 SIGTERM 처리기

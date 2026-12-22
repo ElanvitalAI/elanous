@@ -12,13 +12,13 @@
 // rc 0 passed · 1 failed · 2 unmeasured (no-free-slot → the runner tries the next host).
 // slot: rc of the command · 75 when no slot freed up within wait_sec (`TSC_SLOT refused … reason=no-free-slot`).
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
-import { hostname } from 'node:os';
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { homedir, hostname } from 'node:os';
 import { dirname, join, normalize } from 'node:path';
 import { buildOverlay } from './tsc-dts-overlay.js';
 import { ensureDts } from './tsc-dts-cache.js';
 import { compilerLabel, git, withFileLock, type Judge } from './tsc-radius-process.js';
-import { loadLandChecksPolicy, type LandChecksPolicy } from '../../src/land-graph/land-checks-remote.js';
+import { slotWaitSec, loadLandChecksPolicy, type LandChecksPolicy } from '../../src/land-graph/land-checks-remote.js';
 import { buildGraph, closureBits, naiveShards, planShards, rankChainCuts, reverseLayers, type ImportGraph } from '../../src/kit/tsc-radius/graph.js';
 import {
   baseCacheKey, newDiagnostics, normalizeDiagnostics, planRadius, radiusTsconfig, readBaseCache, writeBaseCacheOk,
@@ -76,15 +76,33 @@ export function planInTree(cwd: string, base: string, policy: TscRadiusPolicy): 
   }, policy.radius);
 }
 
+// The train's short wait applies to the first compiler of this check only: once work ran here, leaving for another host wastes it.
+let firstWait: 'required' | number = slotWaitSec(process.env) ?? 'required';
+const slotWait = () => { const wait = firstWait; firstWait = 'required'; return wait; };
+
+function withRemoteSlotMarker<T>(fn: () => T): T {
+  const slotId = process.env.LAND_TSC_SLOT_ID;
+  if (!slotId || !/^[a-z0-9-]+$/i.test(slotId)) return fn();
+  const dir = join(homedir(), '.cache', 'op-enqueue-tsc', 'slots');
+  const marker = join(dir, slotId);
+  try {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(marker, `${process.pid}\n`);
+  } catch { /* best-effort marker */ }
+  try { return fn(); } finally {
+    try { unlinkSync(marker); } catch { /* already gone */ }
+  }
+}
+
 type TscOut = { rc: number | null; out: string; refused?: string };
 /** Run the judge (its script from the PR tree — base and head always share one compiler) on `config` in `tree`, under a slot. */
 function runTsc(tree: string, config: string, kind: SlotKind, owner: string, policy: TscRadiusPolicy, judge: Judge): TscOut {
   if (!existsSync(judge.script)) return { rc: null, out: `${judge.compiler.name}-missing` };
   const gb = judge.compiler.name === 'tsgo' ? policy.slots.gbTsgo[kind] : policy.slots.gb[kind];
-  const r = withTscSlot(kind, owner, () => spawnSync(process.execPath, [judge.script, '--noEmit', '--pretty', 'false', '-p', config], {
+  const r = withTscSlot(kind, owner, () => withRemoteSlotMarker(() => spawnSync(process.execPath, [judge.script, '--noEmit', '--pretty', 'false', '-p', config], {
     cwd: tree, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024,
     env: { ...process.env, NODE_OPTIONS: `${(process.env.NODE_OPTIONS ?? '').replace(/--max-old-space-size(?:=|\s+)\d+/g, '')} --max-old-space-size=${Math.round(gb * 1024 * 1.5)}`.trim() },
-  }), undefined, judge.compiler.name);
+  })), undefined, judge.compiler.name, slotWait());
   if ('refused' in r) return { rc: null, out: '', refused: r.refused };
   return { rc: r.status, out: `${r.stdout ?? ''}${r.stderr ?? ''}` };
 }
@@ -95,6 +113,9 @@ function pruneCache(dir: string, keepHours: number): void {
     try { if (statSync(path).mtimeMs < cutoff) rmSync(path, { recursive: true, force: true }); } catch { /* raced */ }
   }
 }
+
+/** A source program also reads files the declaration run never judged: only the files asked about count. */
+export const diagnosticsIn = (files: readonly string[], keys: readonly string[]): string[] => keys.filter((key) => files.some((file) => key.startsWith(`${file}: `)));
 
 function rawErrorsFor(keys: readonly string[], out: string, trees: readonly string[] = []): string[] {
   const want = new Set(keys);
@@ -149,9 +170,9 @@ function check(args: string[]): number {
     // Affected programs read every non-root module as a .d.ts of the main (hit · reuse · emit once per main) — no cache = whole source.
     const dts = plan.mode === 'affected' ? ensureDts(main!, cwd, src, judge, policy, say) : null;
     const dtsTail = plan.mode === 'affected' ? ` dts=${dts ? `${dts.kind}:${dts.main.slice(0, 12)}+${dts.extraRoots.length}` : 'none'}` : '';
-    const runProgram = (tree: string, roots: string[] | null, owner: string): { run: TscOut; trees: string[] } => {
+    const runProgram = (tree: string, roots: string[] | null, owner: string, fromSource = false): { run: TscOut; trees: string[] } => {
       if (roots === null && !desktop.length) return { run: runTsc(tree, policy.radius.landConfig, kind, owner, policy, judge), trees: [tree, realpathSync(tree)] };
-      if (dts && roots) {
+      if (dts && roots && !fromSource) {
         const ov = buildOverlay(tree, dts, roots, policy);
         try { return { run: runTsc(ov.dir, ov.config, kind, owner, policy, judge), trees: [tree, realpathSync(tree), ov.dir, realpathSync(ov.dir)] }; }
         finally { rmSync(ov.dir, { recursive: true, force: true }); }
@@ -163,8 +184,8 @@ function check(args: string[]): number {
       try { return { run: runTsc(tree, config, kind, owner, policy, judge), trees: [tree, realpathSync(tree)] }; }
       finally { rmSync(join(tree, config), { force: true }); }
     };
-    const headProgram = runProgram(cwd, plan.mode === 'affected' ? plan.roots : null, `land:${head.slice(0, 12)}`);
-    const headRun = headProgram.run;
+    let headProgram = runProgram(cwd, plan.mode === 'affected' ? plan.roots : null, `land:${head.slice(0, 12)}`);
+    let headRun = headProgram.run;
     if (headRun.refused) return unm(`no-free-slot (${headRun.refused.replace(/\s+/g, '_').slice(0, 120)})`);
     if (headRun.rc === null && headRun.out.endsWith('-missing')) return judge.compiler.name === 'tsgo' ? 'crash' : unm('typescript-missing');
     if (compilerCrashed(headRun.rc, headRun.out)) return 'crash';
@@ -209,7 +230,18 @@ function check(args: string[]): number {
       if ('error' in got) return unm(got.error!);
       baseKeys = got.keys!; baseCache = got.how!;
     }
-    const added = newDiagnostics(headKeys, baseKeys);
+    let added = newDiagnostics(headKeys, baseKeys);
+    // TSC-RED-FROM-SOURCE: a .d.ts can show an error the source does not have. Only the files with a new error are read again from
+    // source; what is not there is not this head's. A source run without a verdict keeps the errors.
+    if (added.length && dts && plan.mode === 'affected') {
+      const files = [...new Set(rawErrorsFor(added, headRun.out, headProgram.trees).map((line) => /^([^\s(][^(]*)\(\d+,/.exec(line)?.[1] ?? ''))].filter((f) => f && existsSync(join(cwd, f)));
+      const source = files.length ? runProgram(cwd, files, `land:${head.slice(0, 12)}`, true) : null;
+      if (source && !source.run.refused && !compilerCrashed(source.run.rc, source.run.out)) {
+        const real = newDiagnostics(diagnosticsIn(files, normalizeDiagnostics(source.run.out, source.trees)), baseKeys);
+        say(`TSC_NOTE from-source files=${files.length} declaration_errors=${added.length} source_errors=${real.length}`);
+        if (!real.length) added = []; else { added = real; headRun = source.run; headProgram = source; }
+      }
+    }
     if (added.length) {
       for (const line of rawErrorsFor(added, headRun.out, headProgram.trees).slice(0, 30)) say(`TSC_ERR ${line}`);
       say(`TSC_PREFLIGHT result=failed ${tail} new_errors=${added.length} head_rc=${headRun.rc} baseCache=${baseCache} ${compilerTail}${dtsTail}`);
@@ -228,7 +260,7 @@ function slot(args: string[]): number {
     return 2;
   }
   const owner = arg(args, '--owner') ?? `${hostname()}:${process.ppid}`;
-  const r = withTscSlot(kind, owner, () => spawnSync(args[sep + 1]!, args.slice(sep + 2), { stdio: 'inherit' }));
+  const r = withTscSlot(kind, owner, () => withRemoteSlotMarker(() => spawnSync(args[sep + 1]!, args.slice(sep + 2), { stdio: 'inherit' })), undefined, undefined, slotWait());
   if ('refused' in r) return EX_TEMPFAIL;
   return r.status ?? 1;
 }

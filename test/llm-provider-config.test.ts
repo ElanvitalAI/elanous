@@ -19,6 +19,7 @@ import { saveTokens, loadTokens } from '../src/oauth/store';
 import * as grokCredential from '../src/grok/credential';
 import * as config from '../src/config';
 import { debug } from '../src/debug/log';
+import { lookupLlmTierSpec } from '../src/model-tier/llm-tier-map';
 
 function baseUserConfig(): UserConfig {
   return {
@@ -56,7 +57,7 @@ function writeGrokSubscriptionCredential(): void {
 beforeEach(() => {
   // These cases exercise the real provider decision, including its failure
   // branch, even when the gate Pod enables the separate fake-provider lane.
-  for (const k of ['ELANOUS_LLM_MODE', 'ELANOUS_TEST_FAKE_LLM', 'ELANOUS_TEST_FAKE_LLM_AS_PROVIDER', 'ELANOUS_UX_SIM_RUN_ID', 'ELANOUS_SIM_UNIVERSE', 'XAI_API_KEY', 'GROK_API_KEY', 'GROK_CODE_XAI_API_KEY', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'OPENROUTER_API_KEY', 'TIMELYROUTER_API_KEY', 'TIMELYROUTER_BASE_URL', 'TIMELYROUTER_MODEL', 'LOCAL_LLM_URL']) {
+  for (const k of ['ELANOUS_LLM_MODE', 'ELANOUS_TEST_FAKE_LLM', 'ELANOUS_TEST_FAKE_LLM_AS_PROVIDER', 'ELANOUS_UX_SIM_RUN_ID', 'ELANOUS_SIM_UNIVERSE', 'XAI_API_KEY', 'GROK_API_KEY', 'GROK_CODE_XAI_API_KEY', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'OPENROUTER_API_KEY', 'TIMELYROUTER_API_KEY', 'TIMELYROUTER_BASE_URL', 'TIMELYROUTER_MODEL', 'LOCAL_LLM_URL', 'ZAI_API_KEY', 'GLM_MODEL']) {
     savedEnv[k] = process.env[k];
     delete process.env[k];
   }
@@ -125,6 +126,32 @@ describe('getProviderForConfig — explicit provider overrides', () => {
     expect(provider.name).toBe('timelyrouter');
     expect(chunks).toEqual(['mock reply']);
     expect(requests).toEqual([{ url: 'https://timely.mock.invalid/v1/chat/completions', auth: 'Bearer timely-test-key', model: 'demo-model', redirect: 'manual' }]);
+  });
+
+  // GLM-SESSION-ANSWERS: a GLM session that names no model threw «unknown provider: glm» before it reached the provider.
+  test('GLM without a configured model runs the ladder default, with and without a key', async () => {
+    const cfg = baseUserConfig();
+    cfg.llm = { provider: 'glm' };
+    const model = lookupLlmTierSpec('glm', 'balanced').model;
+    expect(decideProviderForConfig(cfg)).toEqual({ provider: 'glm', model, auth: 'none' });
+    process.env.GLM_MODEL = 'glm-5.3-flash';
+    expect(decideProviderForConfig(cfg)).toEqual({ provider: 'glm', model: 'glm-5.3-flash', auth: 'none' });
+    delete process.env.GLM_MODEL;
+
+    process.env.ZAI_API_KEY = 'zai-test-key';
+    config._resetKeyCacheForTests();
+    expect(decideProviderForConfig(cfg)).toEqual({ provider: 'glm', model, auth: 'apikey' });
+    const requests: Array<{ host: string; model: unknown }> = [];
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.body) requests.push({ host: new URL(String(input)).host, model: JSON.parse(String(init.body)).model });
+      return new Response('data: {"choices":[{"delta":{"content":"mock reply"}}]}\n\ndata: [DONE]\n\n', {
+        status: 200, headers: { 'Content-Type': 'text/event-stream' },
+      });
+    }) as typeof fetch;
+    const chunks: string[] = [];
+    for await (const chunk of getProviderForConfig(cfg).chat([{ role: 'user', content: 'hello' }])) chunks.push(chunk);
+    expect(chunks.join('')).toBe('mock reply');
+    expect(requests).toEqual([{ host: 'api.z.ai', model }]);
   });
 
   test('TimelyRouter requires a configured HTTPS endpoint and model before sending a key', () => {

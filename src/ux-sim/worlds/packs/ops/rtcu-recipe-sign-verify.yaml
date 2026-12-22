@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: RTCU-RECIPE-SIGN-VERIFY
+    module: src/ux-sim/sim-world/ops/rtcu-recipe-sign-verify.ts

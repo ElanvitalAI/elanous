@@ -250,7 +250,7 @@ async function verifyScreen(body: Record<string, unknown>, id: string, deps: Des
   const store = deps.store(p.repoRoot!);
   try {
     const result = await verifyMockScreen(recipe, runId, store, {
-      mode: 'canvas-api', driver: bridgeLayoutDriver(deps.screen),
+      mode: 'canvas-api', driver: bridgeLayoutDriver(deps.screen, recipe.url),
       scope: { origins: [webOrigin(recipe.url)], maxSteps: recipe.steps.length },
     });
     const verification = 'verification' in result ? result.verification : undefined;

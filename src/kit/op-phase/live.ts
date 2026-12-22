@@ -25,6 +25,7 @@ import { HOUR_MS } from '../kpi/index.js';
 import type { VerdictRow } from './calibrate.js';
 import { baselineKpi, cardAnswered, diffSig, kpiIn, predictFloor, routeCalibration, unverifiedDelegations, verifyVerdict, type EscalationRow, type Kpi, type OpCardRow, type Route, type VerifyRow } from './delegate.js';
 import { revertEvidence } from './revert-evidence.js';
+import { liveCurrentVerdicts } from './current-verdicts.js';
 
 const MIN = 60_000; // not-policy: one minute in ms (unit conversion)
 export const repoRoot = (): string => resolve(import.meta.dir, '../../..');
@@ -226,9 +227,11 @@ export function liveVerdicts(stateRoot = elanousStateRoot(), max = 200): Verdict
   }
   return out.slice(-max);
 }
+/** The rows a decision reads: the ledger while it is fresh, else the primary sources (./current-verdicts.ts). */
+export const verdictsNow = (stateRoot: string, now: number, policy = livePhasePolicy()): readonly VerdictRow[] => liveCurrentVerdicts(stateRoot, now, policy, liveVerdicts(stateRoot));
 export function measuredOf(v: readonly VerdictRow[]): Measured {
   const l = v.at(-1);
-  return l ? { landedByLane: l.landedByLane, lands: l.lands, greens: l.greens, verdict: l.verdict, at: l.at } : { lands: null, greens: null, verdict: null, at: null };
+  return l ? { landedByLane: l.landedByLane, lands: l.lands, greens: l.greens, verdict: l.verdict, at: l.at, ...(l.source ? { source: l.source } : {}) } : { lands: null, greens: null, verdict: null, at: null };
 }
 
 // ── the shared tick hook: overlay → (tick) → observed ⊕ capacity rows ──────────────────────────────────────────────────────
@@ -478,7 +481,7 @@ export function cosTick(stateRoot: string, now: Date, deps: CosTickDeps = {}): C
         continue;
       }
       // COS-CALIBRATE-AUTO-ADOPT ①: route at collection — delegate (adoptAt = now + reject window) · op (one decision card) · noop
-      const route = routeCalibration(rec.row, readRows(stateRoot), policy, active, baselineKpi(liveVerdicts(stateRoot), policy, now.getTime()), now.getTime());
+      const route = routeCalibration(rec.row, readRows(stateRoot), policy, active, baselineKpi(verdictsNow(stateRoot, now.getTime(), policy), policy, now.getTime()), now.getTime());
       const adoptAt = route.kind === 'delegate' ? new Date(now.getTime() + policy.delegation.rejectWindowMin * MIN).toISOString() : null;
       const row: CalibrationRow = { ...rec.row, route: route.kind, routeWhy: route.why, adoptAt };
       appendRow(stateRoot, row);
@@ -506,11 +509,11 @@ export function cosTick(stateRoot: string, now: Date, deps: CosTickDeps = {}): C
   try { lines.push(...(require('../pipeline/live.js') as typeof import('../pipeline/live.js')).stageCapacityStep(stateRoot, now, deps.mail ? { mail: deps.mail } : {})); }
   catch (e) { lines.push(`단계 상한 단계 실패: ${(e instanceof Error ? e.message : String(e)).slice(0, 120)}`); }
   // ④ submit when due (fire & forget)
-  const measured = measuredOf(liveVerdicts(stateRoot));
+  const measured = measuredOf(verdictsNow(stateRoot, now.getTime(), policy));
   const due = calibrationDue(readRows(stateRoot), active, policy, measured, now.getTime());
   let submitted: string | null = null;
   if (due) {
-    const key = launchKeyOf([active.phase, active.desiredId ?? 'default', JSON.stringify(active.knobs), measured.at ?? '-', String(Math.floor(now.getTime() / (policy.calibration.everyMin * MIN)))]);
+    const key = launchKeyOf([active.phase, active.desiredId ?? 'default', JSON.stringify(active.knobs), measured.source ?? measured.at ?? '-', /* a rebuilt row is stamped «now»: its time would make every tick a new job */ String(Math.floor(now.getTime() / (policy.calibration.everyMin * MIN)))]);
     const st = stateOf(key);
     if (st === null) {
       const at = now.toISOString();
@@ -535,7 +538,7 @@ export async function runDryrunJob(stateRoot: string, key: string, now: Date, si
   const at0 = now.toISOString();
   appendRow(stateRoot, { v: 1, id: rowId('job', at0, key.slice(0, 6)), type: 'job', at: at0, by: policy.calibrator, why: 'running', kind: 'phase-dryrun', launchKey: key, state: 'running' });
   try {
-    const out = calibrate({ policy, active, rows, subs: defs.subs, bases: defs.bases, verdicts: liveVerdicts(stateRoot), now, sources: { verdicts: '{stateRoot}/loops/throughput-controller.jsonl', ledger: '{stateRoot}/op-phase/ledger.jsonl' }, ...(sim ? { sim } : {}) });
+    const out = calibrate({ policy, active, rows, subs: defs.subs, bases: defs.bases, verdicts: verdictsNow(stateRoot, now.getTime(), policy), now, sources: { verdicts: 'throughput rows (kit/op-phase/current-verdicts)', ledger: '{stateRoot}/op-phase/ledger.jsonl' }, ...(sim ? { sim } : {}) });
     const p = jobFile(stateRoot, key);
     mkdirSync(dirname(p), { recursive: true });
     writeFileSync(`${p}.tmp`, JSON.stringify(out)); renameSync(`${p}.tmp`, p);
@@ -675,7 +678,7 @@ export function delegationStep(stateRoot: string, now: Date, deps: CosTickDeps =
   const lines: string[] = [];
   try {
     const { policy, active, rows } = liveActive(stateRoot, now.getTime());
-    const verdicts = liveVerdicts(stateRoot);
+    const verdicts = verdictsNow(stateRoot, now.getTime(), policy);
     const t = now.getTime();
     // ③a adopt: the newest recommended calibration, unanswered, routed delegate (or wait), its reject window over
     const answered = new Set(rows.filter((r): r is CalibrationRow => r.type === 'calibration' && r.decision !== 'recommended').map(r => r.of));

@@ -123,6 +123,24 @@ function addFields(c: Command): Command {
 export function registerWorldCommands(program: Command): void {
   const world = program.command('world').description('World registry — every actor (seats · loops · supervisors · launchd · cron · hosts · processes · fuel · credentials) on the lease ledger');
 
+  world.command('body-cost <kind>').description('Measured body reservation, sample evidence and admission room')
+    .option('--verb <verb>').option('--platform <platform>').option('--free-gib <number>').option('--free-cores <number>')
+    .action(async (kind: string, o: { verb?: string; platform?: string; freeGib?: string; freeCores?: string }) => {
+      const { bodyCost, bodyRoom } = await import('./body-cost.js');
+      const cost = bodyCost(kind, o.verb, o.platform);
+      const room = o.freeGib !== undefined && o.freeCores !== undefined
+        ? bodyRoom(cost, { freeGib: Number(o.freeGib), freeCores: Number(o.freeCores) }) : null;
+      const { liveCapacityRows } = await import('./body-capacity-waste.js');
+      const rows = await liveCapacityRows(effectiveInstanceRoot());
+      const last = rows.at(-1);
+      const { resourceFacts } = await import('../kit/resource-facts/facts.js');
+      const hosts = resourceFacts().hosts.map(h => ({ host: h.host, physicalRoom: bodyRoom(cost, {
+        freeGib: h.memAvailGb ?? 0, freeCores: Math.max(0, (h.ncpu ?? 0) - (h.load1 ?? h.ncpu ?? 0)) }) }));
+      console.log(JSON.stringify({ ...cost, room, hosts, unusedRoom: { gib: last ? (last.waiting ? last.freeGib : 0) : null,
+        cores: last ? (last.waiting ? last.freeCores : 0) : null, waiting: last?.waiting ?? null } }));
+    });
+  (require('./office-cli.js') as typeof import('./office-cli.js')).registerOfficeCommands(world);
+
   world.command('ls').description('List actors (state judged against now)')
     .option('--kind <k>').option('--state <s>').option('--host <h>').option('--owner <o>').option('--json')
     .action(async (o: { kind?: string; state?: string; host?: string; owner?: string; json?: boolean }) => {

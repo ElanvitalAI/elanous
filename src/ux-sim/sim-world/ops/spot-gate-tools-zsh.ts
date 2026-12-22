@@ -60,7 +60,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
     const offer = catchupArg(loadSpotPolicy(), null);
     const actuator = readFileSync(join(repo, 'scripts/res/spot-actuator.sh'), 'utf8');
     const boot = actuator.split('  launch)')[1]?.split('  version)')[0] ?? '';
-    const bootWaits = boot.includes('apt-get -o DPkg::Lock::Timeout=300 install -y -qq %s')
+    const bootWaits = /apt-get -o DPkg::Lock::Timeout=\d+ .*install -y -qq \$PK/u.test(boot)
       && boot.includes("pk=$(j '.aptPackages // []");
     const home = mkdtempSync(join(ctx.universeRoot, 'spot-gate-tools-'));
     try {

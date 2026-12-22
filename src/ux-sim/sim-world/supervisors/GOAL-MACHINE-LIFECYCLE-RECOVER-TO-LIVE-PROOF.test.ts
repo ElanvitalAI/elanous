@@ -47,9 +47,9 @@ test('fixed repair → later pass → live → load-scored placement', async () 
   const { root, host, w, hosts, tick, set, ledgerPath, file, close } = scene();
   try {
     await set('readiness_failures', 1);
-    writeHost({ host, op: 'add', kind: 'vm', health: 'degraded', by: 'loop:guardian', reason: 'Synthetic failure',
-      addTags: ['role:test-shard', 'billing:owned'] }, { ledgerPath });
-    editFactsPolicy(join(root, 'facts.json'), rows => { rows[host] = { paid: true, paidApproved: true, roles: ['test-shard'] }; });
+    expect(writeHost({ host, op: 'add', kind: 'vm', health: 'degraded', by: 'loop:guardian', reason: 'Synthetic failure',
+      addTags: ['role:test-shard', 'role:gate', 'billing:ondemand'] }, { ledgerPath }).result).toBe('applied');
+    editFactsPolicy(join(root, 'facts.json'), rows => { rows[host] = { paid: true, paidApproved: true, roles: ['test-shard', 'gate'] }; });
     const place = () => gatePlacement(Date.now(), { event() {} }, root, { slots: null,
       facts: hosts().map(h => ({ ...h, loadAt: new Date(Date.now() - 1000).toISOString(), load1: 1, ncpu: 32, memAvailGb: 64, diskFreeMb: 65536 })),
     })({ kind: 'tsc', purpose: 'tsc', candidates: [{ host }] });

@@ -6,6 +6,7 @@ import { stringify, parse } from 'yaml';
 import type { ReleaseManifest } from '../../src/cli/release-cli.js';
 import { assertDedicatedSigningKeychain, macBuildEnv, probeMacSigning, resolveMacSigning, runWithInput, unlockMacKeychain, verifyMacHelper, withMacHelperNoticeLine, verifyMacRelease, withMacNoticeLine, type InputRunner, type MacHelperPolicy, type MacSignPolicy } from './desktop-mac-sign.js';
 import { releaseLedgerRoot } from '../../src/instance/resolve.js';
+import { packedLinks } from '../../src/version/packed-links.js';
 import { errorResult, finishNode, nodeOutput, readGraphContext, runCommand, type CommandRunner, type GraphContext } from './node-verdict.js';
 
 interface DesktopReleasePolicy {
@@ -23,6 +24,7 @@ interface DesktopReleasePolicy {
   install_timeout_ms: number;
   build_timeout_ms: number;
   command_timeout_ms: number;
+  login_session_timeout_ms: number;
   upload_timeout_ms: number;
   feed_target: string;
   feed_manifest: string;
@@ -96,6 +98,12 @@ export async function stageMacUpdate(output: string, assetsDir: string, version:
   return { zip, sha512, blockmapSha256: await desktopDigest(zipPath + '.blockmap', 'sha256', 'hex') };
 }
 
+/** Seconds, before any build or lease: a link in the build's source fails on the Windows signing host only after the VM is paid for. */
+export function refuseSourceLinks(listing: string): void {
+  const links = packedLinks(listing);
+  if (links.length) throw new Error(`The release source holds ${links.length} symbolic link(s) the Windows build cannot copy: ${links.slice(0, 20).join(', ')}. Commit real files instead.`);
+}
+
 export async function runDesktopBuild(context: GraphContext, run = runCommand, deps: DesktopBuildDeps = {}) {
   if (context.nodeId !== 'desktop-build') throw new Error('Wrong desktop-build graph visit');
   const policy = desktopReleasePolicy();
@@ -108,6 +116,7 @@ export async function runDesktopBuild(context: GraphContext, run = runCommand, d
   const stagedDir = join(work, policy.staged_feed_dir);
   try {
     desktopCommand(run, 'git', ['clone', '--shared', '--no-checkout', '.', tree], undefined, policy.command_timeout_ms);
+    refuseSourceLinks(desktopCommand(run, 'git', ['ls-tree', '-r', manifest.sourceCommit], tree, policy.command_timeout_ms));
     desktopCommand(run, 'git', ['checkout', '--detach', manifest.sourceCommit], tree, policy.command_timeout_ms);
     symlinkSync(join(process.cwd(), policy.dependencies_dir), join(tree, policy.dependencies_dir), 'dir');
     mkdirSync(join(tree, policy.cli_dir), { recursive: true });
@@ -166,12 +175,15 @@ export async function runDesktopBuild(context: GraphContext, run = runCommand, d
 }
 
 if (import.meta.main && process.argv[2] === '--daily') {
-  const { runDailyDesktopCli } = await import('./desktop-daily.js');
-  process.exitCode = await runDailyDesktopCli(process.argv.slice(3), process.env.ELANOUS_RELEASE_STEP_RECEIPT);
+  const { runDailyDesktopVisit } = await import('./desktop-daily.js');
+  process.exitCode = await runDailyDesktopVisit(import.meta.path, process.argv.slice(3), process.env.ELANOUS_RELEASE_STEP_RECEIPT);
 } else if (import.meta.main) {
   try {
     const context = readGraphContext();
-    process.exitCode = finishNode('desktop-build', context.input.version, await runDesktopBuild(context));
+    const build = await runDesktopBuild(context);
+    const { publishMacFeed } = await import('./desktop-mac-feed.js');
+    await publishMacFeed(context, build);
+    process.exitCode = finishNode('desktop-build', context.input.version, build);
   } catch (error) {
     process.exitCode = finishNode('desktop-build', '', errorResult(error));
   }

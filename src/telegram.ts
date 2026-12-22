@@ -33,6 +33,7 @@ import { botAudienceFor, filterBotCommands, readBotAudience } from './maturity/b
 import { resolveChannelBotToken } from './channel-bot-token.js';
 import type { TelegramVoiceAdapter } from './voice/channel-adapters/telegram-voice-adapter.js';
 import { createTelegramSurfaceHitl, type TelegramSurfaceHitl } from './hitl/telegram-surface-hitl.js';
+import { stopOfficeFromTelegram } from './office/stop-all.js';
 import { beginCancelableTurn, endCancelableTurn, cancelAcpTurn } from './acp/turn-runner.js';
 import type { ConfirmChannel } from './hitl/confirm.js';
 import type { QuestionChannel } from './hitl/question.js';
@@ -1449,6 +1450,8 @@ export class TelegramBot {
             });
             continue;
           }
+          // An owner stop must bypass text capture and the serialized turn queue.
+          if (/^\/stop(?:@\w+)?$/i.test(incoming.text.trim()) && stopOfficeFromTelegram(incoming.userId)) continue;
           // HITL "Other" free-text: consume inline (before the turn
           // chain) so it isn't queued behind the turn awaiting it.
           if (this.tryConsumeTextCapture(incoming)) continue;

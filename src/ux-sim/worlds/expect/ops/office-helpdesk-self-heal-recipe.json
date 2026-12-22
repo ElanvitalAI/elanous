@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/OFFICE-HELPDESK-SELF-HEAL-RECIPE": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "One signed printer repair and screen receipt, diagnosis-only fallbacks, UAC pause and screen mismatch."
+    }
+  }
+}

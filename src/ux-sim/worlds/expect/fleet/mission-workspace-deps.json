@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/MISSION-WORKSPACE-DEPS": {
+      "expect": "green",
+      "greenSince": "2026-12-22 MISSION-WORKSPACE-DEPS",
+      "reason": "A mission agent starts only in a folder whose packages load; an install that fails is named and re-placed without spending an attempt."
+    }
+  }
+}

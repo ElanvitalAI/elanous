@@ -146,13 +146,19 @@ test('hand workspace refuses the checkout and its symlink but permits a sibling'
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
 
-test('hand refuses an inherited work root inside the rail checkout', () => {
+test('hand ignores an inherited work root inside the rail checkout and lands in its own seat folder', () => {
+  // Inherited roots are kept only inside this seat's own workspace (work-root.ts `keep`); a root in the rail checkout is dropped.
   const home = mkdtempSync(join(tmpdir(), 'rail-inherited-'));
   try {
     const checkout = join(home, RAIL_EDGE_CHECKOUT);
     mkdirSync(checkout, { recursive: true });
-    expect(() => resolveHandWorkRoots({ seat: 'HAND-07', homeDir: home, hqRoot: join(home, 'hq'), cwd: home,
-      env: { ELANOUS_WORK_ROOT: checkout }, needsWorkspace: () => true })).toThrow('hand cwd refused');
+    const roots = resolveHandWorkRoots({ seat: 'HAND-07', homeDir: home, hqRoot: join(home, 'hq'), cwd: home,
+      env: { ELANOUS_WORK_ROOT: checkout }, needsWorkspace: () => true });
+    expect(roots).not.toBeNull();
+    expect(roots!.workRoot).toBe(join(home, 'hq', 'hands', 'HAND-07', 'work'));
+    for (const path of [roots!.workRoot, roots!.effectiveCwd, roots!.env.ELANOUS_WORK_ROOT]) {
+      expect(path === checkout || path.startsWith(`${checkout}/`)).toBe(false);
+    }
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
 

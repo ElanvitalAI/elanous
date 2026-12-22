@@ -224,6 +224,8 @@ export interface RunTurnResult {
   droppedMessages: number;
   provider: string;
   model: string;
+  /** The brain that really answered: `provider` and `model` are the ones asked for. */
+  answeredBy?: { provider: string; model: string };
   /** IDs of memories that were injected into this turn's system
    *  prompt. Empty when the store is empty or the user text didn't
    *  match any entries. */
@@ -573,7 +575,10 @@ export async function runTurn(opts: RunTurnOpts): Promise<RunTurnResult> {
     // Codex Responses rejects `minimal`; low is its least accepted effort.
     ...(opts.llmOpts ?? {}), model: fastTier.model, reasoningEffort: 'low' as const,
   } : opts.llmOpts;
-  const llmOpts = acpConfiguredEffort(provider.name, opts.userConfig?.llm?.reasoningLevel, llmOptsBase);
+  let answeredBy: { provider: string; model: string } | undefined;
+  /** The router names its choice before each call and a relay the real one after it, so the last name is the brain that answered. */
+  const onResolvedProvider = (name: string, model: string) => { answeredBy = { provider: name, model }; llmOptsBase?.onResolvedProvider?.(name, model); };
+  const llmOpts = acpConfiguredEffort(provider.name, opts.userConfig?.llm?.reasoningLevel, { ...(llmOptsBase ?? {}), onResolvedProvider });
   if (explicitTier) {
     debug.log('llm.tier', 'turn-tier-applied', {
       sessionId: opts.sessionId, tier: explicitTier.tier, source: explicitTier.source, model: explicitTier.model,
@@ -1016,7 +1021,7 @@ export async function runTurn(opts: RunTurnOpts): Promise<RunTurnResult> {
           // CHAT-TOOLS-ENTRY-VIA-CORE-TURN field parity (JUD-B TUI clause): the direct loop showed stream retry and
           // grounding status lines (Next TUI status events · message-block status); keep them on a coreTurn turn.
           ...(opts.coreTurn === true && opts.onStatusLine ? { onStatus: (line: string) => { opts.onStatusLine?.(line); } } : {}),
-          onUsage,
+          onUsage, onResolvedProvider,
         },
         // CHAT-TOOLS-ENTRY-VIA-CORE-TURN field parity: the direct loop ran on the provider this turn resolved from
         // opts.userConfig (a Next TUI session provider choice is a per-turn config, not the global one). Pin it as the
@@ -1215,6 +1220,7 @@ export async function runTurn(opts: RunTurnOpts): Promise<RunTurnResult> {
     droppedMessages: dropped,
     provider: provider.name,
     model: resolvedModel,
+    ...(answeredBy ? { answeredBy } : {}),
     memoryIds,
     ...(goalComplete ? { goalComplete: true } : {}),
     ...(goalStopReason ? { goalStopReason } : {}),

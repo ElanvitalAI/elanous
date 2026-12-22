@@ -14,17 +14,24 @@ import { receiptDeltaVerdict } from './worker.js';
 
 type Cache = NonNullable<CollectorDeps['signingCache']>;
 export function fleetFacts(d: { cache: Cache; sources: CollectorDeps; store: DeskStore; kinds: JobKinds;
-  build: string | null; policyHash: string | null; main: string | null; version: string; eventCell?: string; pending(pr: number): void }) {
-  return (prs: Iterable<number>, sweep = false): Map<number, PrFacts> => {
+  build: string | null; policyHash: string | null; main: string | null; version: string; eventCell?: string;
+  /** `served` = a validated row was returned and only its refresh is due (the cell need not wait for it). */
+  pending(pr: number, served?: boolean): void }) {
+  return (prs: Iterable<number>, sweep = false, mode: 'submit' | 'cache-only' | 'enqueue' = 'submit'): Map<number, PrFacts> => d.store.withLock('facts-submit', () => {
     const jobs: Record<string, string>[] = [];
     const result = d.store.withLock('sign-cache', () => {
       if (sweep) d.cache.beginPass();
       const out = new Map<number, PrFacts>();
       for (const pr of new Set(prs)) {
-        const tier = d.cache.tier(pr, d.sources);
-        const row = d.cache.cached(pr, d.sources, tier === 'reuse');
-        if (tier === 'reuse' && row) { out.set(pr, row); continue; }
-        d.pending(pr);
+        if (mode !== 'enqueue') {
+          const tier = d.cache.tier(pr, d.sources);
+          const row = d.cache.cached(pr, d.sources, tier === 'reuse');
+          if (row) out.set(pr, row);
+          if (tier === 'reuse' && row) continue;
+          d.pending(pr, !!row);
+          // During signing even constructing a job (generation token + desk lock) can wait.
+          if (mode === 'cache-only') continue;
+        }
         const head = d.sources.landedHead(pr);
         if (!head || !d.build || !d.policyHash || !d.main) continue;
         const token = factsToken(d.cache, pr);
@@ -38,7 +45,7 @@ export function fleetFacts(d: { cache: Cache; sources: CollectorDeps; store: Des
     });
     for (const params of jobs) submit(d.store, d.kinds, { kind: 'pr-facts', by: BUTLER_SEAT, params }, Date.now());
     return result;
-  };
+  });
 }
 
 /** The executor snapshots HQ-owned ledger inputs; the body derives facts and never signs. */

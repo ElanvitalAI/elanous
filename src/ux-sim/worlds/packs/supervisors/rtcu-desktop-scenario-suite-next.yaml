@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-RTCU-DESKTOP-SCENARIO-SUITE-NEXT-PROOF
+    module: src/ux-sim/sim-world/supervisors/rtcu-desktop-scenario-suite-next.ts

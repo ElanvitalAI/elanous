@@ -1,0 +1,27 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-SUBAGENT-RETRY-ESCALATE-LADDER-PROOF
+    module: src/ux-sim/sim-world/supervisors/subagent-recovery.ts
+  - id: GOAL-SUBAGENT-RETRY-ESCALATE-LADDER-QUOTA
+    module: src/ux-sim/sim-world/supervisors/subagent-recovery.ts
+  - id: GOAL-SUBAGENT-RETRY-ESCALATE-LADDER-REDS
+    module: src/ux-sim/sim-world/supervisors/subagent-recovery.ts
+  - id: GOAL-SUBAGENT-RETRY-ESCALATE-LADDER-CRASH
+    module: src/ux-sim/sim-world/supervisors/subagent-recovery.ts
+  - id: GOAL-SUBAGENT-RETRY-ESCALATE-LADDER-GRAPH-CRASH
+    module: src/ux-sim/sim-world/supervisors/subagent-recovery.ts
+  - id: GOAL-SUBAGENT-RETRY-ESCALATE-LADDER-TOOLS
+    module: src/ux-sim/sim-world/supervisors/subagent-recovery.ts
+  - id: GOAL-SUBAGENT-RETRY-ESCALATE-LADDER-TIMEOUT
+    module: src/ux-sim/sim-world/supervisors/subagent-recovery.ts
+  - id: GOAL-SUBAGENT-RETRY-ESCALATE-LADDER-CANCEL
+    module: src/ux-sim/sim-world/supervisors/subagent-recovery.ts
+  - id: GOAL-SUBAGENT-RETRY-ESCALATE-LADDER-UNBOUND
+    module: src/ux-sim/sim-world/supervisors/subagent-recovery.ts
+  - id: GOAL-SUBAGENT-RETRY-ESCALATE-LADDER-HEAVY
+    module: src/ux-sim/sim-world/supervisors/subagent-recovery.ts
+  - id: GOAL-SUBAGENT-RETRY-ESCALATE-LADDER-FIX-PROOF
+    module: src/ux-sim/sim-world/supervisors/subagent-recovery.ts
+  - id: GOAL-SUBAGENT-RETRY-ESCALATE-LADDER-NO-POLICY
+    module: src/ux-sim/sim-world/supervisors/subagent-recovery.ts

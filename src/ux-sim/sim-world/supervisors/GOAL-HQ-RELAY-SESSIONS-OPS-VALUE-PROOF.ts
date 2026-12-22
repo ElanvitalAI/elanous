@@ -14,7 +14,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const policy = () => liveRelayPolicy(stateRoot, new Date(at)).policy;
     const initial = policy();
     const { windowMin, step } = initial.capacity!;
-    const b = Object.values(initial.backends).find(x => x.enabled)!;
+    const b = Object.values(initial.backends).find(x => x.enabled && x.autoscale !== false)!;
     const key = `llm/mix.yaml#hq_relay.backends.${b.id}.max_sessions`;
     const limit = () => policy().backends[b.id]!.maxSessions;
     const op = (key: string, value: number) => setOpsValue({ key, value, by: 'OP', why: 'SimKit burst' }, { stateRoot });

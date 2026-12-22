@@ -20,7 +20,7 @@ const relayPolicy: RelayPolicy = {
   }])),
 };
 
-export async function runMission(root: string, mode: 'ship' | 'exhaust' | 'pin' | 'recover' | 'blocked' | 'stuck' | 'prose' | 'dirty' | 'ship-retry' | 'ship-refused') {
+export async function runMission(root: string, mode: 'ship' | 'exhaust' | 'pin' | 'recover' | 'blocked' | 'stuck' | 'prose' | 'dirty' | 'ship-retry' | 'ship-refused', finalText = 'Here is the change.') {
   const cwd = join(root, 'work');
   mkdirSync(cwd, { recursive: true });
   const env = { PATH: '/usr/bin:/bin', HOME: root, ELANOUS_LLM_MODEL: 'hq:first', ELANOUS_MISSION_RELAY_HOST: 'sim-spot' };
@@ -71,7 +71,7 @@ export async function runMission(root: string, mode: 'ship' | 'exhaust' | 'pin' 
     if (mode === 'recover' || mode === 'stuck') {
       if (seen.length === 1) event = { type: 'tool_call', id: 'inspect', name: 'RunShell', args: { command: 'git status' } };
       else if (mode === 'recover' && nudged) event = { type: 'tool_call', id: 'commit', name: 'RunShell', args: { command: commit } };
-      else event = { type: 'text', delta: 'Here is the change.' };
+      else event = { type: 'text', delta: finalText };
     }
     // RELAY-MISSION-NO-COMMIT-NUDGE: the 12-21 shape — tools ran, then the code came back as prose. `prose` = after the nudge the
     // brain writes the file with WriteFile and commits · `dirty` = it wrote the file but never committed (no nudge · shipLocal commits)

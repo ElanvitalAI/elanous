@@ -85,7 +85,7 @@ actors:
   #   MEMORY(MEMORY-STEWARD) · TRIGGER(TRIGGER-STEWARD) · HEAL(자원·인프라 능력 복구 — 호스트·디스크·VM·스팟·두뇌 로그인 고장의 «던지고 잊기» 수신 ·
   #   SW·PR 수리 = TC 의 RECOVERY(RUN-DOCTOR) 와 구분). 모두 up: GUARDIAN → els 공간은 upSpace 로 GRD 에 파생 · GUARDIAN 은 up: OP · COS 는 OP 아래 그대로.
   #   옛 주소(행위자 키)는 내부 id 로 남고 aliases 의 한 단어 이름도 같은 주체로 푼다(organ-id.ts) — 우편·원장 안 깨짐.
-  GUARDIAN:       { display: GUARDIAN, space_coordinator: true, kind: loop, area: 연방 항상성 행동 A(진단 처방 소비·실행 — 조율자 복구 · 인프라 처방) · 자원 · 호스트 · 자원 새너티 A(최대 출력을 위해 호스트·스팟·VM·Pod·LLM 구독 크레덴셜·연료를 늘 정상 상태로 — 상태가 나빠진 자원은 유휴로 빼서 정비 → 점검 → 원위치 순환 · 용량 목표(OP·TC)에 맞춰 늘리고 줄임 · 정비 중에도 총 출력이 목표를 밑돌지 않게 교대 · 지시 12-19 06:3x) · 신병 준비 A(새 스팟·VM·복귀 호스트는 준비 점검 — node·bun·repo·node_modules·ssh — 통과 전 풀 금지 · 골든 이미지 정본 · HOST-READINESS-GATE · 지시 12-19) · 단계 슬롯 크기(착지 슬롯 포함) · 손 풀 규모·배치·새 손 발견 · 머신 요구·현황(자원 문) · 보급관(GUARDIAN-QUARTERMASTER = 임대관·연료관·열쇠지기 병합 · 보급 청구서 who·what·shape·how_many → 몸⊕두뇌 쌍 영수 · supply-contracts.yaml · LAUNCH-ON-LIVE-SUPPLY 영수 발급 주인) · 파이프라인 출력 하락 의심(COS = 수요·우선순위 · GUARDIAN = 공급·집행 · capacity/joint.jsonl), answerable: budget, sla_min: 5, up: OP, side: [DSP, TRAIN-MANAGER, RUN-DOCTOR, COS], deputy: RUN-DOCTOR, primary_kpi: prescription_consume_p50_min, organs: [observe, supply, hygiene, capacity, world], handover: { patrol: RUN-DOCTOR, post: COS }, down: [FED-AUDITOR, ADMIN, MEMORY-STEWARD, TRIGGER-STEWARD, HEAL] }
+  GUARDIAN:       { display: GUARDIAN, space_coordinator: true, kpis: { queued_while_room_min: at_most, local_load_spread: at_most, cap_demand_fill_ratio: at_least, warm_idle_share: at_most, unready_admissions: at_most, spot_share_paid_hours: at_least, vm_spend_month_pace: at_most, fixed_vm_count: at_most, local_first_violations: at_most }, kind: loop, area: 연방 항상성 행동 A(진단 처방 소비·실행 — 조율자 복구 · 인프라 처방) · 자원 · 호스트 · 자원 새너티 A(최대 출력을 위해 호스트·스팟·VM·Pod·LLM 구독 크레덴셜·연료를 늘 정상 상태로 — 상태가 나빠진 자원은 유휴로 빼서 정비 → 점검 → 원위치 순환 · 용량 목표(OP·TC)에 맞춰 늘리고 줄임 · 정비 중에도 총 출력이 목표를 밑돌지 않게 교대 · 지시 12-19 06:3x) · 신병 준비 A(새 스팟·VM·복귀 호스트는 준비 점검 — node·bun·repo·node_modules·ssh — 통과 전 풀 금지 · 골든 이미지 정본 · HOST-READINESS-GATE · 지시 12-19) · 단계 슬롯 크기(착지 슬롯 포함) · 손 풀 규모·배치·새 손 발견 · 머신 요구·현황(자원 문) · 보급관(GUARDIAN-QUARTERMASTER = 임대관·연료관·열쇠지기 병합 · 보급 청구서 who·what·shape·how_many → 몸⊕두뇌 쌍 영수 · supply-contracts.yaml · LAUNCH-ON-LIVE-SUPPLY 영수 발급 주인) · 파이프라인 출력 하락 의심(COS = 수요·우선순위 · GUARDIAN = 공급·집행 · capacity/joint.jsonl), answerable: budget, sla_min: 5, up: OP, side: [DSP, TRAIN-MANAGER, RUN-DOCTOR, COS], deputy: RUN-DOCTOR, primary_kpi: prescription_consume_p50_min, organs: [observe, supply, hygiene, capacity, world], handover: { patrol: RUN-DOCTOR, post: COS }, down: [FED-AUDITOR, ADMIN, MEMORY-STEWARD, TRIGGER-STEWARD, HEAL] }
   # LAND-STEWARD 는 12-01 기차 매니저 안으로 흡수됐다(graphs/loop-agents/land-steward/RETIRED.yaml · 옛 주소 → TRAIN-MANAGER 전달).
   # RNR-REFRESH-1203: up TC → COS (파이프라인 단계 A 의 둘째 칸 = 용량 주인 COS · lint pipeline-up) · 게이트 수리 뒤 낡은 거절 재평가 = 착지-거부 A
   # Owns GREEN receipt intake (receipt directory events and the train serve catch-up sweep).
@@ -103,7 +103,7 @@ actors:
   # HEAL (GRD-SPACE-ORG-RENAME · 대표 12-21): 자원·인프라 능력 복구 — 호스트·디스크·VM·스팟·두뇌 로그인 고장을 «던지고 잊기»로 받는다(실패 수신함
   # kit/failure-inbox owner HEAL · guardian/heal-*.ts 몸 · ops-values owner HEAL). SW·PR 수리 = RECOVERY(RUN-DOCTOR · 옆).
   # HEAL-LOOP-BODY: independent heal-agent tick and mailbox; unresolved repairs climb to GUARDIAN.
-  HEAL:           { primary_kpi: cap_gap_resolve_ratio, kpis: { cap_gap_resolve_ratio: at_least, cap_gap_age_p50_min: at_most, host_recovery_minutes: at_most, ready_return_ratio: at_least, hosts_capable_per_bundle: at_least }, display: HEAL, kind: loop, area: 자원·인프라 능력 복구 · 호스트·디스크·VM·스팟·두뇌 로그인 고장 «던지고 잊기» 수신 · 정비 → 점검 → 원위치(SW·PR 수리는 RECOVERY), answerable: budget, sla_min: 15, up: GUARDIAN, side: [RUN-DOCTOR], deputy: GUARDIAN }
+  HEAL:           { primary_kpi: cap_gap_resolve_ratio, kpis: { immune_self_heal_rate: at_least, cap_gap_resolve_ratio: at_least, cap_gap_age_p50_min: at_most, host_recovery_minutes: at_most, ready_return_ratio: at_least, hosts_capable_per_bundle: at_least, warm_pool_hit_ratio: at_least, cold_start_p50_min: at_most, false_red_retire: at_most }, display: HEAL, kind: loop, area: 자원·인프라 능력 복구 · 호스트·디스크·VM·스팟·두뇌 로그인 고장 «던지고 잊기» 수신 · 정비 → 점검 → 원위치(SW·PR 수리는 RECOVERY), answerable: budget, sla_min: 15, up: GUARDIAN, side: [RUN-DOCTOR], deputy: GUARDIAN }
   # STOCK-OPS (TRIGGER-STEWARD-MULTILANE 3차 · OP 12-17): 주식 수집·신호 트리거 레인(시장 수집 · 버즈 · 공시 · 국면 · 가격 가드 · 백테스트 · 주간 알파)의
   # 주인 — 새 기관 코드 없음(몸 없는 service 행위자) · 몸이 없으니 우편은 deputy GUARDIAN(graphs/policies/mail-readers.yaml deputy_when_silent).
   STOCK-OPS:      { kind: service, area: 주식 수집·신호 트리거 레인(시장 수집 · 버즈 · 공시 · 국면 · 가격 가드 · 백테스트 · 주간 알파) — 실매매 없음, answerable: budget, sla_min: 60, up: GUARDIAN, side: [TRIGGER-STEWARD], deputy: GUARDIAN }
@@ -332,11 +332,20 @@ rnr:
         commands: [eln seat contract, eln seat boot, eln msg post]
         ledgers: [seat-registry, fed-state]
         policies: [graphs/policies/seat-roles.yaml, graphs/policies/session-rehydrate.yaml]
+    Capability recovery:
+      kind: stage
+      A: HEAL
+      C: [GUARDIAN]
+      kpis: [warm_pool_hit_ratio, cap_gap_resolve_ratio, cap_gap_age_p50_min, cold_start_p50_min, false_red_retire, immune_self_heal_rate, host_recovery_minutes, ready_return_ratio, hosts_capable_per_bundle]
+      action_rights:
+        commands: [eln world host show, eln world host ls, eln fed kpi]
+        ledgers: [resource-facts, fed-state]
+        policies: [graphs/policies/resource-readiness.yaml, graphs/policies/warm-pool-keeper.yaml]
     자원-버스트:
       kind: stage
       A: GUARDIAN
       rights: [graphs/policies/agent-rights/coordinator.yaml]   # COORDINATOR-RIGHTS-PROFILE: A 의 목소리 행동권 = 공용 조율자 프로필(거부 목록 → L0 카드)
-      kpis: [burst_hosts_ready]
+      kpis: [queued_while_room_min, local_load_spread, burst_hosts_ready, cap_demand_fill_ratio, warm_idle_share, unready_admissions, spot_share_paid_hours, vm_spend_month_pace, fixed_vm_count, local_first_violations]
       action_rights:
         commands: [eln world facts, eln seat pool, eln msg post]
         ledgers: [resource-facts, seat-registry]
@@ -470,7 +479,7 @@ rnr:
       C: [DSP, TC]
       I: [HANDS, OP]
       space: board
-      kpis: [ready_to_claim_per_hour, pickable_per_idle, cells_without_evidence_cmd_ratio]   # FEDERATION-HOMEOSTASIS: 주 KPI 재고(ready_cells) → 흐름(ready→claim/h) · ready_cells = 정보 줄(단계 KPI 로는 남김)
+      kpis: [ready_to_claim_per_hour, pickable_per_idle, cells_without_evidence_cmd_ratio, placeable_roster_depth, roster_total, time_below_floor_min, basics_per_feature]   # FEDERATION-HOMEOSTASIS: 주 KPI 재고(ready_cells) → 흐름(ready→claim/h) · ready_cells = 정보 줄(단계 KPI 로는 남김)
       note: R BRD(우산 쪼개기·칸 등록 · CROWN 지시 칸도 BRD 가 등록) · OP 는 R 에서 빠지고 판 범위 D 와 알림만(CEO 12-05 «BRD P0 우선순위 A · OP 와 겹침 해소»)
       # BRD-LOOP-AGENT (대표 12-01): the loop's declared rights (칸 등록·완료조건·선행 비우기·당김·우선순위·근거·닫기·배정 요청) ⊕ deny list (L0 card)
       rights: [graphs/policies/brd.yaml#rights]

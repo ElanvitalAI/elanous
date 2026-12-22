@@ -10,6 +10,8 @@ import { elsSocketPath, startElsServer } from '../els/server.js';
 import { mockSeatPtySequence } from '../ux-sim/mock-seat-pty-sequence.js';
 
 const BIN = join(import.meta.dir, '..', '..', 'bin', 'elanous.mjs');
+// Source: els-attach-pty.test.ts SOCKET_SAFE_TMP — holder sockets need room below the platform path limit.
+const SOCKET_SAFE_TMP = tmpdir().length > 40 ? '/tmp' : tmpdir();
 const cleanups: (() => Promise<void> | void)[] = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
 
@@ -19,7 +21,7 @@ function keystrokes(text: string): string[] {
 }
 
 test('real terminal: Hangul typed keystroke-by-keystroke (120ms) through els attach arrives composed, ordered, no U+FFFD', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'els-cliatt-'));
+  const root = mkdtempSync(join(SOCKET_SAFE_TMP, 'els-cliatt-'));
   cleanups.push(() => rmSync(root, { recursive: true, force: true }));
   const started = await startElsServer({ stateRoot: root });
   if ('exitCode' in started) throw new Error(started.message);
@@ -31,7 +33,7 @@ test('real terminal: Hangul typed keystroke-by-keystroke (120ms) through els att
     executable: process.execPath,
     args: [BIN, '--test-state-dir', '{root}', 'side', 'attach', pane],
     root, rows: 20, cols: 80,
-    ready: { label: 'attached', timeoutMs: 30_000, until: (screen) => screen.includes('ctrl+b q 분리') && screen.includes('$') }, // 출처: #37153 live PTY readiness bound
+    ready: { label: 'attached', timeoutMs: 30_000, until: (screen) => screen.includes('ctrl+b q detach') && screen.includes('$') }, // 출처: #37153 live PTY readiness bound
     steps: [
       {
         // 23개 낱타(500타/분 상당): 목숨 있는 경로 전부(attach stdin → StringDecoder → prefix → 소켓 input → core.input → pty.write

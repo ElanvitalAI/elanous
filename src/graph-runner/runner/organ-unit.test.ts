@@ -165,7 +165,7 @@ function fakeDeps(spec: OrganSpec, world: World, seen: Seen, root: string): Live
     brainOf: () => ({ declared: null, grade: null, route: 'fake-route', family: 'fake', channel: 'native', model: 'fake:brain', skipped: [] }),
     async tick(facts, now, deps) { const next = await organTick(spec, state, facts, board, now, deps); state = next.state; board = next.board; return next; },
     emit(line) { if (line.type === 'human.needed') seen.asks += 1; },
-    // the owner's card is delivered (a decision id) but never answered — the organ then dissolves on its idle window
+    // The owner card is delivered but unanswered — blocked work hands back through boundary.exits.
     human: { ask: (q) => ({ id: `card:${q.node}`, options: q.choices.map(c => ({ key: c.key, label: c.label })) }), answer: () => null },
     aggregate: input => runAggregate({ ...input, root }),
     markBlockedNotified(_gen, unit, decision) { const u = state?.units[unit]; if (u?.retry) u.retry.notification = decision; },

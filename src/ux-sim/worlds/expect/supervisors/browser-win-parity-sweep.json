@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-BROWSER-WIN-PARITY-SWEEP-PROOF": {
+      "expect": "green",
+      "greenSince": "0.4.24",
+      "reason": "All current catalog browser verbs cross the CLI door; a failed remote click creates a failure cell. Synthetic transport only; Windows hardware remains unmeasured."
+    },
+    "supervisors/GOAL-BROWSER-WIN-PARITY-SWEEP-HOST-LOSS": {
+      "expect": "green",
+      "greenSince": "0.4.24",
+      "reason": "L2 synthetic recipe host-loss crosses the CLI door, emits a failure cell, and preserves remaining catalog execution."
+    },
+    "supervisors/GOAL-BROWSER-WIN-PARITY-SWEEP-MISSING-SUCCESS": {
+      "expect": "green",
+      "greenSince": "0.4.24",
+      "reason": "L2 synthetic recipe missing-success crosses the CLI door, emits a failure cell, and preserves remaining catalog execution."
+    }
+  }
+}

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { loadHqRelayMissionPolicy, RELAY_NO_COMMIT_NUDGE } from '../../../agent-mission/hq-relay-mission.js';
-import { classifyEnvelope } from '../../../kit/fleet-conductor/index.js';
+import { classifyEnvelope, refusedShipment } from '../../../kit/fleet-conductor/index.js';
 import { loadFleetConductorPolicy } from '../../../kit/fleet-conductor/graph-nodes.js';
 import { runMission } from '../fleet/fleet-relay-mission-yield.js';
 import type { SimWorldScenario } from '../types.js';
@@ -30,7 +30,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         if (shipments.length) assert.deepEqual(shipRepos, [gitDir]);
         if (mode === 'blocked') assert.equal(receipt, 'RESULT: CELL blocked=missing input');
         if (mode === 'stuck') {
-          assert.ok(error?.endsWith(reason));
+          assert.ok(error?.endsWith(`${reason}\n[last-answer] Here is the change.`));
           assert.equal(classifyEnvelope(error!, conductor).cls, 'relay-nothing-to-ship');
         }
       } catch (failure) {
@@ -52,7 +52,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
           assert.equal(r.status, 'failed');
           assert.equal(r.shipRepos.length, shipAttempts);
           assert.deepEqual(r.waits, Array.from({ length: shipAttempts - 1 }, (_, i) => shipRetryMs * (i + 1)));
-          assert.match(String(r.error), /HQ shipment refused for mission .* after \d+ attempt\(s\); branch capsule\/\S+ kept on sim-spot: shipment-worker-failed \(fetch: /);
+          assert.match(String(r.error), /HQ shipment refused for mission .* after \d+ attempt\(s\); branch capsule\/\S+ kept on sim-spot in \S+: shipment-worker-failed \(fetch: /);
+          // the conductor reads branch and checkout from these very words, and ships the branch itself
+          assert.deepEqual(refusedShipment(String(r.error), conductor), { branch: /branch (\S+)/.exec(String(r.error))![1], repo: r.gitDir });
           const c = classifyEnvelope(String(r.error), conductor);
           assert.deepEqual([c.cls, c.action], ['hq-shipment-refused', 'retry']);
         }

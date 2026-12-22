@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MAIN-REPAIR-KIND-AND-UNREAD": {
+      "expect": "green",
+      "greenSince": "2026-12-22 MAIN-REPAIR-KIND-AND-UNREAD",
+      "reason": "A red test read back from the board as ordinary work is a main repair again, and an unread GitHub is not «no open repair PR»."
+    }
+  }
+}

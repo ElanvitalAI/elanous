@@ -9,7 +9,7 @@
 //    `done`; `weaveToRecipe` reads it back and re-checks the signature (an edited subgraph is no recipe) — export → import →
 //    export is byte-identical. `temperRecipe` plays the subgraph dry-run (recorded brain · input 0), runs N edge scenarios, and
 //    writes one repair suggestion row per failed scenario into the recipe ledger (`<store>/recipe-repairs.jsonl`), all under
-//    the caller's run id. Suggestions are rows for a person or the re-planner — the stored recipe is never rewritten here.
+//    the caller's run id. Observed screen faults also rehearse the remaining steps after the outage. The stored recipe stays unchanged.
 // 세 얼굴: 관측 = the Play (status · screen inputs) ⊕ the edge report (pass rate) / 판단 근거 = the edge invariants over each
 //          Play's own facts / 수복과 인계 = one repair row per failed edge, naming the step, the axis and the Play id.
 import { appendFileSync, mkdirSync } from 'node:fs';
@@ -19,7 +19,7 @@ import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import {
   parseRecipe, type Recipe, type RecipeStep,
 } from '../graph-runner/capability-providers/computer-use-recipe.js';
-import { runEdgeScenarios } from '../graph-v2/play/edges.js';
+import { judgeEdgeInvariants, runEdgeScenarios } from '../graph-v2/play/edges.js';
 import { playWeave, type PlayWeaveOutcome } from '../graph-v2/play/play.js';
 import { SCREEN_ACTION_CONTRACT, type ScreenRecording } from '../graph-v2/play/screen-recording.js';
 import type { EdgeAxis, EdgeReport } from '../nexus/api/weave-play-wire.js';
@@ -38,7 +38,7 @@ export function recipeToWeave(recipe: Recipe): string {
     with: {
       goal: `${recipe.goal} — ${describe(s)}`,
       target_app: recipe.target_app,
-      step: { verb: s.verb, layer: s.target.layer, role: s.target.role, name: s.target.name, expect_title: s.expect.title, ...(s.verb === 'type' ? { text: s.text } : {}) },
+      step: { verb: s.verb, layer: s.target.layer, role: s.target.role, name: s.target.name, ...(s.target.anchor && { anchor: s.target.anchor }), expect_title: s.expect.title, ...(s.verb === 'type' ? { text: s.text } : {}) },
       ...(i === 0 ? { recipe: { id: recipe.id, key: recipe.key, goal: recipe.goal, revision: recipe.revision, done_title: recipe.done.title, sig: recipe.sig } } : {}),
     },
   }));
@@ -67,10 +67,10 @@ export function weaveToRecipe(yaml: string, signingKey: string | undefined): Rec
   const steps = nodes.map((n, i) => {
     if (!obj(n) || n.id !== stepNode(i) || n.requires !== SCREEN_ACTION_CONTRACT || !obj(n.with) || !obj(n.with.step)) throw new RecipeWeaveError(`node ${i + 1} is not recipe step ${stepNode(i)}`);
     const s = n.with.step;
-    return { verb: s.verb, target: { layer: s.layer, role: s.role, name: s.name }, ...(s.verb === 'type' ? { text: s.text } : {}), expect: { title: s.expect_title } };
+    return { verb: s.verb, target: { layer: s.layer, role: s.role, name: s.name, ...(s.anchor !== undefined ? { anchor: s.anchor } : {}) }, ...(s.verb === 'type' ? { text: s.text } : {}), expect: { title: s.expect_title } };
   });
   const target = obj(nodes[0]) && obj(nodes[0].with) ? nodes[0].with.target_app : undefined;
-  const recipe = parseRecipe({ id: meta.id, key: meta.key, goal: meta.goal, target_app: target, revision: meta.revision, steps, done: { title: meta.done_title }, sig: meta.sig }, signingKey);
+  const recipe = parseRecipe({ schema: 'recipe@1', kind: 'screen', id: meta.id, key: meta.key, goal: meta.goal, target_app: target, revision: meta.revision, steps, done: { title: meta.done_title }, sig: meta.sig }, signingKey);
   if (!recipe) throw new RecipeWeaveError('the subgraph is not this recipe any more (edited, unsigned or signed with another key)');
   // the signature covers the steps; the rest of the graph (entry · terminals · edges · every node's goal and target app) must be
   // exactly what this recipe exports — an edited flow or action input is no recipe either
@@ -90,6 +90,15 @@ export interface RecipeRepairRow {
   readonly step: number | null;
   readonly playId: string;
   readonly suggestion: string;
+  /** Rehearsal only. The original failure still counts against recipeRate. */
+  readonly recovery?: {
+    readonly fault: string;
+    readonly playId: string | null;
+    readonly replayed: readonly string[];
+    readonly inputs: number | null;
+    readonly recovered: boolean;
+    readonly error?: string;
+  };
 }
 
 const SUGGEST: Record<EdgeAxis, (what: string) => string> = {
@@ -130,9 +139,41 @@ export async function temperRecipe(input: {
 }): Promise<TemperResult> {
   const yaml = recipeToWeave(input.recipe);
   const play = await playWeave({ yaml, root: input.root, screenRecordings: input.screenRecordings, by: 'recipe-weave', playId: `${input.runId}-play` });
+  const faults = new Map<string, string>();
   const report = await runEdgeScenarios({ yaml, root: input.root, set: { name: 'recipe' }, count: input.count, seed: input.seed,
-    batch: input.runId, screenRecordings: input.screenRecordings });
-  const repairs = recipeRepairs(input.recipe, report, input.runId);
+    batch: input.runId, screenRecordings: input.screenRecordings,
+    onPlayed(scenario, detail) {
+      const failed = detail.calls.find(c => c.nodeId === scenario.target && c.key === SCREEN_ACTION_CONTRACT && !c.ok);
+      if (failed && detail.screenInputs === 0) faults.set(scenario.id, failed.answer);
+    },
+  });
+  const repairs: RecipeRepairRow[] = [];
+  for (const row of recipeRepairs(input.recipe, report, input.runId)) {
+    const fault = faults.get(row.scenario);
+    if (!fault || !row.step) {
+      repairs.push(row);
+      continue;
+    }
+    // The injected outage has ended. Resume from the failed hand using only the saved prefix.
+    const step = row.step;
+    const retry = await playWeave({
+      yaml, root: input.root, screenRecordings: input.screenRecordings, by: 'recipe-recovery',
+      setOverride: { name: 'Recovery', seed: input.seed },
+      ...(step > 1 ? { from: stepNode(step - 1), recordedPlayId: row.playId } : {}),
+    }).catch((error: unknown) => ({
+      ok: false as const, error: error instanceof Error ? error.message : String(error),
+    }));
+    if (!retry.ok) {
+      repairs.push({ ...row, recovery: { fault, playId: null, replayed: [], inputs: null, recovered: false, error: retry.error } });
+      continue;
+    }
+    const { detail, play } = retry;
+    const replayed = detail.calls.filter(c => c.key === SCREEN_ACTION_CONTRACT && c.ok && c.answer === 'replay').map(c => c.nodeId);
+    const tail = input.recipe.steps.slice(step - 1).map((_, i) => stepNode(step - 1 + i));
+    const recovered = play.status === 'done' && detail.screenInputs === 0 && isDeepStrictEqual(replayed, tail)
+      && Object.values(judgeEdgeInvariants(play.status, detail)).every(Boolean);
+    repairs.push({ ...row, recovery: { fault, playId: play.playId, replayed, inputs: detail.screenInputs ?? null, recovered } });
+  }
   mkdirSync(input.storeDir, { recursive: true });
   const ledger = join(input.storeDir, RECIPE_REPAIRS_FILE);
   for (const row of repairs) appendFileSync(ledger, `${JSON.stringify(row)}\n`);

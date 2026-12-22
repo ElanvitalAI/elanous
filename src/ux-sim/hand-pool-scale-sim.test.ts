@@ -4,10 +4,16 @@
 import { describe, expect, test } from 'bun:test';
 import type { Fact } from '../fed-state/ledger.js';
 import { handUsageEvents, workEventFact } from '../fed-state/work-event.js';
-import { carryOpenHands, demandSamples, openedHands, poolUsage, poolUsageLines, quarantinedSeats, usageSessions } from '../kit/hand-pool-scale/index.js';
-import { HandPoolWorld, iso, policy } from './sim-world/supervisors/hand-pool-scale.js';
+import { tickFrom, carryOpenHands, demandSamples, openedHands, poolUsage, poolUsageLines, quarantinedSeats, usageSessions } from '../kit/hand-pool-scale/index.js';
+import { COST, HandPoolWorld, iso, policy } from './sim-world/supervisors/hand-pool-scale.js';
 
 const World = HandPoolWorld;
+// #45115 raised the live ceiling. Replay these historical burn boundaries with their original budget.
+const HAND_HOURS = 600;
+const budgetPlan = (w: HandPoolWorld) => tickFrom({
+  now: w.now, policy: { ...policy, budgetUsdPerDay: HAND_HOURS * COST }, costPerHandHourUsd: COST,
+  facts: w.facts, events: handUsageEvents(w.facts), pool: [...w.hands.values()],
+}).plan;
 
 describe('scene 1 · ready 120 · hands 10 → the pool grows', () => {
   test('no up before the 12-min sustain window is covered (first at the 15-min tick), then +4 per window, never two steps in one window', async () => {
@@ -75,11 +81,12 @@ describe('scene 2 · the cells run out → the pool shrinks only after the retur
 describe('scene 3 · the day budget stops the growth', () => {
   test('hands opened today use the budget; the next up is blocked budget, not opened', async () => {
     const w = new World(26);
-    // 26 live hands (HAND-01…26) opened by the scale at 00:00 and still open at 23:15 = 26 × 23.25 h × $1.5 = $906.75 — the YAML day budget is $900.
+    // 26 live hands (HAND-01…26) opened by the scale at 00:00 and still open at 23:15 = 26 × 23.25 h × $1.5 = $906.75 — the scenario day budget is $900.
     w.now = new Date(2026, 10, 29, 23, 0).getTime();
     for (const seat of w.hands.keys()) w.facts.push({ ts: iso(new Date(2026, 10, 29, 0, 0).getTime()), type: 'hand', seat, state: 'opened', ref: `pane-${seat}`, source: 'hand-pool' });
     for (let m = 0; m <= 15; m += 5) { w.demand(120); if (m < 15) w.tick(5); }
-    const p = w.plan();
+    expect(w.plan().up).toBe(policy.step); // #45115 leaves room for a full step here.
+    const p = budgetPlan(w);
     expect(p.up).toBe(0);
     expect(p.blocked).toBe('budget');
     expect(p.spentTodayUsd).toBe(906.75);
@@ -90,7 +97,8 @@ describe('scene 3 · the day budget stops the growth', () => {
     for (let i = 0; i < 26; i++) w.addHand('working', `C-${i}`);
     for (const seat of w.hands.keys()) w.facts.push({ ts: iso(new Date(2026, 10, 29, 0, 0).getTime()), type: 'hand', seat, state: 'opened', ref: `pane-${seat}`, source: 'hand-pool' });
     for (let m = 0; m <= 15; m += 5) { w.demand(120); if (m < 15) w.tick(5); }
-    const p = w.plan();
+    expect(w.plan().up).toBe(policy.step); // #45115 leaves room for a full step here.
+    const p = budgetPlan(w);
     expect(p.up).toBe(0);
     expect(p.blocked).toBe('budget');
     expect(p.why).toBe('준비 120 ÷ 쉬는 손 0 = 120 (목표 2) — 페이스 경보: 오늘 $360.75 · 소진 $39/h(일하는 손 26 · 쉬는 손 0은 1h 뒤 축소) → 자정 예상 $936 + 손 하나 $22.13 > 하루 예산 $900');
@@ -201,14 +209,14 @@ describe('scene 6 · HAND-BUDGET-PACE-PROJECTION — the day budget follows the 
   });
 
   test('a real burn spike — 28 hands WORKING at 03:00 → $126 + 28 × $31.50 = $1008 projected > $900 → blocked budget with the pace alarm', async () => {
-    const p = night(28, 0, 0).plan();
+    const p = budgetPlan(night(28, 0, 0));
     expect(p.up).toBe(0);
     expect(p.blocked).toBe('budget');
     expect(p.why).toBe('준비 347 ÷ 쉬는 손 0 = 347 (목표 2) — 페이스 경보: 오늘 $126 · 소진 $42/h(일하는 손 28 · 쉬는 손 0은 1h 뒤 축소) → 자정 예상 $1008 + 손 하나 $31.5 > 하루 예산 $900');
   });
 
   test('near the cap the projection opens only what fits: 22 working at 03:00 → $99 + $693 = $792 → +3 ($31.50 each)', async () => {
-    const p = night(22, 0, 0).plan();
+    const p = budgetPlan(night(22, 0, 0));
     expect(p.up).toBe(3);
     expect(p.why).toContain('(daily budget $900)');
   });

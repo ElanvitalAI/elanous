@@ -1,9 +1,9 @@
-import { lstatSync, readFileSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse } from 'yaml';
 import { isStableVersion } from './release-version.js';
 import { desktopDigest, desktopCommand, desktopReleaseManifest, desktopReleasePolicy } from './desktop-build-node.js';
-import { resolveDesktopUploadPlan } from './desktop-win-sign-node.js';
+import { resolveDesktopUploadPlan, windowsPendingPath } from './desktop-win-sign-node.js';
 import { nodeOutput, errorResult, finishNode, readGraphContext, runCommand, type GraphContext } from './node-verdict.js';
 
 export async function runDesktopAssetsUpload(context: GraphContext, run = runCommand) {
@@ -11,6 +11,7 @@ export async function runDesktopAssetsUpload(context: GraphContext, run = runCom
   const policy = desktopReleasePolicy();
   const manifest = desktopReleaseManifest(context, policy);
   const plan = await resolveDesktopUploadPlan(context);
+  if (!plan.signed && plan.assets.some(asset => /\.exe$/i.test(asset.name))) throw new Error('Refusing to publish an unsigned Windows installer');
   const dir = plan.assetsDir;
   const macDir = nodeOutput(context, 'desktop-build', 'assetsDir');
   const mac = context.outputs['desktop-build']?.macUpdate as {
@@ -64,8 +65,10 @@ export async function runDesktopAssetsUpload(context: GraphContext, run = runCom
     if (!required.every(asset => remote.assets.some(entry => entry.name === asset.name && identical(entry, asset))))
       throw new Error('Desktop asset upload could not be verified');
   }
+  // Every other release step already finished in this run, so a resumed Windows visit ends after its own upload.
+  const windowsOnly = existsSync(windowsPendingPath(context));
   return {
-    outcome: 'ok' as const,
+    outcome: windowsOnly ? 'partial' as const : 'ok' as const,
     verdict: 'pass' as const,
     version: manifest.version,
     commit: manifest.sourceCommit,
@@ -74,7 +77,7 @@ export async function runDesktopAssetsUpload(context: GraphContext, run = runCom
     assetsDir: dir,
     summary: plan.signed
       ? 'Public desktop installer (Windows Authenticode signed) and signing notice digests verified'
-      : 'Public desktop installer and signing notice digests verified',
+      : `Mac desktop assets verified. Windows skipped (${plan.reason}); the last signed version stays live.`,
     assets: assets.map(asset => asset.name),
   };
 }

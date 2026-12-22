@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-IMMUNE-HEALER-SUPERVISOR-STARVED-PROOF": {
+      "expect": "green",
+      "reason": "Real cap starvation produces exactly one successful immune treatment and supervisor admission. Disarming first aid makes the scene red. Synthetic launcher only; process lifecycle edges are not applicable.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

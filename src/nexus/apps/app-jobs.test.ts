@@ -63,6 +63,7 @@ test('SIM-FAKE-HIGGSFIELD: app generation persists metadata, stores result, emit
     declaration: { builtin: 'generate', async: true, spend: 'owner-confirm', uses: ['cred:higgsfield.key_id', 'cred:higgsfield.secret'] },
     payload: { text: 'Create an editorial product clip', image: 'products/input.png', confirmSpend: true },
   });
+  if (!('status' in queued)) throw new Error('expected queued job');
   expect(queued.status).toBe('queued');
   if (queued.status !== 'queued') throw new Error('expected queued job');
   const jobId = queued.jobId;

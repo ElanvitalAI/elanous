@@ -1,0 +1,11 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: GOAL-OFFICE-ROLLOUT-RETRY-FROM-STAGE-PROOF
+    module: src/ux-sim/sim-world/desktop/office-rollout-retry.ts
+  - id: OFFICE-ROLLOUT-RETRY-REBOOT-REDEEMED
+    module: src/ux-sim/sim-world/desktop/office-rollout-retry.ts
+  - id: OFFICE-ROLLOUT-RETRY-LIVE-RUN
+    module: src/ux-sim/sim-world/desktop/office-rollout-retry.ts
+  - id: OFFICE-ROLLOUT-RETRY-LAST-FAILURE
+    module: src/ux-sim/sim-world/desktop/office-rollout-retry.ts

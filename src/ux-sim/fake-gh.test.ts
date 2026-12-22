@@ -130,7 +130,7 @@ async function greenSweep(gh: ReturnType<typeof createFakeGh>, mergeSha = SHA) {
       greenSweepRun: (command, args) => {
         if (command === 'gh') return gh.run(command, args);
         const key = args.join(' ');
-        if (key === 'remote get-url origin') return { status: 0, stdout: 'git@github.com:example/repo.git\n' };
+        if (key === 'remote get-url origin' || key === 'config --get remote.origin.url') return { status: 0, stdout: 'git@github.com:example/repo.git\n' };
         if (key === 'rev-parse origin/main') return { status: 0, stdout: `${MAIN}\n` };
         if (key === 'ls-remote origin refs/heads/main') return { status: 0, stdout: `${MAIN}\trefs/heads/main\n` };
         if (key === `merge-base --is-ancestor ${mergeSha} origin/main`) return { status: 0, stdout: '' };

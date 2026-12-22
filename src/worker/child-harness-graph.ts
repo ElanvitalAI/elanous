@@ -28,6 +28,7 @@ export type ChildHarnessEngine = (typeof CHILD_HARNESS_ENGINES)[number];
 /** drivers.child-harness `engines:` ⊕ `graph_engine:` — every value lives in the policy file. */
 export interface ChildHarnessEngineSettings {
   /** runtime name → engine. A runtime the map does not name runs on `agent` (the continue loop). */
+  readonly codeVerbRuntime?: string;
   readonly engines: Readonly<Record<string, ChildHarnessEngine>>;
   /** The graph the `graph` engine walks (repo-relative) — its terminal_status says which terminal is done. */
   readonly graph: string;
@@ -114,7 +115,7 @@ export function parseChildHarnessEngineSettings(raw: unknown): { settings: Child
     } else handoffExclude.push(...(d.handoff_exclude as string[]).map((v) => v.trim()));
   }
   return errors.length > 0 ? { settings: null, errors }
-    : { settings: { engines, graph, entrance, goalFile, doneArtifact: { graph: graphArtifacts, agent: agentArtifact, runtime: runtimeArtifacts }, deliverableRuntime, handoffExclude }, errors };
+    : { settings: { ...(typeof d.code_verb_runtime === 'string' && d.code_verb_runtime.trim() ? { codeVerbRuntime: d.code_verb_runtime.trim() } : {}), engines, graph, entrance, goalFile, doneArtifact: { graph: graphArtifacts, agent: agentArtifact, runtime: runtimeArtifacts }, deliverableRuntime, handoffExclude }, errors };
 }
 
 export function loadChildHarnessEngineSettings(path: string): ChildHarnessEngineSettings {

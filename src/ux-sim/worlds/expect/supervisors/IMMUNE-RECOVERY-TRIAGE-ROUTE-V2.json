@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"supervisors/IMMUNE-RECOVERY-TRIAGE-ROUTE-V2":{"expect":"green","greenSince":"2026-12-21","reason":"Three HEAL handoff routes preserve kinds, fold repeats, retry unanswered requests and close with repair evidence; two seed orders."}}}

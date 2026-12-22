@@ -1,0 +1,16 @@
+# One change, made then checked. The captain may split the make stage or pick heavier bodies.
+apiVersion: elanous/v1
+kind: Union
+metadata: { name: code-pipeline }
+spec:
+  goal: Replaced by the mission.
+  scope: { paths: [.], risk: low }
+  bodies:
+    maker: { needs: { verbs: [make], level: L2b, brain: code }, only: [subagent, child-harness] }
+    checker: { needs: { verbs: [verify], level: L2b, brain: code }, only: [child-harness, mission] }
+  topology:
+    pattern: pipeline
+    stages: [{ name: make, body: maker }, { name: verify, body: checker, gate: focused-tests }]
+  placement: { spread: { minHosts: 2, minBodyKinds: 2 } }
+  failure: { retry: 1 }
+  output: { kind: pr }

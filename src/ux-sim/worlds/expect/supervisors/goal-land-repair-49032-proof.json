@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-49032-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Late LAN discovery respects RES ownership until super-cover takes over. The land tick rejects stale receipts, failing tests and merge conflicts before admitting a clean head."
+    }
+  }
+}

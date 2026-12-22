@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-UNION-LINT-LINE-FIX-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Five single repairs and a valid control."
+    },
+    "supervisors/UNION-LINT-EMPTY": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Empty input starts at line one."
+    },
+    "supervisors/UNION-LINT-TWO": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Verb and strategy errors retain distinct lines."
+    }
+  }
+}

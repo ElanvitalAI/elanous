@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-BROWSER-AUTOFILL-CANARY-SWEEP-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Five complete text/frame-transcript exports contain zero canary hits."
+    },
+    "supervisors/BROWSER-AUTOFILL-CANARY-SWEEP-LEAK": {
+      "expect": "red",
+      "redReason": "Autofill canary exposed",
+      "reason": "One injected motion frame must fail the production sweep."
+    }
+  }
+}

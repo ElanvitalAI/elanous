@@ -3,7 +3,7 @@ import { copyFileSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { loadReadinessPolicy, probeScript, judgeReadiness, parseProbe } from '../../src/kit/host-readiness/index.js';
 import { laneBlocks, loadReadinessContract } from '../../src/kit/host-readiness/contract.js';
-import { loadSourceTreePolicy } from '../../src/kit/remote-hand/cloud-vm-ready.js';
+import { loadCloudVmHandReadyPolicy, loadSourceTreePolicy } from '../../src/kit/remote-hand/cloud-vm-ready.js';
 import { DEFAULT_HQ_REPO_SEGMENTS, DEFAULT_SEAT_STATE_SEGMENTS } from '../../src/kit/resource-facts/defaults.js';
 import { loadSpotPolicy } from '../../src/res-graphs/spot-workers.js';
 
@@ -18,6 +18,12 @@ const identity = spot.onboard.gitIdentity;
 if (!ready || !/^[\w-]+(?:\/[\w-]+)*$/.test(ready) || !identity || tools.length < 2) throw Error('Incomplete worker policy');
 const quote = (s: string) => "'" + s.replaceAll("'", "'\\''") + "'";
 
+// GOLDEN-WORKER-COMPILER: node-pty has no Linux binary and is built on the machine. The HQ image has no compiler, so every bake since
+// the worker step was added stopped here with «not found: make» (12-22, three of three).
+export function compilerSetup(packages: readonly string[] = loadCloudVmHandReadyPolicy().goldenImagePackages) {
+  return `if ! { command -v make && command -v g++ && command -v python3; } >/dev/null; then sudo -n apt-get update -qq; sudo -n DEBIAN_FRONTEND=noninteractive apt-get install -y ${packages.map(quote).join(' ')}; fi`;
+}
+
 export function workerSetup(staged: string) {
   const ranges = JSON.parse(readFileSync(join(import.meta.dir, '../../package.json'), 'utf8')).elanousOptionalIntegrations;
   const packages = policy.native.map(m => quote(ranges[m] ? m + '@' + ranges[m] : m));
@@ -28,6 +34,7 @@ export function workerSetup(staged: string) {
     'command -v codex >/dev/null || { mkdir -p "$HOME/.local"; bun install -g @openai/codex; }',
     `[ -z "$GOLDEN_BUILDER" ] && [ -n "$(git config --global user.name)" ] || git config --global user.name ${quote(identity!.name)}`,
     `[ -z "$GOLDEN_BUILDER" ] && [ -n "$(git config --global user.email)" ] || git config --global user.email ${quote(identity!.email)}`,
+    compilerSetup(),
     `M="$HOME/${mirror}"; S="$HOME/${source.checkout}"; A="$HOME/${ready}"`,
     'mkdir -p "$(dirname "$M")" "$(dirname "$S")" "$(dirname "$A")"',
     `[ -d "$M" ] || git clone --bare ${source.origin} "$M"`,

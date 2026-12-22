@@ -1,0 +1,15 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: GOAL-OFFICE-HELPDESK-DRIVER-REINSTALL-PROOF
+    module: src/ux-sim/sim-world/desktop/office-helpdesk-driver-reinstall.ts
+    packages: [apps/desktop]
+  - id: OFFICE-HELPDESK-DRIVER-PACKAGE-MISSING
+    module: src/ux-sim/sim-world/desktop/office-helpdesk-driver-reinstall.ts
+    packages: [apps/desktop]
+  - id: OFFICE-HELPDESK-DRIVER-SPOOLER-FAILURE
+    module: src/ux-sim/sim-world/desktop/office-helpdesk-driver-reinstall.ts
+    packages: [apps/desktop]
+  - id: OFFICE-HELPDESK-DRIVER-HUMAN-GATES
+    module: src/ux-sim/sim-world/desktop/office-helpdesk-driver-reinstall.ts
+    packages: [apps/desktop]

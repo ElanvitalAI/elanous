@@ -25,7 +25,7 @@ const isTest = (f: string) => /\.(test|spec|e2e)\.[cm]?[jt]sx?$/.test(f) || f.st
 
 export function matchCell(pr: PrInfo, items: readonly ChecklistItem[]): CellMatch | null {
   const ref = new RegExp(`(?<![A-Za-z0-9_#])#${pr.number}(?![A-Za-z0-9_])`);
-  const cited = items.find(i => ref.test(i.evidence ?? ''));
+  const cited = items.find(i => i.evidence?.includes(`#${pr.number}`) && ref.test(i.evidence));
   if (cited) return { id: cited.id, basis: 'already' };
   const open = items.filter(i => i.status === 'yellow' || i.status === 'red');
   // Lazy require — this was the ONLY land-graph → release-loop runtime edge (JUDGE-BUTLER-CIRC-IMPORT-MAIN):

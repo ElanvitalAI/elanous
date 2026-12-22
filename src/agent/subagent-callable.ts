@@ -61,7 +61,7 @@ export function createGlobalSubagentCallable(
   // Fall back to the builtin loader — the same order `dispatchAgent` uses.
   const resolveDefinition = opts.resolveDefinition ?? ((name: string) => resolveAgentLayered(name) ?? resolveAgent(name));
 
-  return async ({ definitionName, prompt, model, providerName, signal }) => {
+  return async ({ definitionName, prompt, model, providerName, signal, checkpointId }) => {
     const startedAt = Date.now();
     const definition = resolveDefinition(definitionName);
     if (!definition) {
@@ -112,6 +112,7 @@ export function createGlobalSubagentCallable(
       throw new Error('TOX fallback provider unavailable');
     }
     const handle = registry.spawn({
+      checkpointId,
       definition: effectiveDefinition,
       prompt,
       tools,
@@ -142,7 +143,7 @@ export function createGlobalSubagentCallable(
       modelId: effectiveDefinition.model,
     }), () => handle.task.controller?.signal.aborted ?? (signal?.aborted === true));
 
-    return { address, done };
+    return { address, done: done.then(result => ({ ...result, checkpointReceipt: handle.task.checkpointReceipt })) };
   };
 }
 

@@ -1,0 +1,11 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: GOAL-OFFICE-LAYER1-FIRST-POLICY-ROW-PROOF
+    module: src/ux-sim/sim-world/desktop/goal-office-layer1-first-policy-row-proof.ts
+  - id: GOAL-OFFICE-LAYER1-FIRST-POLICY-ROW-MISSING-REASON
+    module: src/ux-sim/sim-world/desktop/goal-office-layer1-first-policy-row-proof.ts
+  - id: GOAL-OFFICE-LAYER1-FIRST-POLICY-ROW-UNIT-FAILURE
+    module: src/ux-sim/sim-world/desktop/goal-office-layer1-first-policy-row-proof.ts
+  - id: GOAL-OFFICE-LAYER1-FIRST-POLICY-ROW-SECURE-DESKTOP
+    module: src/ux-sim/sim-world/desktop/goal-office-layer1-first-policy-row-proof.ts

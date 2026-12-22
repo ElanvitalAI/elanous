@@ -12,6 +12,7 @@
 // 목적이라 메커니즘(하니스/중첩/ACP)은 fungible — 되는 방법을 쓴다. driveHeadlessElanous 는 파일 존치
 // (S2/S3 화면 I/O 서피스용). canonical goal-loop = [[PLAN-unified-autonomous-agent-substrate-2026-07-20]].
 
+import { implementWallSec } from '../worker/work-limits.js';
 import { fileURLToPath } from 'node:url';
 import { judgePredictionAccuracy, mustFixTrendFromHistory, renderJudgeOwnSignals, renderJudgePredictionAccuracy } from './judge-prediction-accuracy.js';
 import { isElanousRuntimeArtifactPath } from './gate-scope.js';
@@ -300,7 +301,7 @@ export function createSelfImplementControlBrain(opts: Omit<LlmControlBrainOpts, 
     systemHint: SELF_IMPLEMENT_COMPLETION_REPORT_HINT });
 }
 
-function git(cwd: string, argv: string[]): { ok: boolean; out: string; stdout: string } {
+function git(cwd: string, argv: string[]): { ok: boolean; out: string; stdout: string; over?: string } {
   const context = gitCallContext(cwd);
   const { branch, branchState } = gitBranch(cwd);
   const r = runGitCommand(cwd, argv, { encoding: 'utf8', timeout: GIT_TIMEOUT });
@@ -316,8 +317,9 @@ function git(cwd: string, argv: string[]): { ok: boolean; out: string; stdout: s
     //    건너뛰는 규칙을 함께 넣어야 한다(지금은 그런 호출이 없다 — 호출부 전수 확인).
     subcommand: argv[0] ?? '',
     ok,
+    ...(r.errorCode ? { errorCode: r.errorCode } : {}),
   });
-  return { ok, out: `${r.stdout ?? ''}${r.stderr ?? ''}`, stdout: `${r.stdout ?? ''}` };
+  return { ok, out: `${r.stdout ?? ''}${r.stderr ?? ''}`, stdout: `${r.stdout ?? ''}`, ...(r.errorCode === 'ENOBUFS' ? { over: r.stderr.split('\n')[0] } : {}) };
 }
 
 /** 로컬 origin/main ref만으로 gate worktree의 뒤처짐을 센다. fetch하지 않으며 판정 불가면 undefined다. */
@@ -728,7 +730,7 @@ async function repairGate(cwd: string, marker: string, run: RunCmd = defaultRunC
   const delta = prOwnChangedFiles(cwd, gitAt(cwd), base);
   if (!delta.files) return fail(delta.reason);
   const tracked = git(cwd, ['ls-files', '-z']);
-  if (!tracked.ok) return fail('Repair test inventory unavailable');
+  if (!tracked.ok) return fail(`Repair test inventory unavailable${tracked.over ? `: ${tracked.over}` : ''}`);
   const paths = [...new Set([...tracked.stdout.split('\0'), ...delta.files])];
   const tests = paths.filter(p => isTestPath(p) && existsSync(join(cwd, p)));
   const index = buildImporterTestIndex(cwd, tests, paths);
@@ -1839,9 +1841,10 @@ export function defaultSeams(o: DefaultSeamsOptions = {}): SelfImplementSeams {
           ? o.summarizeGoal(prompt, resolved, signal)
           : await (async () => {
               const { streamLLM } = await import('../llm.js');
+              const { llmConfigFor } = await import('../llm/provider-credentials.js');
               const config = getUserConfig();
               const provider = getProviderForConfig(
-                { ...config, llm: { ...config.llm, provider: resolved.provider, model: resolved.model } },
+                { ...config, llm: llmConfigFor(config.llm, resolved.provider, resolved.model) },
               );
               return streamLLM([{ role: 'user', content: prompt }], () => {}, { model: resolved.model, provider, reasoningEffort: 'low', signal, usageRole: 'classify' });
             })(), o.goalSummaryTimeoutMs ?? DEFAULT_GOAL_SUMMARY_TIMEOUT_MS);
@@ -2052,6 +2055,7 @@ export function defaultSeams(o: DefaultSeamsOptions = {}): SelfImplementSeams {
       if (capsuleRoot) {
         for (const key of [
           ...BRAIN_NAMES, ...RELAY_PIN_NAMES,
+          'ELANOUS_CAPSULE_PROD_DISPATCH',
           'ELANOUS_REMOTE_CODEX_ACCESS_ONLY',
           'ELANOUS_SIM_UNIVERSE', 'ELANOUS_UX_SIM_RUN_ID',
         ]) {
@@ -2229,7 +2233,7 @@ export function defaultSeams(o: DefaultSeamsOptions = {}): SelfImplementSeams {
       if (capsuleRoot) for (const key of CAPSULE_CODEX_PATH_ENV_KEYS) delete inheritedEnv[key];
       let r: ReturnType<typeof runSpawnSync>;
       try { r = runSpawnSync('bun', args, {
-        cwd, encoding: 'utf8', timeout: maxWaitSec * 1000, maxBuffer: 32 * 1024 * 1024,
+        cwd, encoding: 'utf8', timeout: implementWallSec(maxWaitSec) * 1000, maxBuffer: 32 * 1024 * 1024,
         stdio: ['ignore', 'pipe', 'pipe'],
         ...(executionSignal ? { signal: executionSignal } : {}),   // /cancel 또는 구현 timeout → 자식 SIGTERM(고아 방지)
         // ★ #4 명시 쓰기 경계 + 공간 자기인지(2026-07-25) — PTY 경로(runHeadlessGoalLoopPty)와 **대칭**으로,
@@ -2363,7 +2367,10 @@ export function defaultSeams(o: DefaultSeamsOptions = {}): SelfImplementSeams {
       const isFile = (p: string): boolean => {
         try { return statSync(join(cwd, p)).isFile(); } catch { return false; }
       };
-      const trackedFiles = git(cwd, ['ls-files']).out.split('\n').map((file) => file.trim()).filter(Boolean);
+      const tracked = git(cwd, ['ls-files']);
+      // A cut list would leave tests out in silence. A folder without git still reads as an empty list.
+      if (tracked.over) return { passed: false, testStepExecuted: false, log: `Test inventory unavailable: ${tracked.over}` };
+      const trackedFiles = tracked.stdout.split('\n').map((file) => file.trim()).filter(Boolean);
       const importerTestIndex = buildImporterTestIndex(
         cwd,
         trackedFiles.filter(isTestPath),

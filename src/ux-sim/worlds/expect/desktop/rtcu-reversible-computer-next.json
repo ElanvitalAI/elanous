@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/RTCU-REVERSIBLE-COMPUTER-NEXT": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Two synthetic seeds exercise the live VM script entry point and confirmation gate: changed scripts, declined cards, duplicate application, failed rollback, and busy VM cannot reach a PC executor."
+    }
+  }
+}

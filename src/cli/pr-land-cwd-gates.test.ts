@@ -401,6 +401,7 @@ test('CLI pr land --cwd reports only the target diagnostic before any PR mutatio
 
 test('literal reference scan stays inside --cwd and reports the target tree consumer', () => {
   const { dir } = docsOnlyTree();
+  mkdirSync(join(dir, 'apps/pwa/node_modules'), { recursive: true });
   mkdirSync(join(dir, 'src'), { recursive: true });
   writeFileSync(join(dir, 'src/producer.ts'), "export type Outcome = 'observed' | 'plan-staged';\n");
   writeFileSync(join(dir, 'src/consumer.ts'), "const outcome = 'plan-staged';\n");

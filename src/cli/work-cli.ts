@@ -115,16 +115,18 @@ export function registerWorkCommands(program: Command, hqDeps?: HqDeps): void {
     .option('--version <v>', 'checklist version (default: current working board)')
     .option('--ref <ref>', 'also read pr:<n> · run:<id> (repeatable)', (v: string, acc: string[] = []) => [...acc, v])
     .option('--seat <seat>', 'asking seat (its own writer claim is not «another runner»)')
+    .option('--ready', 'for a launcher script: exit 6 while the cell waits for an earlier cell (predecessors · FLEET-GOAL-PREREQ-GATE)')
     .option('--json', 'JSON output')
-    .action(async (cell: string, opts: { version?: string; ref?: string[]; seat?: string; json?: boolean }) => {
+    .action(async (cell: string, opts: { version?: string; ref?: string[]; seat?: string; ready?: boolean; json?: boolean }) => {
       const { liveWorkWho } = await import('../kit/mail-route/block-answer-live.js');
       const { liveWorkingVersion } = await import('../release-loop/working-version.js');
       // WORK-NEXT-ALL-ACTIVE-VERSIONS ① — no --version: the board the cell is on (working board first).
       const version = opts.version ?? (await import('../kit/work-pull/board-walk-live.js')).liveCellBoard(cell, { working: liveWorkingVersion().version }).version;
       const r = liveWorkWho(cell, { version, ...(opts.seat ?? process.env.ELANOUS_TRACK ? { by: opts.seat ?? process.env.ELANOUS_TRACK } : {}), ...(opts.ref?.length ? { refs: opts.ref } : {}) });
-      if (opts.json) console.log(JSON.stringify({ cell, version, state: r.state, evidence: r.ev, lines: r.lines }));
-      else for (const l of r.lines) console.log(l);
-      process.exitCode = r.state === 'unknown' ? 5 : 0;
+      const waitsFor = (await import('../kit/fleet-conductor/goal-prereq-live.js')).liveCellWaits(cell, version);
+      if (opts.json) console.log(JSON.stringify({ cell, version, state: r.state, waitsFor, evidence: r.ev, lines: r.lines }));
+      else for (const l of [...r.lines, ...(waitsFor.length ? [`waits for ${waitsFor.join(', ')} — do not launch it yet`] : [])]) console.log(l);
+      process.exitCode = r.state === 'unknown' ? 5 : opts.ready && waitsFor.length ? 6 : 0;
     });
   workCmd.command('select <cell>').description('Select TA vs Hand tab (`kind: auto`) for a cell via graphs/policies/worker-selector.yaml and optionally record the outcome + reason in cell evidence')
     .option('--version <v>', 'checklist version (default: current working board)')

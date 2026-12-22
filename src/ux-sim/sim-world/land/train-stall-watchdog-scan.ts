@@ -1,6 +1,8 @@
 import { strict as assert } from 'node:assert';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { parse, stringify } from 'yaml';
+import { decideAcquire, serializeLease } from '../../../hq/lease.js';
 import { writePregateReceipt } from '../../../kit/receipt/index.js';
 import { loadLandTrainPolicyFile } from '../../../land-graph/train/live.js';
 import { parseLandTrainPolicy } from '../../../land-graph/train/plan.js';
@@ -26,8 +28,17 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     mkdirSync(config, { recursive: true });
     mkdirSync(bin, { recursive: true });
     mkdirSync(join(state, 'land-graph'), { recursive: true });
-    writeFileSync(join(config, 'config.json'), '{}');
-    writeFileSync(policyFile, source.replace(/stall_sec:\s*\d+/, `stall_sec: ${stallSec}`));
+    // a4e8b55e4c: serve must own a fresh HQ lease before it can enter the GREEN scan.
+    writeFileSync(join(config, 'config.json'), JSON.stringify({ hq: { hostName: 'sim-train', arbiter: 'local' } }));
+    mkdirSync(join(root, '.elanous-hq'), { recursive: true });
+    const lease = decideAcquire(null, 'sim-train', Math.floor(Date.now() / 1000));
+    assert.ok(lease.ok);
+    writeFileSync(join(root, '.elanous-hq', 'lease.json'), serializeLease(lease.next));
+    const fixturePolicy = parse(source) as { intake: { stall_sec: number; resolve: { mode: string } } };
+    fixturePolicy.intake.stall_sec = stallSec;
+    // df92d43dcb moved live intake into a child; this scene specifically exercises a synchronous scan.
+    fixturePolicy.intake.resolve.mode = 'inline';
+    writeFileSync(policyFile, stringify(fixturePolicy));
     writeFileSync(queue, '91|operator-memo\n');
     const head = 'a'.repeat(40);
     writePregateReceipt(join(green, `92-${head.slice(0, 12)}-fixture`), { pr: 92, head, status: 'LIGHT_PASS_NOT_FULL_GATE' });

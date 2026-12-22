@@ -1,0 +1,14 @@
+# W2: submit a prepared upload form in the policy-selected browser.
+# File selection/sign-in happens before this step. done means the browser accepted
+# the click, not that the remote service verified the uploaded artifact.
+apiVersion: elanous.dev/graph/v2
+graph: { id: browser-upload, version: 1.0.0, layer: flow, purpose: Submit a prepared upload form and retain its browser receipt }
+entry: upload
+nodes:
+  - id: upload
+    type: store
+    requires: web.browser@1
+    with: { action: click, args: { selector: '$input.submitSelector' } }
+edges:
+  - { from: upload, on: outcome, map: { done: done, failed: failed, needs-human: failed } }
+terminal: [done, failed]

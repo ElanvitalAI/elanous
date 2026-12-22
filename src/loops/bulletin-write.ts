@@ -181,7 +181,7 @@ export async function bulletinWrite(ctx: BulletinNodeContext, deps: BulletinDeps
   if (!already) {
     // OP-TURN-KPI-FIRST ② (대표 12-02 21:4x) — the FIRST line is the KPI-tree root (착지/h · 초록/h vs throughput-targets.yaml · trend ·
     // the largest cause · its owner), written by code so a turn cannot leave it out. A failed read still writes the line with «?».
-    try { kpiLine = (deps.kpiHead ?? ((root: string) => (require('../kit/kpi-drop/live.js') as typeof import('../kit/kpi-drop/live.js')).liveKpiHeadLine(root)))(stateRoot); }
+    try { kpiLine = (deps.kpiHead ?? ((root: string) => (require('../kit/kpi-drop/live.js') as typeof import('../kit/kpi-drop/live.js')).liveKpiHeadLine(root, now.getTime())))(stateRoot); }
     catch (error) { kpiLine = `KPI ${fail(error instanceof Error ? error.message.slice(0, 120) : 'kpi-drop')}`; }
     let facts: BulletinFacts;
     try { facts = await (deps.facts ?? defaultFacts)(stateRoot); }

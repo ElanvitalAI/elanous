@@ -46,6 +46,9 @@ type Rect = { x: number; y: number; width: number; height: number };
 
 export function createDesktopBrowserBridge(env: BridgeEnv = browserWindowEnv()): DesktopBrowserBridge {
   let connected = false;
+  let stylePreview = false;
+  let previewId = 0;
+  let pendingPreview: ((ok: boolean) => void) | undefined;
   const connectedListeners = new Set<(c: boolean) => void>();
   const selectedListeners = new Set<(e: BrowserElementRef) => void>();
   let slot: HTMLElement | null = null;
@@ -60,6 +63,7 @@ export function createDesktopBrowserBridge(env: BridgeEnv = browserWindowEnv()):
   const setConnected = (next: boolean) => {
     if (connected === next) return;
     connected = next;
+    if (!next) { pendingPreview?.(false); pendingPreview = undefined; }
     for (const l of [...connectedListeners]) l(next);
   };
   const link = (m: DesignPageToMain) => env.say(designPageLine(m));
@@ -67,7 +71,8 @@ export function createDesktopBrowserBridge(env: BridgeEnv = browserWindowEnv()):
   const onMain = (event: { detail?: unknown }) => {
     const m = parseDesignMainDetail(event.detail);
     if (!m) return;
-    if (m.kind === 'ready') { wasOpen = m.browserOpen; setConnected(true); lastHighlight = undefined; return; }
+    if (m.kind === 'previewed') { if (m.id === previewId) { pendingPreview?.(m.ok); pendingPreview = undefined; } return; }
+    if (m.kind === 'ready') { stylePreview = m.stylePreview === true; wasOpen = m.browserOpen; setConnected(true); lastHighlight = undefined; return; }
     if (m.kind === 'gone') { setConnected(false); return; }
     for (const l of [...selectedListeners]) l({ selector: m.selector, dataEl: m.dataEl, url: m.url, ...(m.matches && { matches: m.matches }) });
   };
@@ -123,6 +128,14 @@ export function createDesktopBrowserBridge(env: BridgeEnv = browserWindowEnv()):
       if (next === slot) return;
       if (slot) detach();
       if (next) attach(next);
+    },
+    preview(selector, properties, url) {
+      pendingPreview?.(false);
+      if (!connected || !slot || !stylePreview) return Promise.resolve(false);
+      return new Promise(resolve => {
+        pendingPreview = resolve;
+        link({ kind: 'preview', id: ++previewId, selector, properties, ...(url ? { url } : {}) });
+      });
     },
     highlight(selector, url) {
       const key = JSON.stringify([selector, url]);

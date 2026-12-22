@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadHostTagSchema } from '../../../../src/kit/resource-facts/host-tags.js';
 import { resolveFacts } from '../../../../src/kit/resource-facts/facts.js';
-import { ledgerPath, mirrorTargets, runNode, type NodeDeps } from './codex-mirror.js';
+import { ledgerPath, mirrorTargets, relayRows, runNode, type NodeDeps } from './codex-mirror.js';
 
 const schema = loadHostTagSchema();
 let root: string;
@@ -16,7 +16,7 @@ const deps = (hosts: Record<string, unknown>, fail: string[] = [], hqHost: strin
   const pushed: string[] = [];
   return { pushed, stateRoot: root, now: () => new Date('2026-12-05T07:00:00Z'), schema: () => schema,
     facts: () => resolveFacts({ actors: null, ledger: null, policy: { hosts } as never, tagSchema: schema, hqHost }),   // closed world: no code-default seed hosts (they carry role:hand)
-    push: h => { pushed.push(h); return fail.includes(h) ? { rc: 1, line: '실패' } : { rc: 0, line: 'codex=3 · 설치 완료' }; } };
+    push: h => { pushed.push(h); return fail.includes(h) ? { rc: 1, line: '실패' } : { rc: 0, line: 'codex=3 · 설치 완료' }; }, renewRelay: () => [] };
 };
 
 test('targets = role:codex-mirror active · ready hosts (never the HQ) → push each → verify against this run\'s ledger line', () => {
@@ -74,4 +74,33 @@ test('CODEX-MIRROR-HAND-HOSTS: every ready hand host is a target with no codex-m
   const t = mirrorTargets(d.facts(), d.schema());
   expect(t.targets).toEqual(['b1', 'm5', 'spot']);
   expect(t.skipped).toEqual([{ host: 'hq', reason: 'hq' }]);
+});
+
+// BRAIN-RELAY-LEASE-RENEW — the shipped graph walked with these nodes: the relay renewal runs first and is judged on every path.
+const walk = (d: NodeDeps): { path: string[]; last: Record<string, unknown> } => {
+  const g = Bun.YAML.parse(readFileSync(join(import.meta.dir, '../../../triggers/codex-mirror.yaml'), 'utf8')) as {
+    entry_node: string; terminal_nodes: string[]; nodes: Array<{ node_id: string; recipe?: string }>; edges: Array<{ from: string; map: Record<string, string> }> };
+  const path: string[] = []; let at = g.entry_node; let last: Record<string, unknown> = {};
+  while (!g.terminal_nodes.includes(at)) {
+    path.push(at);
+    last = runNode(g.nodes.find(n => n.node_id === at)!.recipe!.replace('cmd:codex-mirror-', ''), d);
+    at = g.edges.find(e => e.from === at)!.map[String(last.outcome)]!;
+  }
+  return { path: [...path, at], last };
+};
+const ready = { m1: { roles: ['gate'], health: 'healthy', tags: ['role:codex-mirror'] } };
+test('relay leases are renewed before the codex push, also when there is no mirror target or the push fails', () => {
+  let renewed = 0;
+  const renewRelay = () => { renewed++; return [{ host: 'aws9', ok: true, action: 'renewed' }, { host: 'left', ok: false, gone: true, why: 'not-tailnet' }]; };
+  expect(walk({ ...deps(ready), renewRelay }).path).toEqual(['relay-renew', 'targets', 'push', 'verify', 'relay-verify', 'done']);
+  expect(walk({ ...deps({}), renewRelay }).path).toEqual(['relay-renew', 'targets', 'relay-verify', 'done']);
+  expect(walk({ ...deps(ready, ['m1']), renewRelay }).path.at(-1)).toBe('failed');
+  expect(renewed).toBe(3);
+});
+test('a lease that could not be renewed, or a renewal that gave no answer, fails the run and names the host', () => {
+  const bad = walk({ ...deps(ready), renewRelay: () => [{ host: 'aws3', ok: false, why: 'transport-failed' }] });
+  expect(bad.path.slice(-3)).toEqual(['relay-verify', 'autopsy', 'failed']);
+  expect(bad.last).toMatchObject({ cls: 'relay-lease-not-renewed' });
+  expect(walk({ ...deps(ready), renewRelay: () => relayRows('starting up\n', 'rc=1') }).path.at(-1)).toBe('failed');
+  expect(relayRows('[warn] x\n[{"ok":false,"reason":"not-tailnet","target":"a"}]', '')).toEqual([{ host: 'a', ok: false, why: 'not-tailnet', gone: true }]);
 });

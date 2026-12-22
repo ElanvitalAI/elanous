@@ -27,7 +27,7 @@ test(scene + ' · shared relay, independent gate, idle drain and busy protection
   const placed: Record<string, number> = {};
   const desk: Record<string, number> = {};
   await run({
-    now: at,
+    firstTries: 14, now: at,
     deskRows: () => gateAsk(at),
     stageSlots: () => {
       if (unreadable) throw new Error('snapshot unavailable');
@@ -118,7 +118,7 @@ test(scene + ' · M1 keeps the phase minimum after demand ends', async () => {
 
 test(scene + ' · M2 independent desk demand survives missing snapshot and ages out', async () => {
   const now = new Date('2026-12-20T03:00:00Z');
-  await run({ now, deskRows: () => gateAsk(now), stageSlots: () => null }, async w => {
+  await run({ firstTries: 14, now, deskRows: () => gateAsk(now), stageSlots: () => null }, async w => {
     await w.walk('guardian-spot-workers');
     expect(w.fleet().workers.map(r => r.stage)).toEqual(Array(4).fill('pregate'));
     w.tick(w.deps().policy.demand.deskAskMaxAgeMin + w.deps().policy.fleet.idleMin);

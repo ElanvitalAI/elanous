@@ -1,0 +1,17 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: CAPTAIN-COMPOSE-VARY
+    module: src/ux-sim/sim-world/supervisors/captain-compose.ts
+  - id: CAPTAIN-COMPOSE-AS-IS
+    module: src/ux-sim/sim-world/supervisors/captain-compose.ts
+  - id: CAPTAIN-COMPOSE-NAMES-A-HOST
+    module: src/ux-sim/sim-world/supervisors/captain-compose.ts
+  - id: CAPTAIN-COMPOSE-WRITES-A-COMMAND
+    module: src/ux-sim/sim-world/supervisors/captain-compose.ts
+  - id: CAPTAIN-COMPOSE-GREEDY
+    module: src/ux-sim/sim-world/supervisors/captain-compose.ts
+  - id: CAPTAIN-COMPOSE-SILENT
+    module: src/ux-sim/sim-world/supervisors/captain-compose.ts
+  - id: CAPTAIN-COMPOSE-NESTED-SHAPE
+    module: src/ux-sim/sim-world/supervisors/captain-compose.ts

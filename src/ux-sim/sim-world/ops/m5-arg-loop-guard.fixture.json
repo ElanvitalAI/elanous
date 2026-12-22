@@ -1,0 +1,12 @@
+{
+  "adjustment": {
+    "kind": "clone-node",
+    "nodeId": "extra-worker",
+    "sourceNodeId": "batch",
+    "from": "dispatch",
+    "on": "ok",
+    "previousTo": "slow",
+    "rationale": "Queued work can use the declared batch recipe"
+  },
+  "overBudgetNode": "over-budget"
+}

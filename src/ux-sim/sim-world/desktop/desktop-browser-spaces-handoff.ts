@@ -307,7 +307,7 @@ async function multiSpaceScene(ctx: SimWorldScenarioContext): Promise<SimWorldSc
     const receipt = await pane.agentAction('otp', review);
     check('a fresh OTP command fills only Review and emits code-free metadata',
       receipt.filled === true && receipt.source === 'mail' && receipt.digits === code.length &&
-      JSON.stringify(second.otpFillArgs) === JSON.stringify([{ value: code }, { value: true }, { value: 'review.example' }]) &&
+      JSON.stringify(second.otpFillArgs) === JSON.stringify([{ value: code }, { value: true }, { value: 'review.example' }, { value: 'https://review.example' }]) &&
       first.otpFillArgs === undefined && !JSON.stringify(receipt).includes(code) && !logs.join('').includes(code) &&
       !JSON.stringify(toolbar!.toolbarStates).includes(code));
 

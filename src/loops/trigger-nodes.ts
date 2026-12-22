@@ -647,8 +647,10 @@ export async function hqStandbyDrill(ctx: NodeContext, deps: { now?: Date; io?: 
   const r = runDrill(io, now);
   const { hqStandbyHome } = await import('../hq/standby-readiness-live.js');
   try { mkdirSync(hqStandbyHome(p.stateRoot), { recursive: true }); writeFileSync(join(hqStandbyHome(p.stateRoot), 'drill.json'), JSON.stringify({ at: now.toISOString(), result: r.result, row: r.row })); } catch { /* the DRILL.tsv row is the fact */ }
-  // outcome ok on a FAIL drill too: the DRILL.tsv row ⊕ the owner mail are the record, and a retry would rerun a 1-minute switch.
-  return { outcome: 'ok', result: r.result, promote_s: r.promoteS, return_s: r.returnS };
+  // DRILL-FAIL-IS-FAIL: a failed drill is a failed run. It was recorded as ok to avoid a retry (12-20: result FAIL, run done), but the
+  // graph allows one attempt, so nothing reruns and a green run now means that the switch worked.
+  return { outcome: r.result === 'OK' ? 'ok' : 'fail', result: r.result, promote_s: r.promoteS, return_s: r.returnS,
+    ...(r.result === 'OK' ? {} : { error: `standby switch drill FAIL · ${r.row}` }) };
 }
 
 if (import.meta.main) {

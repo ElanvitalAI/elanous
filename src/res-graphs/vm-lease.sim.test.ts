@@ -4,7 +4,7 @@
 // stops it, a leftover keeps the row open with one card, adopt without a field is refused naming it, the password never leaves eln secret.
 // No shadow mode: these scenes, then a live Windows 11 lease through the same door.
 import { describe, expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { writeFileSync, mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
@@ -435,7 +435,10 @@ describe('LEASE-PROVIDER-ADAPTER-AZURE · vm lease door', () => {
   test('CLI (test universe · fake provider · isolated --config-dir): request --provider azure --os windows11 → list → stop → 잔재 0 · aws windows refused', async () => {
     const root = mkdtempSync(join(tmpdir(), 'vm-cli-'));
     const allowPaths = [['res', 'lease', 'request'], ['res', 'lease', 'list'], ['res', 'lease', 'stop']];
-    const env = { ELANOUS_VM_CLOUD_FAKE: join(root, 'cloud.json'), ELANOUS_TRACK: 'OP' };
+    const actuator = join(root, 'spot-fake'); writeFileSync(actuator, `#!/bin/sh
+printf '%s\\n' '{"usd":null}'
+`, { mode: 0o700 });
+    const env = { ELANOUS_VM_CLOUD_FAKE: join(root, 'cloud.json'), ELANOUS_SPOT_ACTUATOR: actuator, ELANOUS_TRACK: 'OP' };
     const run = (...a: string[]) => simCli(['--config-dir', root, 'res', 'lease', ...a, '--root', join(root, 'res')],
       { mode: 'spawn', stateRoot: root, configRoot: root, allowPaths, env, timeoutMs: 60_000 }); // 출처: CLI boot ≤ 60 s on a loaded host
     const req = await run('request', '--provider', 'azure', '--os', 'windows11', '--ttl', '2h', '--reason', 'win11 recording', '--json');
@@ -444,7 +447,7 @@ describe('LEASE-PROVIDER-ADAPTER-AZURE · vm lease door', () => {
     const aws = await run('request', '--provider', 'aws', '--os', 'windows11', '--reason', 'x', '--json');
     expect(aws.exitCode).toBe(2);
     const awsLinux = await run('request', '--provider', 'aws', '--os', 'linux', '--ram', '16G', '--reason', 'x', '--json');
-    expect(JSON.parse(awsLinux.stdout.trim())).toMatchObject({ ok: false, code: 'capacity' });
+    expect(JSON.parse(awsLinux.stdout.trim())).toMatchObject({ outcome: 'none', why: 'No suitable supply' });
     expect(JSON.parse(aws.stdout.trim())).toMatchObject({ ok: false, code: 'os-unsupported' });
     const plain = await run('request', '--os', 'windows-server', '--ram', '16G', '--reason', 'x', '--json');
     expect(JSON.parse(plain.stdout.trim())).toMatchObject({ ok: false, code: 'os-unsupported' });

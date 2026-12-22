@@ -436,33 +436,33 @@ describe('retry budget is per provider', () => {
   });
 
   it('falls back only after the first provider spends its retries, then gives the next provider a fresh budget', async () => {
-    const first = scriptedProvider([[{ type: 'text', delta: 'x' }, 'throw']], 'grok');
+    const first = scriptedProvider([[{ type: 'text', delta: 'x' }, 'throw']], 'anthropic');
     const second = scriptedProvider([
       [{ type: 'text', delta: 'y' }, 'throw'],
       [{ type: 'text', delta: 'fallback answer' }],
-    ], 'anthropic');
-    setUserConfigOverlay((config) => ({ ...config, llm: { ...config.llm, provider: 'auto' } }));
-    PROVIDERS.grok = first.provider;
-    PROVIDERS.anthropic = second.provider;
-    PROVIDERS.gemini = scriptedProvider([[]], 'gemini').provider;
+    ], 'gemini');
+    setUserConfigOverlay((config) => ({ ...config, llm: { ...config.llm, provider: 'auto', fallbackChain: [] } }));
+    // bd7574fc37: Grok cannot fall back to paid APIs; exercise budgets between paid providers.
+    PROVIDERS.anthropic = first.provider;
+    PROVIDERS.gemini = second.provider;
     PROVIDERS.local = scriptedProvider([[]], 'local').provider;
 
     const status: string[] = [];
     const text = await streamLLMWithTools(
       [{ role: 'user', content: 'go' }],
       { onText: () => {}, onStatus: (line) => status.push(line), dispatchTool: async () => ({ ok: true }) },
-      { provider: undefined, tools: [{ name: 'probe', description: 'side-effecting probe', parameters: {} }], maxTurns: 2 },
+      { initialProvider: first.provider, tools: [{ name: 'probe', description: 'side-effecting probe', parameters: {} }], maxTurns: 2 },
     );
 
     expect(text).toBe('fallback answer');
     expect(first.calls()).toBe(6);
     expect(second.calls()).toBe(2);
     const retries = logs.filter((l) => l.category === 'llm.retry' && l.event === 'retry');
-    expect(retries.filter((l) => l.data.provider === 'grok')).toHaveLength(5);
-    expect(retries.filter((l) => l.data.provider === 'anthropic').map((l) => l.data.attempt)).toEqual([1]);
+    expect(retries.filter((l) => l.data.provider === 'anthropic')).toHaveLength(5);
+    expect(retries.filter((l) => l.data.provider === 'gemini').map((l) => l.data.attempt)).toEqual([1]);
     const fallback = logs.find((l) => l.category === 'llm.router' && l.event === 'provider-fallback');
-    expect(fallback?.data).toMatchObject({ blockedProvider: 'grok', fallbackProvider: 'anthropic' });
-    expect(status).toContain('⚠ 공급자 전환: grok → anthropic (network-transient)');
+    expect(fallback?.data).toMatchObject({ blockedProvider: 'anthropic', fallbackProvider: 'gemini' });
+    expect(status).toContain('⚠ 공급자 전환: anthropic → gemini (network-transient)');
     expect(logs.some((l) => l.category === 'llm.router' && l.event === 'fallback-candidates')).toBe(true);
   });
 });

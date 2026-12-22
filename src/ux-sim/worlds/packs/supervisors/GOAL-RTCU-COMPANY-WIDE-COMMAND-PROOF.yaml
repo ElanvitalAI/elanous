@@ -1,0 +1,11 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-RTCU-COMPANY-WIDE-COMMAND-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-RTCU-COMPANY-WIDE-COMMAND-PROOF.ts
+  - id: RTCU-COMPANY-ROSTER-DRIFT
+    module: src/ux-sim/sim-world/supervisors/GOAL-RTCU-COMPANY-WIDE-COMMAND-PROOF.ts
+  - id: RTCU-COMPANY-DENIED-METRIC
+    module: src/ux-sim/sim-world/supervisors/GOAL-RTCU-COMPANY-WIDE-COMMAND-PROOF.ts
+  - id: RTCU-COMPANY-TAG-BYPASS
+    module: src/ux-sim/sim-world/supervisors/GOAL-RTCU-COMPANY-WIDE-COMMAND-PROOF.ts

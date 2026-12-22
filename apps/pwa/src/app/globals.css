@@ -407,7 +407,7 @@ html, body {
 }
 
 @theme inline {
-  /* Geist (next/font · Latin) first, then the platform UI fonts — Korean falls to Apple SD Gothic Neo / Malgun Gothic / Noto Sans KR. */
+  /* Geist (geist.css · Latin) first, then the platform UI fonts — Korean falls to Apple SD Gothic Neo / Malgun Gothic / Noto Sans KR. */
   --font-heading: var(--font-sans);
   --font-sans: var(--font-geist), -apple-system, BlinkMacSystemFont, "Segoe UI", "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", system-ui, sans-serif;
   --color-surface-elevated: var(--surface-elevated);

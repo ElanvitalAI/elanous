@@ -24,6 +24,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { appendAuditSafe } from '../audit-ledger/index.js';
 import { evidenceFacts, judgedFact } from '../judge-door/index.js';
+import type { LiveProofWait } from '../requirement-judge/live-proof.js';
 
 export const REFUSAL_CACHE_FILE = 'refusal-cache.jsonl';
 // v1 did not distinguish review waits from evidence gaps. Rejudge once even on unchanged inputs.
@@ -93,12 +94,12 @@ export interface RefusalCacheRow {
   readonly key: string;
   readonly parts: RefusalKey['parts'];
   readonly why: string;
-  readonly wait?: 'review';
+  readonly wait?: 'review' | LiveProofWait;
   readonly at: string;
 }
 
 const isRow = (v: unknown): v is RefusalCacheRow => rec(v) && typeof v.cell === 'string' && typeof v.key === 'string' &&
-  typeof v.why === 'string' && (v.wait === undefined || v.wait === 'review') && typeof v.at === 'string' && Number.isFinite(Date.parse(v.at)) && rec(v.parts);
+  typeof v.why === 'string' && (v.wait === undefined || v.wait === 'review' || v.wait === 'live-proof' || v.wait === 'live-unknown') && typeof v.at === 'string' && Number.isFinite(Date.parse(v.at)) && rec(v.parts);
 
 /** The newest row per cell (rows in write order). */
 export function foldRefusalCache(rows: Iterable<unknown>): Map<string, RefusalCacheRow> {

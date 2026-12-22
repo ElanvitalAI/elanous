@@ -48,11 +48,12 @@ function scene(load1: number) {
   return { deps, queue, fire, decl, now, goal: decl.goal.path.replace('{stateRoot}', root) };
 }
 
-for (const cap of [6, 9]) test('review writes its goal in one window at ' + cap + '/' + cap, async () => {
-  // 6.5/8 load leaves room for three extra children in the 6..24 range.
-  const { queue, fire, decl, goal } = scene(cap === 6 ? 8 : 6.5);
+const { max: FLOOR } = tickLoadPolicy(undefined, { stateRoot: '/nonexistent' }); // max_children less its from_ordinary shares
+for (const cap of [FLOOR, FLOOR + 3]) test('review writes its goal in one window at ' + cap + '/' + cap, async () => {
+  // 6.5/8 load leaves room for three extra children above the floor.
+  const { queue, fire, decl, goal } = scene(cap === FLOOR ? 8 : 6.5);
   expect(decl.lane).not.toBe('reflex');
-  for (let i = 6; i < cap; i++) queue('waiting-' + i);
+  for (let i = FLOOR; i < cap; i++) queue('waiting-' + i);
   for (let i = 0; i < cap; i++)
     expect(await fire('ordinary-' + i)).toContainEqual(expect.objectContaining({ event: 'launched' }));
   expect(await fire('judge-butler')).toContainEqual(expect.objectContaining({ event: 'launched' }));
@@ -92,12 +93,12 @@ test('review capacity is bounded by distinct graphs and invalid limits grant no 
   for (const value of ['-1', 'invalid']) expect(load(value).stages.size).toBe(0);
 });
 
-for (const cap of [6, 9]) test('removing review restores ordinary deferral at ' + cap + '/' + cap, async () => {
-  const { deps, queue, fire, decl } = scene(cap === 6 ? 8 : 6.5);
+for (const cap of [FLOOR, FLOOR + 3]) test('removing review restores ordinary deferral at ' + cap + '/' + cap, async () => {
+  const { deps, queue, fire, decl } = scene(cap === FLOOR ? 8 : 6.5);
   const stages = new Map(deps.tickStages);
   expect(stages.delete(decl.graphId)).toBe(true);
   deps.tickStages = stages;
-  for (let i = 6; i < cap; i++) queue('waiting-' + i);
+  for (let i = FLOOR; i < cap; i++) queue('waiting-' + i);
   for (let i = 0; i < cap; i++)
     expect(await fire('holder-' + i)).toContainEqual(expect.objectContaining({ event: 'launched' }));
   expect((await fire(decl.graphId)).find(e => e.event === 'deferred')?.detail)

@@ -4,10 +4,10 @@
 // lane reader (liveLoopDeps — only retry/rail/post are ports), the real kit/case-ledger and kit/supervisor-index/owners over the
 // shipped graphs/ tree. Expectations are independent literals (rule 11).
 //   KPI-OWN-REFUSE   — a detector with no owner supervisor, and one naming an agent the tree does not have, are refused at the
-//                      register door (exit 1 · refusal line) · the owned shipped detector next to them registers (rows = 1).
+//                      register door (refusal line · install pass = drift row, rc 0 · #47172) · the owned shipped detector next to them registers (rows = 1).
 //   KPI-OWN-FIRE     — the owned detector's last fire ends in exception → ONE loop-exception case owned by `loop:<owner>` and
-//                      ONE card to its seat naming the owner · a second tick on the same exception writes nothing more (no
-//                      double fire).
+//                      ONE card to its seat naming the owner · past dead_loop_retry_min the deputy retries once as a note ·
+//                      a further tick on the same exception writes nothing more (no double fire).
 //   KPI-OWN-BURST    — 유료 버스트 호스트 준비 상태 (OP 11-29 16:4x): the shipped res-burst-lease nodes on the real res-nodes code ⊕ the
 //                      real kit/incident ledger — a failed ready run raises ONE incident (owner GUARDIAN · coordinator OP · P1),
 //                      a second failure merges · a ready run resolves it · the mark node writes the snapshot the guardian KPI
@@ -15,11 +15,12 @@
 //   KPI-OWN-SHIPPED  — the shipped tree: 0 KPIs without an owner · 0 KPIs with two owners · 0 detectors nobody owns · each
 //                      detector in exactly one supervises row · top = the six supervisors · the deleted detectors are gone and
 //                      their job is named by the guardian sub that absorbed it.
-import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { Command } from 'commander';
 import { parse } from 'yaml';
-import { registerTriggerCommands } from '../../../loops/trigger-cli.js';
+import { registerTriggerCommands, TRIGGER_DECLARATION_DRIFT_LOG } from '../../../loops/trigger-cli.js';
+import { loopCronLogPath } from '../../../loops/loop-log.js';
 import { listTriggers, openTriggerRegistry } from '../../../loops/trigger-registry.js';
 import { loadCard } from '../../../loop-agent/card.js';
 import { fileAgentMemory } from '../../../loop-agent/memory.js';
@@ -27,6 +28,7 @@ import { tickAgent, type AgentPorts } from '../../../loop-agent/runtime.js';
 import { createBody, type RunDoctorDeps } from '../../../loop-agent/bodies/run-doctor.js';
 import { liveLoopDeps, type LoopExceptionDeps } from '../../../loop-agent/bodies/loop-exceptions.js';
 import { readCases } from '../../../kit/case-ledger/index.js';
+import { DEPUTY_PREFIX } from '../../../kit/case-ledger/episode.js';
 import { accountability } from '../../../kit/supervisor-index/owners.js';
 import { loadIncidentPolicy, raise as incidentRaise, readIncidents, resolve as incidentResolve, type IncidentIo } from '../../../kit/incident/index.js';
 import { runNode, type NodeContext, type NodeDeps } from '../../../res-graphs/res-nodes.js';
@@ -63,12 +65,15 @@ function tree(root: string, graph: string, owner: string): void {
   copyFileSync(join(REPO, 'graphs', 'loop-agents', owner, 'agent.yaml'), join(root, 'graphs', 'loop-agents', owner, 'agent.yaml'));
 }
 
-async function register(root: string, state: string): Promise<{ exit: number; rows: string[]; refused: string[] }> {
+async function register(root: string, state: string): Promise<{ exit: number; rows: string[]; refused: string[]; drift: string[] }> {
   const prevExit = process.exitCode; const errs: string[] = [];
   const origErr = console.error; const origLog = console.log;
   console.error = (...a: unknown[]) => { errs.push(a.map(String).join(' ')); };
   console.log = () => {};
   let exit = 0;
+  // An installed state root is owner-only; the loop log (the install pass writes refusal drift there · #45579) refuses a group-writable
+  // one, so the scene's root must not inherit the host umask.
+  for (const dir of [state, join(state, 'loop-logs')]) { mkdirSync(dir, { recursive: true, mode: 0o700 }); chmodSync(dir, 0o700); }
   try {
     process.exitCode = 0;
     const program = new Command().exitOverride();
@@ -77,7 +82,9 @@ async function register(root: string, state: string): Promise<{ exit: number; ro
     exit = Number(process.exitCode ?? 0);
   } finally { process.exitCode = prevExit ?? 0; console.error = origErr; console.log = origLog; }
   const db = openTriggerRegistry(state);
-  try { return { exit, rows: listTriggers(db).map(r => `${r.graphId}:${r.supervisor ?? '-'}`), refused: errs.filter(e => e.startsWith('refused ')) }; } finally { db.close(); }
+  const driftLog = loopCronLogPath(TRIGGER_DECLARATION_DRIFT_LOG, state);
+  const drift = existsSync(driftLog) ? readFileSync(driftLog, 'utf8').trim().split('\n').filter(Boolean).map(l => String((JSON.parse(l) as { graphId?: unknown }).graphId)) : [];
+  try { return { exit, rows: listTriggers(db).map(r => `${r.graphId}:${r.supervisor ?? '-'}`), refused: errs.filter(e => e.startsWith('refused ')), drift }; } finally { db.close(); }
 }
 
 function exceptionFire(state: string, graphId: string, window: string, runId: string, at: string): void {
@@ -108,7 +115,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         const root = join(ctx.universeRoot, `refuse-${seed}`); tree(root, graph, owner);
         const r = await register(root, join(root, 'state'));
         ctx.recorder.event('sup:kpi-owners-refuse', { seed, graph, ...r });
-        if (r.exit !== 1) return fail('exit', `seed ${seed}: exit ${r.exit}`);
+        // RAIL-TRIGGER-REGISTER-AUTOPSY-SUB (#47172): this is the install pass (--update, no files) — a never-registered declaration it
+        // refuses is drift (rc 0 · one drift-log row each), not a failed pass; the refusal line stays.
+        if (r.exit !== 0) return fail('exit', `seed ${seed}: exit ${r.exit}`);
+        if (JSON.stringify([...r.drift].sort()) !== JSON.stringify(['empty-owner-watch', 'ghost-watch', 'orphan-watch', 'two-owners-watch']))
+          return fail('drift', `seed ${seed}: ${JSON.stringify(r.drift)}`);
         if (JSON.stringify(r.rows) !== JSON.stringify([`${graph}:${owner}`])) return fail('rows', `seed ${seed}: ${JSON.stringify(r.rows)}`);
         if (
           r.refused.length !== 4
@@ -136,15 +147,18 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         exceptionFire(state, graph, window, `run-${seed}`, new Date(T + 2 * MIN).toISOString());
         const posts: Array<{ key: string; to: string; body: string }> = []; const retries: string[] = [];
         // tick 1 opens the case (first failure → ① retry · acting) · tick 2 past the 60-min case SLA → the ONE card (escalated)
-        // · tick 3 on the same exception → nothing more
+        // · tick 3 past dead_loop_retry_min (DEAD-LOOP-DEPUTY #42820) → the deputy retries it once more, as a NOTE (no state move · no card)
+        // · tick 4 on the same exception inside the deputy interval → nothing more
         const t1 = T + (10 + seed) * MIN;
-        for (const at of [t1, t1 + 61 * MIN, t1 + 66 * MIN]) await doctorTick(state, new Date(at), posts, retries);
+        for (const at of [t1, t1 + 61 * MIN, t1 + 66 * MIN, t1 + 71 * MIN]) await doctorTick(state, new Date(at), posts, retries);
         const cases = readCases(state, 'loop-exception');
         ctx.recorder.event('sup:kpi-owners-fire', { seed, graph, cases: cases.map(c => `${c.id}:${c.owner}:${c.history.map(h => h.state).join('>')}`), posts: posts.map(p => `${p.to}:${p.key}`), retries });
         if (cases.length !== 1) return fail('one-case', `seed ${seed}: ${cases.length}`);
         if (cases[0]!.owner !== `loop:${owner}`) return fail('case-owner', `seed ${seed}: ${cases[0]!.owner}`);
-        if (cases[0]!.history.map(h => h.state).join('>') !== 'detected>acting>escalated') return fail('ladder', `seed ${seed}: ${cases[0]!.history.map(h => h.state).join('>')}`);
-        if (JSON.stringify(retries) !== JSON.stringify([`${graph}@${window}`])) return fail('one-retry', `seed ${seed}: ${JSON.stringify(retries)}`);
+        const moves = cases[0]!.history.filter(h => !h.note); const notes = cases[0]!.history.filter(h => h.note);
+        if (moves.map(h => h.state).join('>') !== 'detected>acting>escalated') return fail('ladder', `seed ${seed}: ${cases[0]!.history.map(h => h.state).join('>')}`);
+        if (notes.length !== 1 || !notes[0]!.why.startsWith(DEPUTY_PREFIX)) return fail('one-deputy-note', `seed ${seed}: ${JSON.stringify(notes.map(h => h.why.slice(0, 80)))}`);
+        if (JSON.stringify(retries) !== JSON.stringify([`${graph}@${window}`, `${graph}@${window}`])) return fail('normalize-then-deputy-retry', `seed ${seed}: ${JSON.stringify(retries)}`);
         if (posts.length !== 1) return fail('one-card', `seed ${seed}: ${JSON.stringify(posts.map(p => p.key))}`);
         const rawOwner = String((parse(readFileSync(join(REPO, 'graphs', 'triggers', `${graph}.yaml`), 'utf8')) as { loop: { owner: string } }).loop.owner).toUpperCase();
         // DECISION-TIERS-COORDINATOR-OWN (#42011 · decision-routing.yaml loop-exception): OP-owned trigger exceptions route to TC.

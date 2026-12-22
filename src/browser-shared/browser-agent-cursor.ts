@@ -12,6 +12,8 @@ export type CursorPreview = (action: 'click' | 'type' | 'scroll', target: Cursor
 
 const policy = desktopPolicy.spaces.cursor;
 const worldName = 'elanous-cursor';
+const trailPoints = Math.max(2, Math.min(64, Math.floor(Number(policy.trail_points) || 2)));
+const trailWidth = Math.max(1, Math.min(8, Number(policy.trail_width_px) || 1));
 
 async function cursorContext(cdp: Cdp): Promise<number> {
   const tree = await cdp('Page.getFrameTree');
@@ -37,11 +39,11 @@ export function browserCursor(cdp: Cdp, active = () => true) {
       const label = [action, target.label].filter(Boolean).join(' · ').slice(0, policy.bubble_length);
       // A paused marker has no timer: it waits for the person's decision and goes on handoff, the next action, the person's
       // tab, closing the pane, or navigation (the document it lives in goes away).
-      const params = { id: current, x: target.x, y: target.y, label, color, paused, dwell: paused ? 0 : policy.dwell_ms };
+      const params = { member: member ?? '', id: current, x: target.x, y: target.y, label, color, paused, dwell: paused ? 0 : policy.dwell_ms };
       const result = await cdp('Runtime.evaluate', {
         contextId,
         returnByValue: true,
-        expression: `(({ id, x, y, label, color, paused, dwell }) => {
+        expression: `(({ member, id, x, y, label, color, paused, dwell }) => {
           // Drawings land in step order: an older step's late drawing never replaces a newer step's marker.
           if ((globalThis.elanousCursorTop ?? 0) > id) return 'stale';
           globalThis.elanousCursorTop = id;
@@ -60,6 +62,25 @@ export function browserCursor(cdp: Cdp, active = () => true) {
           bubble.style.cssText = 'max-width: ${policy.max_bubble_width}; overflow: hidden; text-overflow: ellipsis; position: absolute; inset-inline-start: 100%; inset-block-start: 100%; white-space: nowrap; background: ' + color + '; color: black; border-radius: ${policy.paused_radius_px}px; padding: ${policy.bubble_padding_px}px; font: ${policy.font_size_px}px system-ui;';
           cursor.append(bubble);
           root.append(cursor);
+          // Screen capture sees the same bounded trajectory as the person. Only coordinates are retained;
+          // labels and typed values never enter the trail. A different driver starts a new trajectory.
+          const previous = globalThis.elanousCursorTrail;
+          const points = previous?.member === member ? previous.points : [];
+          points.push([x, y]);
+          points.splice(0, Math.max(0, points.length - ${trailPoints}));
+          globalThis.elanousCursorTrail = { member, points };
+          const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+          svg.style.cssText = 'position: absolute; inset: 0; width: 100%; height: 100%; overflow: hidden; pointer-events: none;';
+          const trail = document.createElementNS('http://www.w3.org/2000/svg', 'polyline');
+          trail.setAttribute('points', points.map(p => p.join(',')).join(' '));
+          trail.setAttribute('fill', 'none');
+          trail.setAttribute('stroke', color);
+          trail.setAttribute('stroke-width', '${trailWidth}');
+          trail.setAttribute('stroke-linejoin', 'round');
+          trail.setAttribute('stroke-linecap', 'round');
+          svg.append(trail);
+          root.append(svg);
+          cursor.style.zIndex = '1';
           document.documentElement.append(host);
           if (bubble.getBoundingClientRect().right > innerWidth) {
             bubble.style.insetInlineStart = 'auto';
@@ -107,13 +128,13 @@ export function browserCursor(cdp: Cdp, active = () => true) {
       const stale = token !== undefined && token !== generation;
       if (!stale) generation++;
       const contextId = context;
-      if (!stale) context = undefined;
+      if (!stale && token === undefined) context = undefined;
       if (contextId === undefined) return;
       // In the page too, a step removes only ITS drawing (by id): a newer marker drawn while this command was on its way stays.
       // No token (handoff · the person took over · pane closed) = every marker goes.
       const expression = token !== undefined
         ? `globalThis.elanousCursorRemovers?.[${token}]?.()`
-        : 'Object.values(globalThis.elanousCursorRemovers ?? {}).forEach((remove) => remove()); globalThis.removeElanousCursor?.()';
+        : 'Object.values(globalThis.elanousCursorRemovers ?? {}).forEach((remove) => remove()); globalThis.removeElanousCursor?.(); delete globalThis.elanousCursorTrail';
       try {
         await cdp('Runtime.evaluate', { contextId, expression });
       } catch {

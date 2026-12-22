@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SPOT-SINGLE-VOLUME-DATA-DISK-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22 SPOT-SINGLE-VOLUME-DATA-DISK",
+      "reason": "15 root-volume spots place on all three lanes; low-space hosts stay excluded; data-only mutation rejects every bundle but the binding canary keeps placement and records the GUARDIAN/owner handoff."
+    }
+  }
+}

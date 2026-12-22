@@ -6,6 +6,7 @@ import { readJson, writeJsonAtomic } from '../../kit/homeostasis/ledger.js';
 import { mainStatus, watchMainStatus } from './main-status.js';
 import { recordGreen } from './main-red-state.js';
 import { mainRedStatePath } from '../../kit/silence-sources/index.js';
+import { checkMainWebBuild } from './main-web-build.js';
 import type { MainVerifier } from './main-red-kpi.js';
 
 const pollMs = (root: string) => opsNumber('main-red.yaml#poll_sec', root) * 1000;
@@ -17,7 +18,7 @@ async function report(root: string, now: Date, head: string, reason: unknown) {
 }
 
 // Serve, manager and the independent breach action contend for the same measurement.
-export async function refreshMain(root: string, verifier: MainVerifier, stop?: AbortSignal) {
+export async function refreshMain(root: string, verifier: MainVerifier, stop?: AbortSignal, movedRed?: () => void) {
   const dir = join(root, 'land-rail');
   mkdirSync(dir, { recursive: true });
   let lock;
@@ -29,7 +30,7 @@ export async function refreshMain(root: string, verifier: MainVerifier, stop?: A
   const controller = new AbortController();
   const signal = stop ? AbortSignal.any([stop, controller.signal]) : controller.signal;
   let monitor;
-  let head = '';
+  let head = '', again = false;
   try {
     const { gate, clock } = verifier;
     const now = clock();
@@ -51,15 +52,22 @@ export async function refreshMain(root: string, verifier: MainVerifier, stop?: A
     if (signal.aborted || !lock.stillHeld()) return;
     if (!run || ![0, 1].includes(run.rc) || run.out.includes('RATCHET_INCOMPLETE')) throw Error('No measured gate result');
     if (gate.tip() === head) await gate.measured(head, run);
-    // Moved tip: keep only a GREEN, and only when no other writer recorded a verdict during the run.
-    else if (run.rc === 0 && readJson<{ checkedAt?: string }>(mainRedStatePath(root))?.checkedAt === before) recordGreen(root, head, clock());
-    else return;
+    // Moved tip: the verdict belongs to the measured commit, and only when no other writer (a merged repair, a newer check) wrote during the run.
+    else if (readJson<{ checkedAt?: string }>(mainRedStatePath(root))?.checkedAt !== before) return;
+    else if (run.rc === 0) {
+      recordGreen(root, head, clock());
+      // Main moved during the check without a fast-main path; re-check the new tip immediately instead of waiting a full poll interval.
+      if (mainStatus(root, clock(), gate.tip()).stale) again = true;
+    }
+    // At a landing every 20 s the tip always moves. A dropped RED left an old GREEN on file for 32 min (12-22 02:28Z).
+    else { await gate.measured(head, run, true); again = true; }
     const { failures, closeFailure } = await import('../../kit/failure-inbox/index.js');
     const prior = failures(root).find(r => !r.closed && r.line === unavailable && r.ref === 'fleet-capacity');
     if (prior) await closeFailure(prior.id, 'host ready ' + head, root, +clock());
   } catch (error) {
     if (!signal.aborted) await report(root, verifier.clock(), head, error);
   } finally { clearInterval(monitor); lock.release(); }
+  if (again) movedRed?.(); // the lock is free: measure the new tip now
 }
 
 // Sample before refresh, including time spent waiting for a gate. Keep the last hour of polls.
@@ -77,10 +85,12 @@ export function serveMainStatus(root: string, verifier: MainVerifier) {
     if (!active && !stop.signal.aborted) {
       const cancel = new AbortController();
       const ready = () => fresh?.ok ?? verifier.ready();
-      const done = refreshMain(root, { ...verifier, ready }, cancel.signal)
-        .catch(console.error).finally(() => { active = undefined; });
+      let again = false;
+      const done = refreshMain(root, { ...verifier, ready }, cancel.signal, () => { again = true; })
+        .catch(console.error).finally(() => { active = undefined; if (again && !stop.signal.aborted) setTimeout(poll, 0); });
       active = { cancel, done };
     }
+    if (verifier.web && /^[a-f0-9]{40}$/i.test(head)) void checkMainWebBuild(root, head, verifier.web).catch(console.error);
     const { age, limit, status } = mainStatus(root, now, head);
     const samples = (readJson<{ samples: (number | null)[] }>(file)?.samples ?? []).slice(1 - Math.ceil(3_600_000 / interval));
     samples.push(Number.isFinite(age) && age >= 0 ? age : null);

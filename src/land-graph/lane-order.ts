@@ -48,7 +48,7 @@ export function landOrder(prs: readonly PrInfo[], rows: readonly LedgerRow[], no
 /** «Waiting to land» signals of a head: a land decision, or a wait the land line imposed on a landable head (slots full · same
  *  files landed this tick · a land or finisher already in flight). */
 const READY_WAIT = /^slots \d+ full$|^same files landed this tick$|^land in flight$|^finisher in flight|^tick budget spent/u;
-const isReadyRow = (r: LedgerRow) => r.event === 'decision' && (r.action === 'land' || (r.action === 'wait' && READY_WAIT.test(r.why ?? '')));
+export const isReadyRow = (r: LedgerRow) => r.event === 'decision' && (r.action === 'land' || (r.action === 'wait' && READY_WAIT.test(r.why ?? '')));
 /** LAND-ORDER-NO-PR-NUMBER: PR → when its CURRENT head first became ready to land (ledger) · absent = not ready yet (createdAt is never it). */
 export function readySinceMap(prs: readonly PrInfo[], rows: readonly LedgerRow[]): Map<number, number> {
   const heads = new Map(prs.map(p => [p.number, p.head] as const)); const out = new Map<number, number>();

@@ -100,7 +100,7 @@ import {
   join as pathJoin,
   resolve as pathResolve,
 } from 'node:path';
-import { rotatedCodexChildEnv } from '../oauth/codex-account-store.js';
+import { rotatedCodexChild, rotatedCodexChildEnv } from '../oauth/codex-account-store.js';
 
 // ─── Module-scope helpers · 3.B.2c ─────────────────────────────────
 
@@ -814,6 +814,8 @@ export class CodexAppServerAgent {
   private readonly sessionModels = new Map<SessionId, string>();
   /** REVIEW-CAP-ZERO-1209: the model selectSessionModel chose — sent as `turn/start.model` on every turn of the session. */
   private readonly sessionModelOverrides = new Map<SessionId, string>();
+  /** The account and home the live child was spawned on (null = not spawned here, or unknown). */
+  private childLogin: { readonly account: string | null; readonly home: string | undefined } | null = null;
   /** M4' · host-side MCP policies keyed by sessionId. Default = absence
    *  = allow-all. Cleared on stop(); v0 is in-memory only (persistence
    *  is a follow-up — JSON shape on `CasThreadIndexEntry` is backward-
@@ -985,9 +987,14 @@ export class CodexAppServerAgent {
       const childEnv = { ...process.env, ...(this.env ?? {}) };
       const codexBinary = this.codexBinary ?? resolvePreferredCodexBinary();
       const cwd = this.cwd ?? process.cwd();
+      const rotated = rotatedCodexChild(childEnv);
+      const spawnEnv = { ...rotated.env, ...(this.env ?? {}) };
+      // The caller's own home wins over the chosen account, so then only that home can say whose login this is.
+      const home = spawnEnv.CODEX_HOME ?? childEnv.CODEX_HOME;
+      this.childLogin = { account: rotated.env.CODEX_HOME && home !== rotated.env.CODEX_HOME ? null : rotated.account, home };
       const spawnOpts: SpawnCodexAppServerOpts = {
         cwd,
-        env: { ...rotatedCodexChildEnv(childEnv), ...(this.env ?? {}) },
+        env: spawnEnv,
         codexBinary,
         codexArgs: this.codexArgs,
         remoteSocketPath: this.remoteSocketPath,
@@ -1340,6 +1347,7 @@ export class CodexAppServerAgent {
     if (typeof resp?.model === 'string' && resp.model.length > 0) {
       this.sessionModels.set(sessionId, resp.model);
     }
+    await this.pinPolicyModel(sessionId, resp?.model);
     // 3.B.2b · persist to disk index so loadSession can round-trip
     // after a elanous restart. cwd defaults to the agent's construction
     // cwd; thread/resume can override later.
@@ -1664,6 +1672,29 @@ export class CodexAppServerAgent {
    *  emit — no envelope = server default mode). */
   getSessionMode(sessionId: SessionId): CodexModeKind {
     return this.sessionModes.get(sessionId) ?? 'default';
+  }
+
+  /** CODEX-ACP-RUNS-ITS-MODEL (12-22: 23 reviews and hand jobs on team/third ran on the CLI's default, astra): a new session of an
+   *  account the policy names starts on the policy's model, or does not start; selectSessionModel still wins. A person's own login keeps
+   *  the CLI's. A loaded session is not touched: codex goes on with the model written in that thread. */
+  private async pinPolicyModel(sessionId: SessionId, cliModel: string | undefined): Promise<void> {
+    if (!this.childLogin) return;
+    const { codexAccountOfHome } = await import('../agent-mission/codex-cli-home.js');
+    const { codexMissionModel } = await import('../agent-mission/mission-model.js');
+    const named = this.childLogin.account && this.childLogin.account !== 'default' ? this.childLogin.account : null;
+    const account = named ?? codexAccountOfHome(this.childLogin.home);
+    try {
+      const model = codexMissionModel(account);
+      if (model && !await this.selectSessionModel(sessionId, model)) throw new Error(`the session did not take ${model}`);
+      debug.log('acp.client', 'session-model', { backendId: this.backendId, account, cliModel: cliModel ?? null, model: model ?? cliModel ?? null });
+    } catch (error) {
+      const reason = String(error instanceof Error ? error.message : error).slice(0, 160);
+      debug.log('acp.client', 'session-model-refused', { backendId: this.backendId, account, cliModel: cliModel ?? null, reason }, { level: 'warn' });
+      const threadId = this.sessionToThread.get(sessionId);
+      this.sessionToThread.delete(sessionId); this.eventStates.delete(sessionId); this.sessionModels.delete(sessionId);
+      if (threadId) this.threadToSession.delete(threadId);
+      throw new Error(`codex-app-server · no session on account ${account}: its model is not known (${reason}) and the CLI's own default is not used`);
+    }
   }
 
   /** REVIEW-CAP-ZERO-1209 (12-09 P0 · terra reviews over the ACP channel failed «agent.selectSessionModel is not a function» → terra

@@ -367,3 +367,15 @@ export function observeCredentialResolution(
     );
   } catch { /* fail-soft — 관측 실패가 인증을 막지 않는다 */ }
 }
+
+/**
+ * The llm config for another provider. The base `apiKey` and `baseUrl` belong to the base provider, so a switch leaves them behind:
+ * the new provider uses its own rotation entry, or resolves its own key. (12-22: `{ ...cfg.llm, provider }` sent an OpenAI key to
+ * OpenRouter on every voice fallback.)
+ */
+export function llmConfigFor<T extends { provider?: string; apiKey?: string; baseUrl?: string; rotation?: readonly RotationLike[] }>(
+  llm: T, provider: string, model?: string): T {
+  if (provider === llm.provider) return { ...llm, ...(model ? { model } : {}) };
+  const own = resolveProviderCredential({ provider, rotation: llm.rotation, env: {} as NodeJS.ProcessEnv });
+  return { ...llm, provider, ...(model ? { model } : {}), apiKey: own.apiKey, baseUrl: own.baseUrl };
+}

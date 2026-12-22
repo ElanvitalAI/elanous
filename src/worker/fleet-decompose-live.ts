@@ -162,12 +162,14 @@ export async function liveFleetDecomposePorts(o: LiveDecomposeOptions): Promise<
       const files = [...new Set([...sub.files, ...proofFiles])];
       const text = subcellGoalText(parent, sub, plan).split(/^## CONTRACT\s*$/m)[0]!.trimEnd();
       const body = `Split files: ${JSON.stringify(files)}\n${text}\nInclude the scaffolded proof files in the PR: ${proofFiles.join(', ') || '(none)'}.`;
+      const source = `parent:${parent.cellId ?? parent.id} (FLEET-GOAL-AUTO-DECOMPOSE)`;
       const r = await ledger(['release', 'checklist', 'add', sub.id, sub.title, '--kind', 'code', '--done', sub.doneWhen,
-        '--source', `parent:${parent.cellId ?? parent.id} (FLEET-GOAL-AUTO-DECOMPOSE)`,
+        '--source', source,
         '--body', body,
         ...(sub.dependsOn.length ? ['--predecessor', ...sub.dependsOn] : []), '--contract', '-'], JSON.stringify(contract));
       // a rerun finds its row already on the board — that row is registered
-      return { ok: r.ok || /이미 있는 칸|already (?:exists|registered|on the board)/i.test(r.out), detail: r.out.split('\n').at(-1) ?? '' };
+      return { ok: r.ok || /이미 있는 칸|already (?:exists|registered|on the board)/i.test(r.out), detail: r.out.split('\n').at(-1) ?? '',
+        cell: { id: sub.id, title: sub.title, done: sub.doneWhen, source, body, predecessors: sub.dependsOn, contract } };
     },
     runSubCell: async (sub: SubCell, attempt: number, parent: DecomposeGoal, plan: DecomposePlan) => {
       if (o.batch || o.hostClaim || o.batchArgs !== undefined) {

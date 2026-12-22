@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: SIGN-CACHE-SCENE-NAMES, module: src/ux-sim/sim-world/supervisors/SIGN-CACHE-SCENE-NAMES.ts }

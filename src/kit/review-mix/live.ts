@@ -90,36 +90,41 @@ function reportSupplyBlock(stateRoot: string, reviewer: Reviewer, cause: string,
 export function liveReviewFailureBlocks(stateRoot: string, policy: ReviewMixPolicy = loadReviewMixPolicy(), now = Date.now()): Partial<Record<Reviewer, string>> {
   if (!policy.failureStreak) return {};
   try {
-    const { fileReviewLedgerStore } = require('../stage-ledger/review.js') as typeof import('../stage-ledger/review.js');
-    const read = fileReviewLedgerStore(stateRoot).read();
-    if (!read.ok) return {};
-    const seenRuns = new Set<string>();
-    // A missing verdict still spends the PR retry budget. Only repeated silent runs affect supply.
-    const exempt = policy.nonReviewerReasons?.filter(token => token !== 'no-verdict-line');
-    const results = read.rows.flatMap((r) => {
-      const row = r as unknown as { phase?: string; at?: string; reason?: unknown; meta?: { reviewer?: unknown; pr?: unknown; runId?: unknown; reviewed?: unknown; verdict?: unknown; failed?: unknown; overload?: unknown; refused?: unknown; failureReason?: unknown } };
-      if (row.phase !== 'result' || typeof row.meta?.reviewer !== 'string') return [];
-      const at = Date.parse(row.at ?? '');
-      // REVIEW-REFUSAL-NOT-REVIEWER: `refused` rows ⊕ rows written before it whose reason already names a refusal class
-      // REVIEW-DELTA-FAIL-BLAMES-REVIEWER: policy nonReviewerReasons (e.g. delta-assessment-incomplete/invalid) never blame the reviewer
-      const metaReason = typeof row.meta.failureReason === 'string' && row.meta.failureReason.trim() !== '' ? row.meta.failureReason : '';
-      const rowReason = typeof row.reason === 'string' && row.reason.trim() !== '' ? row.reason : '';
-      const reason = metaReason || rowReason;
-      if (typeof row.meta.runId === 'string' && row.meta.runId) {
-        const key = `${row.meta.reviewer}|${row.meta.runId}`;
-        if (seenRuns.has(key)) return [];
-        seenRuns.add(key);
-      }
-      const nonReviewer = matchesNonReviewerReason(reason, exempt);
-      const prSideMissing = !nonReviewer && matchesNonReviewerReason(reason, policy.nonReviewerReasons);
-      const refused = typeof row.meta.refused === 'string' || (reason !== '' && REFUSAL_REASON_RE.test(reason)) || nonReviewer;
-      return Number.isFinite(at) ? [{ reviewer: row.meta.reviewer, at, pr: Number(row.meta.pr), prSideMissing,
-        failed: row.meta.failed === true && row.meta.reviewed !== true && !row.meta.verdict,
-        overload: row.meta.overload === true, refused, reason }] : [];
-    });
-    return reviewFailureStreaks(results, policy.failureStreak, now, undefined,
-      (reviewer, cause, last) => reportSupplyBlock(stateRoot, reviewer, cause, last, now));
+    const results = liveReviewerRuns(stateRoot, policy);
+    return results ? reviewFailureStreaks(results, policy.failureStreak, now, undefined,
+      (reviewer, cause, last) => reportSupplyBlock(stateRoot, reviewer, cause, last, now)) : {};
   } catch { return {}; }
+}
+
+/** The review ledger's finished runs, one row per run, each marked as the reviewer's own failure or the PR's. Unreadable ledger → null. */
+export function liveReviewerRuns(stateRoot: string, policy: ReviewMixPolicy = loadReviewMixPolicy()): Parameters<typeof reviewFailureStreaks>[0] | null {
+  const { fileReviewLedgerStore } = require('../stage-ledger/review.js') as typeof import('../stage-ledger/review.js');
+  const read = fileReviewLedgerStore(stateRoot).read();
+  if (!read.ok) return null;
+  const seenRuns = new Set<string>();
+  // A missing verdict still spends the PR retry budget. Only repeated silent runs affect supply.
+  const exempt = policy.nonReviewerReasons?.filter(token => token !== 'no-verdict-line');
+  return read.rows.flatMap((r) => {
+    const row = r as unknown as { phase?: string; at?: string; reason?: unknown; meta?: { reviewer?: unknown; pr?: unknown; runId?: unknown; reviewed?: unknown; verdict?: unknown; failed?: unknown; overload?: unknown; refused?: unknown; failureReason?: unknown } };
+    if (row.phase !== 'result' || typeof row.meta?.reviewer !== 'string') return [];
+    const at = Date.parse(row.at ?? '');
+    // REVIEW-REFUSAL-NOT-REVIEWER: `refused` rows ⊕ rows written before it whose reason already names a refusal class
+    // REVIEW-DELTA-FAIL-BLAMES-REVIEWER: policy nonReviewerReasons (e.g. delta-assessment-incomplete/invalid) never blame the reviewer
+    const metaReason = typeof row.meta.failureReason === 'string' && row.meta.failureReason.trim() !== '' ? row.meta.failureReason : '';
+    const rowReason = typeof row.reason === 'string' && row.reason.trim() !== '' ? row.reason : '';
+    const reason = metaReason || rowReason;
+    if (typeof row.meta.runId === 'string' && row.meta.runId) {
+      const key = `${row.meta.reviewer}|${row.meta.runId}`;
+      if (seenRuns.has(key)) return [];
+      seenRuns.add(key);
+    }
+    const nonReviewer = matchesNonReviewerReason(reason, exempt);
+    const prSideMissing = !nonReviewer && matchesNonReviewerReason(reason, policy.nonReviewerReasons);
+    const refused = typeof row.meta.refused === 'string' || (reason !== '' && REFUSAL_REASON_RE.test(reason)) || nonReviewer;
+    return Number.isFinite(at) ? [{ reviewer: row.meta.reviewer, at, pr: Number(row.meta.pr), prSideMissing,
+      failed: row.meta.failed === true && row.meta.reviewed !== true && !row.meta.verdict,
+      overload: row.meta.overload === true, refused, reason }] : [];
+  });
 }
 
 /** REVIEW-DELTA-FAIL-BLAMES-REVIEWER ①: the PR-side half of the rule — a non-reviewer failure (policy non_reviewer_reasons) never

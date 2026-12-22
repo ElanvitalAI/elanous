@@ -24,7 +24,7 @@ const facts = (over: Partial<DoorFacts> & { events?: BrainFact[] } = {}): DoorFa
   caps: over.caps ?? { 'grok:default': 80, 'codex:team': 100, 'codex:third': 100, 'codex:default': 100 },
   defaultCapPct: 95,
   pace: over.pace ?? {},
-  ...(over.veto ? { veto: over.veto } : {}),
+  ...(over.veto ? { veto: over.veto } : {}), ...(over.usageHost ? { usageHost: over.usageHost } : {}),
 });
 const ev = (e: Partial<BrainFact> & Pick<BrainFact, 'host' | 'provider' | 'fact'>): BrainFact => ({ event: 'brain-observed', at: at(-1), by: 'test', ...e } as BrainFact);
 
@@ -134,5 +134,53 @@ describe('brain door', () => {
     expect(held.ok && held.id).toBe('grok');
     const back = brainFor({ role: 'elan', host: 'aws2', candidates: [CLAUDE, GROK], nowMs: NOW }, facts({ events: [fail, ev({ host: 'aws2', provider: 'claude', fact: 'signin', signedIn: true, at: at(-5) })] }), policy);
     expect(back.ok && back.id).toBe('claude-acp');
+  });
+
+  // FLEET-MISSION-BRAIN-BY-PACE (12-22): the implement chain
+  const CLAUDE_12_20 = ev({ host: 'minim5', provider: 'claude', fact: 'fail', class: 'quota', error: 'reached its subscription limit', resetAt: at(3 * 1440), at: at(-2 * 1440) });
+  const week = (account: string, usedPercent: number, seenMin = -1) => ({ provider: 'claude', account, usedPercent, status: 'ok', observedAtMs: NOW + seenMin * 60_000 });
+  test('a measured window with room ends an account-less quota hold; a full, stale or missing measurement does not', () => {
+    const ask = (usage: DoorFacts['usage'], extra: BrainFact[] = []) => brainFor({ role: 'elan', host: 'gcp3', candidates: [CLAUDE], nowMs: NOW }, facts({ events: [CLAUDE_12_20, ...extra], usage }), policy).ok;
+    expect(ask([week('all models', 37), week('Fable', 0)])).toBe(true);
+    expect(ask([])).toBe(false);
+    expect(ask([week('all models', 97), week('Fable', 0)])).toBe(false);
+    expect(ask([week('all models', 37, -2 * 1440)])).toBe(false);
+    // a limit hit an hour ago may be the 5-hour window a weekly number says nothing about
+    const fresh = ev({ host: 'gcp3', provider: 'claude', fact: 'fail', class: 'quota', error: 'usage limit', resetAt: at(200), at: at(-60) });
+    expect(ask([week('all models', 37), week('Fable', 0)], [fresh])).toBe(false);
+  });
+  test('an account-less quota failure does not hold an account with its own login on the host', () => {
+    const own = ev({ host: 'gcp3', provider: 'claude', account: 'third', fact: 'signin', signedIn: true });
+    const book = facts({ events: [CLAUDE_12_20, own] }).book;
+    expect(holdOf(book, policy, 'gcp3', 'claude', 'third', NOW)).toBeNull();
+    expect(holdOf(book, policy, 'gcp3', 'claude', 'default', NOW)).toContain('quota');
+    expect(holdOf(facts({ events: [CLAUDE_12_20] }).book, policy, 'gcp3', 'claude', 'third', NOW)).toContain('quota');
+  });
+  test('implement: an unmeasured sign-in is not «can think» · an unresolved step is shown with its reason', () => {
+    const ghost = { ...c('ghost', '?', []), unresolved: '«ghost» names no route' };
+    const r = brainFor({ role: 'implement', host: 'aws8', candidates: [ghost, AGY, TERRA('team')], nowMs: NOW }, facts(), policy);
+    expect(r.ok && r.id).toBe('terra-team');
+    expect(r.skipped).toEqual([{ id: 'ghost', why: '«ghost» names no route' }, { id: 'gemini-acp', why: 'sign-in on aws8 unknown — never measured there' }]);
+  });
+  test('two hot windows of one model: the slower one is spent, not the one that resets a minute earlier', () => {
+    const pace = { 'codex:team': { state: 'hot' as const, endMs: NOW + 60_000, ratio: 1.5 }, 'codex:third': { state: 'hot' as const, endMs: NOW, ratio: 1.6 } };
+    const r = brainFor({ role: 'implement', host: 'gcp3', candidates: [TERRA('third'), TERRA('team'), GROK], nowMs: NOW }, facts({ pace: { ...pace, 'grok:default': { state: 'even', endMs: NOW, ratio: 0.9 } } }), policy);
+    expect(r.ok && r.id).toBe('grok');   // over pace goes after the others
+    const codexOnly = brainFor({ role: 'implement', host: 'gcp3', candidates: [TERRA('third'), TERRA('team')], nowMs: NOW }, facts({ pace }), policy);
+    expect(codexOnly.ok && codexOnly.id).toBe('terra-team');
+  });
+  test('another vendor pool at its cap does not take a pooled brain out · needs travel with the answer', () => {
+    const usage = [{ provider: 'agy', account: 'Claude and GPT models', usedPercent: 100, status: 'ok' }, { provider: 'agy', account: 'Gemini Models', usedPercent: 8, status: 'ok' }];
+    const r = brainFor({ role: 'elan', host: 'gcp3', candidates: [{ ...AGY, pool: 'Gemini Models' }], nowMs: NOW, needs: { work: 'implement' } }, facts({ usage }), policy);
+    expect(r.ok && r.id).toBe('gemini-acp');
+    expect(r.needs).toEqual({ work: 'implement' });
+  });
+  test('the snapshot of one host says nothing about another host\'s Claude login: no release, no implement work', () => {
+    const f = facts({ events: [CLAUDE_12_20], usage: [week('all models', 37), week('Fable', 0)], usageHost: 'hq' });
+    const pick = (host: string, role: string, extra: Partial<BrainCandidate> = {}) => brainFor({ role, host, candidates: [{ ...CLAUDE, probed: true, ...extra }], nowMs: NOW, admit: () => null }, f, policy);
+    expect(pick('hq', 'implement').ok).toBe(true);
+    expect(pick('minim5', 'implement', { host: 'hq' }).ok).toBe(true);   // thinks on HQ through the relay
+    expect(pick('minim5', 'implement').skipped).toEqual([{ id: 'claude-acp', why: "the claude account of minim5 is not measured — the usage snapshot is hq's login" }]);
+    expect(pick('minim5', 'elan').skipped[0]!.why).toContain('quota');
   });
 });

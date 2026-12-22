@@ -116,6 +116,7 @@ test('STAGE-SLOTS-BY-PRESSURE (release stage): partitionReleaseRuns enforces cap
   ledger(root, '0.4.6', { kind: 'hard-stop', step: 'cut', reason: 'test' }, new Date(t0.getTime() + 200_000));
   const ok = recordReleaseStageSignal(root, [{ version: '0.4.5', state: r1 }, { version: '0.4.6', state: r2 }], part.waiting.length, relCap, t0.getTime() + 240_000);
   expect(ok).toBe(true);
+  expect(readStageSignals(stageSignalsPath(root))[0]).toMatchObject({ inflight: 0 });
   const sigs = stageSignals(readStageSignals(stageSignalsPath(root)), 'release');
   expect(sigs.length).toBe(1);
   expect(sigs[0]).toEqual({ at: t0.getTime() + 240_000, stage: 'release', waiting: part.waiting.length, cap: relCap, done: 1, refused: { rollback: 1 } });

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "enterprise/SUBAGENT-FLEET-AUTOPSY-ROW": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Subagent failures write one autopsy row with level, body, refused tools, promotion reason, and brain; retry once on write fault; emit one lesson row on repeated signature."
+    }
+  }
+}

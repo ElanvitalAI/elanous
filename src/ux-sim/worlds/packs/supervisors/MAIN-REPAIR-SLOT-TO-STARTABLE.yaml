@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: MAIN-REPAIR-SLOT-TO-STARTABLE, module: src/ux-sim/sim-world/supervisors/MAIN-REPAIR-SLOT-TO-STARTABLE.ts }

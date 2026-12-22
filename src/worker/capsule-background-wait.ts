@@ -12,6 +12,7 @@
 // 세 얼굴: 관측 = the follow-up turn's text names each subagent (id · state) ⊕ the timed-out ones · 판단 근거 = the registry's task
 //          states ⊕ the policy block · 수복과 인계 = a subagent past the wait is named «still running» in the follow-up turn (the
 //          child reports it, never silently dropped).
+import { workLimits } from './work-limits.js';
 import { readCapsulePolicyBlock } from './capsule-policy-block.js';
 
 export interface BackgroundTaskView {
@@ -60,7 +61,8 @@ export function parseBackgroundWaitPolicy(raw: unknown): { policy: BackgroundWai
 export function loadBackgroundWaitPolicy(path: string): BackgroundWaitPolicy {
   const parsed = parseBackgroundWaitPolicy(readCapsulePolicyBlock(path, 'background_wait'));
   if (!parsed.policy) throw new Error(parsed.errors.join('; '));
-  return parsed.policy;
+  const half = (workLimits().body_wall_min ?? 0) / 2; // the rest of the body's time stays for its own turn
+  return { ...parsed.policy, maxWaitMs: Math.max(parsed.policy.maxWaitMs, half * 60_000) };
 }
 
 /** Wait until every task in `ids` is terminal or the wait is spent. Returns the finished and the still-running. */

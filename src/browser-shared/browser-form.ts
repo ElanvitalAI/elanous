@@ -22,9 +22,35 @@ function classify(raw: string, name: string): FieldRole | undefined {
   }
 }
 
-// Join by backend identity, never by field order. Read only autocomplete, not the
-// attribute list (which may contain a value). A stale ref cannot authorize a fill.
-export async function formAnnotation(cdp: Cdp, backendNodeId: number, ref: string, name: string): Promise<string> {
+// Read only metadata, never values. Use the actual form owner (including form=)
+// and bypass named controls that can shadow form.getAttribute.
+const readField = `function () {
+  const form = this.form;
+  if (form) {
+    const attr = key => Element.prototype.getAttribute.call(form, key)?.trim();
+    const tool = attr("toolname");
+    const description = attr("tooldescription");
+    const param = this.getAttribute("name")?.trim();
+    if (tool && description && param) {
+      const hint = this.getAttribute("toolparamdescription")?.trim();
+      return { tool, param, description, hint: hint || "" };
+    }
+  }
+  return this.getAttribute("autocomplete") || "";
+}`;
+
+function declaration(value: unknown): string {
+  if (!value || typeof value !== 'object') return '';
+  const { tool, param, description, hint } = value as Record<string, unknown>;
+  if (typeof tool !== 'string' || !tool || typeof param !== 'string' || !param ||
+      typeof description !== 'string' || !description || typeof hint !== 'string') return '';
+  // Keep untrusted descriptions within a single snapshot line.
+  const quote = (text: string) => JSON.stringify(text.replace(/\s+/g, ' '));
+  return `webmcp=${quote(tool)} param=${quote(param)}${hint ? ' hint=' + quote(hint) : ''} description=${quote(description)}`;
+}
+
+// Join by backend identity, never by field order. An annotation cannot authorize a fill.
+export async function formAnnotation(cdp: Cdp, backendNodeId: number, ref: string, name: string, fallback = classify): Promise<string> {
   let objectId: string | undefined;
   try {
     const resolved = await cdp('DOM.resolveNode', { backendNodeId });
@@ -32,11 +58,15 @@ export async function formAnnotation(cdp: Cdp, backendNodeId: number, ref: strin
     if (!objectId) return '';
     const response = await cdp('Runtime.callFunctionOn', {
       objectId, returnByValue: true, silent: true, throwOnSideEffect: true,
-      functionDeclaration: 'function () { return this.getAttribute("autocomplete") || ""; }',
+      functionDeclaration: readField,
     });
     const token = (response.result as { value?: unknown })?.value;
-    if (response.exceptionDetails || typeof token !== 'string') return '';
-    const role = classify(token, name);
+    if (response.exceptionDetails) return '';
+    if (typeof token !== 'string') {
+      const metadata = declaration(token);
+      return metadata ? `[ref=${ref} ${metadata}] ` : '';
+    }
+    const role = fallback(token, name);
     return role ? `[ref=${ref} field=${role}] ` : '';
   } catch {
     return ''; // Navigation or unsupported CDP. Preserve the ordinary AX line.

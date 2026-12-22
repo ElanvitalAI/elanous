@@ -44,6 +44,9 @@ for (const stale of [false, true]) {
       });
       const body = createReviewLoopBody({ stateRoot, card }, {
         ...live,
+        // #50549 (REVIEW-WAIT-FOR-HOST-ROOM) ⊕ #49175 (REVIEW-LEAD-ELASTIC-FLEET): this test checks the guardian slot cap without a fleet host registry.
+        hostRoom: () => null,
+        fleetRoom: undefined,
         landRows: () => Array.from({ length: waiting }, (_, index) => ({
           pr: index + 1,
           head: 'a'.repeat(40), // 출처: #43694 Git SHA fixture
@@ -63,8 +66,10 @@ for (const stale of [false, true]) {
         overCap: () => null,
       });
       const review = liveStageSlotsPolicy().stages.review!;
-      const expected = stale ? Math.min(review.ceiling, Math.max(review.floor, review.start)) : guardianCap;
-      expect(live.freeSlots()).toBe(expected);
+      const expectedSlots = stale ? Math.min(review.ceiling, Math.max(review.floor, review.start)) : guardianCap;
+      // #46188 (REVIEW-LOOP-TICK-CEILING): without a GUARDIAN review-loop.max_per_tick knob, one tick caps actions at review.ceiling.
+      const expectedTick = Math.min(expectedSlots, review.ceiling);
+      expect(live.freeSlots()).toBe(expectedSlots);
       const report = await tickAgent(card, body, {
         memory: fileAgentMemory(stateRoot, card.id, card.supervisor),
         post: () => null,
@@ -72,13 +77,13 @@ for (const stale of [false, true]) {
       }, observedAt, { graph, policies });
 
       expect(report.level).toBe('live');
-      expect(report.planned).toBe(expected);
-      expect(report.acted).toHaveLength(expected);
-      expect(new Set(started).size).toBe(expected);
+      expect(report.planned).toBe(expectedTick);
+      expect(report.acted).toHaveLength(expectedTick);
+      expect(new Set(started).size).toBe(expectedTick);
       const state = readReviewLoopState(agentHome(stateRoot, card.id));
-      expect(state.kpi?.review_waiting).toBe(waiting - expected);
-      expect(state.runs).toHaveLength(expected);
-      expect(live.freeSlots()).toBe(0);
+      expect(state.kpi?.review_waiting).toBe(waiting - expectedTick);
+      expect(state.runs).toHaveLength(expectedTick);
+      expect(live.freeSlots()).toBe(expectedSlots - expectedTick);
     } finally {
       rmSync(stateRoot, { recursive: true, force: true });
     }

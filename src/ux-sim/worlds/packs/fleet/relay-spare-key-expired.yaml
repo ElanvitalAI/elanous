@@ -1,0 +1,15 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: RELAY-SPARE-KEY-EXPIRED
+    module: src/ux-sim/sim-world/fleet/relay-spare-key-expired.ts
+  - id: RELAY-SPARE-KEY-ALIVE
+    module: src/ux-sim/sim-world/fleet/relay-spare-key-expired.ts
+  - id: RELAY-SPARE-KEY-IN-USE
+    module: src/ux-sim/sim-world/fleet/relay-spare-key-expired.ts
+  - id: SCENE-REAL-KEY-IN-REACH
+    module: src/ux-sim/sim-world/fleet/relay-spare-key-expired.ts
+  - id: RELAY-SPARE-NEEDED
+    module: src/ux-sim/sim-world/fleet/relay-spare-key-expired.ts
+  - id: CHILD-BRAIN-NEVER-STARTED
+    module: src/ux-sim/sim-world/fleet/relay-spare-key-expired.ts

@@ -1,0 +1,8 @@
+# Rendering licenses are independent of the watch-and-listen review adapter.
+allowed:
+  hyperframes: Apache-2.0
+  manim: MIT
+  threejs: MIT
+  chatterbox: MIT
+denied: [remotion, fish-speech, audiocraft, audiocraft-weights]
+max_scenes: 100

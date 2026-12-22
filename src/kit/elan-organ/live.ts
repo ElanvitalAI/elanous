@@ -32,6 +32,11 @@ import type { ApprovalPort } from '../../loop-agent/v5/elan-life.js';
 
 /** One work unit the live organ forms on (the source of a live organ is the caller's list — an RFP's department units …). */
 export interface LiveUnit {
+  /** Explicit executable verification; requires an L2b workspace adapter at the captain boundary. */
+  readonly testArgv?: readonly string[];
+  /** The fleet body that takes this unit (hetero-body.yaml code_slice). */ readonly body?: string; /** Minutes it may work there. */ readonly timeoutMin?: number;
+  /** The brain of its first attempt: a route of the LLM catalog, or `hq:<backend>` for HQ's own session. */ readonly brain?: string;
+  readonly verb?: string; readonly deliverable?: string; readonly base?: string; readonly avoidHosts?: readonly string[];
   readonly id: string; readonly role?: string; readonly goal: string; readonly files?: readonly string[];
   /** A short name for the board card and the tile (the goal can be a whole brief) — absent = the goal. */
   readonly title?: string;
@@ -43,7 +48,7 @@ export interface LiveUnit {
 
 /** An artifact a department Elan produced (elanous/elan-artifact@1 envelope). */
 export type LiveArtifact = ArtifactEnvelope;
-export interface LiveElanEnd { readonly verdict: 'done' | 'failed'; readonly reason: string; readonly artifacts: readonly LiveArtifact[] }
+export interface LiveElanEnd { /** Folders the body could not clean. */ readonly left?: number; readonly billing?: 'subscription' | 'credit'; readonly minutes?: number | null; /** The model that worked. */ readonly selectedBrain?: string; /** false = the body did not name it; selectedBrain is the one asked for. */ readonly brainMeasured?: boolean; readonly gbHours?: number | null; readonly bodyKind?: string; readonly code?: import('../../worker/code-deliverable.js').CodeDeliverable; readonly pid?: number; readonly verdict: 'done' | 'failed'; readonly reason: string; readonly artifacts: readonly LiveArtifact[] }
 export interface LiveElanRequest {
   readonly organ: string; readonly lease: string; readonly role: string; readonly template: string;
   readonly brain: ElanBrain; readonly units: readonly LiveUnit[]; readonly goal: string;
@@ -57,7 +62,7 @@ export interface LiveElanRequest {
   readonly upstream?: readonly Pick<LiveArtifact, 'id' | 'path' | 'facts'>[];
 }
 /** A started Elan: its instance id and the promise of its end (a rejection = the Elan died). */
-export interface LiveElanHandle { readonly host?: string | null; readonly elan: string; readonly done: Promise<LiveElanEnd>; stop?(reason: string): void }
+export interface LiveElanHandle { readonly body?: string; readonly host?: string | null; readonly branch?: string; readonly base?: string; readonly elan: string; readonly done: Promise<LiveElanEnd>; stop?(reason: string): void }
 
 export interface LiveOrganDeps {
   /** The one assignment door: lease the need on the door's ledger and open the body by running `start` (live = assignWork ·
@@ -139,6 +144,8 @@ export interface LiveOrganInput {
 }
 
 export interface CaptainPlacement {
+  readonly branch?: string;
+  readonly base?: string;
   readonly slot: string;
   readonly units: readonly string[];
   readonly body: string;
@@ -308,6 +315,7 @@ export async function driveLiveOrgan(input: LiveOrganInput, deps: LiveOrganDeps)
     running.set(need.lease, r);
     history.push({ lease: need.lease, role, elan: r.elan, brain, end: 'running' });
     const placement = { slot: r.lease, units: r.units, body: opened.body, host: opened.host ?? null,
+      ...(opened.handle.branch ? { branch: opened.handle.branch, base: opened.handle.base } : {}),
       route: brain.route, reason: brain.routerReason ?? 'First eligible route in declared order' };
     placements.push(placement);
     factsQueue.push({ kind: 'started', placement, slot: need.lease, elan: r.elan, role, units: r.units, brain: { route: brain.route, family: brain.family, channel: brain.channel, model: brain.model } });
@@ -342,6 +350,14 @@ export async function driveLiveOrgan(input: LiveOrganInput, deps: LiveOrganDeps)
     return fix;
   };
 
+  // Both fresh and inherited member failures use the same subgraph and observable row.
+  const autopsy = async (slot: string, role: string, reason: string, at: string): Promise<void> => {
+    if (!deps.autopsy || units.length <= 1) return;
+    const route = await deps.autopsy(reason).catch(() => 'needs-human');
+    emit([{ v: 1, seq: seq + 1, at, organ: spec.id, gen, type: 'signal.sent',
+      from: role, to: captainId, kind: 'autopsy@1', slot, reason, route, text: route }]);
+  };
+
   const inherited = new Set(deps.recoverSlots?.().map(s => s.slot) ?? []);
   let ticks = 0; let note: OrganMemoryNote | null = null;
   // why the package is not delivered (card refused · no answer · stop · owner judgment with no desk) — the dissolve line says so
@@ -371,7 +387,11 @@ export async function driveLiveOrgan(input: LiveOrganInput, deps: LiveOrganDeps)
         restoreOutputs([old.slot]);
         for (const unit of old.units) done.add(unit);
         stages[old.slot] = 'done';
-      } else { stages[old.slot] = 'failed'; failureReasons[old.slot] = old.reason; }
+      } else {
+        stages[old.slot] = 'failed'; failureReasons[old.slot] = old.reason;
+        const role = initialState?.slots.find(s => s.id === old.slot)?.role ?? old.slot;
+        await autopsy(old.slot, role, old.reason, now.toISOString());
+      }
     }
 
     for (const r of [...running.values()]) {
@@ -392,11 +412,9 @@ export async function driveLiveOrgan(input: LiveOrganInput, deps: LiveOrganDeps)
             family: r.brain.family, route: r.brain.route, text: held, say: `${r.brain.route} cannot think here now (${held}) — the ${r.role} Elan gets the next brain the guardian's door names.` }]);
         }
       }
-      if (deps.autopsy && units.length > 1 && ('died' in r.settled || r.settled.end.verdict === 'failed')) {
+      if ('died' in r.settled || r.settled.end.verdict === 'failed') {
         const reason = 'died' in r.settled ? r.settled.died : r.settled.end.reason;
-        const route = await deps.autopsy(reason).catch(() => 'needs-human');
-        emit([{ v: 1, seq: seq + 1, at: now.toISOString(), organ: spec.id, gen, type: 'signal.sent',
-          from: r.role, to: captainId, kind: 'autopsy@1', slot: r.lease, route, text: route }]);
+        await autopsy(r.lease, r.role, reason, now.toISOString());
       }
       if ('died' in r.settled) {
         members[r.lease] = 'down'; failureReasons[r.lease] = r.settled.died; h.end = 'died';

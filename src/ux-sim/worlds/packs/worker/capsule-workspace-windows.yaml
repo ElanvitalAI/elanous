@@ -1,0 +1,7 @@
+schema: 1
+world: worker
+scenarios:
+  - { id: GOAL-CAPSULE-WORKSPACE-WINDOWS-PROOF, module: src/ux-sim/sim-world/worker/GOAL-CAPSULE-WORKSPACE-WINDOWS-PROOF.ts }
+  - { id: CAPSULE-WINDOWS-LONG-PATH, module: src/ux-sim/sim-world/worker/GOAL-CAPSULE-WORKSPACE-WINDOWS-PROOF.ts }
+  - { id: CAPSULE-WINDOWS-LOCKED-FILE, module: src/ux-sim/sim-world/worker/GOAL-CAPSULE-WORKSPACE-WINDOWS-PROOF.ts }
+  - { id: CAPSULE-WINDOWS-BUDGET-DOCTOR, module: src/ux-sim/sim-world/worker/GOAL-CAPSULE-WORKSPACE-WINDOWS-PROOF.ts }

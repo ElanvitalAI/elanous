@@ -1,5 +1,5 @@
 branch_prefix: canary/
-min_spot: 1
+min_spot: 1   # wanted, not required: without a spot the canary runs on a fixed server and its row says so
 file: .fleet-canary/probe.txt
 regression_reasons: [verify/focused-red, verify/tsc-red, pr/head-mismatch, launch/spot-refused,
   launch/entrance-missing, launch/env-dropped, launch/universe-not-derived, commit/nothing-to-commit]
@@ -14,8 +14,30 @@ goals:
 # required = how many gating probes must reach pass (≤ gating count). OP decision open without a pass = `eln rail canary-open`.
 bulk_open:
   hold_min: 15
-  fence_min: 45
+  fence_min: 45 # request recovery only
+  host_fence_sec: 5
   idle_min: 20
   required: 1
   gates: { p1: true, p2: false, p3: false }
+# CANARY-OBSERVE-LETS-GO: an observe probe that has not finished after this many minutes is recorded «late» and its host let go.
+observe_min: 20
+# CANARY-PR-WAITS-LIMIT: a probe whose GitHub call meets the shared limit waits and asks again, at most this long in all.
+pr_wait_min: 20
+# Real work stands in for a canary that could not run: a new version first takes one batch of at most goals_max goals that touch only
+# these paths (prefix or suffix). fail_max batches that finish nothing block the version. With nothing proven, a host whose version is
+# blocked falls back only to one installed within fallback_days.
+# No such goal within wait_min → one ordinary goal instead (a fix in the new version must reach the fleet). A blocked version, or one
+# nothing could be tried on after wait_min, is told once to `tell`. A trial that ended for a reason in not_version (the host, the brain's
+# quota, the goal itself, HQ's own shipping) or in fleet-conductor.yaml infra_failure does not count; an unknown reason does.
+trial:
+  goals_max: 2
+  fail_max: 2
+  fallback_days: 3
+  wait_min: 30
+  files: [src/ux-sim/, .test.ts]
+  tell: [RELEASE, DIRECTOR]
+  not_version:
+    classes: [slots-refused, checkout-race, brain-call-failed, brain-supply-none, brain-auth-refused, brain-relay-saturated, hq-unknown, hq-ship,
+      hq-shipment-uncertain, hq-shipment-refused, needs-decompose, child-needs-decompose, goal-conflict, ungrounded, repair-target-gone]
+    reason: 'host lost before envelope|no envelope: batch refused|usage limit|rate.?limit|quota (exceeded|reached|exhausted)|insufficient_quota|too many requests|resource.?exhausted|\b429\b'
 blocking_prefixes: [FLEET-, RAIL-CANARY-, RAIL-GRAPH-, CANARY-, SPOT-GUARD-]

@@ -1,0 +1,9 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: GOAL-OFFICE-HELPDESK-UAC-NEEDS-HUMAN-CARD-PROOF
+    module: src/ux-sim/sim-world/desktop/office-helpdesk-uac.ts
+  - id: OFFICE-HELPDESK-UAC-TTL
+    module: src/ux-sim/sim-world/desktop/office-helpdesk-uac.ts
+  - id: OFFICE-HELPDESK-UAC-GROUPED
+    module: src/ux-sim/sim-world/desktop/office-helpdesk-uac.ts

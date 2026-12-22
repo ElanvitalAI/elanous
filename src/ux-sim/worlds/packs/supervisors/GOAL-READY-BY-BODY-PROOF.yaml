@@ -1,0 +1,7 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-READY-BY-BODY-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-READY-BY-BODY-PROOF.ts
+  - id: GOAL-READY-BY-BODY-GRACE-ENDS
+    module: src/ux-sim/sim-world/supervisors/GOAL-READY-BY-BODY-PROOF.ts

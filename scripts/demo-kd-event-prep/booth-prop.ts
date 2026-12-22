@@ -13,7 +13,7 @@ type Policy = {
   triposr: { checkout: string | null; python: string; entry: string; glb: string };
 };
 
-export const policy: Policy = parse(readFileSync(join(import.meta.dir, 'booth-preview.yaml'), 'utf8'));
+export const policy: Policy = parse(readFileSync(join(import.meta.dir, '../../graphs/policies/kd-3d-demo.yaml'), 'utf8'));
 const blenderScript = join(import.meta.dir, 'booth-preview.py');
 
 function run(argv: [string, ...string[]], missing: string, log: string, cwd?: string): void {

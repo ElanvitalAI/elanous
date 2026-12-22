@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-REAP-ASKS-ORIGIN-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22 REAP-ASKS-ORIGIN",
+      "reason": "The cleaner asks origin itself whether a folder's commits are saved. What origin does not hold, or was not able to say, is kept."
+    }
+  }
+}

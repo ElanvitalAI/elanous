@@ -1,9 +1,10 @@
-// TSC-RADIUS live ports — the per-host ledger file (O_EXCL lock · fenced manual recovery), /proc/meminfo
+// TSC-RADIUS live ports — the per-host ledger file (lock file linked in one step · a dead holder's lock is moved aside), /proc/meminfo
 // (os.totalmem/freemem where it does not exist), pid liveness. The policy is graphs/policies/tsc-radius.yaml.
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, linkSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { freemem, homedir, hostname, totalmem } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
+import { lockStage } from '../../platform/windows-uv-lock.js';
 import { acquireSlot, parseTscRadiusPolicy, pickCompiler, releaseSlot, type Compiler, SLOT_KINDS, type HostMemory, type SlotEntry, type SlotKind, type SlotPorts, type TscRadiusPolicy } from './index.js';
 
 export const TSC_RADIUS_POLICY_PATH = resolve(import.meta.dir, '../../../graphs/policies/tsc-radius.yaml');
@@ -128,6 +129,55 @@ export function pidIdentity(pid: number): string | undefined {
 
 function sleepMs(ms: number): void { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); }
 
+/** When a process started, or null when that cannot be read. Elapsed time, not a clock string: `ps` and this process may differ in time zone. */
+function startedAt(pid: number): number | null {
+  const r = spawnSync('ps', ['-o', 'etime=', '-p', String(pid)], { encoding: 'utf8', timeout: 5_000 });
+  const m = /^(?:(?:(\d+)-)?(\d+):)?(\d+):(\d+)$/.exec((r.stdout ?? '').trim());
+  return r.status === 0 && m ? Date.now() - (((Number(m[1] ?? 0) * 24 + Number(m[2] ?? 0)) * 60 + Number(m[3])) * 60 + Number(m[4])) * 1000 : null;
+}
+
+/** `pid identity` in the lock file. A pid alone is what installs before 12-22 write; an empty file is one of those killed mid-write. */
+function readLock(lockFile: string): { text: string; pid: number; identity?: string; mtimeMs: number } | null {
+  try {
+    const mtimeMs = statSync(lockFile).mtimeMs, text = readFileSync(lockFile, 'utf8').trim();
+    const m = /^(\d+)(?: (\S.*))?$/.exec(text);
+    return { text, pid: m ? Number(m[1]) : 0, identity: m?.[2], mtimeMs };
+  } catch { return null; }
+}
+
+/** No process can still be inside this lock. Anything unproven counts as held. */
+function holderGone(lockFile: string, emptyAfterMs: number): boolean {
+  const lock = readLock(lockFile);
+  if (!lock) return false;
+  if (!(Number.isSafeInteger(lock.pid) && lock.pid > 0)) return Date.now() - lock.mtimeMs > emptyAfterMs;
+  if (!pidAlive(lock.pid)) return true;
+  // A living pid may be a later process. macOS identities are clock strings, so there the start time is compared instead.
+  if (lock.identity && !lock.identity.startsWith('ps:')) { const now = pidIdentity(lock.pid); return !!now && now !== lock.identity; }
+  const at = startedAt(lock.pid);
+  return at !== null && at > lock.mtimeMs + 5_000;
+}
+
+/**
+ * TSC-SLOT-DEAD-LOCK (12-22: a holder killed inside the lock stopped type checks on minim5 for 53 min, an empty lock on a spot for 14 h):
+ * move a lock whose holder is gone to `<lock>.dead`. The holder is judged and the lock moved under a kernel lock that ends with its
+ * process, so breakers run one at a time. Nobody else removes a lock they do not hold, so the file judged is the file moved.
+ */
+export function breakDeadLock(lockFile: string, emptyAfterMs: number): boolean {
+  if (!holderGone(lockFile, emptyAfterMs)) return false;
+  const guard = `${lockFile}.recovery`;
+  closeSync(openSync(`${guard}.lock`, 'a'));
+  const release = lockStage(guard, false);
+  if (!release) return false;
+  try {
+    if (!holderGone(lockFile, emptyAfterMs)) return false;
+    renameSync(lockFile, `${lockFile}.dead`);
+    return true;
+  } catch { return false; }   // released meanwhile
+  finally { release(); }
+}
+
+let ownLockText: string | undefined;
+
 export function fileSlotPorts(policy: TscRadiusPolicy['slots'], log: (line: string) => void = (line) => console.error(line), strict = false): SlotPorts {
   const dir = expandHome(policy.dir);
   mkdirSync(dir, { recursive: true });
@@ -140,21 +190,24 @@ export function fileSlotPorts(policy: TscRadiusPolicy['slots'], log: (line: stri
     retainOnOwnerDeath: true,
     memory: () => slotMemory(hostMemory()),
     lock() {
+      // Written in full beside the lock, then linked: no reader or crash can meet a lock without its holder.
+      const mine = `${lockFile}.${process.pid}`;
       try {
-        const fd = openSync(lockFile, 'wx');
-        try { writeFileSync(fd, String(process.pid)); } finally { closeSync(fd); }
+        writeFileSync(mine, ownLockText ??= `${process.pid} ${pidIdentity(process.pid) ?? ''}`.trim());
+        linkSync(mine, lockFile);
         return true;
       } catch (cause) {
         if ((cause as NodeJS.ErrnoException).code !== 'EEXIST') throw cause;
-        // A separate recovery lock does not fence normal acquisition: the lock may
-        // be replaced between inspecting its holder and unlinking it. Never break
-        // it automatically; an operator must fence admissions before recovery.
-        return false;
-      }
+        if (breakDeadLock(lockFile, policy.lockStaleSec * 1000)) log(`TSC_SLOT dead ledger lock moved aside: ${lockFile}.dead`);
+        return false;   // the next poll competes for it like everyone else
+      } finally { rmSync(mine, { force: true }); }
     },
     unlock() {
-      try { if (readFileSync(lockFile, 'utf8').trim() === String(process.pid)) unlinkSync(lockFile); }
-      catch { /* missing lock: do not remove another owner's lock */ }
+      if (readLock(lockFile)?.pid === process.pid) rmSync(lockFile, { force: true });
+    },
+    lockHolder() {
+      const lock = readLock(lockFile);
+      return lock && { id: `${lock.text} ${lock.mtimeMs}`, shown: `${lock.text || 'empty'}, ${Math.round((Date.now() - lock.mtimeMs) / 1000)}s old` };
     },
     read() {
       let text: string;

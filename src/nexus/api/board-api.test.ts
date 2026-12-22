@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { dispatchGraphContract } from '../../graph-runner/capabilities.js';
 import { boardCardNexusEvent, handleBoardRoute, recoverBoardApprovals, type BoardCardEvent, type BoardEventStore } from './board-api.js';
-import { createJsonlMemberEventStore, createNexusCapabilityRegistry } from './member-event-store.js';
+import { createJsonlMemberEventStore, createNexusCapabilityRegistry, type MemberEvent } from './member-event-store.js';
 import { createBoardApprovalDispatch } from '../../../plugins/absorb/handlers/board-approval.js';
 
 const events: BoardCardEvent[] = [
@@ -127,7 +127,7 @@ describe('member board Nexus routes · fake cap:store world', () => {
         acceptanceId: existingRunId!, start: async () => { launched.push(existingRunId!); },
       }));
       expect(launched).toEqual(['run-durable']);
-      expect(await restarted.query({ memberId: 'member-a', type: 'board.card' })).toEqual([events[0], accepted]);
+      expect<readonly (MemberEvent | BoardCardEvent)[]>(await restarted.query({ memberId: 'member-a', type: 'board.card' })).toEqual([events[0], accepted]);
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 

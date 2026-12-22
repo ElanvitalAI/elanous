@@ -1,0 +1,6 @@
+# Showcase export policy. One frame per second; every encoded frame is OCR checked.
+durationSeconds: 30
+width: 960
+height: 540
+processTimeoutMs: 60000
+maxSteps: 30

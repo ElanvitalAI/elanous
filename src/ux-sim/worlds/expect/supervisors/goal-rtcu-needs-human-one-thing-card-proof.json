@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-RTCU-NEEDS-HUMAN-ONE-THING-CARD-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21 RTCU-NEEDS-HUMAN-ONE-THING-CARD",
+      "reason": "Synthetic repeated screen actions reach the real supervisor and chat gate: one rendered card states the blockage and one human action; the remembered stop also gives an actionable handoff."
+    }
+  }
+}

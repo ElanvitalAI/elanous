@@ -1,0 +1,11 @@
+schema: 1
+world: elan-organ
+scenarios:
+  - id: GOAL-SUBAGENT-FLEET-SIM-EDGE-PACK-PROOF
+    module: src/ux-sim/sim-world/fleet/subagent-fleet-edge-pack.ts
+  - id: SUBAGENT-FLEET-BRAIN-QUOTA
+    module: src/ux-sim/sim-world/fleet/subagent-fleet-edge-pack.ts
+  - id: SUBAGENT-FLEET-CONCURRENT-WRITER
+    module: src/ux-sim/sim-world/fleet/subagent-fleet-edge-pack.ts
+  - id: SUBAGENT-FLEET-STALE-HEAD
+    module: src/ux-sim/sim-world/fleet/subagent-fleet-edge-pack.ts

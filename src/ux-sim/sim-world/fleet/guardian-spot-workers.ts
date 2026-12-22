@@ -23,6 +23,8 @@ const write = (p: string, v: unknown) => { mkdirSync(dirname(p), { recursive: tr
 const jevFollowsRule: JevAsk = async (state) => ({ ok: true, probabilities: { [(state as { rule: { choice: string } }).rule.choice]: 0.9, keep: 0.1 }, threshold: 0.7, model: 'sim' });
 
 interface Opts {
+  /** An empty book makes every provider unknown. For scenes about a larger wave: how many first tries may run at once. */
+  firstTries?: number;
   worldLedgerPath?: string;
   /** offer id → cloud answer at launch (default ok) */
   stock?: Record<string, 'ok' | 'nostock' | 'error'>;
@@ -54,6 +56,7 @@ interface Opts {
   terminateRefused?: boolean;
   /** SPOT-IMPLEMENT-ROLE seams: the static-key lease door ⊕ a fleet batch output on the host (absent = no port) */
   lease?: SpotDeps['lease'];
+  keyRefusal?: SpotDeps['keyRefusal'];
   /** SPOT-RELAY-KIT seam: the brain relay as a spot sees it (absent = no relay readiness check) */
   relay?: SpotDeps['relay'];
   readBatch?: SpotDeps['readBatch'];
@@ -80,7 +83,7 @@ export function spotWorld(universe: string, o: Opts = {}) {
       return this.spot(step, host, offer);
     },
     // these scenes judge the demand/pressure path: floor 0 (the standing floor and the pace live in spot-workers.test.ts)
-    now, root, seatState: seat, worldLedgerPath: o.worldLedgerPath, policy: ((p) => ({ ...p, offers: p.offers.filter(o => o0.offerIds ? o0.offerIds.includes(o.id) : o.type === (o0.offerType ?? 'r8g.2xlarge') || o.provider === 'gcp'), fleet: { ...p.fleet, minWorkers: 0 }, budget: { ...p.budget, monthlyKrw: o.monthlyKrw ?? SCENE_MONTHLY_KRW }, phases: { ...p.phases, hq_on_cloud: { ...p.phases.hq_on_cloud, minWorkers: 0 } } }))(loadSpotPolicy()),
+    now, root, seatState: seat, worldLedgerPath: o.worldLedgerPath, policy: ((p) => ({ ...p, ...(o0.firstTries ? { scaleUp: { ...p.scaleUp, providerStop: { ...p.scaleUp.providerStop, failures: o0.firstTries } } } : {}), offers: p.offers.filter(o => o0.offerIds ? o0.offerIds.includes(o.id) : o.type === (o0.offerType ?? 'r8g.2xlarge') || o.provider === 'gcp'), fleet: { ...p.fleet, minWorkers: 0 }, budget: { ...p.budget, monthlyKrw: o.monthlyKrw ?? SCENE_MONTHLY_KRW }, phases: { ...p.phases, hq_on_cloud: { ...p.phases.hq_on_cloud, minWorkers: 0 } } }))(loadSpotPolicy()),
     runRateUsd: o.runRateUsd ?? (() => 0),
     stageSlots: o.stageSlots, relayRoom: o.relayRoom, placedBatches: o.placedBatches, deskRunning: o.deskRunning,
     askOp: o.askOp, deskRows: o.deskRows,
@@ -91,6 +94,7 @@ export function spotWorld(universe: string, o: Opts = {}) {
     rosterSampleMin: () => 10,
     leases: () => [],
     ...(o.lease ? { lease: o.lease } : {}),
+    ...(o.keyRefusal ? { keyRefusal: o.keyRefusal } : {}),
     ...(o.relay ? { relay: o.relay } : {}),
     ...(o.readBatch ? { readBatch: o.readBatch } : {}),
     jev: jevFollowsRule,
@@ -117,7 +121,7 @@ export function spotWorld(universe: string, o: Opts = {}) {
       switch (step) {
         case 'quota': return ok({ pool: 'sim', available: o.quotaAvailable?.() ?? 1000, units: 8 });
         case 'score': return ok({ score: o.scores?.[id] ?? null });
-        case 'price': return ok({ usd: o.prices?.[id] ?? 0.2 });
+        case 'price': return ok({ usd: o.prices?.[id] ?? (offer?.provider === 'aws' ? 0.2 : null) });
         case 'launch': {
           if (host === o.quotaRejectHost?.()) return { status: 6, stdout: '', stderr: 'MaxSpotInstanceCountExceeded' };
           const a = o.stock?.[id] ?? 'ok';
@@ -138,7 +142,7 @@ export function spotWorld(universe: string, o: Opts = {}) {
     res: (step, host) => {
       calls.push(`res-${step}:${host}`);
       if (step === 'detect') return { status: 0, stdout: '{"os":"linux-ubuntu","cpus":8,"ramGiB":64,"ramBytes":68719476736,"container":"docker","wsl":false}\n', stderr: '' };
-      if (step === 'signal') return { status: 0, stdout: `${load[host] ?? 0} ${load[host] ?? 0} ${load[host] ?? 0} 1/200 1\n8\n`, stderr: '' };
+      if (step === 'signal') return { status: 0, stdout: `${load[host] ?? 0} ${load[host] ?? 0} ${load[host] ?? 0} 1/200 1\n8\nhand-work 0\n`, stderr: '' };
       return { status: 0, stdout: `${step} ok\n`, stderr: '' };
     },
   });
@@ -252,7 +256,7 @@ export const spotWorkerScenarios: readonly SimWorldScenario[] = [
         const afterFirst = launches();
         await w.walk('guardian-spot-workers');
         const duringBackoff = launches();
-        const backoff = w.events().some(e => e.kind === 'guard-deny' && String(e.deny).includes('failed launch backoff'));
+        const backoff = JSON.stringify(w.events()).includes('failed launch backoff');   // SPOT-PROVIDER-BACKOFF: that provider only, so the reason sits on its offers
         available = 1000;
         for (const row of added) w.load[row.host] = 8;
         w.tick(20);

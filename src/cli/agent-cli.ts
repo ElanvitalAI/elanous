@@ -1,3 +1,4 @@
+import { ensureCliChildProducer } from '../els/cli-child-producer.js';
 import type { AgentCliEventRow } from '../worker/agent-cli-events.js';
 import { Option, type Command } from 'commander';
 import { createHash } from 'node:crypto';
@@ -10,7 +11,7 @@ import { suggestProjectForFolder } from '../project/project-store.js';
 import { NoLlmProviderAvailableError, noProviderAvailableMessage } from '../llm.js';
 import { resolveSessionId, getActiveSessionId, setActiveSessionId, loadSession, listSessions } from '../session/index.js';
 import { decideSessionStart, observeSessionStart, splitResumeArgument } from '../session/session-start.js';
-import { browserGroup } from '../mcp/browser-group.js';
+import { harnessBrowserGroup } from '../mcp/browser-group.js';
 import { getHarnessSpace } from '../harness/harness-space.js';
 import { encodeDetachedProgressFrame } from '../harness/dispatch-detached.js';
 import type { FeedbackEnvelope } from '../feedback/envelope.js';
@@ -823,6 +824,7 @@ export async function runChatTurnCli(opts: {
       sessionId: session.id,
       provider: result.provider,
       model: result.model ?? null,
+      ...(result.answeredBy ? { answeredBy: result.answeredBy } : {}),
       finishReason: result.finishReason ?? null,
       stopReason: result.finishReason ?? null,
       reply: finalMessage,
@@ -906,6 +908,7 @@ export function buildCliAgentTools(
   // CHAIN-CUT-1: the caller injects the child plugin runtime (child-plugin-runtime.ts `childPluginRuntimeBinding`) so this
   // module never imports the tool-runtime registration barrel.
   childPluginRuntime?: import('./child-plugin-routes.js').ChildPluginRuntimeBinding,
+  workspace?: { view: import('../worker/capsule-workspace-view.js').CapsuleView; adapter?: import('../worker/capsule-workspace-view.js').WorkspaceAdapter; recordMount?: (path: string, active?: boolean) => void },
 ): {
   specs: import('../llm/tool-spec.js').LLMToolSpec[];
   dispatch: (name: string, args: Record<string, unknown>, context?: { signal?: AbortSignal }) => Promise<unknown>;
@@ -914,6 +917,7 @@ export function buildCliAgentTools(
   // An explicitly assigned child cwd is stable for its isolated lifetime. An
   // omitted cwd deliberately remains late-bound at dispatch: the exposed
   // snapshot is only for trusted-catalog mismatch observation.
+  ensureCliChildProducer();
   const workingDirectory = trustedWorkingDirectory ?? process.cwd();
   const dispatchWorkingDirectory = (): string => trustedWorkingDirectory ?? process.cwd();
   const defaultSearchPath = trustedWorkingDirectory;
@@ -991,19 +995,22 @@ export function buildCliAgentTools(
     specs.push(knowledgeSpec);
     dispatchByName.set(knowledgeSpec.name, async (args) => dispatchKnowledgeQuery(args));
   }
-  if (harnessPlan) {
-    specs.push(buildPlanTool(), buildMarkStepDoneTool());
-    const { name, description, inputSchema: parameters } = browserGroup;
+  // Browser access is independent of parent plan controls.
+  {
+    const { name, description, inputSchema: parameters } = harnessBrowserGroup;
     specs.push({ name, description, parameters });
     dispatchByName.set(name, async args => {
       const { handleMcpRequest } = await import('../mcp/server.js');
       const reply = await handleMcpRequest({
-        jsonrpc: '2.0', id: harnessPlan.sessionId, method: 'tools/call', params: { name, arguments: args },
-      });
+        jsonrpc: '2.0', id: harnessPlan?.sessionId ?? crypto.randomUUID(), method: 'tools/call', params: { name, arguments: args },
+      }, { browserMode: 'desktop' });
       if (reply.error) return { ok: false, error: reply.error.message };
       const result = reply.result as { structuredContent?: unknown; content?: { type: string }[] };
       return result.content?.some(block => block.type === 'image') ? result : result.structuredContent;
     });
+  }
+  if (harnessPlan) {
+    specs.push(buildPlanTool(), buildMarkStepDoneTool());
     const planCtx = {
       cwd: process.cwd(),
       signal: new AbortController().signal,
@@ -1065,6 +1072,14 @@ export function buildCliAgentTools(
       return { error: `dispatch failed: ${msg}` };
     }
   };
+  if (workspace) {
+    const { overlayCatalog } = require('../worker/capsule-workspace-view.js') as typeof import('../worker/capsule-workspace-view.js');
+    const allowed = new Set(['Read', 'Write', 'Edit', 'Delete', 'Glob', 'Grep', 'ListDir', 'Bash']);
+    const overlaySpecs = specs.filter(s => allowed.has(s.name));
+    overlaySpecs.push({ name: 'Delete', description: 'Delete a file from this capsule view', parameters: { type: 'object', properties: { file_path: { type: 'string' } }, required: ['file_path'] } });
+    return { specs: overlaySpecs, workingDirectory, dispatch: overlayCatalog(workspace.view,
+      (cwd, args) => bashMod.dispatchBash(args, { cwd }), workspace.adapter, workspace.recordMount) };
+  }
   return { specs, dispatch, workingDirectory };
 }
 

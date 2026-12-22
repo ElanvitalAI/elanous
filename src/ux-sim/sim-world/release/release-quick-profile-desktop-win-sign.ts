@@ -11,6 +11,7 @@ import { decodePowerShellCommand, runDesktopWinSign, windowsSignPolicy, type Win
 import { fakeScp } from '../../../../scripts/release-loop/desktop-win-sign-scp.fixture.js';
 import { runWindowsFeedNode } from '../../../../scripts/release-loop/desktop-win-feed-stage.js';
 import { loadFeedPolicy, runDesktopFeedGraphNode } from '../../../../scripts/release-loop/desktop-feed-publish.js';
+import { checkPlatformFeed } from '../../../../scripts/release-loop/release-feed-check.js';
 import { finishNode, type CommandRunner } from '../../../../scripts/release-loop/node-verdict.js';
 import { fakeMacSigning } from './mac-sign-fake.js';
 import type { SimWorldScenario } from '../types.js';
@@ -105,7 +106,8 @@ Succeeded`) };
       generation += 1;
       return ok();
     };
-    const cdn = async (url: URL, init?: RequestInit) => {
+    const cdn = async (target: Parameters<typeof fetch>[0], init?: RequestInit) => {
+      const url = new URL(target instanceof Request ? target.url : target);
       const base = new URL(feed.public_feed_base).href;
       assert.ok(url.href.startsWith(base), 'the CDN read stays on the feed base');
       const body = objects.get(feed.feed_prefix + decodeURIComponent(url.href.slice(base.length)));
@@ -150,7 +152,11 @@ Succeeded`) };
       } as unknown as import('../../../kit/resource-facts/types.js').ResourceFacts }),
       // The REAL feed node for both stage and publish (runWindowsFeedNode) → the REAL publish graph (route included).
       feed: (context, options) => runWindowsFeedNode(context, { ...options, run, trustedKeys, fetchFeed: cdn, verifier, publishGraphDeps: publishGraph(feed) }),
+      checkWindowsFeed: v => checkPlatformFeed('win32', v, feed, cdn, trustedKeys),
     };
+    // The fake builder's ZIP is text, so the Mac feed is a receipt here. GOAL-MAC-UPDATE-FEED-PUBLISH-PROOF runs the real one.
+    const macFeed: NonNullable<Parameters<typeof runDailyDesktop>[3]> = async (_context, build) =>
+      ({ outcome: 'ok', version: build.version, commit: build.commit, macFeedVerified: true });
     const jobs: Array<() => Promise<void>> = [];
     const executor: ExecDeps = {
       now: () => now, stateRoot: root, mode: () => 'live', planOptions, probes: {} as ExecDeps['probes'],
@@ -164,7 +170,7 @@ Succeeded`) };
           const receipt = join(logs, step.id + '.receipt.json');
           if (step.id === SIGN && lostSignReceipt) {
             await assert.rejects(runDailyDesktop(args, receipt, { ...deps, sign: context =>
-              runDesktopWinSign(context, { run: () => ({ ...ok(), status: 1 }), facts: { hosts: [] } as never }) }), /Unsigned fallback/);
+              runDesktopWinSign(context, { run: () => ({ ...ok(), status: 1 }), facts: { hosts: [] } as never }) }), /win-sign-lease-/);
             // A broken wrapper reports zero despite the missing signature receipt.
             writeFileSync(rc, '0');
             return;
@@ -196,7 +202,7 @@ Succeeded`) };
             assert.match(String(blocked.summary), /pending approval|failure/);
             assert.equal(existsSync(sideReceipt), false, 'a blocked publish leaves no receipt');
           }
-          await runDailyDesktop(args, receipt, deps);
+          await runDailyDesktop(args, receipt, deps, macFeed);
           writeFileSync(rc, '0');
         });
         return process.pid;
@@ -205,12 +211,14 @@ Succeeded`) };
     const retryAfterFailure = async (id: string) => {
       await tickRelease(version, executor);
       const failed = loadRun(root, version)!;
-      assert.equal(failed.hardStop?.step, id, 'missing desktop hard stop for ' + id);
+      assert.equal(failed.hardStop, null, 'a Windows failure never stops the release');
+      assert.equal(failed.done, true);
       assert.ok(desktopReleaseWarning(failed)?.includes(id));
       const rows = readLedger(root, version).filter(row => row.step === id);
       assert.equal(rows.filter(row => row.kind === 'step-done').length, 0);
       assert.ok(!rows.some(row => row.feedStatus === 'done'));
       assert.ok(rows.some(row => row.kind === 'step-failed'));
+      assert.ok(rows.some(row => row.kind === 'windows-held'), 'missing Windows hold for ' + id);
       resumeFrom(root, version, id, 'scene', now, planOptions);
       await tickRelease(version, executor);
       assert.equal(jobs.length, 1);

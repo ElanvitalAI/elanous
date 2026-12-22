@@ -1,0 +1,9 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-LAND-LEAD-TICK-BOUNDED-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-LAND-LEAD-TICK-BOUNDED-PROOF.ts
+  - id: LAND-LEAD-TICK-BOUNDED-LEDGER
+    module: src/ux-sim/sim-world/supervisors/GOAL-LAND-LEAD-TICK-BOUNDED-PROOF.ts
+  - id: LAND-LEAD-TICK-BOUNDED-MISSING
+    module: src/ux-sim/sim-world/supervisors/GOAL-LAND-LEAD-TICK-BOUNDED-PROOF.ts

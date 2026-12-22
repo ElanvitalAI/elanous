@@ -7,13 +7,14 @@ import type { WorkNextContext } from './board-walk-live.js';
 import { prFactsLine } from './stale-pr-facts.js';
 
 /** The open-PR facts note of one pull (null = fresh) · appends the ledger row when degraded or unreadable. Never throws. */
-export function workPullPrFactsNote(ctx: Pick<WorkNextContext, 'prFacts' | 'waitFacts'>, seat: string, code: number, stateRoot: string = effectiveInstanceRoot()): string | null {
+export function workPullPrFactsNote(ctx: Pick<WorkNextContext, 'prFacts' | 'prFactsError' | 'waitFacts'>, seat: string, code: number, stateRoot: string = effectiveInstanceRoot()): string | null {
   try {
     const state = ctx.prFacts?.() ?? null;
     if (state?.mode === 'fresh') return null;
     if (!state && (code !== 3 || ctx.waitFacts() !== null)) return null; // not an empty answer, or PR facts never read
-    const note = state ? prFactsLine(state) : 'open-PR facts unreadable · every cell awaiting-verdict (snapshot too old, incomplete, or read failed)';
-    const row = { at: new Date().toISOString(), seat, code, mode: state?.mode ?? 'unreadable', ageSec: state?.ageSec ?? null, reason: state?.reason ?? null,
+    const why = ctx.prFactsError?.() ?? null;
+    const note = state ? prFactsLine(state) : 'open-PR facts unreadable · every cell awaiting-verdict (snapshot too old, incomplete, or read failed)' + (why ? `: ${why}` : '');
+    const row = { at: new Date().toISOString(), seat, code, mode: state?.mode ?? 'unreadable', ageSec: state?.ageSec ?? null, reason: state?.reason ?? why,
       signal: 'open-pr-snapshot-producer-check', to: ['GATE-DESK', 'GUARDIAN'] };
     try { mkdirSync(join(stateRoot, 'gh-governor'), { recursive: true }); appendFileSync(join(stateRoot, 'gh-governor', 'work-pull-pr-facts.jsonl'), `${JSON.stringify(row)}\n`); } catch { /* the note still prints */ }
     return note;

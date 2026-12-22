@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-RTCU-RECIPE-DIFF-VIEW-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21 RTCU-RECIPE-DIFF-VIEW",
+      "reason": "Saved adjacent revisions render removed and added steps through the real CLI without a browser."
+    },
+    "supervisors/RTCU-RECIPE-DIFF-VIEW-INITIAL": {
+      "expect": "green",
+      "greenSince": "2026-12-21 RTCU-RECIPE-DIFF-VIEW",
+      "reason": "Initial revision displays additions; empty history is refused."
+    },
+    "supervisors/RTCU-RECIPE-DIFF-VIEW-MISSING": {
+      "expect": "green",
+      "greenSince": "2026-12-21 RTCU-RECIPE-DIFF-VIEW",
+      "reason": "Missing or invalid revisions are refused; a valid revision remains readable."
+    }
+  }
+}

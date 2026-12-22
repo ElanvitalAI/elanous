@@ -1,0 +1,11 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-BROWSER-EXT-UBLOCK-LITE-DNR-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-BROWSER-EXT-UBLOCK-LITE-DNR-PROOF.ts
+  - id: GOAL-BROWSER-EXT-UBLOCK-LITE-DNR-V2-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-BROWSER-EXT-UBLOCK-LITE-DNR-PROOF.ts
+  - id: GOAL-BROWSER-EXT-UBLOCK-LITE-DNR-V2-CANCEL-RETRY
+    module: src/ux-sim/sim-world/supervisors/GOAL-BROWSER-EXT-UBLOCK-LITE-DNR-PROOF.ts
+  - id: GOAL-BROWSER-EXT-UBLOCK-LITE-DNR-V2-DIALOG-ERROR-RETRY
+    module: src/ux-sim/sim-world/supervisors/GOAL-BROWSER-EXT-UBLOCK-LITE-DNR-PROOF.ts

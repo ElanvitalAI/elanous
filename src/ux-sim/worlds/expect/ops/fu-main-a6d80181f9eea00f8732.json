@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FU-MAIN-A6D80181F9EEA00F8732": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "The identified RECOVERY test (TEST-INTERFERENCE-RATCHET full scan) passes on main; replay its real ratchet scan and prove it still catches a new violation on a fake repo."
+    }
+  }
+}

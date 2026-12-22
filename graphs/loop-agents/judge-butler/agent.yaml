@@ -95,6 +95,7 @@ policies:
   # the sign pass's share measured from the body start. Collect's hard budget shrinks so the body starts with this ⊕ tail left;
   # the sign deadline = body start + this (≥ wall − tail · ≤ wall). budget.phases in last-tick.json names the slow phase.
   tick_sign_min_sec: 600
+  tick_sign_facts_sec: 60  # cumulative PR reads, excluding judgment and checklist writes
   tick_finish_reserve_sec: 15   # heartbeat and atomic report write
   tick_other_reserve_sec: 45    # HOLD and hand maintenance after signing
   tick_prelude_budget_sec: 5    # bound receipt discovery within classify so signing still gets a turn
@@ -115,6 +116,8 @@ policies:
   # GATE-DESK (LOOP-AGENT-V4-FANOUT 2a): with the desk the butler runs nothing in its tick — E4 / scenes are SUBMITTED (idempotent ·
   # collected next tick); this caps a tick's submits (a flood still drains: the rest next tick)
   desk_submit_per_tick: 40
+  # JUDGE-LANDED-RED-REMEASURE: a landed head whose receipt holds a failure is measured again, at most this often (one per e4_retry_min)
+  receipt_remeasure_max: 3
   # OP-PHASE (구독 확장): the sign pass runs at most this often (0 = every tick) — MAINT · BUDGET-TIGHT stretch it (fewer criterion
   # LLM calls); the trigger cadence (wake cooldown_min · max_wait_min) stays the floor in every phase
   sign_every_min: 0

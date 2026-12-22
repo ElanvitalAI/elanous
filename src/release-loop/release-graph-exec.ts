@@ -1,3 +1,4 @@
+import { healReleaseBudgetStop, releaseChildActor } from './release-graph-budget-heal.js';
 import { activateRoster, readRoster, rosterOffBoard } from '../kit/work-pull/index.js';
 import { resourceFacts } from '../kit/resource-facts/facts.js';
 import { hasRetirementInfo, hostsByTag, hostsFor, workerHosts } from '../kit/resource-facts/route.js';
@@ -12,6 +13,7 @@ import { DEFAULT_RELEASE_PAGES_HOST } from '../kit/resource-facts/defaults.js';
  *   - Checks are ADVISORY: a failed predicate records a warning (+ one card in live) and the run continues.
  *     Hard stops include (a) a `hard` step's command exits non-zero, including the active HQ rail,
  *     (b) a security NO-GO, (c) an explicit CEO/REL/OP NO-GO (`release graph nogo` or a NO-GO row in the poll ledger).
+ *     A failed Windows step (sign · feed stage · feed publish) holds only the Windows steps (`windows-held`): the rest of the release continues.
  *   - Manual-step parity: a step REL did by hand is auto-detected (steward shadow `actual` + direct probes) or marked
  *     (`release graph mark`) and the DAG continues from it. Before running a step in live, detection runs first — a
  *     publish REL already did is never re-run.
@@ -22,7 +24,7 @@ import { DEFAULT_RELEASE_PAGES_HOST } from '../kit/resource-facts/defaults.js';
  * State: <stateRoot>/release-graph/<version>/{state.json, ledger.jsonl, logs/}. One tick = `tickRelease`.
  */
 import { spawn, spawnSync } from 'node:child_process';
-import { appendFileSync, createReadStream, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, openSync, createReadStream, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -264,6 +266,9 @@ const desktopPlan = parseYaml(readFileSync(new URL('../../graphs/policies/releas
   verify_gate: DesktopVerifyGatePolicy;
 };
 
+/** Each platform publishes and fails on its own: the first desktop step is the Mac build and feed, the rest are Windows. */
+const [MAC_STEP, ...WINDOWS_STEPS] = desktopPlan.steps.map(({ id }) => id) as [string, ...string[]];
+
 export function lintDesktopSteps(steps: StepDef[]) {
   let previous = 'verify';
   for (const id of ['desktop-build', 'desktop-win-sign', 'desktop-win-feed-stage', 'desktop-feed-publish']) {
@@ -289,17 +294,36 @@ function verifiedDesktopReceipt(state: RunState, id: string, receipt?: Record<st
 }
 
 export function desktopReleaseWarning(state: RunState): string | undefined {
-  const failed = desktopPlan.steps.find(({ id }) => {
+  const unconfirmed = (ids: readonly string[]) => ids.find(id => {
     const step = state.steps[id];
     return step && (step.status === 'skipped' || step.status === 'failed' || (step.exit != null && step.exit !== 0));
   });
-  if (failed) return `⚠ Windows signed installer and feed publication unconfirmed · ${failed.id} · ${state.version}`;
+  // One line per platform: a Mac failure says nothing about Windows, which publishes on its own.
+  const mac = unconfirmed([MAC_STEP]), windows = unconfirmed(WINDOWS_STEPS);
+  const lines = [
+    ...(mac ? [`⚠ Mac installer and feed publication unconfirmed · ${mac} · ${state.version}`] : []),
+    ...(windows ? [`⚠ Windows signed installer and feed publication unconfirmed · ${windows} · ${state.version}`] : []),
+  ];
+  return lines.length ? lines.join('\n') : undefined;
+}
+
+/** A failed Windows step holds only itself and the Windows steps after it. */
+function heldWindowsSteps(state: RunState): ReadonlySet<string> {
+  const failed = WINDOWS_STEPS.findIndex(id => state.steps[id]?.status === 'failed');
+  return new Set(failed < 0 ? [] : WINDOWS_STEPS.slice(failed).filter(id => ['failed', 'pending'].includes(state.steps[id]?.status ?? '')));
 }
 
 /** The rail ledger (graphs/policies/stage-ledger/rail.yaml) refuses an actorless install — the release graph rails as REL. */
 export const RELEASE_RAIL_ACTOR = 'REL';
 /** Where the golden commands run: the repo checkout (worktree parent) and the instance root (`--config-dir`). */
 export interface PlanPaths { repo?: string; instanceRoot?: string }
+
+/**
+ * Many processes fetch the HQ repository, and git refuses the ref update when another one moved origin/main in between
+ * («cannot lock ref … is at X but expected Y»). That ended the 0.4.23 docs step, so its notes page never went out; the hard cut step
+ * runs the same fetch. Ask again, a few seconds apart; the last failure still stops the step.
+ */
+export const FETCH_MAIN = '(n=0; until git fetch -q origin main; do n=$((n+1)); [ "$n" -lt 5 ] || exit 1; sleep "${FETCH_RETRY_SEC:-3}"; done)';
 
 /**
  * The step table = QUICKPASS-GOLDEN (seat-state/REL/QUICKPASS-GOLDEN.md · 0.3.35 actual with `<v>`): same ids, same commands,
@@ -367,7 +391,7 @@ export function releaseSteps(version: string, clock: ReleaseClock, files: { note
     s({ id: 'cut', phase: 'L-1', label: `cut: worktree from origin/main · version bump in 3 files · commit`, needs: [], clock: at('cut'), host: 'mshq', hard: true, expectMin: 2,
       checks: [{ id: 'rehearsal-receipt', onMiss: 'advisory', predicate: { kind: 'json-field', path: join(home, 'rehearsal-receipt.json'), field: 'ok', equals: true },
         waive: 'rehearsal missing / partial → advisory input only (CEO 11-25 19:5x: never a stop)' }],
-      cmd: `cd ${q(repo)} && git fetch -q origin main && git worktree add --detach ${W} origin/main && cd ${W} && (${preCut}) && ${releaseCutVersionBumpCommand(v, ['package.json', 'server.json', 'integrations/acp-registry/elanous/agent.json'])} && git commit -qam ${q(`release: ${v}`)} && mkdir -p ${q(home)} && git rev-parse HEAD > ${SHA} && printf '{"sha":"%s"}\\n' "$(cat ${SHA})" > ${q(join(home, 'cut.json'))}` }),
+      cmd: `cd ${q(repo)} && ${FETCH_MAIN} && git worktree add --detach ${W} origin/main && cd ${W} && (${preCut}) && ${releaseCutVersionBumpCommand(v, ['package.json', 'server.json', 'integrations/acp-registry/elanous/agent.json'])} && git commit -qam ${q(`release: ${v}`)} && mkdir -p ${q(home)} && git rev-parse HEAD > ${SHA} && printf '{"sha":"%s"}\\n' "$(cat ${SHA})" > ${q(join(home, 'cut.json'))}` }),
     s({ id: 'cut-push', phase: 'L-1', label: `push release/${v} (rejected → adopt or keep local SHA)`, needs: ['cut'], expectMin: 0.5,
       cmd: `cd ${W} && git push -q origin HEAD:refs/heads/release/${v}` }),
     s({ id: 'pregate', phase: 'L-2', label: 'light pregate on the cut (advisory side branch)', needs: ['cut-push'], host: pregateHost ?? 'none', expectMin: 20,
@@ -412,7 +436,7 @@ export function releaseSteps(version: string, clock: ReleaseClock, files: { note
     s({ id: 'notes-land', phase: 'L-7', label: 'public notes → main (release-docs/<v> PR · wait for main)', needs: ['publish', 'notes-public'], expectMin: 20, maxWaitMin: 90,
       cmd: `cd ${q(repo)} && bun ${W}/scripts/release-loop/notes-land.ts --version ${v} --notes ${NP} --repo ${q(repo)} --wait-min 60` }),
     s({ id: 'docs', phase: 'L-7', label: 'docs pages (fails loudly without the notes source on main)', needs: ['publish', 'notes-land'], expectMin: 15,
-      cmd: `cd ${q(repo)} && git fetch -q origin main && rm -rf ${DW} && git worktree prune && git worktree add -f --detach ${DW} origin/main && cd ${DW} && bun install --frozen-lockfile >/dev/null && bun website/scripts/deploy-pages.ts${pagesHost === 'local' ? '' : ` --remote ${q(pagesHost)}`} --yes; rc=$?; has_src=false; [ -f ${DW}/release/public/docs/releases/${v}.md ] && has_src=true; has_page=false; grep -Fq ${q(`"releases/${v}"`)} ${DW}/website/pages.json 2>/dev/null && has_page=true; mkdir -p ${q(home)} && printf '{"version":%s,"pagesHost":%s,"rc":%d,"notesSourcePresent":%s,"pagesRegistered":%s}\\n' ${q(JSON.stringify(v))} ${q(JSON.stringify(pagesHost))} "$rc" "$has_src" "$has_page" > ${DR}; cd ${q(repo)} && git worktree remove --force ${DW}; if [ "$rc" = 0 ] && { [ "$has_src" != true ] || [ "$has_page" != true ]; }; then echo ${q(`docs: release/public/docs/releases/${v}.md or its website/pages.json entry is not on origin/main — the deploy published no ${v} notes page (RELEASE-DOCS-ZERO-CHANGE)`)} >&2; rc=3; fi; exit $rc` }),
+      cmd: `cd ${q(repo)} && ${FETCH_MAIN} && rm -rf ${DW} && git worktree prune && git worktree add -f --detach ${DW} origin/main && cd ${DW} && bun install --frozen-lockfile >/dev/null && bun website/scripts/deploy-pages.ts${pagesHost === 'local' ? '' : ` --remote ${q(pagesHost)}`} --yes; rc=$?; has_src=false; [ -f ${DW}/release/public/docs/releases/${v}.md ] && has_src=true; has_page=false; grep -Fq ${q(`"releases/${v}"`)} ${DW}/website/pages.json 2>/dev/null && has_page=true; mkdir -p ${q(home)} && printf '{"version":%s,"pagesHost":%s,"rc":%d,"notesSourcePresent":%s,"pagesRegistered":%s}\\n' ${q(JSON.stringify(v))} ${q(JSON.stringify(pagesHost))} "$rc" "$has_src" "$has_page" > ${DR}; cd ${q(repo)} && git worktree remove --force ${DW}; if [ "$rc" = 0 ] && { [ "$has_src" != true ] || [ "$has_page" != true ]; }; then echo ${q(`docs: release/public/docs/releases/${v}.md or its website/pages.json entry is not on origin/main — the deploy published no ${v} notes page (RELEASE-DOCS-ZERO-CHANGE)`)} >&2; rc=3; fi; exit $rc` }),
     s({ id: 'rail', phase: 'L-8', label: 'rail active HQ and configured hosts', needs: ['publish'], host: railHost, hard: true, expectMin: 2.5,
       cmd: `${opts.cli ?? 'eln'} loop trigger emit rail.now --data actor=${RELEASE_RAIL_ACTOR} caller=release-graph-exec ${q(`why=release-graph-exec: L-8 after publishing ${v}`)} ${q(`hosts=${railHosts}`)} --json` }),
     // Mac HQ = launchd agent · Linux cloud HQ (gcp1) = systemd user unit — one command, the host decides.
@@ -447,6 +471,8 @@ export function stepsFor(state: Pick<RunState, 'version' | 'clock' | 'notesFile'
 
 /** The rehearsal = this subset of the release DAG, nothing after the dry-runs (no release push · publish · tag · rail · update-all). */
 export const REHEARSAL_STEP_IDS = ['cli-fresh', 'notes', 'roster', 'schedule', 'cut', 'cut-push', 'pregate', 'prebuild', 'prepare', 'rehearsal', 'notes-public'];
+/** Rehearsal only: the release itself runs this check inside desktop-build. */
+export const MAC_SIGN_CHECK_STEP = 'mac-sign-check';
 
 /**
  * Rehearsal steps: the same commands as the release, run against a rehearsal cut — its own worktree, its own instance root
@@ -461,13 +487,22 @@ export function rehearsalSteps(version: string, clock: ReleaseClock, files: { no
   const home = dirname(files.prepDir);
   const all = releaseSteps(version, clock, files, { ...opts, repo, instanceRoot: join(home, 'instance'), worktree: W } as PlanOptions);
   const SHA = q(join(home, 'cut.sha'));
-  return all.filter(s => REHEARSAL_STEP_IDS.includes(s.id)).map(s => {
+  // The notes read the live universe: the previous release and the brains' sign-in facts live only there. The step writes its --out
+  // file in the rehearsal home, so the rehearsal meets the same brains as the release.
+  const liveNotes = releaseSteps(version, clock, files, { ...opts, repo, worktree: W } as PlanOptions).find(s => s.id === 'notes')!.cmd;
+  const steps = all.filter(s => REHEARSAL_STEP_IDS.includes(s.id)).map(s => {
     const r: StepDef = { ...s, hard: false, always: false, clock: { anchor: 'rehearsal', offsetMin: 0 }, checks: [] };
+    if (s.id === 'notes') r.cmd = liveNotes;
     if (s.id === 'cut') r.cmd = `(git -C ${q(repo)} worktree remove --force ${q(W)} 2>/dev/null; true) && ${s.cmd}`;
     if (s.id === 'cut-push') r.cmd = `cd ${q(W)} && git push -q origin HEAD:refs/heads/rehearsal/${version}-$(cut -c1-12 ${SHA})`;
     if (s.id === 'pregate') r.cmd = s.cmd!.replace(q(`refs/heads/release/${version}`), `refs/heads/rehearsal/${version}-$(cut -c1-12 ${SHA})`);
     return r;
   });
+  // The release signs the Mac app from the session of the graph tick, which no hand run of the check can stand in for.
+  const cut = steps.find(s => s.id === 'cut')!;
+  steps.push({ ...cut, id: MAC_SIGN_CHECK_STEP, phase: 'L-7', label: 'the release session can sign the Mac app (test signature only)', needs: ['cut'], expectMin: 0.5,
+    cmd: `cd ${q(W)} && bun scripts/release-loop/desktop-mac-sign-check.ts` });
+  return steps;
 }
 
 export function rehearsalKey(version: string): string { return `${version}-rehearsal`; }
@@ -546,6 +581,7 @@ export interface ExecDeps {
   stateRoot: string;
   mode(version: string, state?: RunState): Mode;
   graphConfigPath?: string;
+  ledgerRoot?: string;
   probes: ConditionProbes;
   /** Did REL (or anyone) already do this step? Steward shadow `actual` + direct read-only probes. */
   detect(version: string, step: StepDef, state: RunState): Promise<Detected | null>;
@@ -554,6 +590,8 @@ export interface ExecDeps {
   alive(pid: number): boolean;
   /** Mail: returns an id. Cards go to OP; stall/NO-GO also wake REL. */
   post(to: string, kind: string, body: string): string;
+  /** Confirmed operational incident delivery; a refusal is retried on the next tick. */
+  incident?(key: string, body: string): Promise<boolean>;
   planOptions?: PlanOptions & PlanPaths;
   /** Legacy simulation option. The notes command reads the fixed cut directly. */
   readNextNotes?(): string | null;
@@ -871,6 +909,11 @@ export function resumeFrom(stateRoot: string, version: string, target: string, b
   const descendants = new Set<string>(resolveTargets(steps, target));
   let grew = true;
   while (grew) { grew = false; for (const s of steps) if (!descendants.has(s.id) && s.needs.some(n => descendants.has(n))) { descendants.add(s.id); grew = true; } }
+  // DESKTOP-FEED-PLATFORM-SPLIT: Windows signs and publishes without the Mac receipt. A Mac-only resume keeps what Windows
+  // already finished: signing again would put different bytes behind a version that users may have installed.
+  if (state.steps[MAC_STEP]?.status === 'failed' && resolveTargets(steps, target).join() === MAC_STEP) {
+    for (const id of WINDOWS_STEPS) if (state.steps[id]?.status === 'done') descendants.delete(id);
+  }
   const kept: string[] = [];
   const reran: string[] = [];
   const preserved: string[] = [];
@@ -952,7 +995,13 @@ export async function tickRelease(version: string, deps: ExecDeps): Promise<Tick
     if (Date.now() - since < 10 * 60_000) return { version, mode: deps.mode(version), events: [], done: false, hardStop: loadRun(deps.stateRoot, version)?.hardStop ?? null };
     writeFileSync(lock, `${process.pid} ${Date.now()}\n`);
   }
-  try { return await tickLocked(version, deps); } finally { rmSync(lock, { force: true }); }
+  try {
+    await healReleaseBudgetStop(version, deps);
+    const result = await tickLocked(version, deps);
+    if (result.mode === 'live') await healReleaseBudgetStop(version, deps);
+    const refreshed = loadRun(deps.stateRoot, version);
+    return { ...result, done: !!refreshed?.done, hardStop: refreshed?.hardStop ?? null };
+  } finally { rmSync(lock, { force: true }); }
 }
 
 function fileSize(path: string): number { try { return statSync(path).size; } catch { return 0; } }
@@ -1020,6 +1069,18 @@ async function tickLocked(version: string, deps: ExecDeps): Promise<TickSummary>
     log({ kind: 'hard-stop', step, reason });
     wake(step, `[release graph NO-GO · ${version}] ${step}: ${reason} — REL standby summon: fix, then \`eln release graph mark ${version} ${step} --by REL --ref <receipt>\` or \`eln release graph run ${version} --resume ${step}\`.`);
     card(step, `hard:${step}`, `[release graph NO-GO · ${version}] ${step}: ${reason}; REL woken. Resume: eln release graph run ${version} --resume ${step}`, blockerCause);
+  };
+
+  // DESKTOP-WIN-SIGN-LEASE-WAIT · DESKTOP-FEED-PLATFORM-SPLIT: a failed Windows step is a named failure of Windows, never of the release.
+  const holdWindows = (step: string, reason: string, cause?: string) => {
+    const resume = `eln release graph run ${version} --resume ${step}`;
+    // Only the publish step writes the live feed, so only its failure leaves the live version in doubt.
+    const live = step === WINDOWS_STEPS.at(-1)
+      ? 'The live Windows feed for this version is not confirmed (check: eln release feed check)'
+      : 'No unsigned installer was published and the last signed Windows version stays live';
+    log({ kind: 'windows-held', step, reason, held: [...heldWindowsSteps(state)] });
+    wake(step, `[release graph Windows held · ${version}] ${reason}. The other steps continue. Fix, then: ${resume}`);
+    card(step, 'windows-held', `[release graph Windows held · ${version}] ${reason}. ${live}. The other steps continue. Resume Windows only: ${resume}`, cause);
   };
 
   // 0a. Auto-switch: a normal run blocked only by a non-critical refusal becomes the quick-surgery publish at publish − auto_surgery_before_publish_minutes.
@@ -1111,6 +1172,12 @@ async function tickLocked(version: string, deps: ExecDeps): Promise<TickSummary>
     }
     const exit = rc === null ? -1 : rc;
     st.exit = exit; st.endedAt = at; progress();
+    st.logSize = fileSize(join(logs, `${step.id}.log`));
+    if (exit !== 0 && st.logSize === 0) {
+      appendFileSync(join(logs, `${step.id}.log`), `[release-node capture-defect] ${step.id} exited ${exit} without captured output\n`);
+      st.logSize = fileSize(join(logs, `${step.id}.log`));
+      log({ kind: 'node-log-missing', step: step.id, exit });
+    }
     // RELEASE-STEP-HEAL decision node (graphs/release/step-heal.yaml): a dead pid without rc, or a transport failure in the
     // log's tail, re-runs THIS step only (its siblings and dependents keep their state) — the stop/waiver path below is the
     // ladder's last rung, after the retries. Security-4 always stops first.
@@ -1151,7 +1218,7 @@ async function tickLocked(version: string, deps: ExecDeps): Promise<TickSummary>
         const reason = `${step.id} exited successfully without a valid receipt for this cut`;
         st.status = 'failed';
         log({ kind: 'step-failed', step: step.id, exit, hard: true, causeKind: 'invalid-receipt', cause: reason });
-        stop(step.id, 'graph', reason);
+        if (WINDOWS_STEPS.includes(step.id)) holdWindows(step.id, reason); else stop(step.id, 'graph', reason);
         continue;
       }
       st.status = 'done';
@@ -1171,6 +1238,7 @@ async function tickLocked(version: string, deps: ExecDeps): Promise<TickSummary>
     }
     if (step.hard) {
       const desktopBuild = step.id === 'desktop-build' || step.id === 'desktop-win-sign';
+      const windowsStep = WINDOWS_STEPS.includes(step.id);
       let windowsSigned = 'missing';
       let causeKind: string | undefined;
       let cause: string | undefined;
@@ -1183,7 +1251,7 @@ async function tickLocked(version: string, deps: ExecDeps): Promise<TickSummary>
           if (typeof parsed?.cause === 'string' && parsed.cause) cause = parsed.cause;
         } catch { /* ignore unreadable failure receipt */ }
       }
-      if (desktopBuild && !cause) cause = rc === null ? 'Process gone without a receipt' : `No failure receipt (exit ${exit})`;
+      if ((desktopBuild || windowsStep) && !cause) cause = rc === null ? 'Process gone without a receipt' : `No failure receipt (exit ${exit})`;
       // Never promote raw child logs to public blocker cards: they can contain credentials.
       const causeDetail = cause ? ` (${causeKind ? `${causeKind}: ` : ''}${cause})` : '';
       st.status = 'failed';
@@ -1196,11 +1264,12 @@ async function tickLocked(version: string, deps: ExecDeps): Promise<TickSummary>
       const diagnostic = step.id === 'cut' ? await firstCutImportDiagnostic(logPath) : undefined;
       const pathDetail = desktopBuild ? ` · windows-signed=${windowsSigned}` : '';
       const reason = `${step.id} exited ${exit}${rc === null ? ' (process gone without rc)' : ''}${causeDetail}${pathDetail}`;
-      if (step.id === 'desktop-build' && state.steps['desktop-win-sign']?.status === 'pending') {
+      if (step.id === MAC_STEP && WINDOWS_STEPS.some(id => state.steps[id]?.status === 'pending')) {
         st.deferredMacFailure = { reason, cause };
         log({ kind: 'desktop-mac-stop-deferred', step: step.id, reason });
         continue;
       }
+      if (windowsStep) { holdWindows(step.id, reason, cause); continue; }
       stop(step.id, 'graph', reason + (diagnostic ? ` · ${diagnostic} (see ${logPath})` : ''), false, desktopBuild ? cause : undefined);
     } else if (strict) {
       st.status = 'failed';
@@ -1264,7 +1333,8 @@ async function tickLocked(version: string, deps: ExecDeps): Promise<TickSummary>
           // Persist the publish receipt before switching config so a crash can resume this tail.
           state.publishedSuccessor = r.current;
           saveRun(deps.stateRoot, state);
-          setGraphVersion({ ...evidence, stateRoot: deps.stateRoot, path: deps.graphConfigPath, published: version, version: r.current });
+          setGraphVersion({ ...evidence, stateRoot: deps.stateRoot, path: deps.graphConfigPath, published: version,
+            ledgerRoot: deps.ledgerRoot ?? deps.stateRoot, version: r.current });
         }
         const rosterRoot = deps.planOptions?.instanceRoot ?? deps.stateRoot;
         const activated = activateRoster(rosterRoot, r.current);
@@ -1452,14 +1522,16 @@ async function tickLocked(version: string, deps: ExecDeps): Promise<TickSummary>
       } catch (e) {
         st.status = 'failed'; st.exit = -1; st.endedAt = at; progress();
         log({ kind: 'start-failed', step: step.id, error: String(e) });
-        if (step.hard) stop(step.id, 'graph', `${step.id} could not start: ${String(e)}`);
+        if (WINDOWS_STEPS.includes(step.id)) holdWindows(step.id, `${step.id} could not start: ${String(e)}`);
+        else if (step.hard) stop(step.id, 'graph', `${step.id} could not start: ${String(e)}`);
       }
     }
   }
 
   const mac = state.steps['desktop-build'];
+  const held = heldWindowsSteps(state);
   if (mac?.status === 'failed' && mac.deferredMacFailure &&
-      ['done', 'skipped'].includes(state.steps['desktop-feed-publish']?.status ?? '')) {
+      (held.size > 0 || ['done', 'skipped'].includes(state.steps['desktop-feed-publish']?.status ?? ''))) {
     stop('desktop-build', 'graph', mac.deferredMacFailure.reason, false, mac.deferredMacFailure.cause);
   }
 
@@ -1478,7 +1550,7 @@ async function tickLocked(version: string, deps: ExecDeps): Promise<TickSummary>
   const finished = state.hardStop
     ? state.hardStop.step !== 'dev-bump' && !state.hardStop.noncritical && !anyRunning
       && steps.filter(s => s.always).every(s => state.steps[s.id]!.status !== 'pending')
-    : steps.every(s => ['done', 'skipped'].includes(state.steps[s.id]!.status) || (mode === 'shadow' && satisfied(state.steps[s.id]!, s, mode, nowMs)));
+    : steps.every(s => ['done', 'skipped'].includes(state.steps[s.id]!.status) || held.has(s.id) || (mode === 'shadow' && satisfied(state.steps[s.id]!, s, mode, nowMs)));
   if (state.hardStop?.step === 'dev-bump') {
     // Also correct persisted runs that were marked finished after traffic restore.
     state.done = false;
@@ -1561,7 +1633,7 @@ export function defaultDetect(opts: { seatState: string; repo: string; run?: (cm
   };
 }
 
-export function defaultStart(cwd: string) {
+export function defaultStart(cwd: string, shell = '/bin/zsh') {
   return (_step: StepDef, cmd: string, logPath: string, rcPath: string, security4Path: string): number => {
     // The step runs exactly as REL's hand run: the tick's graph-runner context (ELANOUS_GRAPH_*) must not leak in — version-node
     // would otherwise read the tick's run input as its own graph context.
@@ -1570,10 +1642,21 @@ export function defaultStart(cwd: string) {
     // The tick runs from cron (PATH=/usr/bin:/bin): give the step the toolchain REL's shell has — this bun, the installed
     // elanous/eln/els shims, Homebrew (gh · npm · git).
     env.PATH = [dirname(process.execPath), join(homedir(), '.local', 'share', 'elanous', 'bin'), join(homedir(), '.bun', 'bin'), '/opt/homebrew/bin', '/usr/local/bin', env.PATH ?? '/usr/bin:/bin'].join(':');
-    const child = spawn('/bin/zsh', ['-c', `(${cmd}) > ${q(logPath)} 2>&1; echo $? > ${q(rcPath)}`], { cwd, detached: true, stdio: 'ignore', env: { ...env, ELANOUS_TRACK: process.env.ELANOUS_TRACK ?? 'REL', [SECURITY4_ENV]: security4Path, [RELEASE_STEP_RECEIPT_ENV]: join(dirname(rcPath), `${_step.id}.receipt.json`) } });
-    child.unref();
-    if (!child.pid) throw new Error('spawn returned no pid');
-    return child.pid;
+    env.ELANOUS_ACTOR = releaseChildActor();
+    // Redirect before shell startup/parse. Archive the prior attempt so classifiers only see the current failure.
+    if (existsSync(logPath)) renameSync(logPath, `${logPath}.${randomUUID()}`);
+    const fd = openSync(logPath, 'w');
+    appendFileSync(fd, `\n[release-node ${_step.id}] starting\n`);
+    try {
+      const child = spawn(shell, ['-c', `(${cmd}); rc=$?; printf '\n[release-node exit=%s]\n' "$rc"; printf '%s\n' "$rc" > ${q(rcPath)}; exit "$rc"`], { cwd, detached: true, stdio: ['ignore', fd, fd], env: { ...env, ELANOUS_TRACK: process.env.ELANOUS_TRACK ?? 'REL', [SECURITY4_ENV]: security4Path, [RELEASE_STEP_RECEIPT_ENV]: join(dirname(rcPath), `${_step.id}.receipt.json`) } });
+      child.on('error', error => {
+        appendFileSync(logPath, `[release-node spawn-error] ${error.message}\n`);
+        writeFileSync(rcPath, '-1\n');
+      });
+      child.unref();
+      if (!child.pid) throw new Error('spawn returned no pid');
+      return child.pid;
+    } finally { closeSync(fd); }
   };
 }
 

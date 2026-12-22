@@ -28,7 +28,7 @@ async function turn(env: Record<string, string>, versions?: readonly number[]) {
   return { result, events, kinds: events.map((e) => e.kind) };
 }
 
-const TURN_KINDS = ['session.updated', 'turn.started', 'tool.updated', 'tool.updated', 'plan.updated',
+const TURN_KINDS = ['session.updated', 'turn.started', 'turn.provider_started', 'tool.updated', 'tool.updated', 'plan.updated',
   'message.delta', 'message.delta', 'usage.updated', 'usage.updated', 'turn.terminal'];
 const TEXT = 'The README opens with the brand mark.';
 const TOKENS = { inputTokens: 1200, outputTokens: 34, totalTokens: 1234 };
@@ -48,7 +48,7 @@ function contractView(events: Event[]) {
 }
 
 const EXPECTED_VIEW = [
-  { kind: 'session.updated' }, { kind: 'turn.started' },
+  { kind: 'session.updated' }, { kind: 'turn.started' }, { kind: 'turn.provider_started' },
   { kind: 'tool.updated', toolCallId: 'call_1', status: 'in_progress' },
   { kind: 'tool.updated', toolCallId: 'call_1', status: 'completed' },
   { kind: 'plan.updated', entries: 2 },
@@ -129,6 +129,7 @@ describe('a missing required field = one protocol failure (not crash · not time
   for (const c of cases) {
     test(`${c.shape} · drop ${c.drop}`, async () => {
       const { result, events, kinds } = await turn({ ACP_FAKE_SHAPE: c.shape, ACP_FAKE_DROP: c.drop });
+      await Bun.sleep(50); // the peer's exit must not throw later, into whichever test runs next
       expect(result.ok).toBe(false);
       expect(result.failure!.class).toBe('protocol');
       expect(result.failure!.message).toContain(c.message);

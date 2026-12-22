@@ -35,6 +35,8 @@ interface Repair extends PlannedAction {
   signature: string;
   at: number;
   waiting?: () => boolean;
+  /** the coordinator an escalation card goes to */
+  owner?: string;
   perform(): boolean;
 }
 
@@ -91,17 +93,26 @@ export function repairQueue(root: string, deps: RunDoctorDeps) {
     used.clear();
     for (const r of history) if (now - Date.parse(r.at) <= 3_600_000) used.set(r.door, (used.get(r.door) ?? 0) + 1);
     const done = new Map(history.map(r => [JSON.stringify([r.door, r.item, r.version]), Date.parse(r.at)]));
-    const add = (action: string, item: string, signature: string, at: number, perform: () => boolean, target = item, waiting?: () => boolean) => {
+    const add = (action: string, item: string, signature: string, at: number, perform: () => boolean, target = item, waiting?: () => boolean, owner?: string) => {
       if (!Number.isFinite(at) || done.has(JSON.stringify([action, item, signature]))) return;
-      pending.set(target, { action, item, signature, at, target, why: signature, perform, waiting });
+      pending.set(target, { action, item, signature, at, target, why: signature, perform, waiting, owner });
     };
+    const marks = ctx.state.marks ??= {};
+    const told = new Set<string>(JSON.parse(marks['doctor:told'] ?? '[]'));
     const route = (item: string, signature: string, at: number, owner: string, action = 'run-escalate') =>
       add(action, item, signature, at, () => {
         const post = deps.handStall?.post;
-        return !!post && post(JSON.stringify([action, item, signature]), owner, `[RUN-DOCTOR] ${action} ${item} — ${signature}`) !== false;
-      });
+        const key = JSON.stringify([action, item, signature]);
+        if (action !== 'run-escalate') return !!post && post(key, owner, `[RUN-DOCTOR] ${action} ${item} — ${signature}`) !== false;
+        if (told.has(key)) return true;
+        // The first card of a tick carries every card waiting for the same owner, so a backlog is one mail per owner.
+        const rows = [...pending.values()].filter(p => p.owner === owner && !told.has(JSON.stringify([p.action, p.item, p.signature])));
+        if (!post || post(key, owner, `[RUN-DOCTOR] ${rows.length} for ${owner}\n${rows.map(p => `${p.action} ${p.item} — ${p.signature}`).join('\n')}`) === false) return false;
+        for (const p of rows) told.add(JSON.stringify([p.action, p.item, p.signature]));
+        marks['doctor:told'] = JSON.stringify([...told]);
+        return true;
+      }, item, undefined, action === 'run-escalate' ? owner : undefined);
     // A stop request can remain pending beyond the reporting window. Only a terminal generation closes it.
-    const marks = ctx.state.marks ??= {};
     const open: Record<string, number> = JSON.parse(marks['doctor:open'] ?? '{}');
     for (const job of store.list()) {
       if (!expired(job, kinds, now) || !runnerGone(job)) continue;
@@ -147,6 +158,8 @@ export function repairQueue(root: string, deps: RunDoctorDeps) {
     for (const [target, g] of [...(reds ?? [])].sort((a, b) => a[1].at - b[1].at)) {
       if (!observed.has(target) || now - g.at > maxAge) continue;
       const d = diagnose(g);
+      // A closed PR needs no repair and no owner card. An empty snapshot proves nothing, so it closes nothing.
+      if (g.pr && prs.length && !prs.some(p => p.number === g.pr)) continue;
       const item = `${g.pr ?? 'x'}-${g.head.slice(0, 12)}`;
       const signature = d.cls.split('@')[0]!;
       if (d.kind === 'unknown') { route(item, signature, g.at, 'BRD'); continue; }
@@ -201,7 +214,11 @@ export function repairQueue(root: string, deps: RunDoctorDeps) {
     }
     doors = new Map(loadActDoors(organ, authority).map(d => [d.id, d]));
     const queue = [...pending.values()].sort((a, b) => a.at - b.at);
-    (ctx.state.marks ??= {})['doctor:queue'] = JSON.stringify(queue.map(({ action, target, signature, at }) => ({ action, target, signature, at })));
+    // Keys no longer waiting leave the told list.
+    const waiting = new Set(queue.map(p => JSON.stringify([p.action, p.item, p.signature])));
+    for (const key of told) if (!waiting.has(key)) told.delete(key);
+    marks['doctor:told'] = JSON.stringify([...told]);
+    marks['doctor:queue'] = JSON.stringify(queue.map(({ action, target, signature, at }) => ({ action, target, signature, at })));
     // Keep overflow in the checkpoint, without spending the tick re-reading a full ledger per capped plan.
     const room = new Map([...doors].map(([id, door]) => [id, (door.ceiling ?? 0) - (used.get(id) ?? 0)]));
     const admitted = queue.filter(p => {

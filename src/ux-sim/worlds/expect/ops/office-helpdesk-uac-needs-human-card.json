@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/OFFICE-HELPDESK-UAC-NEEDS-HUMAN-CARD": {
+      "expect": "green",
+      "reason": "UAC/secure-desktop interruption produces one needs-human card, human consent resumes once with the same run ID, TTL aborts only blocked PC, and multiple PCs share one grouped card.",
+      "greenSince": "2026-12-22 OFFICE-HELPDESK-UAC-NEEDS-HUMAN-CARD"
+    }
+  }
+}

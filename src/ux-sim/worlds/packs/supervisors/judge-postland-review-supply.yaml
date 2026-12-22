@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: JUDGE-POSTLAND-REVIEW-SUPPLY-PROOF
+    module: src/ux-sim/sim-world/supervisors/judge-postland-review-supply.ts

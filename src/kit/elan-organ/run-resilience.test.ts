@@ -505,12 +505,12 @@ test('tick waits for a shared board holder and times out while it stays held', a
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test('idle stop remains in effect after a member reports termination', async () => {
+test('wall stop remains in effect after a member reports termination', async () => {
   const spec = devSpec();
   const first = await organTick(spec, null, liveFacts, emptyBoard(), at(0), { assign: async () => 'elan:test' });
-  const expired = await organTick(spec, first.state, liveFacts, first.board, at((spec.dissolve.idleMin + 1) * 60), {});
+  const expired = await organTick(spec, first.state, liveFacts, first.board, at((spec.budget.wallMin + 1) * 60), {});
   expect(expired.moves.some(m => m.kind === 'stop')).toBe(true);
-  const ended = await organTick(spec, expired.state, { ...liveFacts, stages: { 'slot-1': 'failed' } }, expired.board, at((spec.dissolve.idleMin + 1) * 60 + 1), {});
+  const ended = await organTick(spec, expired.state, { ...liveFacts, stages: { 'slot-1': 'failed' } }, expired.board, at((spec.budget.wallMin + 1) * 60 + 1), {});
   expect(ended.moves.some(m => m.kind === 'dissolve')).toBe(true);
   expect(ended.moves.some(m => m.kind === 'split' || m.kind === 'resplit')).toBe(false);
 });

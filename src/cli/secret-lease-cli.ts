@@ -8,7 +8,7 @@
 import type { Command } from 'commander';
 import { runCodexOauthLease, type SecretOauthLeaseCliDeps } from './secret-oauth-lease-cli.js';
 import {
-  issueStaticLease, leaseStaticKeysForCredPush, readStaticLeaseRecords, revokeStaticLeases, runStaticLeaseRenewUntil,
+  issueStaticLease, leaseStaticKeysForCredPush, readStaticLeaseRecords, renewAllowedStaticLeases, revokeStaticLeases, runStaticLeaseRenewUntil,
   staticLeaseStatus, STATIC_LEASE_DEFAULT_TTL_MS,
   type StaticLeaseDeps, type StaticLeaseResult,
 } from '../secret/static-lease.js';
@@ -21,7 +21,7 @@ export interface SecretLeaseCliDeps extends StaticLeaseDeps {
   oauthLease?: (id: string, options: LeaseOptions) => Promise<boolean>;
 }
 
-export interface LeaseOptions { to: string; account?: string; ttl?: string; renew?: boolean; until?: string; json?: boolean }
+export interface LeaseOptions { to: string; account?: string; ttl?: string; renew?: boolean; allowed?: boolean; until?: string; json?: boolean }
 
 const DURATION = /^(\d+)\s*(s|m|h|d)$/i;
 const UNIT_MS: Readonly<Record<string, number>> = { s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000 };
@@ -66,11 +66,20 @@ export function registerSecretLeaseCommands(secret: Command, deps: SecretLeaseCl
     .option('--account <name>', 'owner account for a Codex OAuth lease')
     .option('--ttl <duration>', `lease lifetime (e.g. 12h · default ${STATIC_LEASE_DEFAULT_TTL_MS / 3_600_000}h)`)
     .option('--renew', 'renew an active lease past 50% of its lifetime, or issue one if none')
+    .option('--allowed', 'with --renew and no --to: every allow-listed host that already holds this lease')
     .option('--until <time>', 'with --renew: keep renewing until this duration/ISO time, then exit (no daemon)')
     .option('--json', 'machine-readable result')
     .allowExcessArguments(false)
     .action(async (ids: string | undefined, options: LeaseOptions) => {
       try {
+        if (options.allowed) {
+          if (!ids || ids.includes(',') || !options.renew || options.to || options.ttl || options.until) { out.error('usage: eln secret lease <id> --renew --allowed [--json]'); exit(2); return; }
+          const renewed = await renewAllowedStaticLeases({ id: ids.trim() }, deps);
+          if (options.json) out.log(JSON.stringify(renewed));
+          else for (const r of renewed) { if (r.ok) out.log(line(r)); else out.error(line(r)); }
+          exit(renewed.every((r) => r.ok) ? 0 : 1);
+          return;
+        }
         if (!ids || !options.to) { out.error('usage: eln secret lease <id[,id…]> --to <host|config-dir> [--ttl 24h] [--renew [--until 8h]]'); exit(2); return; }
         const ttlMs = options.ttl === undefined ? undefined : parseLeaseDuration(options.ttl);
         if (options.ttl !== undefined && ttlMs === undefined) { out.error('invalid --ttl (e.g. 30m, 12h, 1d)'); exit(2); return; }

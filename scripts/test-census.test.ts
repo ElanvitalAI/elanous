@@ -7,7 +7,7 @@ import { caseFor, numericCandidateEvidence, renderTestCensus, sourcePathFor } fr
 import { createCensusOracleAxisWorld } from '../src/ux-sim/census-oracle-axis-world';
 
 function git(cwd: string, ...args: string[]): string {
-  const env = { ...process.env, GIT_AUTHOR_NAME: 'Census simulation', GIT_AUTHOR_EMAIL: 'census@example.invalid', GIT_COMMITTER_NAME: 'Census simulation', GIT_COMMITTER_EMAIL: 'census@example.invalid' };
+  const env: NodeJS.ProcessEnv = { ...process.env, GIT_AUTHOR_NAME: 'Census simulation', GIT_AUTHOR_EMAIL: 'census@example.invalid', GIT_COMMITTER_NAME: 'Census simulation', GIT_COMMITTER_EMAIL: 'census@example.invalid' };
   delete env.GIT_DIR;
   delete env.GIT_WORK_TREE;
   delete env.GIT_COMMON_DIR;

@@ -119,6 +119,7 @@ with patch.object(Path, 'home', return_value=Path(${JSON.stringify(home)})), \\
      patch.object(pregate, 'load_host_admission', return_value=(('sim',), ('sim',), {'sim': 1.0})), \\
      patch.object(pregate, 'select_launcher_host', pick), patch.object(pregate, 'run_host_worker', run_host_worker), \\
      patch.object(pregate, 'customer_name_rejection', return_value=None), patch.object(pregate, 'dirty_caller_worktree', return_value=None), \\
+     patch.object(pregate, 'scratch_policy', return_value=json.dumps(dict(root=${JSON.stringify(join(root, 'scratch'))}, hours=1))), \\
      patch.object(pregate, 'promise_check', return_value=None), \\
      patch.object(pregate, 'remote_pr_head', lambda pr: json.load(open(${JSON.stringify(prs)} + '/%s.json' % int(pr)))['headRefOid']):
     for n, pr in enumerate(['48111', '48112']):

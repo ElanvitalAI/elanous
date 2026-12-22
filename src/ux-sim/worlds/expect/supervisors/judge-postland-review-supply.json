@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/JUDGE-POSTLAND-REVIEW-SUPPLY-PROOF": {
+      "expect": "green",
+      "greenSince": "JUDGE-POSTLAND-REVIEW-SUPPLY",
+      "reason": "A landed PR without a review gets one core request the review loop serves, within the open cap; a FAIL, a clear review and an unproven fix are not asked again. Counting finished reviews as open must fail."
+    }
+  }
+}

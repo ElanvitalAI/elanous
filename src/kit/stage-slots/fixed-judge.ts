@@ -13,7 +13,6 @@ import { loadPipelineCheckPolicy } from '../pipeline-check/index.js';
 import { fileDeskStore } from '../gate-desk/index.js';
 import { deskRoot } from '../gate-desk/paths.js';
 import type { Ledger } from '../fleet-conductor/graph-nodes.js';
-import type { StageSlotsSnapshot } from './index.js';
 
 const pad = 'role:mission-pad', body = 'role:judge-body', park = 'role:judge-park';
 type Idle = { at: number; since: Record<string, number> };
@@ -35,7 +34,7 @@ function wave(dir: string) {
   } catch { return; } // Missing evidence is never idle time.
 }
 
-export function reconcileFixedJudges(root: string, now: number, judge: StageSlotsSnapshot['stages']['judge'], maxAgeMin: number) {
+export function reconcileFixedJudges(root: string, now: number, judge: { signalAgeMin?: number; requestedCap?: number; localRoom?: number } | undefined, maxAgeMin: number) {
   const desk = fileDeskStore(deskRoot(root));
   return desk.withLock('dispatch-pass', () => {
     const ledgerPath = resourceLedgerPath(root);
@@ -47,13 +46,15 @@ export function reconcileFixedJudges(root: string, now: number, judge: StageSlot
     if (!hosts.length && !existsSync(path)) return [];
     const conductor = loadPipelineCheckPolicy().sources.paths.conductor_dir!.replace('{stateRoot}', root);
     const missions = wave(conductor);
-    const busy = new Set(desk.list().filter(j => j.status === 'running').map(j => j.host));
+    const busy = new Set(desk.open().filter(j => j.status === 'running').map(j => j.host));
     const window = opsNumber('fixed-judge.yaml#idle_min', root) * minute;
     let previous: Idle | undefined;
     try { previous = JSON.parse(readFileSync(path, 'utf8')); } catch { /* start a new observation */ }
     const next: Idle = { at: now, since: Object.create(null) };
     const actions: string[] = [];
-    let want = judge && judge.signalAgeMin >= 0 && judge.signalAgeMin <= maxAgeMin
+    let want = judge && 'signalAgeMin' in judge && typeof judge.signalAgeMin === 'number'
+      && judge.signalAgeMin >= 0 && judge.signalAgeMin <= maxAgeMin
+      && 'requestedCap' in judge && typeof judge.requestedCap === 'number' && typeof judge.localRoom === 'number'
       ? Math.max(0, judge.requestedCap - judge.localRoom) : 0;
     for (const f of hosts) {
       const host = f.host, tags = f.tags!, borrowed = tags.includes(body);

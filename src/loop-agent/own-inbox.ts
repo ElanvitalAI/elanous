@@ -73,6 +73,16 @@ export const OWN_INBOX_REPLY_MAX = 700; // not-policy: a display bound
  *  unknown (a door answer · a sim spy) — never read as «thought». */
 export interface OwnInboxVoice { readonly reply: string; readonly refs: readonly string[]; readonly folded: boolean; readonly escalated?: boolean; readonly withheld?: boolean; readonly model?: string | null }
 
+/** seat-turn renders each visible item as "- [P0 ]<id> <type> …". A citation in a body or refs carries no payload. */
+export function mailDigestItemIds(text: string | null): Set<string> {
+  const ids = new Set<string>();
+  for (const line of text?.split('\n') ?? []) {
+    const id = /^- (?:P0 )?(\S+) /.exec(line)?.[1];
+    if (id) ids.add(id);
+  }
+  return ids;
+}
+
 /** ELAN-CONTEXT-RECEPTOR: did a named model actually think over what this turn carried? Unknown = no (no false «수용» claim). */
 export const voiceThought = (v: OwnInboxVoice): boolean => !v.folded && !v.withheld && typeof v.model === 'string' && v.model.trim().length > 0;
 export interface OwnInboxDeps {

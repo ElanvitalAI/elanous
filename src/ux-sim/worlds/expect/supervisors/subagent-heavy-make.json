@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SUBAGENT-HEAVY-MAKE-TESTS-PROOF": {
+      "expect": "green",
+      "reason": "Real heavy make entry verifies tests or rejects invalid/cancelled/budget-exhausted work.",
+      "greenSince": "2026-12-21"
+    },
+    "supervisors/GOAL-SUBAGENT-HEAVY-MAKE-TESTS-PROOF-TOKEN": {
+      "expect": "green",
+      "reason": "Real heavy make entry verifies tests or rejects invalid/cancelled/budget-exhausted work.",
+      "greenSince": "2026-12-21"
+    },
+    "supervisors/GOAL-SUBAGENT-HEAVY-MAKE-TESTS-PROOF-EMPTY": {
+      "expect": "green",
+      "reason": "Real heavy make entry verifies tests or rejects invalid/cancelled/budget-exhausted work.",
+      "greenSince": "2026-12-21"
+    },
+    "supervisors/GOAL-SUBAGENT-HEAVY-MAKE-TESTS-PROOF-TIMEOUT": {
+      "expect": "green",
+      "reason": "Real heavy make entry verifies tests or rejects invalid/cancelled/budget-exhausted work.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

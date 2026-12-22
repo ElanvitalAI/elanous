@@ -1,0 +1,72 @@
+import assert from 'node:assert/strict';
+import { healMeasurements } from '../../../kit/host-readiness/capability.js';
+import { fleetRoomReader, type RunningBody } from '../../../kit/gate-desk/placement.js';
+import { fleetStageRoom } from '../../../kit/stage-slots/live.js';
+import type { HostFact } from '../../../kit/resource-facts/types.js';
+import type { SimWorldScenario } from '../types.js';
+
+export type Edge = 'missions-running' | 'just-placed' | 'root-disk' | 'root-disk-low' | 'little-ram' | 'msb1-17-46' | 'closed-host' | 'many-settled' | 'root-disk-unknown';
+/** 12-22: a worker with eight missions had RAM and cores left and no seat, and no fixed server without a data disk could take a light body. */
+export function bodyCostScene(root: string, edge: Edge) {
+  const now = Date.now(), at = new Date(now).toISOString(), hourAgo = new Date(now - 3_600_000).toISOString();   // not-policy: unit conversion
+  const disk = edge.startsWith('root-disk');
+  const passed = ['base', 'work_tree', 'eln_version', 'git_identity', ...edge === 'root-disk' ? [] : ['codex', 'codex_mirror'], 'gh', 'gh_auth', 'mission_launch', 'impl_role', 'worker_identity',
+    'root_disk', 'root_scratch', 'repo_fresh', 'relay_status', 'brain_login', 'pty_spawn', 'unheld', 'tailnet_name', ...disk ? [] : ['data_disk']];
+  const readiness = { verdict: 'ready' as const, at, failed: [], repoLagH: 0, passed };
+  const f: HostFact = { host: 'worker-a', roles: ['hand'], paid: true, paidApproved: true, hq: false, health: 'healthy', priority: 0, ncpu: 32, load1: edge === 'missions-running' ? 14 : edge === 'msb1-17-46' ? 24.76 : 2,
+    loadAt: at, memAvailGb: edge === 'little-ram' ? 21 : edge === 'msb1-17-46' ? 327 : 60, diskFreeMb: edge === 'root-disk-unknown' ? null : (edge === 'root-disk-low' ? 23 : 105) * 1024, note: null, source: 'ledger', readiness,   // not-policy: scene facts
+    capability: healMeasurements(readiness, null), ...disk ? { tags: ['role:hand', 'billing:on-demand'] } : { preemptible: true } };
+  const room = fleetRoomReader(now, root, { facts: [f], evidence: [f], slots: null }, { event() {} }, true);
+  const ask = (body: 'subagent' | 'child-harness' | 'codex-mission', running: readonly RunningBody[]) => room(f.host, running.length, body, running);
+  const missions = (n: number, placedAt: string) => Array.from({ length: n }, () => ({ body: 'codex-mission' as const, at: placedAt }));
+
+  if (edge === 'missions-running') {
+    const eight = missions(8, hourAgo), light = ask('subagent', eight).left, heavy = ask('codex-mission', eight);   // not-policy: the 12-22 count
+    assert.ok(heavy.left > 0, `eight running missions leave RAM and cores for more: ${JSON.stringify(heavy)}`);
+    assert.ok(light >= heavy.left, `a light body fits wherever a mission does: ${light} against ${heavy.left}`);
+  }
+  if (edge === 'just-placed') {
+    const settled = ask('codex-mission', missions(3, hourAgo)).left, fresh = ask('codex-mission', missions(3, at)).left;   // not-policy: scene count
+    assert.ok(fresh < settled, `a mission placed just now is not in the measured RAM yet and is charged: ${fresh} against ${settled}`);
+  }
+  if (edge === 'msb1-17-46') {   // 32 cores at load 24.8, 327 GiB free, seven missions and one child harness: 4 more, and the stage cap must say so too
+    const running = [...missions(7, hourAgo), { body: 'child-harness' as const, at: hourAgo }];   // not-policy: the 17:46 count
+    const admission = ask('codex-mission', running);
+    assert.equal(admission.left, 4, JSON.stringify(admission));
+    assert.equal(fleetStageRoom([f], now, new Map([[f.host, running]]), running.length) - running.length, 4, 'the stage cap charges a running body once, as admission does');
+  }
+  if (edge === 'many-settled') {   // as many settled bodies as cores: what they cost is in the load and the RAM, their number closes nothing
+    const running = missions(f.ncpu!, hourAgo), light = ask('codex-mission', running);
+    assert.ok(light.left > 0, JSON.stringify(light));
+    assert.equal(fleetStageRoom([f], now, new Map([[f.host, running]]), running.length) - running.length, light.left);
+  }
+  if (edge === 'closed-host') {   // a host that takes no new work keeps its eight goals; they do not use up the room of the open one
+    const closed: HostFact = { ...f, host: 'worker-b', health: 'reserved' }, eight = missions(8, hourAgo);   // not-policy: scene count
+    const alone = fleetStageRoom([f], now, new Map(), 0);
+    assert.ok(alone > 0);
+    assert.equal(fleetStageRoom([f, closed], now, new Map([[closed.host, eight]]), eight.length) - eight.length, alone);
+    const twoGoals = [{ body: 'child-harness' as const, at: hourAgo }];
+    assert.equal(fleetStageRoom([f], now, new Map([[f.host, twoGoals]]), 4) - 4, ask('codex-mission', twoGoals).left, 'one batch of four goals takes one place, not four');   // not-policy: scene count
+  }
+  if (edge === 'little-ram') {   // 17:43: an idle 18-core server with 21 GiB free read «batch cap» although nothing ran on it
+    const none = ask('codex-mission', []);
+    assert.equal(none.left, 0);
+    assert.match(none.detail ?? '', /21 GiB free .* kept for a type check/, `the refusal names the short resource: ${JSON.stringify(none)}`);
+  }
+  if (disk) {
+    const light = ask('subagent', []), child = ask('child-harness', []);
+    if (edge === 'root-disk') {
+      assert.ok(light.left > 0 && child.left > 0, `a fixed server works from its root disk: ${JSON.stringify([light, child])}`);
+      assert.ok(light.left <= 17, 'the free root disk bounds how many: (105 - 20) / 5');   // not-policy: scene facts
+      assert.ok(fleetStageRoom([f], now, new Map(), 0) > 0, 'the stage cap opens for a server that takes child harnesses and no mission');
+    } else {
+      assert.deepEqual([light.left, child.left], [0, 0], 'a root disk near its floor, or one nobody measured, takes nothing');
+      assert.match(light.detail ?? '', edge === 'root-disk-low' ? /^23 GiB disk free/ : /^unknown GiB disk free/);
+    }
+  }
+}
+export const simWorldScenarios: readonly SimWorldScenario[] = (['missions-running', 'just-placed', 'root-disk', 'root-disk-low', 'little-ram', 'msb1-17-46', 'closed-host', 'many-settled', 'root-disk-unknown'] as const).map(edge => ({
+  id: edge === 'missions-running' ? 'GOAL-FLEET-ROOM-BY-BODY-COST-PROOF' : `FLEET-ROOM-BY-BODY-COST-${edge.toUpperCase()}`,
+  title: `Fleet room by the cost of the body: ${edge}`,
+  async run(ctx) { bodyCostScene(ctx.universeRoot, edge); return { ok: true }; },
+}));

@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-M5-UNION-USER-FACING-CARD-PROOF": {
+      "expect": "green",
+      "reason": "L1 One terminal PASS card with verified worker and host counts",
+      "greenSince": "2026-12-22"
+    },
+    "supervisors/M5-UNION-CARD-SINGLE-HOST": {
+      "expect": "green",
+      "reason": "L2 Single-host replies show capacity recovery",
+      "greenSince": "2026-12-22"
+    },
+    "supervisors/M5-UNION-CARD-STALE": {
+      "expect": "green",
+      "reason": "L2 Stale reply identifies the missing check and next action",
+      "greenSince": "2026-12-22"
+    }
+  }
+}

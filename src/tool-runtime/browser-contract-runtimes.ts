@@ -99,6 +99,12 @@ export async function runBrowserAction(
   configDir: () => string = getElanousConfigDir,
 ): Promise<ToolRunResult> {
   const requested = req.action;
+  if (requested === 'result') {
+    const ref = browserRunContext(args);
+    if (!ref) return { ok: false, code: 'bad-request', output: 'Supply a browser actor ID and run ID.' };
+    const { browserRunResultCard } = await import('../browser-world/run-result-card.js');
+    return { card: browserRunResultCard(new StepLedger(configDir(), parseWorldPolicy()), ref.run, ref.actorId) };
+  }
   if (requested === 'playbook-fact') {
     const site = playbookSite(args.url);
     if (!site || !validBrowserActorKey(args.actorId)) {
@@ -146,7 +152,7 @@ const SPECS: Record<BrowserContractToolName, LLMToolSpec> = {
     parameters: {
       type: 'object',
       properties: {
-        action: { type: 'string', enum: [...CONTRACT_ACTIONS, ...BROWSER_MODEL_STEPS, 'playbook-fact'], description: 'open/visit (url) · snapshot · screenshot · click (selector) · type (selector, text) · state · tabs · handoff (reason, prompt) · takeover · read-snapshot / judge-page / draft-form (goal) · playbook-fact (url, actorId)' },
+        action: { type: 'string', enum: [...CONTRACT_ACTIONS, ...BROWSER_MODEL_STEPS, 'playbook-fact', 'result'], description: 'open/visit (url) · snapshot · screenshot · click (selector) · type (selector, text) · state · tabs · handoff (reason, prompt) · takeover · read-snapshot / judge-page / draft-form (goal) · playbook-fact (url, actorId) · result (actorId, runId): completed run card with recipe, Weave and video draft actions' },
         need: { type: 'string', enum: Object.keys(policy.needs), description: `How the step must be done (default ${policy.defaultNeed}).` },
         body: { type: 'string', enum: Object.keys(policy.bodies), description: 'Force one browser (normally leave empty).' },
         url: { type: 'string' },

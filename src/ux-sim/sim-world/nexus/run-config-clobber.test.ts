@@ -2,10 +2,12 @@ import { expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { isInsideOpsRoot } from '../../../instance/test-write-guard.js';
 import { runSimWorlds } from '../kernel.js';
 
 test('NEXUS startup preserves member relay configuration across restart', async () => {
-  const stateRoot = mkdtempSync(join(tmpdir(), 'nexus-config-'));
+  const tempBase = isInsideOpsRoot(tmpdir()) ? '/tmp' : tmpdir();
+  const stateRoot = mkdtempSync(join(tempBase, 'nexus-config-'));
   const cell = 'NEXUS-RUN-CONFIG-CLOBBER';
   try {
     const summary = await runSimWorlds({

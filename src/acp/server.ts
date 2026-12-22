@@ -854,7 +854,7 @@ export interface AcpTurnContext {
    *  piggybacks on `agent_thought_chunk`). No-op when the client
    *  didn't advertise `elanous.ui.usage` in its ClientCapabilities. */
   pushUsage: (usage: {
-    provider?: 'anthropic' | 'openai';
+    provider?: 'anthropic' | 'openai' | 'acp:claude' | 'acp:agy';
     model?: string;
     /** 실제로 응답한 공급자(폴백이면 넘어간 쪽). */
     routeProvider?: string;

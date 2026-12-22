@@ -1,8 +1,10 @@
+import { brainTokenPath, installBrainToken } from './worker-local.js';
 import { spotScratch, releaseSpotScratch, spotRuntimePath } from './spot-heal.js';
 import { spawn } from 'node:child_process';
+import { terminateTree } from '../../shell-primitive/terminate-tree.js';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, rmSync } from 'node:fs';
 import { executeDetachedEnvelopeLocally, makePullReceiptUpload, type PregatePullEnvelope } from '../gate-desk/pull.js';
 import { gitText, bundleHash } from './spot-hq.js';
 import type { WorkerHooks } from './spot-fleet.js';
@@ -21,6 +23,21 @@ export async function receiveBundle(url: string, path: string, hash: string, sig
 
 export async function runAssignment(job: Assignment, signal: AbortSignal, post: (body: object) => Promise<void>, hooks?: WorkerHooks,
   get: BundleFetch = fetch) {
+  if (job.kind === 'browser') {
+    signal.throwIfAborted();
+    const { runLocalBrowserStep } = await import('../../cli/browser-door.js');
+    const reply = await runLocalBrowserStep(job.steps[0]);
+    signal.throwIfAborted();
+    return post({ receipt: { id: job.id, head: job.head,
+      steps: [{ rc: reply.ok === true ? 0 : 1, stdout: JSON.stringify(reply), stderr: '' }] } });
+  }
+  if (job.capsule === 'subagent') {
+    if (job.kind !== 'fleet-goal' || job.risk || !hooks?.subagent?.ready()) throw Error('Spot subagent dependencies unavailable');
+    signal.throwIfAborted();
+    const result = await hooks.subagent.run(job, signal, hooks);
+    signal.throwIfAborted();
+    return post(result);
+  }
   if (job.kind === 'review' && !job.bundle_url) {
     const { backend, prompt } = job.steps[0] as { backend: string; prompt: string };
     if (!job.brainToken || !hooks || !prompt || !backend) throw Error('Invalid review assignment');
@@ -60,11 +77,12 @@ export async function runAssignment(job: Assignment, signal: AbortSignal, post: 
 }
 
 // Review and test-shard steps are HQ-supplied argument vectors. No shell interpolation or worker GitHub credentials.
-async function runSteps(job: Assignment, signal: AbortSignal, get: BundleFetch, hooks?: WorkerHooks) {
+export async function runSteps(job: Assignment, signal: AbortSignal, get: BundleFetch, hooks?: WorkerHooks,
+  local = { scratch: spotScratch, tokenPath: brainTokenPath }) {
   const base = hooks?.base;
-  const dir = spotScratch();
+  const dir = local.scratch();
   const repo = join(dir, 'repo'), file = join(dir, 'source.bundle');
-  const token = '/run/elanous/brain-token';
+  const token = local.tokenPath();
   let installed = false;
   try {
     if (job.kind !== 'heal-recipe') {
@@ -74,10 +92,10 @@ async function runSteps(job: Assignment, signal: AbortSignal, get: BundleFetch, 
       if (gitText(repo, ['rev-parse', 'FETCH_HEAD']) !== job.head) throw Error('Unexpected spot head');
       gitText(repo, ['checkout', '--detach', job.head]);
     } else mkdirSync(repo);
-    const env: NodeJS.ProcessEnv = { HOME: homedir(), PATH: spotRuntimePath(), GIT_ALLOW_PROTOCOL: 'file', GIT_TERMINAL_PROMPT: '0' };
+    const env: Record<string, string | undefined> = { HOME: homedir(), USERPROFILE: process.env.USERPROFILE, LOCALAPPDATA: process.env.LOCALAPPDATA, SystemRoot: process.env.SystemRoot, PATH: spotRuntimePath(), GIT_ALLOW_PROTOCOL: 'file', GIT_TERMINAL_PROMPT: '0' };
     if (job.kind === 'review') {
       if (!base || !job.brainToken || !/^ebt_[a-f0-9]{64}$/.test(job.brainToken)) throw Error('Missing review brain');
-      writeFileSync(token, job.brainToken, { mode: 0o600, flag: 'wx' });
+      installBrainToken(job.brainToken, token);
       installed = true;
       env.ELANOUS_BRAIN_RELAY_URL = base + '/v1/spot/brain';
     }
@@ -87,12 +105,7 @@ async function runSteps(job: Assignment, signal: AbortSignal, get: BundleFetch, 
       const argv = (step as { argv: string[] }).argv;
       if (!Array.isArray(argv) || !argv[0] || !argv.every(arg => typeof arg === 'string')) throw Error('Invalid spot step');
       signal.throwIfAborted();
-      const child = spawn(argv[0], argv.slice(1), { cwd: repo, env, signal, stdio: ['ignore', 'pipe', 'pipe'] });
-      let stdout = '', stderr = '';
-      child.stdout.setEncoding('utf8').on('data', chunk => { stdout = (stdout + chunk).slice(-tail); });
-      child.stderr.setEncoding('utf8').on('data', chunk => { stderr = (stderr + chunk).slice(-tail); });
-      const rc = await new Promise<number>((resolve, reject) =>
-        child.once('error', reject).once('close', code => resolve(code ?? 1)));
+      const { rc, stdout, stderr } = await runArgv(argv, repo, env as NodeJS.ProcessEnv, signal, tail);
       steps.push({ rc, stdout, stderr });
       hooks?.step?.(rc);
       if (rc) break;
@@ -102,4 +115,22 @@ async function runSteps(job: Assignment, signal: AbortSignal, get: BundleFetch, 
     if (installed) rmSync(token, { force: true });
     releaseSpotScratch(dir);
   }
+}
+
+export async function runArgv(argv: string[], cwd: string, env: NodeJS.ProcessEnv, signal: AbortSignal, tail: number,
+  start = spawn, terminate = terminateTree) {
+  signal.throwIfAborted();
+  const child = start(argv[0]!, argv.slice(1), { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] });
+  let stdout = '', stderr = '', stopping: Promise<unknown> | undefined;
+  child.stdout!.setEncoding('utf8').on('data', chunk => { stdout = (stdout + chunk).slice(-tail); });
+  child.stderr!.setEncoding('utf8').on('data', chunk => { stderr = (stderr + chunk).slice(-tail); });
+  const stop = () => { stopping ??= terminate(child, { group: false, descendants: true }); };
+  try {
+    const done = new Promise<number>((resolve, reject) => child.once('error', reject).once('close', code => resolve(code ?? 1)));
+    signal.addEventListener('abort', stop, { once: true });
+    if (signal.aborted) stop();
+    const rc = await done;
+    await stopping;
+    return { rc: signal.aborted ? rc || 1 : rc, stdout, stderr };
+  } finally { signal.removeEventListener('abort', stop); }
 }

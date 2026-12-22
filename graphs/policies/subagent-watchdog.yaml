@@ -1,0 +1,9 @@
+# Tool-boundary supervision; timeouts include long implementation/test calls.
+repeat_calls: 5
+no_progress_ms: 900000
+poll_ms: 5000
+cancel_grace_ms: 10000
+output_bytes: 1048576
+heap_growth_bytes: 268435456
+max_restarts: 1
+checkpoint_chars: 2048

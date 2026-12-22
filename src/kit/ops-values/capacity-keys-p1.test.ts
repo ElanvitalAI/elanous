@@ -44,7 +44,7 @@ test('every P1 key (wildcards expanded) names a YAML value of its registered typ
       expect(at(doc, path)).toEqual({});
       continue;
     }
-    if (!path.includes('*')) { expect(`${k.pattern}:${typeof at(doc, path)}`).toBe(`${k.pattern}:${k.type === 'string' ? 'string' : 'number'}`); continue; }
+    if (!path.includes('*')) { expect(`${k.pattern}:${typeof at(doc, path)}`).toBe(`${k.pattern}:${k.type === 'string' ? 'string' : k.type === 'bool' ? 'boolean' : 'number'}`); continue; }
     const [head, tail] = path.split('.*') as [string, string];
     const kids = Object.entries((at(doc, head) ?? {}) as Record<string, unknown>).map(([, c]) => (tail ? at(c, tail.replace(/^\./, '')) : c)).filter(v => v !== undefined);
     expect(kids.length).toBeGreaterThan(0);

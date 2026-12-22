@@ -1,0 +1,40 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-RAIL-PLACE-ON-LAST-GOOD-VERSION-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A new version waits while no small goal is queued, takes one small batch, and becomes the default once that batch finishes a goal. A running batch keeps its version when the pointer moves. The host answers are synthetic."
+    },
+    "supervisors/GOAL-RAIL-PLACE-ON-LAST-GOOD-VERSION-NOTHING-PROVEN": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "No canary row has passed (12-22: 0 of 21). Placement goes on with the installed version, and without a version when the host cannot be read. The host answers are synthetic."
+    },
+    "supervisors/GOAL-RAIL-PLACE-ON-LAST-GOOD-VERSION-BROKEN-VERSION": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Two trial batches that finish nothing block the new version, a canary regression blocks at once, and the other work keeps running on the old version. The host answers are synthetic."
+    },
+    "supervisors/GOAL-RAIL-PLACE-ON-LAST-GOOD-VERSION-GATEWAY": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A gateway host carries its own version and is placed without a version choice. The host answers are synthetic."
+    },
+    "supervisors/GOAL-RAIL-PLACE-ON-LAST-GOOD-VERSION-NO-SMALL-GOAL": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "No goal that is easy to undo is queued. After the wait one ordinary goal tries the new version, another rail does not restart the wait, and the version becomes the default. The host answers are synthetic."
+    },
+    "supervisors/GOAL-RAIL-PLACE-ON-LAST-GOOD-VERSION-NOT-ITS-FAULT": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A quota limit, a full disk, a saturated relay and an unreachable host do not block the new version. When nothing could be tried, RELEASE and DIRECTOR are told once. The host answers are synthetic."
+    },
+    "supervisors/GOAL-RAIL-PLACE-ON-LAST-GOOD-VERSION-ONE-SLOW-BRAIN": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Two agy timeouts do not block the new version. It is tried with another brain, and only the same result blocks it. The host answers are synthetic."
+    }
+  }
+}

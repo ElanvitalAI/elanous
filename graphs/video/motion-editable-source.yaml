@@ -1,0 +1,16 @@
+# Input: a motion-project@1 JSON file with self-contained scene HTML and color tokens.
+# No review claim: the AV critic consumes the resulting master through perceive.av.
+graph_id: motion-editable-source
+version: 1
+entry_node: deliver
+terminal_nodes: [delivered, needs-human]
+nodes:
+  - node_id: deliver
+    kind: agent
+    recipe: motion-editable-deliver
+    max_visits: 1
+    contract: { inputs: [motion_project], tools: workspace-write, outputs: [motion_delivery, rendered_scenes, reused_scenes] }
+  - { node_id: delivered, kind: judge, recipe: terminal-delivered, max_visits: 1 }
+  - { node_id: needs-human, kind: judge, recipe: terminal-needs-human, max_visits: 1 }
+edges:
+  - { from: deliver, on: outcome, map: { ok: delivered, needs-human: needs-human } }

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FU-RECOVERY-0CC46467BCE1C4E24B0E-28": {
+      "expect": "green",
+      "reason": "A completed GREEN clears stale main only across a confirmed fast landing.",
+      "greenSince": "2026-12-22"
+    }
+  }
+}

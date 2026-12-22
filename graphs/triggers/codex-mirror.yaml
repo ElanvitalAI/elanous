@@ -27,11 +27,15 @@ loop:
     goal_deadline_min: 20
     max_attempts: 1
     backoff_sec: [60]
-entry_node: targets
+entry_node: relay-renew
 terminal_nodes: [done, failed]
 nodes:
+  # BRAIN-RELAY-LEASE-RENEW: hosts that borrow a subscription through the HQ relay keep their lease. Hosts = secret-lease-policy.json
+  # items.brain-relay.allowedHosts, nothing else. Runs before the codex push so a failed push cannot cost a host its relay.
+  - { node_id: relay-renew, kind: agent, recipe: 'cmd:codex-mirror-relay-renew', max_visits: 1 }
   - { node_id: targets, kind: agent, recipe: 'cmd:codex-mirror-targets', max_visits: 1 }
   - { node_id: push, kind: agent, recipe: 'cmd:codex-mirror-push', max_visits: 1 }
+  - { node_id: relay-verify, kind: judge, recipe: 'cmd:codex-mirror-relay-verify', max_visits: 1 }
   - { node_id: verify, kind: judge, recipe: 'cmd:codex-mirror-verify', max_visits: 1 }
   # autopsy (대표 12-05 16:21): every failed run → a classified row ⊕ a lesson in GUARDIAN's memory · the same class 3× in 7 days =
   # a policy-YAML candidate (graphs/loop-agents/guardian/nodes/organs.ts autopsyStep · knowhow.md «호스트 원장 절차»).
@@ -39,7 +43,9 @@ nodes:
   - { node_id: done, kind: gate, max_visits: 1 }
   - { node_id: failed, kind: gate, max_visits: 1 }
 edges:
-  - { from: targets, on: outcome, map: { ok: push, none: done, fail: autopsy, error: autopsy } }
+  - { from: relay-renew, on: outcome, map: { ok: targets, fail: targets, error: targets } }
+  - { from: targets, on: outcome, map: { ok: push, none: relay-verify, fail: autopsy, error: autopsy } }
   - { from: push, on: outcome, map: { ok: verify, fail: verify, error: autopsy } }
-  - { from: verify, on: outcome, map: { ok: done, fail: autopsy, error: autopsy } }
+  - { from: verify, on: outcome, map: { ok: relay-verify, fail: autopsy, error: autopsy } }
+  - { from: relay-verify, on: outcome, map: { ok: done, fail: autopsy, error: autopsy } }
   - { from: autopsy, on: outcome, map: { ok: failed, fail: failed, error: failed } }

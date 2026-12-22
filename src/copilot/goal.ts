@@ -11,6 +11,7 @@ import { parse as parseYaml } from 'yaml';
 import type { CopilotBodyId, CopilotCheck, CopilotPart, CopilotVia } from './events.js';
 import { COPILOT_BODIES } from './events.js';
 import { unsafePath } from './entry.js';
+import { compileFleetPattern } from './fleet-patterns.js';
 
 export const COPILOT_GOAL_GRAPH_PATH = resolve(import.meta.dir, '../../graphs/work/copilot-goal.yaml');
 export const COPILOT_GOAL_POLICY_PATH = resolve(import.meta.dir, '../../graphs/policies/copilot-goal.yaml');
@@ -189,6 +190,7 @@ export function planPrompt(goal: string, c: Clarified, world: WorldFacts, policy
   const system = [
     `Split the goal into 1–${policy.plan.maxParts} parts. Each part is done by one worker in the same folder. Answer with ONE JSON object only:`,
     '{"parts":[{"id":"p1","title":"...","kind":"<one of ' + policy.plan.kinds.join('|') + '>","brief":"<what to make, where, how it is checked>","dependsOn":[],"checks":["c1"]}]}',
+    'For map-reduce, competition, or validator work, also return fleet: {pattern: "map-reduce"|"competition"|"validator", finalizer: "<part id>"}. All other parts are independent workers with separate output files. The finalizer owns the final artifact checks. Validator uses exactly one producer and a separate validation part. Competition selects by the goal criteria, never by arrival order.',
     'Every done-when check id belongs to exactly one part. A part that needs another part\'s output names it in dependsOn. Prefer few parts.',
   ].join('\n');
   const user = [`Goal: ${goal}`, `Deliverable: ${c.deliverable}`, `Constraints: ${c.constraints.join(' · ') || '(none)'}`,
@@ -212,7 +214,7 @@ export function parsePlan(text: string): readonly CopilotPart[] | { readonly err
       checks: (Array.isArray(x.checks) ? x.checks : []).filter((d): d is string => typeof d === 'string'),
     });
   }
-  return parts;
+  return compileFleetPattern(parts, j.fleet);
 }
 
 /** Why a plan cannot run ([] = it can) ⊕ the dependency waves. */

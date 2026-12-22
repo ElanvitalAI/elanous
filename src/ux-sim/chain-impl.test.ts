@@ -183,6 +183,16 @@ describe.serial('SIM-CHAIN-IMPL production orchestrator path', () => {
     expect(valueAfter('--title')).toBe(orchestratorPrInput.title);
     expect(valueAfter('--body')).toBe(buildPrBody(resolve(import.meta.dir, '../..'), orchestratorPrInput.body));
     expect(result.run.review?.mustFix).toEqual(['SIM-CHAIN-IMPL repeated must-fix']);
-    expect(result.gh.calls.every((args) => args[0] === 'pr')).toBe(true);
+    // The PR census also reads open pulls through paginated REST (#28672).
+    const censusCalls = result.gh.calls.filter((args) => args[0] !== 'pr');
+    expect(censusCalls).not.toHaveLength(0);
+    for (const args of censusCalls) {
+      expect(args.slice(0, 2)).toEqual(['api', '--paginate']);
+      expect(args).toHaveLength(3); // No method/body flags: census requests are reads.
+      expect([
+        'repos/{owner}/{repo}/pulls?state=open&per_page=100',
+        `repos/{owner}/{repo}/pulls/${result.reused.number}/files?per_page=100`,
+      ]).toContain(args[2]);
+    }
   });
 });

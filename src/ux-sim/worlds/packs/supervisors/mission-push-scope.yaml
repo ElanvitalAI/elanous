@@ -1,0 +1,13 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: MISSION-PUSH-SCOPE-TEXT
+    module: src/ux-sim/sim-world/supervisors/mission-push-scope.ts
+  - id: MISSION-PUSH-SCOPE-OFF
+    module: src/ux-sim/sim-world/supervisors/mission-push-scope.ts
+  - id: MISSION-PUSH-SCOPE-OTHER-ADDRESS
+    module: src/ux-sim/sim-world/supervisors/mission-push-scope.ts
+  - id: MISSION-PUSH-SCOPE-OTHER-BRANCH
+    module: src/ux-sim/sim-world/supervisors/mission-push-scope.ts
+  - id: MISSION-PUSH-SCOPE-COUNT
+    module: src/ux-sim/sim-world/supervisors/mission-push-scope.ts

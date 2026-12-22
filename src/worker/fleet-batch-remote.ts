@@ -4,6 +4,8 @@ import { join } from 'node:path';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { fleetCheckoutScript, remoteHomePath, shellQuote, shipGoalText, type FleetConductorPolicy } from '../kit/fleet-conductor/index.js';
 import { loadCapacityPolicy } from '../kit/resource-facts/capacity.js';
+import { namedRelayPin } from '../kit/fleet-conductor/named-relay-pin.js';
+import { parseHqRelayRef } from '../llm/brain-relay/policy.js';
 import { capsuleLaunchEnv, liveCapsulePin, batchHostFromFact, loadFleetConductorPolicy, readLedger } from '../kit/fleet-conductor/graph-nodes.js';
 import { hostsByTag, newWorkHold, resourceFacts, type ResourceFacts } from '../kit/resource-facts/index.js';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
@@ -18,6 +20,7 @@ import { createResultSpill, defaultArtifactRoot, spilledEnvelope } from './fleet
 import { batchDispatchEnv } from './fleet-batch-run-record.js';
 import { hostPath } from './host-layout.js';
 import { readSpotBase, spotBase, spotForge, type SpotApp } from './spot-source.js';
+import { codeSliceBody, loadHeteroBodyContract } from '../kit/hetero-body/contract.js';
 import { isSpotHost } from '../kit/resource-facts/spot-host.js';
 import { isSpotFact } from '../kit/resource-facts/spot-fact.js';
 import { finishSpotImplementation, finishSpotRepair, sendRepairBundle, type ReadPr } from './spot-repair.js';
@@ -241,6 +244,7 @@ export interface LiveBatchRemoteSeams {
   readonly readPr?: ReadPr;
   readonly gh?: typeof import('../git-fs/gh-cli.js').runGhCliWithResult;
   readonly pin?: typeof liveCapsulePin;
+  readonly namedPin?: typeof namedRelayPin;
   readonly repoDir?: string;
   readonly inlineMaxBytes?: number;
   readonly artifactMaxBytes?: number;
@@ -251,6 +255,18 @@ const HOUR_MS = 3_600_000;
 
 const spawnSsh = (argv: readonly string[], signal?: AbortSignal): ChildProcessWithoutNullStreams =>
   spawn('ssh', [...argv], { stdio: ['pipe', 'pipe', 'pipe'], signal });
+
+const STDERR_REASON_CHARS = 500; // not-policy: display length of one failure line
+/**
+ * CAPSULE-DEATH-REASON: why a dead worker says it died. The last characters alone lose it: the shell prints the whole launch line after
+ * the error (`[1]+ Exit 1 ELANOUS_…`), and the summary is what names the owner (12-22: a missing relay read as «receipt-unparsed»).
+ */
+export function stderrReason(stderr: string): string {
+  const lines = stderr.trim().split('\n').filter(l => !/^\[\d+\][+-]?\s+(?:Exit|Done|Terminated|Killed|Aborted)\b/.test(l));
+  const at = lines.reduce((last, l, i) => /^(?:\w*Error|error|fatal|panic)\b.*:/.test(l.trim()) ? i : last, -1);
+  const text = lines.slice(Math.max(0, at)).join('\n').trim();
+  return at >= 0 ? text.slice(0, STDERR_REASON_CHARS) : text.slice(-STDERR_REASON_CHARS);
+}
 
 /** `dispatch.runId` = the HQ batch run id (fleet-cli `contract.run`) — carried to the worker with a fresh attempt id per run;
  *  the worker runs a dispatched batch here only with both signal and run id (FLEET-BATCH-REMOTE-PLACEMENT r2). */
@@ -334,7 +350,8 @@ git checkout -q --detach HEAD`;
     },
     async run(host, goal, signal, renewClaim) {
       // HQ owns the cell claim. The worker gets the goal without a second cell claim.
-      const { cellId: _cellId, ...payload } = goal;
+      const { cellId: _cellId, body: asked, ...payload } = goal;
+      let kind = '';
       // HQ harvest keeps the local commit on the worker for the caller's publication checks.
       const preemptible = spot(host);
       const body = resolveBatchGoalBody(goal, dispatch.bodyKinds);
@@ -344,7 +361,12 @@ git checkout -q --detach HEAD`;
       const env: Record<string, string> = {};
       let target: Awaited<ReturnType<typeof sendRepairBundle>> | undefined;
       try {
-        const base = dispatch.implementBase ?? (preemptible && dispatch.shipSpots && !goal.pr && body.ok && body.code
+        if (asked) {
+          kind = ` --kind ${codeSliceBody(loadHeteroBodyContract(), asked)}`;
+          // The slice is a commit on a branch, so the body needs a checkout whatever its verb is.
+          payload.isolationTags = [...new Set([...(goal.isolationTags ?? []), ...(goal.verb ? [`verb:${goal.verb}`] : []), 'kind:code'])];
+        }
+        const base = (goal.verb ? goal.base : undefined) ?? dispatch.implementBase ?? (preemptible && dispatch.shipSpots && !goal.pr && body.ok && body.code
           ? spotBase(dispatch.repo!, goal.base) : undefined);
         if (base) {
           if (!/^[a-f0-9]{40}$/.test(base)) throw Error('invalid implement base');
@@ -366,11 +388,14 @@ git checkout -q --detach HEAD`;
           // The child harness adds its own detached worktree at goal.base. Never move the shared HEAD.
           payload.base = base;
         }
+        // Only these two launches hand out HQ's session. Elsewhere the name needs a receipt that already carries it.
+        if (!policy && parseHqRelayRef(goal.brain) && goal.selectedBrain?.model !== goal.brain) throw Error(`${goal.brain} is not handed to this host by a plain batch`);
         if (policy) {
-          const pin = (seams.pin ?? liveCapsulePin)(policy, host, preemptible);
+          const pin = (seams.namedPin ?? namedRelayPin)(policy, host, preemptible, goal.brain) ?? (seams.pin ?? liveCapsulePin)(policy, host, preemptible);
           if (!pin.env && (preemptible || !pin.account)) throw new Error(pin.why);
           delete payload.brainEnv;
           delete payload.brainReceipt;
+          if (pin.ladder?.length) payload.brains = [...pin.ladder];
 
           if (goal.pr) {
             target = await sendRepairBundle(dispatch.repo!, goal.pr, read, policy, workerHeads.get(host),
@@ -398,7 +423,7 @@ git checkout -q --detach HEAD`;
         `IFS= read -r -t ${leaseTtlS} goal || exit 255`,
         'set -m',
         // This worker owns the attempt even if its measured room disappears after placement.
-        `${dispatchEnv} eln fleet batch --goals-file - --json <<< "$goal" &`,
+        `${dispatchEnv} eln fleet batch --goals-file - --json${kind} <<< "$goal" &`,
         'batch=$!',
         `while kill -0 "$batch" 2>/dev/null; do
           if ! IFS= read -r -t ${leaseTtlS} renewal; then
@@ -416,7 +441,7 @@ git checkout -q --detach HEAD`;
         artifactRoot: seams.artifactRoot ?? defaultArtifactRoot(batchResult.artifactDir) });
       const output = collectChild(child, null,
         { keepStdin: true,
-         timeoutMs: timeoutMs + leaseMs, capBytes: inlineMaxBytes, onStdout: (chunk) => spill.write(chunk) });
+         timeoutMs: Math.max(timeoutMs, (goal.timeoutMin ?? 0) * 60_000) + leaseMs, capBytes: inlineMaxBytes, onStdout: (chunk) => spill.write(chunk) });
       const beat = () => { if (!child.stdin.writableNeedDrain) child.stdin.write('\n'); };
       child.stdin.write(JSON.stringify([payload]) + '\n');
       let timer: ReturnType<typeof setTimeout>;
@@ -452,7 +477,7 @@ git checkout -q --detach HEAD`;
       } catch { /* missing or invalid worker receipt */ } finally {
         if (!kept) spill.discard();
       }
-      return failed(`worker batch exited ${result.code} without a valid receipt${result.stderr.trim() ? `: ${result.stderr.trim().slice(-500)}` : ''}`);
+      return failed(`worker batch exited ${result.code} without a valid receipt${result.stderr.trim() ? `: ${stderrReason(result.stderr)}` : ''}`);
     },
   };
 }

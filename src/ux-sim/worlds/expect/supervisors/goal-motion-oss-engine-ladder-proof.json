@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MOTION-OSS-ENGINE-LADDER-PROOF": {
+      "expect": "green",
+      "reason": "Synthetic requests at the live planner select MIT engines at zero cost; restricted licenses, missing consent and unavailable engines require human intervention. No renderer processes are started; process-lifecycle edges are not applicable.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

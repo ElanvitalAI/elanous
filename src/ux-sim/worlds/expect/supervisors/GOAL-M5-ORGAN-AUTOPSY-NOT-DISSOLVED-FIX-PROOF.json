@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-M5-ORGAN-AUTOPSY-NOT-DISSOLVED-FIX-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Rapid serial completions reach the last unit"
+    },
+    "supervisors/GOAL-M5-ORGAN-AUTOPSY-NOT-DISSOLVED-FIX-PROOF-BUSY": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Capacity loss after rapid completions preserves unfinished work at wall expiry"
+    },
+    "supervisors/GOAL-M5-ORGAN-AUTOPSY-NOT-DISSOLVED-FIX-PROOF-OWNER": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Repeated owner deferral cannot mask wall expiry"
+    },
+    "supervisors/GOAL-M5-ORGAN-AUTOPSY-NOT-DISSOLVED-FIX-PROOF-IDLE": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Repeated owner deferral cannot mask idle expiry"
+    }
+  }
+}

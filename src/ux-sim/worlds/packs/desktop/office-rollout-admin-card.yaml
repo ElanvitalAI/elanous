@@ -1,0 +1,18 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: GOAL-OFFICE-ROLLOUT-ADMIN-CARD-PROOF
+    module: src/ux-sim/sim-world/desktop/office-rollout-admin-card.ts
+    packages: [apps/pwa]
+  - id: OFFICE-ROLLOUT-EMPTY
+    module: src/ux-sim/sim-world/desktop/office-rollout-admin-card.ts
+    packages: [apps/pwa]
+  - id: OFFICE-ROLLOUT-UNREACHABLE
+    module: src/ux-sim/sim-world/desktop/office-rollout-admin-card.ts
+    packages: [apps/pwa]
+  - id: OFFICE-ROLLOUT-DOUBLE-TAP
+    module: src/ux-sim/sim-world/desktop/office-rollout-admin-card.ts
+    packages: [apps/pwa]
+  - id: OFFICE-ROLLOUT-ABORT
+    module: src/ux-sim/sim-world/desktop/office-rollout-admin-card.ts
+    packages: [apps/pwa]

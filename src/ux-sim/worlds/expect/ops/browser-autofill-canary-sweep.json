@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/BROWSER-AUTOFILL-CANARY-SWEEP": {
+      "expect": "green",
+      "reason": "Production autofill and scanner: five surfaces have zero findings; one injected motion frame is RED. Fake decoded frame transcripts do not establish OCR accuracy.",
+      "greenSince": "2026-12-22"
+    }
+  }
+}

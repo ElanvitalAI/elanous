@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MISSION-DELIVERABLE-KIND": {
+      "expect": "green",
+      "greenSince": "2026-12-22 MISSION-DELIVERABLE-KIND",
+      "reason": "With the same prompt, a mission declared code fails without a commit, a mission declared a document completes on its answer and fails without one, and a mission that names no kind keeps the one-turn commit rule and records that no kind was named."
+    }
+  }
+}

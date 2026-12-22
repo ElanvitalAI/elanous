@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-PREGATE-CEILING-FROM-DEMAND-V2-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "14 spots and queue 120 lift the ceiling to host room; an empty queue shrinks it; measured service time controls demand."
+    }
+  }
+}

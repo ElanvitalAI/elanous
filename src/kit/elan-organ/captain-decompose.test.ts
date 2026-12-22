@@ -220,3 +220,10 @@ test('number matches outrank word matches and byte budgets include Unicode and s
   expect(fallback.fallbackReason).toBe('section selection failed: byte budget too small');
   expect(fallback.lines[0]).toBe('# Intro');
 });
+
+test('captain preserves explicit slice files and refuses malformed inventories', () => {
+  const unit = { id: 'scoped', role: 'part', goal: 'Write a scratch note', files: ['docs/scratch/note.md'] };
+  const read = (u: unknown) => parseDecomposition(JSON.stringify({ units: [u] }), spec, [], policy, () => 'code', parseCheck);
+  expect(read(unit).units[0]?.files).toEqual(['docs/scratch/note.md']);
+  expect(read({ ...unit, files: [42] }).refused).toEqual(['unit scoped: files must be explicit paths']);
+});

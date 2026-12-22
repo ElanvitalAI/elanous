@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/M5-ORGAN-LIVE-STARTELAN": {
+      "expect": "green",
+      "reason": "Real institution driver starts one ELAN; persisted ledger verdict and graph trigger edges are checked.",
+      "greenSince": "2026-12-22"
+    }
+  }
+}

@@ -13,6 +13,9 @@ import { executeNextAction } from './actions.js';
 import type { Checklist } from '../release-loop/checklist.js';
 import { defaultPrFiles, prRepositoryFromUrl, productionGreenSweep, recordTaskAgentShadowMove, replayRemoteCardMoves, REMOTE_CARD_MOVE_PENDING, selectDeliveryCandidates, shadowJudgeInput } from './shadow.js';
 import type { RunLedgerEntry } from '../self-implement/run-ledger.js';
+import { knownGithubCaller } from '../../test/known-github-caller.js';
+
+knownGithubCaller();
 
 const job = (over: Partial<SupervisorJobResult> = {}): SupervisorJobResult =>
   ({ taskId: 't', feature: 'feature ask', status: 'done', ...over }) as SupervisorJobResult;

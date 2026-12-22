@@ -5,9 +5,11 @@
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { cardAssignments, cardKey, healOwnerlessCards } from '../immune/card-ownerless.js';
 import { pipelineBoard } from '../stage-capacity/live.js';
 import { loadLiaisonMap } from '../liaison/index.js';
 import { readTailRows } from '../pipeline-check/probes.js';
+import { waitDoors } from './waits.js';
 import { actedPrsSince, auditLanding, candidateRows, loadAuditPolicy, refusalRows, WINDOW_MS, type AuditPolicy, type AuditRow, type ObservedReceiver } from './index.js';
 
 export const auditPath = (stateRoot: string): string => join(stateRoot, 'elan', 'organs', 'op', 'landing-audit.jsonl');
@@ -92,13 +94,16 @@ export function runAudit(o: RunAuditOptions): AuditRow | { reason: string } {
   if (!existsSync(trainPath) && !existsSync(ledgerPath)) return { reason: 'ledger-absent' };
   const pipeline = pipelineBoard(o.stateRoot, o.nowMs);
   const tail = (p: string) => (existsSync(p) ? readTailRows(p, policy.tail_bytes) : []);
-  const trainRows = tail(trainPath); const ledgerRows = tail(ledgerPath);
+  const trainRows = tail(trainPath); let ledgerRows = tail(ledgerPath);
+  if (o.run) healOwnerlessCards(o.stateRoot, ledgerRows, o.nowMs, o.run, policy.act_timeout_ms);
+  const assigned = new Set(cardAssignments(o.stateRoot).map(r => r.key));
+  ledgerRows = ledgerRows.filter(r => r.event !== 'card' || !assigned.has(cardKey(r)));
   const { rows, excluded } = candidateRows(refusalRows(trainRows, ledgerRows, o.nowMs - WINDOW_MS(policy), o.nowMs + 1), trainRows, ledgerRows, policy);
   const map = loadLiaisonMap();
   const prev = readAudits(o.stateRoot);
   const lastAt = prev.length ? Date.parse(prev[prev.length - 1]!.at) : NaN;
   const audit = { pipeline, ...auditLanding({
-    rows, excluded, prev, nowMs: o.nowMs, policy,
+    rows, excluded, waits: waitDoors([...trainRows, ...ledgerRows], o.nowMs, WINDOW_MS(policy), policy.waits), prev, nowMs: o.nowMs, policy,
     observed: observeLedgerReceivers(o.stateRoot, o.nowMs, policy.window_min, policy.tail_bytes),
     ...(Number.isFinite(lastAt) ? { actedPrs: actedPrsSince(trainRows, ledgerRows, lastAt) } : {}),
     upOf: a => map?.actors.get(a)?.up ?? null,

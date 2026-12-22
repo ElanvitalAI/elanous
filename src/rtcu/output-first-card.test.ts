@@ -57,3 +57,15 @@ test('the request opens no execution mode (dry-run until RTCU-NATIVE-SCREEN-LEDG
   await runOutputFirstCard({ say: 'x', app: 'Pages', irreversible: ['submit'] }, ref, { provider, focus: still });
   expect(seen).toEqual({ goal: 'x', target_app: 'Pages', irreversible: ['submit'] });
 });
+
+test('layer counts preserve all four layers and discard malformed or unrelated evidence', async () => {
+  const counts = { api: 2, dom: 3, a11y: 4, screen: 1 };
+  const run = (layerCounts: unknown) => runOutputFirstCard({ say: 'save', app: 'Notes' }, ref,
+    { provider: reply('done', { layerCounts }), focus: still });
+  const card = await run({ ...counts, privateData: 'do not copy' });
+  expect(card.evidence.layerCounts).toEqual(counts);
+  expect(renderOutputCard(card)).toContain('api 2 · dom 3 · a11y 4 · screen 1');
+  for (const value of [null, {}, { ...counts, api: -1 }, { ...counts, screen: 1.5 }, { ...counts, dom: '3' }]) {
+    expect((await run(value)).evidence.layerCounts).toBeUndefined();
+  }
+});

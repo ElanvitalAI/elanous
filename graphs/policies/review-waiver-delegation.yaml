@@ -196,7 +196,7 @@ run:
   lock_stale_min: 90
   # REVIEW-WAIVER-OWN-TICK (대표 12-06): the waiver's own trigger (graphs/triggers/review-waiver.yaml · its max_wait_min mirrors this ·
   # contract test) — no longer once per land tick (~35 min on 12-06).
-  tick_every_min: 5
+  tick_every_min: 15
   # No completed run for this long → one channel line on loop:train-manager (KPI review_waiver_decision_age_min · the absent
   # trigger graphs/triggers/review-waiver-stale-absent.yaml within_min mirrors this · contract test).
   stale_alarm_min: 30

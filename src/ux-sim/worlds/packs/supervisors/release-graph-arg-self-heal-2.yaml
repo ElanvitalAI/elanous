@@ -1,0 +1,31 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: RELEASE-HEAL-2-BUDGET
+    module: src/ux-sim/sim-world/supervisors/GOAL-RELEASE-GRAPH-ARG-SELF-HEAL-2-PROOF.ts
+  - id: RELEASE-HEAL-2-NETWORK
+    module: src/ux-sim/sim-world/supervisors/GOAL-RELEASE-GRAPH-ARG-SELF-HEAL-2-PROOF.ts
+  - id: RELEASE-HEAL-2-LOCK
+    module: src/ux-sim/sim-world/supervisors/GOAL-RELEASE-GRAPH-ARG-SELF-HEAL-2-PROOF.ts
+  - id: RELEASE-HEAL-2-DIRTY-RAIL
+    module: src/ux-sim/sim-world/supervisors/GOAL-RELEASE-GRAPH-ARG-SELF-HEAL-2-PROOF.ts
+  - id: RELEASE-HEAL-2-REMOTE-DIRTY
+    module: src/ux-sim/sim-world/supervisors/GOAL-RELEASE-GRAPH-ARG-SELF-HEAL-2-PROOF.ts
+  - id: RELEASE-HEAL-2-CONFLICT
+    module: src/ux-sim/sim-world/supervisors/GOAL-RELEASE-GRAPH-ARG-SELF-HEAL-2-PROOF.ts
+  - id: RELEASE-HEAL-2-TRAILER
+    module: src/ux-sim/sim-world/supervisors/GOAL-RELEASE-GRAPH-ARG-SELF-HEAL-2-PROOF.ts
+  - id: RELEASE-HEAL-2-HOST
+    module: src/ux-sim/sim-world/supervisors/GOAL-RELEASE-GRAPH-ARG-SELF-HEAL-2-PROOF.ts
+  - id: GOAL-RELEASE-GRAPH-ARG-SELF-HEAL-2-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-RELEASE-GRAPH-ARG-SELF-HEAL-2-PROOF.ts
+  - id: RELEASE-HEAL-2-EXHAUSTED
+    module: src/ux-sim/sim-world/supervisors/GOAL-RELEASE-GRAPH-ARG-SELF-HEAL-2-PROOF.ts
+  - id: RELEASE-HEAL-2-STALL
+    module: src/ux-sim/sim-world/supervisors/GOAL-RELEASE-GRAPH-ARG-SELF-HEAL-2-PROOF.ts
+  - id: RELEASE-HEAL-2-SECURITY
+    module: src/ux-sim/sim-world/supervisors/GOAL-RELEASE-GRAPH-ARG-SELF-HEAL-2-PROOF.ts
+  - id: RELEASE-HEAL-2-NOTIFY-RETRY
+    module: src/ux-sim/sim-world/supervisors/GOAL-RELEASE-GRAPH-ARG-SELF-HEAL-2-PROOF.ts
+  - id: RELEASE-HEAL-2-GATE
+    module: src/ux-sim/sim-world/supervisors/GOAL-RELEASE-GRAPH-ARG-SELF-HEAL-2-PROOF.ts

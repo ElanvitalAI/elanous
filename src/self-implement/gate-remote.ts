@@ -7,6 +7,7 @@ import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { parse as parseYaml } from 'yaml';
 import { availableParallelism, loadavg } from 'node:os';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { overMemory } from '../land-graph/check-box.js';
 import { debug } from '../debug/log.js';
 import { scenePackageInstallLine } from '../ux-sim/sim-world/scene-packages.js';
 import { SPAWN_SYNC_MAX_BUFFER } from '../util/spawn-sync-output.js';
@@ -369,6 +370,34 @@ function normalizeRepositoryIdentity(raw: string): string | undefined {
     return `${url.protocol.toLowerCase()}//${url.host.toLowerCase()}${url.pathname}`.replace(/\.git$/i, '').replace(/\/$/, '');
   } catch { return undefined; }
 }
+/** Resolve from this checkout only: never inherit a host-wide GH_REPO. */
+function remoteRepositoryIdentity(repo: string, runner: GateRemoteRunner): string | undefined {
+  const read = (cwd: string, key: string) => {
+    const r = runner.local('git', ['config', '--get', key], cwd);
+    return r.rc === 0 ? r.stdout.trim() : '';
+  };
+  const origin = read(repo, 'remote.origin.url');
+  const direct = normalizeRepositoryIdentity(origin);
+  if (githubRepository(direct)) return direct;
+  const upstream = normalizeRepositoryIdentity(read(repo, 'remote.upstream.url'));
+  if (githubRepository(upstream)) return upstream;
+  // A submitter may itself be a mirror checkout. Read that mirror's recorded origin,
+  // bounded to one hop; do not follow arbitrary URL transports or a global singleton.
+  if (origin && (isAbsolute(origin) || origin.startsWith('.'))) {
+    const recorded = normalizeRepositoryIdentity(read(resolve(repo, origin), 'remote.origin.url'));
+    if (githubRepository(recorded)) return recorded;
+  }
+  return direct;
+}
+
+function githubRepository(identity?: string): string | undefined {
+  if (!identity) return undefined;
+  try {
+    const url = new URL(identity.includes('://') ? identity : `https://${identity}`);
+    const slug = url.pathname.slice(1);
+    return url.hostname === 'github.com' && /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(slug) ? slug : undefined;
+  } catch { return undefined; }
+}
 const INFRA = '__GATE_REMOTE_INFRA=';
 const RC = '__GATE_REMOTE_RC=';
 export const PUSH_TIMEOUT_MS = 10 * 60_000;
@@ -382,6 +411,8 @@ export interface RemoteRunOptions {
   repo: string;
   host: string;
   mirror: string;
+  /** GitHub-reading jobs fail before dispatch if their canonical identity is missing. */
+  requireRepositoryIdentity?: boolean;
   /** Exact local commit to run instead of HEAD; permits a dirty worktree. */
   commit?: string;
   /** argv run from the remote checkout root, e.g. ['bun', 'bin/elanous.mjs', 'self', 'gate', ...]; a function receives
@@ -420,6 +451,8 @@ export function remoteScript(input: { mirror: string; commit: string; fetchShas:
     return [`cat > "$W/payload-${i}" <<'${delimiter}' || infra payload`, file.content.replace(/\n$/, ''), delimiter];
   });
   const payloadEnv = payloads.map((file, i) => `${file.env}="$W/payload-${i}" `).join('');
+  const ghRepo = githubRepository(input.repositoryIdentity);
+  const ghRepoEnv = ghRepo ? `GH_REPO=${quote(ghRepo)} ` : '';
   const repositoryIdentityEnv = input.repositoryIdentity ? `ELANOUS_GATE_REPOSITORY_IDENTITY=${quote(input.repositoryIdentity)} ` : '';
   // One brace group: sh parses the whole script off stdin before running anything, so no child can swallow the rest of it.
   // The work itself is written to "$W/run.sh" and runs under a host slot lock.
@@ -474,7 +507,7 @@ export function remoteScript(input: { mirror: string; commit: string; fetchShas:
     ...(input.installPackages ?? []).map(scenePackageInstallLine),
     // A scratch universe: the remote run never touches the host's operational ~/.elanous state.
     'mkdir -p "$W/state" || infra scratch',
-    `${payloadEnv}${repositoryIdentityEnv}ELANOUS_STATE_DIR="$W/state" ELANOUS_GATE_REMOTE_CHILD=1 ${input.argv.map(quote).join(' ')} </dev/null`,
+    `${payloadEnv}${ghRepoEnv}${repositoryIdentityEnv}ELANOUS_STATE_DIR="$W/state" ELANOUS_GATE_REMOTE_CHILD=1 ${input.argv.map(quote).join(' ')} </dev/null`,
     // The marker always starts on its own line, whatever the tool's stderr ended with; the parser strips that newline.
     `rc=$?; printf '\\n%s%s\\n' '${RC}' "$rc" >&2`,
     'exit 0',
@@ -603,8 +636,9 @@ export function prepareRemoteRun(opts: RemoteRunOptions, runner: GateRemoteRunne
     resolved.set(ref, sha);
   }
   const extra = [...resolved.values()];
-  const origin = runner.local('git', ['config', '--get', 'remote.origin.url'], opts.repo);
-  const repositoryIdentity = origin.rc === 0 ? normalizeRepositoryIdentity(origin.stdout) : undefined;
+  const repositoryIdentity = remoteRepositoryIdentity(opts.repo, runner);
+  if (opts.requireRepositoryIdentity && !githubRepository(repositoryIdentity))
+    return { kind: 'infra', reason: 'repository-identity-missing', stage: 'prepare' };
   let argv: string[];
   try {
     argv = typeof opts.argv === 'function' ? opts.argv((ref) => {
@@ -640,6 +674,9 @@ export function decodeRemoteRun(run: SshResult, commit: string, host: string, ms
   kept.push(rawStderr.subarray(previous));
   const stderrBytes = Buffer.concat(kept);
   const stderrText = stderrBytes.toString('utf8');
+  // CHECK-MEMORY-BOX: a check that went over its memory measured nothing, even when a verdict was already printed.
+  const over = overMemory(stderrText);
+  if (over && run.rc === 125) return { kind: 'infra', stage: 'memory', rc: run.rc, stderr: stderrText, reason: over };
   const marker = stderrBytes.lastIndexOf(Buffer.from(`\n${RC}`));
   // Busy (98) and setup failure (97) are the script's own exits, each with its marker as the last stderr line. A completed
   // run exits 0 after the rc marker, and its stderr belongs to the tool — never scanned for markers.
@@ -805,7 +842,7 @@ function defaultAllocMeter(): GateAllocMeter {
   };
 }
 
-type RemotePurpose = 'tsc' | 'pregate' | 'full-gate' | 'test-run';
+type RemotePurpose = 'tsc' | 'pregate' | 'full-gate' | 'test-run' | 'hand-placement';
 
 /** Policy and built-in rows can supplement a ledger host, never create a remote target. */
 export function ledgerRemoteHosts(purpose: RemotePurpose): string[] {

@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-BROWSER-SCENE-E-EXT-INSTALL-PROOF": {
+      "expect": "green",
+      "reason": "One store-menu interaction includes explicit permission approval before install, then checks timing, persistence, feedback, permission support and popup action. Synthetic network/Electron; real unzip and filesystem. Popup mutation makes every scene red.",
+      "greenSince": "2026-12-21"
+    },
+    "supervisors/GOAL-BROWSER-SCENE-E-EXT-INSTALL-PROOF-CANCEL-RETRY": {
+      "expect": "green",
+      "reason": "L2: synthetic review cancel at the real store-menu entry leaves no installed or staged extension; retry requires reviewed permission approval and passes all Scene E checks. Popup mutation makes this scene red.",
+      "greenSince": "2026-12-21"
+    },
+    "supervisors/GOAL-BROWSER-SCENE-E-EXT-INSTALL-PROOF-ERROR-RETRY": {
+      "expect": "green",
+      "reason": "L2: synthetic review error at the real store-menu entry leaves no installed or staged extension; retry requires reviewed permission approval and passes all Scene E checks. Popup mutation makes this scene red.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

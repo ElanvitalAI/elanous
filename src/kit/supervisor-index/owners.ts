@@ -189,7 +189,9 @@ export function accountability(repoRoot: string): Accountability {
   const kpis: KpiRow[] = [...declared.keys()].sort().map(k => ({ kpi: k, declaredBy: [...declared.get(k)!].sort(), owners: [...(owners.get(k) ?? [])].sort() }));
   const hasOverlappingOwners = (ownerIds: readonly string[]): boolean => {
     if (ownerIds.length <= 1) return false;
-    const spaces = ownerIds.map(id => byId.get(id)?.space ?? null);
+    // RNR-LEDGER-SYNC-TC-SPACE (#48153): the space is the declared exception, else the one derived from liaison-map `up:` — the same
+    // rule loopMembership reads (the derived value is no longer written in agent.yaml).
+    const spaces = ownerIds.map(id => { const a = byId.get(id); return a ? a.space ?? upSpace(a, agents) : null; });
     // Pairwise-disjoint space-scoped coordinator instances (e.g. MK/TC/UX super-agents) each own their space exclusively.
     return !(spaces.every(Boolean) && new Set(spaces).size === spaces.length);
   };

@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/GOAL-CAPSULE-FOLDER-CONTRACT-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Three overlapping verb:make bodies get pairwise-disjoint absolute folders under the state root and the capsule worktree root, each marker stays in its own folder, the base checkout stays clean and no worktree folder is left."
+    },
+    "fleet/CAPSULE-FOLDER-CONTRACT-ESCAPE": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A body writing ../escape.txt leaves an untracked file in the capsule root that no report names today — pinned as-is so a fix can flip the row."
+    }
+  }
+}

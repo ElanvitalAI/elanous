@@ -1,0 +1,39 @@
+schema: 1
+world: browser
+scenarios:
+  - id: BROWSER-CAPTURE-MASK-REINSERTED-KEY
+    module: src/ux-sim/sim-world/browser/BROWSER-CAPTURE-MASK-REINSERTED-KEY.ts
+    packages: [apps/desktop]
+  - id: BROWSER-CAPTURE-MASK-REINSERTED-KEY-edge-prefix
+    module: src/ux-sim/sim-world/browser/BROWSER-CAPTURE-MASK-REINSERTED-KEY.ts
+    packages: [apps/desktop]
+  - id: BROWSER-CAPTURE-MASK-REINSERTED-KEY-edge-nav
+    module: src/ux-sim/sim-world/browser/BROWSER-CAPTURE-MASK-REINSERTED-KEY.ts
+    packages: [apps/desktop]
+  - id: BROWSER-CAPTURE-MASK-REINSERTED-KEY-edge-replace-text
+    module: src/ux-sim/sim-world/browser/BROWSER-CAPTURE-MASK-REINSERTED-KEY.ts
+    packages: [apps/desktop]
+  - id: BROWSER-CAPTURE-MASK-REINSERTED-KEY-edge-after-success
+    module: src/ux-sim/sim-world/browser/BROWSER-CAPTURE-MASK-REINSERTED-KEY.ts
+    packages: [apps/desktop]
+  - id: BROWSER-CAPTURE-MASK-REINSERTED-KEY-edge-expiry
+    module: src/ux-sim/sim-world/browser/BROWSER-CAPTURE-MASK-REINSERTED-KEY.ts
+    packages: [apps/desktop]
+  - id: BROWSER-CAPTURE-MASK-REINSERTED-KEY-edge-pushstate
+    module: src/ux-sim/sim-world/browser/BROWSER-CAPTURE-MASK-REINSERTED-KEY.ts
+    packages: [apps/desktop]
+  - id: BROWSER-CAPTURE-MASK-REINSERTED-KEY-edge-pushstate-return
+    module: src/ux-sim/sim-world/browser/BROWSER-CAPTURE-MASK-REINSERTED-KEY.ts
+    packages: [apps/desktop]
+  - id: BROWSER-CAPTURE-MASK-REINSERTED-KEY-edge-retry-expiry
+    module: src/ux-sim/sim-world/browser/BROWSER-CAPTURE-MASK-REINSERTED-KEY.ts
+    packages: [apps/desktop]
+  - id: BROWSER-CAPTURE-MASK-REINSERTED-KEY-edge-words-around
+    module: src/ux-sim/sim-world/browser/BROWSER-CAPTURE-MASK-REINSERTED-KEY.ts
+    packages: [apps/desktop]
+  - id: BROWSER-CAPTURE-MASK-REINSERTED-KEY-edge-clean-failed
+    module: src/ux-sim/sim-world/browser/BROWSER-CAPTURE-MASK-REINSERTED-KEY.ts
+    packages: [apps/desktop]
+  - id: BROWSER-CAPTURE-MASK-REINSERTED-KEY-edge-clean-then-write-failed
+    module: src/ux-sim/sim-world/browser/BROWSER-CAPTURE-MASK-REINSERTED-KEY.ts
+    packages: [apps/desktop]

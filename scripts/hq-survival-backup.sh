@@ -20,6 +20,9 @@ while [ $# -gt 0 ]; do
 done
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if [ "$CMD" = t1 ] && [ "${HQ_BACKUP_SUPERVISED:-0}" != 1 ]; then
+  exec bun "$SCRIPT_DIR/hq-mirror-recovery.ts" --copy "$EVENT"
+fi
 GRAPH_RESOLVER="${HQ_BACKUP_GRAPH_RESOLVER:-$SCRIPT_DIR/hq-survival-backup-graph.ts}"
 GRAPH_FILE="${HQ_BACKUP_GRAPH_FILE:-}"
 
@@ -74,7 +77,8 @@ resolve_graph_targets || {
   echo "failed to resolve backup targets from guardian graph resolver: $GRAPH_RESOLVER" >&2
   exit 1
 }
-PEER="${HQ_BACKUP_PEER:-$GRAPH_PEER}"
+PEER="${HQ_BACKUP_PEER:-$(cat "$STATE/mirror.peer" 2>/dev/null)}"
+PEER="${PEER:-$GRAPH_PEER}"
 
 PRUNE_EX=()
 for _seg in $GRAPH_PRUNE_SEGMENTS; do
@@ -95,9 +99,28 @@ STANDBY_TOOL_EX=(
   --exclude='*.key' --exclude='*.pem' --exclude='*.env' --exclude='*.log'
 )
 
-TS="${HQ_BACKUP_TAG:-$(date +%Y%m%d-%H%M%S)-$$}"
+TS="${HQ_BACKUP_TAG:-$(TZ=Asia/Seoul date +%Y%m%d-%H%M%S)-$$}"
 NOW=$(date +%s)
 T0=$NOW
+# One writer across scheduled and recovery copies; a killed copier leaves resumable data.
+if [[ "$CMD" =~ ^(t1|t2|full)$ ]]; then
+  mkdir -p "$STATE"
+  if ! mkdir "$STATE/copy.lock" 2>/dev/null; then
+    owner=$(cat "$STATE/copy.lock/pid" 2>/dev/null)
+    [ -n "$owner" ] && ! kill -0 "$owner" 2>/dev/null || exit 75
+    rm -rf "$STATE/copy.lock"
+    mkdir "$STATE/copy.lock" 2>/dev/null || exit 75
+  fi
+  echo $$ > "$STATE/copy.lock/pid"
+  trap 'rm -rf "$STATE/copy.lock"' EXIT
+fi
+read -r COPY_NICE COPY_IDLE < <(bun "$SCRIPT_DIR/hq-mirror-recovery.ts")
+rsync() {
+  local priority=()
+  command -v nice >/dev/null && priority+=(nice -n "$COPY_NICE")
+  command -v ionice >/dev/null && priority+=(ionice -c 3)
+  "${priority[@]}" "$(type -P rsync)" --partial --timeout="$COPY_IDLE" "$@"
+}
 SSH="ssh -o BatchMode=yes -o ConnectTimeout=10"
 mkdir -p "$(dirname "$LEDGER")" "$WORK" "$STATE"
 [ -f "$LEDGER" ] || printf 'ts\tcmd\tmode\tresult\tseconds\tdbs_ok\tdetail\n' > "$LEDGER"
@@ -167,6 +190,9 @@ stage_files() {
   ) > "$out_abs/.paths" || return 1
   [ -s "$out_abs/.paths" ] || return 0
   (cd "$SRC" && rsync -a --relative ${PRUNE_EX[@]+"${PRUNE_EX[@]}"} "${SECRET_EX[@]}" $(cat "$out_abs/.paths") "$out_abs/elanous/") 2>>"$out_abs/.err"
+  local rc=$?
+  [ "$rc" -ne 24 ] || rc=0 # a live file (lock, queue row) vanished during the copy; the rest is whole
+  return "$rc"
 }
 
 stage_redacted_config() {
@@ -205,8 +231,9 @@ stage_standby_tools() {
 
 push_tier_local() {
   local tier="$1" stage="$2"
-  mkdir -p "$RROOT/$tier/$TS" || return 1
-  rsync -a --exclude='.paths' --exclude='.err' --exclude='.standby-tools' "$stage/" "$RROOT/$tier/$TS/" || return 1
+  mkdir -p "$RROOT/$tier/.incoming" || return 1
+  rsync -a --delete --exclude='.paths' --exclude='.err' --exclude='.standby-tools' "$stage/" "$RROOT/$tier/.incoming/" || return 1
+  mv "$RROOT/$tier/.incoming" "$RROOT/$tier/$TS" || return 1
   (cd "$RROOT/$tier" && ln -sfn "$TS" latest && ln -sfn "$tier/$TS" "../latest-$tier")
 }
 
@@ -219,18 +246,17 @@ push_tier_remote() {
   local tier="$1" stage="$2" prev ld="" remote_tier remote_dest
   [ -n "$PEER" ] || { echo "HQ_BACKUP_PEER is required when HQ_BACKUP_LOCAL_MODE=0" >&2; return 1; }
   remote_tier=$(remote_quote "$RROOT/$tier")
-  remote_dest=$(remote_quote "$RROOT/$tier/$TS/")
+  remote_dest=$(remote_quote "$RROOT/$tier/.incoming/")
   prev=$($SSH "$PEER" "mkdir -p -- $remote_tier && (readlink $remote_tier/latest 2>/dev/null || :)") || return 1
   [ -n "$prev" ] && ld="--link-dest=../$prev"
   # Quote for the peer's shell and disable newer rsync's additional escaping.
-  RSYNC_OLD_ARGS=1 rsync -a -e "$SSH" $ld --exclude='.paths' --exclude='.err' --exclude='.standby-tools' "$stage/" "$PEER:$remote_dest" 2>>"$stage/.err" || return 1
-  $SSH "$PEER" "cd -- $remote_tier && ln -sfn -- $(remote_quote "$TS") latest && ln -sfn -- $(remote_quote "$tier/$TS") '../latest-$tier'"
+  RSYNC_OLD_ARGS=1 rsync -a --delete --rsync-path="nice -n $COPY_NICE sh -c 'if command -v ionice >/dev/null; then exec ionice -c 3 rsync \"\$@\"; else exec rsync \"\$@\"; fi' sh" -e "$SSH" $ld --exclude='.paths' --exclude='.err' --exclude='.standby-tools' "$stage/" "$PEER:$remote_dest" 2>>"$stage/.err" || return 1
+  $SSH "$PEER" "cd -- $remote_tier && mv .incoming $(remote_quote "$TS") && ln -sfn -- $(remote_quote "$TS") latest && ln -sfn -- $(remote_quote "$tier/$TS") '../latest-$tier'"
 }
 
 apply_mirror_body() {
   local tag="$1" base_root="$2" mirror_dir="$3" standby_seat_state="${4:-}"
-  local next_dir="${mirror_dir}.new-${tag}"
-  rm -rf "$next_dir"
+  local next_dir="${mirror_dir}.incoming"
   mkdir -p "$next_dir"
   # Skip symlinks entirely: the promotion mirror must contain only real files and directories.
   if [ -d "$base_root/t2/latest/elanous" ]; then
@@ -239,6 +265,11 @@ apply_mirror_body() {
   if [ -d "$base_root/t1/latest/elanous" ]; then
     rsync -a --no-links "$base_root/t1/latest/elanous/" "$next_dir/" || return 1
   fi
+  # An interrupted generation may contain files since removed from both source tiers.
+  while IFS= read -r -d '' stale; do
+    rel="${stale#"$next_dir/"}"
+    [ -f "$base_root/t1/latest/elanous/$rel" ] || [ -f "$base_root/t2/latest/elanous/$rel" ] || rm -f "$stale"
+  done < <(find "$next_dir" -type f -print0)
   if command -v zstd >/dev/null 2>&1; then
     find "$next_dir" -name '*.zst' -exec zstd -d -q -f --rm {} \;
   fi
@@ -247,10 +278,11 @@ apply_mirror_body() {
     n=$((n + 1))
     if sqlite_quick_check "$next_dir/$f"; then
       ok=$((ok + 1))
+    else
+      echo "damaged database: $f" >&2
     fi
   done
   if [ "$ok" -eq "$n" ]; then
-    printf '%s %s\n' "$(date +%s)" "$tag" > "$next_dir/.mirror-applied"
     if [ -d "$base_root/t2/latest/seat-state" ]; then
       mkdir -p "$next_dir/seat-state-tools"
       rsync -a --no-links "${STANDBY_TOOL_EX[@]}" "$base_root/t2/latest/seat-state/" "$next_dir/seat-state-tools/" || return 1
@@ -259,9 +291,10 @@ apply_mirror_body() {
         rsync -a --backup --suffix=.pre-hqmove "${STANDBY_TOOL_EX[@]}" "$base_root/t2/latest/seat-state/" "$standby_seat_state/"
       fi
     fi
-    [ -d "$mirror_dir" ] && mv "$mirror_dir" "${mirror_dir}.old-${tag}"
-    mv "$next_dir" "$mirror_dir"
-    rm -rf "${mirror_dir}.old-${tag}"
+    if [ -d "$mirror_dir" ]; then mv "$mirror_dir" "${mirror_dir}.old-${tag}" || return 1; fi
+    printf '%s %s\n' "$(date +%s)" "$tag" > "$next_dir/.mirror-applied"
+    mv "$next_dir" "$mirror_dir" || return 1
+    # Keep the previous complete mirror; interrupted copies never replace it.
     echo "mirror=applied dbs=$ok/$n"
   else
     rm -rf "$next_dir"
@@ -276,41 +309,12 @@ apply_mirror() {
   else
     [ -n "$PEER" ] || { echo "mirror=REFUSED(no-peer)"; return 1; }
     {
-      declare -f bun_sqlite sqlite_quick_check
+      declare -f bun_sqlite sqlite_quick_check rsync apply_mirror_body
+      declare -p STANDBY_TOOL_EX COPY_NICE COPY_IDLE
       cat <<'AM'
 set -eu
 export PATH="$PATH:$HOME/.bun/bin:$HOME/.local/share/elanous/bin"
-tag="$1"; base_root="$2"; mirror_dir="$3"; standby_seat_state="${4:-}"
-next_dir="${mirror_dir}.new-${tag}"
-rm -rf "$next_dir"; mkdir -p "$next_dir"
-# Match the local mirror policy: skip links without dereferencing them.
-if [ -d "$base_root/t2/latest/elanous" ]; then
-  rsync -a --no-links "$base_root/t2/latest/elanous/" "$next_dir/" || exit 1
-fi
-if [ -d "$base_root/t1/latest/elanous" ]; then
-  rsync -a --no-links "$base_root/t1/latest/elanous/" "$next_dir/" || exit 1
-fi
-command -v zstd >/dev/null 2>&1 && find "$next_dir" -name '*.zst' -exec zstd -d -q -f --rm {} \;
-ok=0; n=0
-for f in $(cd "$next_dir" && find . \( -name '*.db' -o -name '*.sqlite' \) | sort); do
-  n=$((n + 1))
-  sqlite_quick_check "$next_dir/$f" && ok=$((ok + 1))
-done
-if [ "$ok" -eq "$n" ]; then
-  printf '%s %s\n' "$(date +%s)" "$tag" > "$next_dir/.mirror-applied"
-  if [ -d "$base_root/t2/latest/seat-state" ] && [ -n "$standby_seat_state" ]; then
-    mkdir -p "$standby_seat_state"
-    rsync -a --backup --suffix=.pre-hqmove --exclude='hq-survival-backup.sh' --exclude='rail-*' --exclude='cloud-golden-image*' --exclude='image-bake*' "$base_root/t2/latest/seat-state/" "$standby_seat_state/"
-  fi
-  [ -d "$mirror_dir" ] && mv "$mirror_dir" "${mirror_dir}.old-${tag}"
-  mv "$next_dir" "$mirror_dir"
-  rm -rf "${mirror_dir}.old-${tag}"
-  echo "mirror=applied dbs=$ok/$n"
-else
-  rm -rf "$next_dir"
-  echo "mirror=REFUSED dbs=$ok/$n"
-  exit 1
-fi
+apply_mirror_body "$@"
 AM
     } | $SSH "$PEER" "bash -s -- $(remote_quote "$TS") $(remote_quote "$RROOT") $(remote_quote "$MIRROR") $(remote_quote "${HQ_BACKUP_STANDBY_SEAT_STATE:-}")"
   fi
@@ -334,56 +338,68 @@ run_t2() {
   [ "$res" = "OK" ]
 }
 
+# MIRROR-RECOVERY-SAYS-WHY: 12-22 five recovery copies failed and left no reason, because rsync's message went with the stage folder.
+# Runs one step of t1 and keeps the first that failed: its name, how long it took, what that step said and, for a remote step, the
+# peer's load then. What an earlier step said is dropped first, so no step is blamed with another one's words.
+step() {
+  local name="$1" t0 said load="" heard="$WORK/step-$TS.err"
+  shift
+  t0=$(date +%s)
+  rm -f "$st/.err"
+  if "$@" 2> "$heard"; then cat "$heard" >&2; rm -f "$heard"; return 0; fi
+  cat "$heard" >&2
+  fail=$((fail + 1))
+  if [ -z "$why" ]; then
+    said=$(cat "$heard" "$st/.err" 2>/dev/null | tail -n 3 | tr '\n\t' '  ' | tail -c 300)
+    [ "$name" != apply ] || said="$mir $said"
+    case "$name" in push|apply) [ "$LOCAL_MODE" = "1" ] || load=" · peer $($SSH "$PEER" uptime 2>/dev/null | sed 's/.*load average/load average/' || true)" ;; esac
+    [ -n "${said// /}" ] || said="no message"
+    why="step=$name after $(( $(date +%s) - t0 ))s: $said$load"
+    printf '%s\n' "$why" >&2
+  fi
+  rm -f "$heard"
+  return 1
+}
+hash_step() { h=$(hash_stage "$st"); }
+apply_step() { mir=$(apply_mirror); }
+
 run_t1() {
-  local st="$WORK/t1-$TS" f fail=0 h lasth mir="mirror=skipped" vault_note=""
+  local st="$WORK/t1-$TS" f fail=0 h lasth mir="mirror=skipped" vault_note="" why=""
   mkdir -p "$st/elanous"
-  for f in $T1_SQLITE; do sqlite_snap "$f" "$st" || fail=$((fail + 1)); done
-  stage_files "$T1_PATHS" "$st" || fail=$((fail + 1))
+  for f in $T1_SQLITE; do step "snapshot:$f" sqlite_snap "$f" "$st"; done
+  step stage stage_files "$T1_PATHS" "$st"
   if { [ -e "$SRC/config.json" ] || [ -L "$SRC/config.json" ]; } && ! command -v age >/dev/null 2>&1; then
     vault_note=" · vault bundle skipped: age missing"
   fi
-  if ! stage_redacted_config "$st" vault; then
-    ledger t1 FAIL "-" "event=${EVENT:--} config-redaction-failed"
+  if ! step config-redaction stage_redacted_config "$st" vault; then
+    ledger t1 FAIL "-" "event=${EVENT:--} config-redaction-failed · $why"
     rm -rf "$st"
     echo "t1 FAIL · config-redaction-failed"
     return 1
   fi
   # Include the ciphertext so a secret-only change cannot be skipped.
-  if ! h=$(hash_stage "$st"); then
-    ledger t1 FAIL "-" "event=${EVENT:--} hash-failed$vault_note"
+  if ! step hash hash_step; then
+    ledger t1 FAIL "-" "event=${EVENT:--} hash-failed$vault_note · $why"
     rm -rf "$st"
     echo "t1 FAIL · hash-failed$vault_note"
     return 1
   fi
   lasth=$(getst t1.hash "")
-  if [ "$h" = "$lasth" ] && [ "$fail" -eq 0 ]; then
-    if [ "$FORCE_APPLY_MIRROR" = "1" ]; then
-      local same_result=SAME-CONTENT-APPLIED
-      if ! mir=$(apply_mirror); then
-        fail=1
-        same_result=FAIL
-      fi
-      ledger t1 "$same_result" "-" "event=${EVENT:--} hash=$h $mir$vault_note"
-      rm -rf "$st"
-      echo "t1 $same_result · $mir$vault_note"
-      return "$fail"
-    fi
+  if [ "$h" = "$lasth" ] && [ "$fail" -eq 0 ] && [ "$FORCE_APPLY_MIRROR" != "1" ] && [ "$(getst mirror.peer)" = "$PEER" ]; then
     ledger t1 SAME-CONTENT "-" "event=${EVENT:--} hash=$h$vault_note"
     rm -rf "$st"
     echo "t1 SAME-CONTENT$vault_note"
     return 0
   fi
   if [ "$fail" -eq 0 ]; then
-    if [ "$LOCAL_MODE" = "1" ]; then push_tier_local t1 "$st" || fail=$((fail + 1))
-    else push_tier_remote t1 "$st" || fail=$((fail + 1)); fi
+    if [ "$LOCAL_MODE" = "1" ]; then step push push_tier_local t1 "$st"
+    else step push push_tier_remote t1 "$st"; fi
   fi
-  if [ "$fail" -eq 0 ]; then
-    mir=$(apply_mirror) || fail=$((fail + 1))
-  fi
+  if [ "$fail" -eq 0 ]; then step apply apply_step; fi
   local res="OK"
   [ "$fail" -eq 0 ] || res="FAIL"
-  [ "$res" = "OK" ] && setst t1.hash "$h"
-  ledger t1 "$res" "-" "event=${EVENT:--} hash=$h $mir$vault_note"
+  [ "$res" = "OK" ] && { setst t1.hash "$h"; setst mirror.peer "$PEER"; }
+  ledger t1 "$res" "-" "event=${EVENT:--} hash=$h $mir$vault_note${why:+ · $why}"
   rm -rf "$st"
   echo "t1 $res · $mir$vault_note"
   [ "$res" = "OK" ]

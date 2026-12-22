@@ -1,3 +1,5 @@
+import { mergeUnionCode } from './union-code.js';
+import type { CodeDeliverable } from '../../worker/code-deliverable.js';
 // kit/elan-organ/aggregate — the captain's aggregation step (ELAN-ORGAN-AGGREGATE · 대표 12-03 23:41 «기관이 생기면 독립 부분(부서·
 // 하위 목표)마다 엘란 하나 + 지휘하고 취합하는 캡틴 — 산출 병합 · 일관성 교차 확인 · 충돌 해소»).
 //
@@ -26,6 +28,7 @@ export interface OrganPart {
   readonly part: string;
   readonly units: readonly string[];
   /** done · failed · needs-human … (the part's body outcome). */
+  readonly code?: CodeDeliverable;
   readonly outcome: string;
   readonly files: readonly string[];
   /** The base the part built on (a commit or a ref) — null = not reported. */
@@ -36,6 +39,8 @@ export interface AggregateCheck { readonly check: string; readonly ok: boolean; 
 export interface AggregateOut {
   readonly outcome: 'done' | 'conflict' | 'needs-human';
   readonly merged: Readonly<Record<string, readonly string[]>>;
+  /** Member evidence links; absent in receipts produced before this field was introduced. */
+  readonly members?: readonly { part: string; evidence: readonly string[] }[];
   readonly checks: readonly AggregateCheck[];
 }
 
@@ -61,6 +66,14 @@ const CHECKS: Readonly<Record<string, (parts: readonly OrganPart[], units: reado
     return { check: 'no-file-overlap', ok: !clash.length, detail: clash.length ? clash.map(([f, ps]) => `${f} ← ${ps.join('+')}`).join(' · ') : 'no file written by two parts',
       parts: [...new Set(clash.flatMap(([, ps]) => ps))].sort() };
   },
+  'members-linked': (parts) => {
+    const ids = parts.map(p => p.part);
+    const bad = parts.filter(p => !p.part?.trim() || ids.filter(id => id === p.part).length !== 1 ||
+      !Array.isArray(p.evidence) || !p.evidence.length || p.evidence.some(link => typeof link !== 'string' || !link.trim()));
+    return { check: 'members-linked', ok: parts.length > 0 && !bad.length,
+      detail: bad.length || !parts.length ? 'Every member needs a unique id and evidence links' : `${parts.length} members linked`,
+      parts: bad.map(p => p.part) };
+  },
   'same-base': (parts) => {
     const bases = [...new Set(parts.map(p => p.base).filter((b): b is string => !!b))];
     return { check: 'same-base', ok: bases.length <= 1, detail: bases.length <= 1 ? `base ${bases[0] ?? '-'}` : `bases differ: ${bases.join(' · ')}`,
@@ -83,7 +96,7 @@ export function aggregateParts(parts: readonly OrganPart[], units: readonly stri
     checks.push(r);
     if (!r.ok) outcome = !fn || c.onFail === 'needs-human' || outcome === 'needs-human' ? 'needs-human' : 'conflict';
   }
-  return { outcome, merged, checks };
+  return { outcome, merged, checks, members: parts.map(p => ({ part: p.part, evidence: [...(p.evidence ?? [])] })) };
 }
 
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -107,6 +120,18 @@ export function createOrganAggregateHandler(current?: () => { parts: readonly Or
       got = { parts: parts as OrganPart[], units: c.units as string[], spec: c.aggregate as unknown as OrganAggregateSpec };
     }
     const r = aggregateParts(got.parts, got.units, got.spec);
+    if (r.outcome === 'done' && got.parts.some(p => p.code)) {
+      const input = isObj(ctx.input) && isObj(ctx.input.context) ? ctx.input.context : {};
+      const target = isObj(input.codeUnion) ? input.codeUnion : {};
+      try {
+        if (typeof target.repo !== 'string' || typeof target.base !== 'string' || typeof target.branch !== 'string'
+          || got.parts.some(p => !p.code)) throw new Error('CODE union needs repo, base, branch and a receipt for every member');
+        const candidate = mergeUnionCode({ repo: target.repo, base: target.base, branch: target.branch }, got.parts.map(p => p.code));
+        return { ok: true, outcome: 'done', result: { ...r, candidate }, evidence: { handler: 'organ-aggregate', head: candidate.head } };
+      } catch (error) {
+        return { ok: true, outcome: 'needs-human', result: { ...r, outcome: 'needs-human', reason: String(error) }, evidence: { handler: 'organ-aggregate' } };
+      }
+    }
     return { ok: true, outcome: r.outcome, result: r, evidence: { handler: 'organ-aggregate', checks: r.checks.map(c => `${c.check}:${c.ok ? 'ok' : 'fail'}`) } };
   };
 }

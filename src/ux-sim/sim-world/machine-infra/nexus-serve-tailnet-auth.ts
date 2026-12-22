@@ -47,7 +47,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         { path: query, login: `${reader}, ${operator}`, method: 'GET', bearer: true, expected: 403 },
         { path: query + '/stats', login: reader, method: 'GET', bearer: false, expected: 403 },
         { path: query, login: reader, method: 'POST', bearer: false, expected: 403 },
-        { path: query, login: reader, method: 'GET', bearer: false, expected: 400 },
+        { path: query, login: reader, method: 'GET', bearer: false, expected: 409 },
         { path: admin, login: reader, method: 'GET', bearer: true, expected: 403 },
         { path: admin, login: operator, method: 'GET', bearer: false, expected: 401 },
         { path: admin, login: operator, method: 'GET', bearer: true, expected: 200 },
@@ -65,7 +65,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         const body = await response.text();
         ctx.recorder.event('nexus-tailnet-request', { path, method, expected, status: response.status });
         if (response.status !== expected ||
-            (path === query && expected === 400 && body !== 'not a gate query: work claim\n')) {
+            (path === query && expected === 409 && body !== 'not a gate query: work claim\n')) {
           return { ok: false, reason: 'Unexpected Nexus authorization outcome', diff: `${method} ${path}: expected ${expected}, got ${response.status} ${body}` };
         }
       }
@@ -125,7 +125,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
           const main = `http://127.0.0.1:${mainPort}`;
           const mode = passThrough ? 'front' : 'gate';
           const events = [
-            { via: mode, base: gate, path: query, login: reader, bearer: false, expected: 400 },
+            { via: mode, base: gate, path: query, login: reader, bearer: false, expected: 409 },
             { via: mode, base: gate, path: query, login: '', bearer: false, expected: 403 },
             { via: mode, base: gate, path: query, login: stranger, bearer: true, expected: 403 },
             { via: mode, base: gate, path: admin, login: reader, bearer: true, expected: 403 },
@@ -148,7 +148,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
             const body = await response.text();
             ctx.recorder.event('nexus-tailnet-gate-request', { via, path, expected, status: response.status });
             if (response.status !== expected ||
-                (path === query && expected === 400 && body !== 'not a gate query: work claim\n')) {
+                (path === query && expected === 409 && body !== 'not a gate query: work claim\n')) {
               return { ok: false, reason: 'Unexpected Nexus loopback gate outcome', diff: `${via} GET ${path}: expected ${expected}, got ${response.status} ${body.slice(0, 200)}` };
             }
           }

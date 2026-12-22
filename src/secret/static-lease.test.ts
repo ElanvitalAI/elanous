@@ -10,8 +10,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Command } from 'commander';
 import {
-  issueStaticLease, parseTailnetIdentities, readStaticLeaseRecords, REMOTE_STATIC_LEASE_COMMAND, REMOTE_STATIC_LEASE_SCRIPT, renewStaticLease, resolveStaticLeaseItem,
-  revokeStaticLeases, runStaticLeaseRenewUntil, leaseStaticKeysForCredPush, STATIC_LEASE_DEFAULT_TTL_MS, writeLocalStaticLeaseCopy,
+  issueStaticLease, parseTailnetIdentities, pinnedHostKey, readStaticLeaseRecords, REMOTE_STATIC_LEASE_COMMAND, REMOTE_STATIC_LEASE_SCRIPT, renewStaticLease, resolveStaticLeaseItem,
+  findTailnetPeer, renewAllowedStaticLeases, revokeStaticLeases, runStaticLeaseRenewUntil, staticLeaseSshArgs, leaseStaticKeysForCredPush, STATIC_LEASE_DEFAULT_TTL_MS, writeLocalStaticLeaseCopy,
   type StaticLeaseDeps, type StaticLeaseRecord, type StaticLeaseSshRunner,
 } from './static-lease.js';
 import {
@@ -77,6 +77,7 @@ beforeEach(() => {
     newLeaseId: () => `sl_vaultv3_${++seq}`,
     readSourceValue: async () => CANARY,
     policy: () => ({ allowedHosts: r.allowed }),
+    spotHost: () => false,
     tailnetStatus: () => r.peers,
     ssh,
     knownConfigRoots: () => [hqRoot],
@@ -715,4 +716,49 @@ test('Windows OpenSSH leases into the configured WSL guest and revokes through t
   expect(consume(rig.clock.now)).toBe('revoked');
   expect(rig.sshCalls[1]?.script).toBe(rig.sshCalls[0]?.script);
   assertNoCanaryOutsideCopy();
+});
+
+// BRAIN-RELAY-LEASE-RENEW (12-22): three hosts' relay leases were about to end overnight because nothing renewed them, and two hosts
+// could not be reached for a renewal because their tailnet name is not their host name.
+describe('static lease — renew every allow-listed host', () => {
+  const three = () => tailnet(['msb1', 'aws9', 'gone'].map((h) => ({ HostName: h, DNSName: `${h}.tail-vault-v3.ts.net.` })));
+
+  test('past half life: allow-listed holders are renewed for the same length · off the list, never leased and revoked are left alone', async () => {
+    rig.peers = three(); rig.allowed = ['msb1', 'aws9', 'gone'];
+    for (const to of ['msb1', 'aws9', 'gone']) expect((await issueStaticLease({ id: 'zai', to, ttlMs: 72 * HOUR }, rig.deps)).ok).toBe(true);
+    await revokeStaticLeases({ to: 'gone' }, rig.deps);
+    rig.allowed = ['msb1', 'gone', 'never-leased'];
+    rig.clock.now = T0 + 10 * HOUR;
+    expect((await renewAllowedStaticLeases({ id: 'zai' }, rig.deps)).map((x) => x.ok && [x.record.target, x.action])).toEqual([['msb1', 'fresh']]);
+    rig.clock.now = T0 + 40 * HOUR;
+    const [only, ...rest] = await renewAllowedStaticLeases({ id: 'zai' }, rig.deps);
+    expect(rest).toEqual([]);
+    expect(only).toMatchObject({ ok: true, action: 'renewed', record: { target: 'msb1', expiresAt: new Date(T0 + 112 * HOUR).toISOString() } });
+    expect(readStaticLeaseRecords(rig.issuer).find((x) => x.target === 'aws9')!.renewedAt).toBeUndefined();
+  });
+
+  test('a lease that ran out is reported, not issued again', async () => {
+    await issueStaticLease({ id: 'zai', to: 'msb1' }, rig.deps);
+    rig.clock.now = T0 + 25 * HOUR; rig.sshCalls.length = 0;
+    expect(await renewAllowedStaticLeases({ id: 'zai' }, rig.deps)).toMatchObject([{ ok: false, reason: 'expired', target: 'msb1' }]);
+    expect(rig.sshCalls).toEqual([]);
+  });
+
+  test('the write goes to the address the tailnet peer holds, not to its tailnet name', async () => {
+    rig.peers = tailnet([{ HostName: 'fixed-a', DNSName: 'aws5.tail-vault-v3.ts.net.', ips: ['100.100.1.8'] }]); rig.allowed = ['fixed-a'];
+    const seen: unknown[] = [];
+    await issueStaticLease({ id: 'zai', to: 'fixed-a' }, { ...rig.deps, ssh: (_d, _s, _i, _t, peer) => { seen.push(peer); return { status: 0 }; } });
+    expect(seen).toEqual([{ host: 'fixed-a', address: '100.100.1.8', dnsName: 'aws5.tail-vault-v3.ts.net' }]);
+    const peer = { host: 'fixed-a', address: '100.100.1.8', dnsName: 'aws5.tail-vault-v3.ts.net' };
+    const args = staticLeaseSshArgs(peer, 'run', { name: '100.100.1.8', file: '/k' })!;
+    for (const o of ['HostName=100.100.1.8', 'HostKeyAlias=100.100.1.8', 'UserKnownHostsFile=/k', 'StrictHostKeyChecking=yes']) expect(args).toContain(o);
+    expect(args.slice(-2)).toEqual(['fixed-a', 'run']);
+    expect(args.join(' ')).not.toContain('aws5');
+    expect(staticLeaseSshArgs(peer, 'run', pinnedHostKey(['nobody'], ['/nonexistent']))).toBeUndefined();
+  });
+
+  test('two nodes with one name: the one that is up is the host', () => {
+    const p = (dnsName: string, online: boolean) => ({ hostName: 'aws3', dnsName, ips: [], online });
+    expect(findTailnetPeer('aws3', [p('aws3.x', false), p('aws3-1.x', true)])!.dnsName).toBe('aws3-1.x');
+  });
 });

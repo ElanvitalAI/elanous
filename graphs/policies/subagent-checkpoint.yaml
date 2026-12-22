@@ -1,0 +1,3 @@
+# Dedicated Git workspaces only. Bounds clamp on read; oversize snapshots fail closed.
+max_bytes: 16777216
+summary_chars: 4096

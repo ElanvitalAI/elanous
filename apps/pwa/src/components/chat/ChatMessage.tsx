@@ -1,5 +1,8 @@
 'use client';
 
+import { OfficeRolloutCard } from './OfficeRolloutCard';
+import type { RolloutSummary } from '../../../../../src/domains/office-rollout-card';
+import type { ChatCard } from '../../../../../src/domains/chat-card';
 import { OrganRunCard } from './OrganRunCard';
 import { OutputCardView } from './blocks/OutputCardView';
 import { chatCardKind, chatCardLabel, validateChatCard, type PrStatusData } from '../../../../../src/domains/chat-card';
@@ -68,6 +71,7 @@ function ChatCardFence({ children }: { children?: ReactNode }) {
   if (!result.ok) {
     return <><p data-elanous-chat-card-reason={result.errors.join(', ')}>Invalid chat-card: {result.errors.join(', ')}</p><CollapsibleCodeBlock>{children}</CollapsibleCodeBlock></>;
   }
+  if (result.card.kind === 'office-rollout') return <OfficeRolloutCard card={result.card as unknown as ChatCard<RolloutSummary>} />;
   if (result.card.kind !== 'pr-status') return <CollapsibleCodeBlock>{children}</CollapsibleCodeBlock>;
   // validateChatCard verifies the pr-status data shape before returning ok.
   const data = result.card.data as unknown as PrStatusData;

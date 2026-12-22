@@ -15,7 +15,7 @@ import { listChecklist, setItemIfSnapshot } from '../release-loop/checklist.js';
 import { assignedVersions, releasedVersion, validateVersion } from '../release-loop/feature-store.js';
 import { compareVersions } from '../directives/version-at.js';
 import type { BoardNode } from '../task-agent/board.js';
-import { boundPrTerminal, cardPrNumber, CLOSED_BY_HAND_EVENT, closeTaskCard, COMPLETION_KINDS, defaultDraftClaimGhPorts, handDraftClaim, HAND_MOVE_HISTORY_EVENT, updateTaskCard, resolveHandText, readTaskAgentState, readTaskCard, runTagChange, taskAgentStatePath as taskStatePathDefault, shellQuote, TASK_SEATS, type CompletionKind, type DraftClaimGhPorts, type TaskCard, type TaskCardEvent, type TaskLaunchContext, type TaskLaunchReceipt, type TaskLauncher, type TaskSeat } from '../task-agent/task-hand.js';
+import { boundPrTerminal, cardPrNumber, CLOSED_BY_HAND_EVENT, PRELAUNCH_CONTRACT_EVENT, closeTaskCard, COMPLETION_KINDS, defaultDraftClaimGhPorts, handDraftClaim, HAND_MOVE_HISTORY_EVENT, updateTaskCard, resolveHandText, readTaskAgentState, readTaskCard, runTagChange, taskAgentStatePath as taskStatePathDefault, shellQuote, TASK_SEATS, type CompletionKind, type DraftClaimGhPorts, type TaskCard, type TaskCardEvent, type TaskLaunchContext, type TaskLaunchReceipt, type TaskLauncher, type TaskSeat } from '../task-agent/task-hand.js';
 import { recordWiringLiveVerified, type CardRunEvidenceDeps } from '../task-agent/card-evidence.js';
 import { PARENT_HOST_COMPATIBILITY_CONTRACT, defaultSshRunner, remoteLedgerMirrorDir, remoteLedgerMirrorDirs, remoteParentArgs } from '../task-agent/parent-host.js';
 import { observeTargetOnAllocatedHost, readCardAllocation } from '../task-agent/alloc-evidence.js';
@@ -204,7 +204,8 @@ async function readTaLandCountSnapshot(statePath: string, deps: TasksCliDeps): P
         }
         const dir = card.parentHost ? remoteLedgerMirrorDir(root, card.parentHost.host) : runLedgerDir(root);
         const ledger = loadRunLedgerSync(card.runId, dir);
-        if (!ledger) { unknown.push(card.id); continue; }
+        // A hand-side contract is written before the parent starts; it is not parent liveness evidence.
+        if (!ledger || !ledger.some(entry => entry.event !== PRELAUNCH_CONTRACT_EVENT)) { unknown.push(card.id); continue; }
         const status = [...ledger].reverse().find((entry) => entry.event === 'run-status' && typeof entry.data.runStatus === 'string');
         if (status && ['completed', 'failed', 'cancelled', 'parked'].includes(String(status.data.runStatus))) terminal.push(card.id);
         else active.push(card.id);

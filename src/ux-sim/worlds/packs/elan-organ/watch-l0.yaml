@@ -1,0 +1,13 @@
+schema: 1
+world: elan-organ
+scenarios:
+  - id: GOAL-SUBAGENT-VERB-WATCH-L0-PROOF
+    module: src/ux-sim/sim-world/elan-organ/GOAL-SUBAGENT-VERB-WATCH-L0-PROOF.ts
+  - id: WATCH-L0-WRITE-REFUSED
+    module: src/ux-sim/sim-world/elan-organ/GOAL-SUBAGENT-VERB-WATCH-L0-PROOF.ts
+  - id: WATCH-L0-QUOTA-ROTATION
+    module: src/ux-sim/sim-world/elan-organ/GOAL-SUBAGENT-VERB-WATCH-L0-PROOF.ts
+  - id: WATCH-L0-MISSING-OBSERVATION
+    module: src/ux-sim/sim-world/elan-organ/GOAL-SUBAGENT-VERB-WATCH-L0-PROOF.ts
+  - id: WATCH-L0-LEDGER-UNREADABLE
+    module: src/ux-sim/sim-world/elan-organ/GOAL-SUBAGENT-VERB-WATCH-L0-PROOF.ts

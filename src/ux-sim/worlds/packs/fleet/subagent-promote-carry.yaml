@@ -1,0 +1,9 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: SUBAGENT-PROMOTE-CARRY
+    module: src/ux-sim/sim-world/fleet/subagent-promote-carry.ts
+  - id: SUBAGENT-PROMOTE-CARRY-NO-WORK
+    module: src/ux-sim/sim-world/fleet/subagent-promote-carry.ts
+  - id: SUBAGENT-PROMOTE-CARRY-ONCE
+    module: src/ux-sim/sim-world/fleet/subagent-promote-carry.ts

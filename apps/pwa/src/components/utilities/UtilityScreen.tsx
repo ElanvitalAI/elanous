@@ -10,6 +10,7 @@ import { shownUtilities, utilityState, type DesktopUtilities, type UtilityManife
 import { UTILITY_ICON } from './UtilityIcon';
 import { AbsorbUtility } from './AbsorbUtility';
 import { NotesUtility } from './NotesUtility';
+import { FleetUtility } from './FleetUtility';
 import { StockViewLauncher } from '@/components/views/GraphRunView';
 
 type Probe = { daemonUp: boolean; checkOk: boolean } | null;
@@ -62,6 +63,7 @@ export function UtilityScreen({ id, registry = DESKTOP_UTILITIES }: { id: string
       {!state && <p className="text-sm text-muted-foreground" role="status">Checking…</p>}
       {state?.kind === 'setup' && <SetupStep item={item} state={state} desktop={shell.desktop} onDone={recheck} />}
       {state?.kind === 'ready' && 'view' in item.entry && item.entry.view === 'absorb' && <AbsorbUtility />}
+      {state?.kind === 'ready' && 'view' in item.entry && item.entry.view === 'fleet' && <FleetUtility />}
       {state?.kind === 'ready' && 'view' in item.entry && item.entry.view === 'stock' && <StockViewLauncher />}
       {state?.kind === 'ready' && 'view' in item.entry && item.entry.view === 'notes' && (
         <NotesUtility folder={folders[folderKey ?? ''] ?? ''} onChangeFolder={() => { if (folderKey) writeUtilityFolder(folderKey, null); recheck(); }} />

@@ -26,6 +26,7 @@ test('next TUI PTY hydrates a plugin graph tool, then refuses an ownerless call 
   writeFileSync(join(root, 'config.json'), JSON.stringify({
     onboarding: { completed: true }, errorReports: { enabled: false },
   }));
+  let toolRow = 0;
   const repo = resolve(import.meta.dir, '..', '..');
   try {
     const run = await mockSeatPtySequence({
@@ -52,12 +53,14 @@ test('next TUI PTY hydrates a plugin graph tool, then refuses an ownerless call 
         label: 'plugin round', text: 'PLUGIN-LIVE 제안 적용해줘',
         until: (screen) => screen.includes('Turn done'),
       }, {
-        // 11-23 next TUI log view: PageUp enters «● log» with every block folded; each Tab unfolds the next level —
-        // L1 for the two plan-status blocks and the two tool rows (4 Tabs), L2 then L3 for each tool (4 more). L3 shows the result body.
+        // #39877: one action opens raw tool detail; locate the tool instead of counting unrelated blocks.
         label: 'log navigation', keys: '\x1b[5~',
-        until: (screen) => screen.includes('● log') && screen.includes('▸ tool · suggest_accept'),
+        until: (screen) => {
+          toolRow = screen.split('\n').findIndex(line => line.includes('▸ tool · suggest_accept')) + 1;
+          return screen.includes('● log') && toolRow > 0;
+        },
       }, {
-        label: 'owner denial log', keys: '\t'.repeat(8),
+        label: 'owner denial log', text: () => `\x1b[<0;5;${toolRow}M\x1b[<0;5;${toolRow}m`, enter: false,
         until: (screen) => screen.includes('graph route requires a verified owner context'),
       }],
       ...(keptRoot ? { artifactPath: join(root, 'pty.json') } : {}),
@@ -96,6 +99,7 @@ test('next TUI demo scene 1 routes injected scrap arguments to the owner gate', 
   writeFileSync(join(root, 'config.json'), JSON.stringify({
     onboarding: { completed: true }, errorReports: { enabled: false },
   }));
+  let toolRow = 0;
   const repo = resolve(import.meta.dir, '..', '..');
   const article = '축제·콘서트 티켓 대란 — 접속 폭주로 예매 실패';
   const url = 'https://news.example.test/ticket-rush';
@@ -121,9 +125,12 @@ test('next TUI demo scene 1 routes injected scrap arguments to the owner gate', 
         until: screen => screen.includes('Turn done'),
       }, {
         label: 'scene1 log navigation', keys: '\x1b[5~',
-        until: screen => screen.includes('● log') && screen.includes('▸ tool · scrap_add'),
+        until: screen => {
+          toolRow = screen.split('\n').findIndex(line => line.includes('▸ tool · scrap_add')) + 1;
+          return screen.includes('● log') && toolRow > 0;
+        },
       }, {
-        label: 'scene1 owner denial log', keys: '\t'.repeat(8),
+        label: 'scene1 owner denial log', text: () => `\x1b[<0;5;${toolRow}M\x1b[<0;5;${toolRow}m`, enter: false,
         until: screen => screen.includes('graph route requires a verified owner context'),
       }],
       ...(keptRoot ? { artifactPath: join(root, 'pty.json') } : {}),

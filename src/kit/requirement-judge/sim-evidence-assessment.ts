@@ -199,7 +199,7 @@ export function assessSimEvidence(input: SimEvidenceInput, deps: { summaries: re
       const infraRecs = all.filter(x => policy.infra.verdicts.includes(x.r.verdict) && !slot(recs, x.r.seed, x.r.engine));
       const infraGap = (why: string): void => { gapAt(ref, why); infraScenes.push(ref); infraRecords += infraRecs.length; };
       if (!recs.length && infraRecs.length) {
-        infraGap(`장면 ${scene} 인프라 오류 ${infraRecs.length} (${[...new Set(infraRecs.map(x => `${x.r.verdict}@${x.r.engine}·s${x.r.seed}`))].slice(0, 3).join(' ')}) — 측정 없음 · 회귀 아님`);
+        infraGap(`장면 ${scene} 인프라 오류 ${infraRecs.length} (${[...new Set(infraRecs.map(x => `${x.r.verdict}@${x.r.engine}·s${x.r.seed}`))].slice(0, 3).join(' ')}) — 측정 없음 · 회귀 아님${[...new Set(infraRecs.map(x => x.r.diffFirstLine ?? '').filter(d => d.startsWith('tool missing: ')))].map(d => ` · ${d}`).join('')}`);
         continue;
       }
       if (!recs.length) {

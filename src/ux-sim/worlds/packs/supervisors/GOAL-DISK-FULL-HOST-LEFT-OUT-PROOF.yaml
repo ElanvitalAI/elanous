@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-DISK-FULL-HOST-LEFT-OUT-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-DISK-FULL-HOST-LEFT-OUT-PROOF.ts }

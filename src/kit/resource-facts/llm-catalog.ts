@@ -34,6 +34,7 @@ export interface CatalogRoute {
   readonly modelId: string;
   readonly account?: string;
   readonly payer?: string;
+  readonly pool?: string;
   readonly deprecatedAliases: readonly string[];
   /** The catalog model id this route runs. */
   readonly model: string;
@@ -89,6 +90,11 @@ export function parseLlmCatalog(raw: unknown, path = 'catalog.yaml'): { catalog:
   if (!isObj(raw)) return { catalog: null, problems: ['(root): not a mapping'] };
   if (raw.version !== 1) bad('version', 'must be 1');
   if (!isObj(raw.models) || !Object.keys(raw.models).length) { bad('models', 'must be a non-empty mapping'); return { catalog: null, problems }; }
+  const pools = isObj(raw.pools) ? raw.pools : {};
+  if (raw.pools !== undefined && !isObj(raw.pools)) bad('pools', 'must map providers to family → pool');
+  for (const [provider, families] of Object.entries(pools))
+    if (!isObj(families) || !Object.keys(families).length || !Object.values(families).every(isStr))
+      bad(`pools.${provider}`, 'must map families to non-empty pool names');
   const models: CatalogModel[] = [];
   const names = new Map<string, string>(); // every id · alias · route name · deprecated alias → where it was declared
   const claim = (name: string, where: string): void => {
@@ -134,9 +140,13 @@ export function parseLlmCatalog(raw: unknown, path = 'catalog.yaml'): { catalog:
         const dep = r.deprecated_aliases ?? [];
         if (!strList(dep)) bad(`${rk}.deprecated_aliases`, 'must be a list of names');
         else dep.forEach(a => claim(a, `${rk}.deprecated_aliases`));
+        const families = pools[String(r.provider)];
+        const pool = isObj(families) ? families[String(m.family)] : undefined;
+        if (isStr(r.provider) && r.provider in pools && !isStr(pool)) bad(`${rk}.pool`, `no declared pool for family ${m.family}`);
         routes.push({
           name: r.name, provider: String(r.provider ?? ''), channel: r.channel as CatalogChannel, billing: r.billing as CatalogBilling,
           modelId: isStr(r.model_id) ? r.model_id : id, ...(isStr(r.account) ? { account: r.account } : {}), ...(isStr(r.payer) ? { payer: r.payer } : {}),
+          ...(isStr(pool) ? { pool } : {}),
           deprecatedAliases: strList(dep) ? dep : [], model: id,
         });
       });
@@ -243,3 +253,7 @@ export function catalogFamily(family: string, catalog: LlmCatalog = loadLlmCatal
 export function catalogSummary(catalog: LlmCatalog = loadLlmCatalog()): string {
   return catalog.models.map(m => `${m.id}\t${m.status}\t${m.brainGrade}\t${m.routes.map(r => r.name + (r.deprecatedAliases.length ? `(was ${r.deprecatedAliases.join(',')})` : '')).join(' ') || '-'}`).join('\n');
 }
+
+/** The usage-row identity of a route; independent vendor pools never share a cooldown. */
+export const routePayerKey = (route: CatalogRoute): string =>
+  route.pool ? `${route.payer ?? route.provider}:${route.pool}` : route.payer ?? route.provider;

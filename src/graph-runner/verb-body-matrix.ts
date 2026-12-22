@@ -38,6 +38,7 @@ export function verbBodyMatrix(root: string) {
     [...runtimes, null].map(runtime => ({
       verb, body: runtime === null ? CHILD_HARNESS_BODY : 'hand-tab', runtime, brains: [], ...empty(),
     })));
+  cells.push(...catalog.verbs.map(({ verb }) => ({ verb, body: 'subagent', runtime: null, brains: [], ...empty() })));
   const ledger = listGraphRuns(root);
   const units = new Map(ledger.runs.filter(r => !r.dryRun && r.status === 'done')
     .map(r => [JSON.stringify([r.graphId, r.runId]), r]));
@@ -118,11 +119,11 @@ export function renderVerbBodyMatrix({ cells, unreadable, rejected }: ReturnType
   ].join('\n');
 }
 
-// HETERO-M1-LIVE-VERB-RUNS: the milestone asks for one completed run per verb on each of two bodies.
+// HETERO-M1-LIVE-VERB-RUNS: the milestone asks for one completed run per verb on each of three bodies.
 // A hand tab counts on any runtime, so its runtime cells fold into one. Shared IDs prove nothing twice.
 export function m1VerbBodyView({ cells, unreadable, rejected }: ReturnType<typeof verbBodyMatrix>) {
   const verbs = [...new Set(cells.map(c => c.verb))];
-  const m1 = verbs.flatMap(verb => (['hand-tab', CHILD_HARNESS_BODY] as const).map(body => {
+  const m1 = verbs.flatMap(verb => (['hand-tab', CHILD_HARNESS_BODY, 'subagent'] as const).map(body => {
     const row = { verb, body, ...empty() };
     for (const c of cells.filter(x => x.verb === verb && x.body === body)) {
       row.runs += c.runs;
@@ -137,7 +138,7 @@ export function m1VerbBodyView({ cells, unreadable, rejected }: ReturnType<typeo
   const ids = m1.flatMap(c => c.lastRunId ? [c.lastRunId] : []);
   const missing = m1.filter(c => !c.lastRunId).map(c => `${c.verb}/${c.body}`);
   const distinct = new Set(ids).size === ids.length;
-  return { cells: m1, missing, distinct, complete: !missing.length && distinct && m1.length === verbs.length * 2, unreadable, rejected };
+  return { cells: m1, missing, distinct, complete: !missing.length && distinct && m1.length === verbs.length * 3, unreadable, rejected };
 }
 
 export function renderM1VerbBodyView(view: ReturnType<typeof m1VerbBodyView>) {

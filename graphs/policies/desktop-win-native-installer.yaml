@@ -13,7 +13,8 @@ installer:
     daemon: 95
     clock_max: 80
     clock_interval_ms: 5000
-    clock_timeout_percent: 50
+    # Share of install_timeout_ms the bar takes to reach clock_max: 7.5 min. Change both values together.
+    clock_timeout_percent: 25
     legacy_line_percent: 90
     # These are the English stage lines in scripts/install.ps1 (ELANOUS_INSTALL_LANG=en).
     stages:

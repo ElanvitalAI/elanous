@@ -4,6 +4,12 @@ import { join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { parseSimWorldExpectTable } from '../expect.js';
 import { isReservedSimWorldId } from '../kernel.js';
+import { simWorldScenarios as bus } from './bus-p0-steer.js';
+import { simWorldScenarios as coalesce } from './c-mail-coalesce.js';
+import { simWorldScenarios as giveUp } from './turn-gives-up.js';
+import { simWorldScenarios as progress } from './turn-progress-capsule.js';
+import { simWorldScenarios as worker } from './s6-harness-worker.js';
+import { simWorldScenarios as isolation } from './shell-isolation-sk.js';
 import { simWorldScenarios } from './scenarios.js';
 
 test('capsule-events registers one default C1 and the other scenes with literal reasons', () => {
@@ -12,7 +18,15 @@ test('capsule-events registers one default C1 and the other scenes with literal 
   const table = parseSimWorldExpectTable(readFileSync(join(world, 'expect', 'capsule-events.json'), 'utf8'));
   expect(isReservedSimWorldId('capsule-events')).toBe(true);
   expect(pack.world).toBe('capsule-events');
-  expect(pack.scenarios).toEqual([{ id: 'SEAT-STEER-PREEMPT-137', module: 'src/ux-sim/sim-world/capsule-events/steer-preempt.ts' },
+  const rows: { id: string; module: string }[] = pack.scenarios;
+  expect(new Set(rows.map(row => row.id)).size).toBe(rows.length);
+  // Verify every extension against its scene exports, including multi-scene modules.
+  const extension = (file: string, scenes: readonly { id: string }[]) =>
+    scenes.map(({ id }) => ({ id, module: `src/ux-sim/sim-world/capsule-events/${file}.ts` }));
+  expect(rows).toEqual([
+    ...extension('bus-p0-steer', bus),
+    ...extension('c-mail-coalesce', coalesce),
+    { id: 'SEAT-STEER-PREEMPT-137', module: 'src/ux-sim/sim-world/capsule-events/steer-preempt.ts' },
     { id: 'SEAT-CAPSULE-NO-REPEAT-REPORT', module: 'src/ux-sim/sim-world/capsule-events/c8-no-repeat.ts' },
     { id: 'C1', module: 'src/ux-sim/sim-world/capsule-events/scenarios.ts' },
     { id: 'S3-AGENT', module: 'src/ux-sim/sim-world/capsule-events/s3-agent.ts' },
@@ -28,7 +42,12 @@ test('capsule-events registers one default C1 and the other scenes with literal 
     { id: 'C3-ESC', module: 'src/ux-sim/sim-world/capsule-events/c3-esc-cancel.ts' },
     { id: 'C1-HARNESS', module: 'src/ux-sim/sim-world/capsule-events/c1-harness.ts' },
     { id: 'C9-SESSION-SCOPED', module: 'src/ux-sim/sim-world/capsule-events/c9-session-scoped.ts' },
-    { id: 'A1', module: 'src/ux-sim/sim-world/capsule-events/a1-sample.ts' }]);
+    { id: 'A1', module: 'src/ux-sim/sim-world/capsule-events/a1-sample.ts' },
+    ...extension('turn-gives-up', giveUp),
+    ...extension('turn-progress-capsule', progress),
+    ...extension('s6-harness-worker', worker),
+    ...extension('shell-isolation-sk', isolation),
+  ]);
   expect(simWorldScenarios.map(row => row.id)).toEqual(['C1', 'C5', 'C6']);
   expect(table.entries['capsule-events/S3-AGENT']).toMatchObject({
     expect: 'red', redReason: 'S3 production Agent boundary unmeasured',

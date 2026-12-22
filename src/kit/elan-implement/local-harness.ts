@@ -25,7 +25,7 @@ export function localHarnessDoor(repo: string, runs: string, actor: string, lega
       mkdirSync(runs, { recursive: true });
       const key = randomUUID();
       const goals = join(runs, key + '.json');
-      writeFileSync(goals, JSON.stringify([{ id: t.cell, cell: t.cell, pr: t.pr, goal: t.brief, seat: actor, indivisible: true }]));
+      writeFileSync(goals, JSON.stringify([{ id: t.cell, cell: t.cell, ...(t.pr !== null ? { pr: t.pr } : {}), goal: t.brief, seat: actor, indivisible: true }]));
       const fd = openSync(join(runs, key + '.log'), 'a');
       try {
         const child = spawnElanous(['fleet', 'batch', '--repo', repo, '--goals-file', goals, '--local-only', '--json'],

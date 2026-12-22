@@ -7,6 +7,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import type { LLMMessage, LLMOpts, LLMProvider, LLMStreamEvent } from '../llm/types.js';
 import { compareLlmCassetteRecording } from './device-fidelity.js';
+import { llmRun } from './llm-child-run.js';
+import { redactSecretText } from '../debug/secret-redaction.js';
 import { debug } from '../debug/log.js';
 
 export const TEST_FAKE_LLM_ENV = 'ELANOUS_TEST_FAKE_LLM';
@@ -489,7 +491,16 @@ export interface SimWorldLlmRuntimeOptions {
   now?: () => number;
 }
 
+export interface SimLlmReceipt {
+  requestHash: string;
+  source: 'live' | 'replayed' | 'fake';
+  realRunEvidence: boolean;
+}
+
 export interface SimLlmRouter {
+  readonly receipts: readonly SimLlmReceipt[];
+  forChild(): SimLlmRouter;
+  childEnvironment(): Record<string, string>;
   forNode(nodeId: string): LLMProvider;
   readonly recordings: Map<string, readonly LLMStreamEvent[]>;
   readonly recordingIds: Set<string>;
@@ -534,14 +545,15 @@ function cassetteContentId(key: string, events: readonly LLMStreamEvent[]): stri
 }
 
 function scrubRecordedValue(value: unknown, key = ''): unknown {
-  if (/authorization|api[-_]?key|access[-_]?token|refresh[-_]?token|password|secret|credential/i.test(key)) return '[REDACTED]';
+  if (/^(?:token|cookie|passwd|encrypted_content)$|authorization|api[-_]?key|access[-_]?token|refresh[-_]?token|password|secret|credential/i.test(key)) return '[REDACTED]';
   if (typeof value === 'string') {
-    return value
+    return redactSecretText(value
       .replace(/\bBearer\s+[A-Za-z0-9._~+/-]+=*/gi, 'Bearer [REDACTED]')
       .replace(/\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{12,}|AIza[A-Za-z0-9_-]{20,})\b/g, '[REDACTED]')
       .replace(/\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi, '[REDACTED_EMAIL]')
       .replace(/\/(?:Users|home)\/[^\s/:]+/g, '/[REDACTED_HOME]')
-      .replace(/\b(password|api[_-]?key|access[_-]?token|refresh[_-]?token|secret)\s*[:=]\s*[^\s,;]+/gi, '$1=[REDACTED]');
+      .replace(/\b(password|api[_-]?key|access[_-]?token|refresh[_-]?token|secret)\s*[:=]\s*[^\s,;]+/gi, '$1=[REDACTED]')
+      .replace(/("(?:password|secret|token|api[_-]?key)"\s*:\s*)"(?:\\.|[^"\\])*"/gi, '$1"[REDACTED]"'));
   }
   if (Array.isArray(value)) return value.map((item) => scrubRecordedValue(item));
   if (value && typeof value === 'object') {
@@ -551,25 +563,17 @@ function scrubRecordedValue(value: unknown, key = ''): unknown {
 }
 
 function scrubRecordedEvents(events: readonly LLMStreamEvent[]): LLMStreamEvent[] {
-  const result: LLMStreamEvent[] = [];
-  let textRun: LLMStreamEvent[] = [];
-  const flushText = () => {
-    if (!textRun.length) return;
-    const joined = textRun.map((event) => event.type === 'text' ? event.delta : '').join('');
-    const scrubbed = scrubRecordedValue(joined) as string;
-    if (scrubbed === joined) result.push(...textRun);
-    else result.push({ type: 'text', delta: scrubbed });
-    textRun = [];
-  };
-  for (const event of events) {
-    if (event.type === 'text') textRun.push(event);
-    else {
-      flushText();
-      result.push(scrubRecordedValue(event) as LLMStreamEvent);
-    }
-  }
-  flushText();
-  return result;
+  // Usage and phase events can arrive between the two halves of a token.
+  const joined = events.map(event => event.type === 'text' ? event.delta : '').join('');
+  const scrubbed = scrubRecordedValue(joined) as string;
+  let emitted = false;
+  return events.flatMap((event): LLMStreamEvent[] => {
+    if (event.type !== 'text') return [scrubRecordedValue(event) as LLMStreamEvent];
+    if (joined === scrubbed) return [{ type: 'text', delta: event.delta, ...(event.phase && { phase: event.phase }) }];
+    if (emitted) return [];
+    emitted = true;
+    return [{ type: 'text', delta: scrubbed }];
+  });
 }
 
 const DEFAULT_CASSETTE_TTL_MS = 30 * 24 * 60 * 60 * 1000; // Source: H3 cassette policy (30 days, OP #95544).
@@ -636,7 +640,7 @@ function readRecordingFile(path: string): { recordings: Map<string, readonly LLM
   return { recordings, expires };
 }
 
-function persistRecordingFile(path: string, recordings: ReadonlyMap<string, readonly LLMStreamEvent[]>, recordedAt: string, expiresAt: string): void {
+function persistRecordingFile(path: string, recordings: ReadonlyMap<string, readonly LLMStreamEvent[]>, recordedAt: string, expiresAt: string, model: string): void {
   const directory = dirname(path);
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   // Keep legacy v1 cassette JSON immutable; each new entry gets an atomic, independent sidecar file.
@@ -647,7 +651,9 @@ function persistRecordingFile(path: string, recordings: ReadonlyMap<string, read
     const entryPath = join(entriesPath, `${key}.json`);
     const temporary = `${entryPath}.${randomUUID()}.tmp`;
     // Source: H3 cassette provenance and expiry contract; sidecar is atomically replaced.
-    writeFileSync(temporary, JSON.stringify({ version: 3, key, events, recordedAt, expiresAt, recordingId: cassetteContentId(key, events), provenance: { source: 'replay' } }), { mode: 0o600 });
+    const usage = events.filter(event => event.type === 'usage').map(event => event.usage);
+    writeFileSync(temporary, JSON.stringify({ version: 3, key, model: scrubRecordedValue(usage.at(-1)?.model ?? model), usage,
+      events, recordedAt, expiresAt, recordingId: cassetteContentId(key, events), provenance: { source: 'replay' } }), { mode: 0o600 });
     renameSync(temporary, entryPath);
   }
 }
@@ -718,27 +724,35 @@ function validateBudget(budget: SimLlmBudget | undefined): budget is SimLlmBudge
  * provider; no test needs or should make a real model request.
  */
 export function createSimLlmRouter(options: SimLlmRouterOptions): SimLlmRouter {
+  return openSimRouter(options, process.env);
+}
+
+function openSimRouter(options: SimLlmRouterOptions, env: NodeJS.ProcessEnv): SimLlmRouter {
   if (!['fake', 'replay', 'real', 'auto'].includes(options.mode)) throw new Error(`unknown simulation LLM mode: ${String(options.mode)}`);
   for (const [nodeId, mode] of Object.entries(options.nodeModes ?? {})) {
     if (!nodeId.trim() || !['fake', 'replay', 'real', 'auto'].includes(mode)) throw new Error(`invalid simulation LLM node override: ${nodeId}`);
   }
   const wallNow = options.wallNow ?? (() => new Date());
+  const now = options.now ?? (() => performance.now());
+  const runBudget = llmRun(options.recordingFile, options.budget, now, env);
+  const { budget, calls, elapsed: elapsedMs, childEnvironment } = runBudget;
   const loaded = options.recordingFile ? readRecordingFile(options.recordingFile) : { recordings: new Map<string, readonly LLMStreamEvent[]>(), expires: new Map<string, number>() };
   const recordings = options.recordings ?? loaded.recordings;
   const expires = loaded.expires;
   const recordingIds = new Set<string>();
   const fakeProvider = options.fakeProvider ?? testFakeLlmProvider;
-  const now = options.now ?? (() => performance.now());
-  const startedAt = now();
-  let calls = 0;
+  const receipts: SimLlmReceipt[] = [];
+  function receipt(requestHash: string, source: SimLlmReceipt['source']) {
+    receipts.push({ requestHash, source, realRunEvidence: source === 'live' });
+  }
 
-  const budgetSnapshot = () => ({ calls, elapsedMs: Math.max(0, now() - startedAt),
-    ...(options.budget ? { maxCalls: options.budget.maxCalls, maxWallMs: options.budget.maxWallMs } : {}) });
+  const budgetSnapshot = () => ({ calls: calls(), elapsedMs: elapsedMs(),
+    ...(budget ? { maxCalls: budget.maxCalls, maxWallMs: budget.maxWallMs } : {}) });
   const canCallReal = () => simOutboundAllowed('llm', options.outboundAllowlist)
     && !!options.sharedCredentialProvider?.available()
-    && validateBudget(options.budget)
-    && calls < options.budget.maxCalls
-    && now() - startedAt < options.budget.maxWallMs;
+    && validateBudget(budget)
+    && calls() < budget.maxCalls
+    && elapsedMs() < budget.maxWallMs;
 
   function providerForNode(nodeId: string): LLMProvider {
     if (!nodeId.trim()) throw new Error('simulation LLM node id must be non-empty');
@@ -758,12 +772,17 @@ export function createSimLlmRouter(options: SimLlmRouterOptions): SimLlmRouter {
         recordingIds.add(cassetteContentId(key, saved));
         debug.log('llm.cassette', 'response replayed', { source: 'replay', recordingId: key, nodeId });
         yield* saved;
+        receipt(key, 'replayed');
         return;
       }
-      if (mode === 'fake') {
-        const stream = fakeProvider.streamChat?.(messages, opts)
-          ?? (async function* () { for await (const delta of fakeProvider.chat(messages, opts)) yield { type: 'text', delta } as const; })();
+      const shared = options.sharedCredentialProvider;
+      const offline = mode === 'fake' ? fakeProvider
+        : shared?.name === TEST_FAKE_LLM_PROVIDER_NAME || shared === fakeProvider ? shared : undefined;
+      if (offline) {
+        const stream = offline.streamChat?.(messages, opts)
+          ?? (async function* () { for await (const delta of offline.chat(messages, opts)) yield { type: 'text', delta } as const; })();
         yield* stream;
+        receipt(key, 'fake');
         return;
       }
       const cassetteForComparison = mode === 'real' ? recordings.get(key) : undefined;
@@ -772,14 +791,15 @@ export function createSimLlmRouter(options: SimLlmRouterOptions): SimLlmRouter {
       debug.log('llm.cassette', cassetteForComparison ? 'real response compared' : 'real response requested', {
         source: 'real', ...(cassetteForComparison ? { comparedRecordingId: cassetteContentId(key, cassetteForComparison) } : {}), nodeId,
       });
+      if (shared?.name.startsWith('sim-llm:')) throw new Error('A simulation router cannot supply live evidence');
       if (!options.sharedCredentialProvider?.available()) throw new Error('simulation real LLM requires the shared credential provider');
-      if (!validateBudget(options.budget)) throw new Error('simulation real LLM requires a positive call and wall-time budget');
-      if (calls >= options.budget.maxCalls) throw new Error('simulation real LLM call budget exceeded');
+      if (!validateBudget(budget)) throw new Error('simulation real LLM requires a positive call and wall-time budget');
+      if (calls() >= budget.maxCalls) throw new Error('simulation real LLM call budget exceeded');
       if (opts?.signal?.aborted) throw new Error('simulation real LLM call aborted before dispatch');
-      const elapsed = now() - startedAt;
-      const remainingMs = options.budget.maxWallMs - elapsed;
+      const elapsed = elapsedMs();
+      const remainingMs = budget.maxWallMs - elapsed;
       if (remainingMs <= 0) throw new Error('simulation real LLM wall-time budget exceeded');
-      calls += 1;
+      runBudget.claim();
 
       const controller = new AbortController();
       const inheritedSignal = opts?.signal;
@@ -813,26 +833,26 @@ export function createSimLlmRouter(options: SimLlmRouterOptions): SimLlmRouter {
           if (next.done) { iteratorDone = true; break; }
           const event = next.value;
           if (inheritedSignal?.aborted) throw new Error('simulation real LLM call aborted; cassette not recorded');
-          if (controller.signal.aborted || now() - startedAt >= options.budget.maxWallMs) {
+          if (controller.signal.aborted || elapsedMs() >= budget.maxWallMs) {
             throw new Error('simulation real LLM wall-time budget exceeded');
           }
           events.push(event);
           yield event;
         }
         if (inheritedSignal?.aborted) throw new Error('simulation real LLM call aborted; cassette not recorded');
-        if (controller.signal.aborted || now() - startedAt >= options.budget.maxWallMs) {
+        if (controller.signal.aborted || elapsedMs() >= budget.maxWallMs) {
           throw new Error('simulation real LLM wall-time budget exceeded');
         }
         const sanitized = scrubRecordedEvents(events);
         if (mode === 'real' && cassetteForComparison) {
           compareLlmCassetteRecording(cassetteContentId(key, cassetteForComparison), [...cassetteForComparison], sanitized, undefined, key);
-          return;
         }
         const recordedAt = wallNow();
         const expiry = new Date(recordedAt.getTime() + (options.recordingTtlMs ?? DEFAULT_CASSETTE_TTL_MS));
-        if (options.recordingFile) persistRecordingFile(options.recordingFile, new Map([[key, sanitized]]), recordedAt.toISOString(), expiry.toISOString());
+        if (options.recordingFile) persistRecordingFile(options.recordingFile, new Map([[key, sanitized]]), recordedAt.toISOString(), expiry.toISOString(), opts?.model ?? provider.defaultModel);
         recordings.set(key, sanitized);
         expires.set(key, expiry.getTime());
+        receipt(key, 'live');
       } finally {
         clearTimeout(timer);
         inheritedSignal?.removeEventListener('abort', onInheritedAbort);
@@ -853,5 +873,9 @@ export function createSimLlmRouter(options: SimLlmRouterOptions): SimLlmRouter {
     };
   }
 
-  return { forNode: providerForNode, recordings, recordingIds, budgetSnapshot };
+  function forChild() {
+    // Same provider port and universe as a separately launched child.
+    return openSimRouter(options, childEnvironment() as NodeJS.ProcessEnv);
+  }
+  return { forNode: providerForNode, forChild, recordings, recordingIds, budgetSnapshot, receipts, childEnvironment };
 }

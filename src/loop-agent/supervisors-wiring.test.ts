@@ -34,8 +34,8 @@ describe('demoted graph bodies (LOOP-AGENT-DEMOTE · D18)', () => {
       expect(decl.goal.path).toBe(`{stateRoot}/loop-agents/${id}/last-tick.json`);
       const owner = parse(readFileSync(join(REPO, 'graphs/loop-agents', OWNER[id]!, 'agent.yaml'), 'utf8')) as { supervises: Array<{ graph: string }> };
       expect(owner.supervises.map(r => r.graph)).toContain(`${id}-agent`);
-      const recipe = g.nodes.find(n => n.recipe)!.recipe!.replace(/^cmd:/u, '');
-      expect(recipes[recipe]!.command).toContain(`loop body ${id}-agent tick`);
+      const commands = g.nodes.flatMap(n => (n.recipe ? [recipes[n.recipe.replace(/^cmd:/u, '')]!.command] : []));
+      expect(commands.some(cmd => cmd.includes(`loop body ${id}-agent tick`))).toBe(true);
     });
   }
 });

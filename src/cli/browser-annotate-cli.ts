@@ -1,3 +1,5 @@
+import { registerDemoBackup } from './browser-demo-backup.js';
+import { registerBrowserSafetyKpi } from './browser-safety-kpi.js';
 import { registerDeviceLane } from './browser-device-lane.js';
 import { registerDesktopVerbs, type BrowserDoorDeps } from './browser-door.js';
 /**
@@ -125,6 +127,7 @@ export function describePage(page: PickedPage): string {
 }
 
 export interface BrowserAnnotateDeps extends BrowserDoorDeps {
+  safetyRoot?: () => string;
   out?: { log: (s: string) => void };
   readFile?: (path: string) => string;
   /** ⛔ 실제 CDP 대신 목을 넣을 수 있어야 «배선»을 시험이 문다. */
@@ -200,6 +203,8 @@ export function registerBrowserAnnotateCommand(program: Command, deps: BrowserAn
     'Drive the desktop browser, manage profiles and annotate pages.',
   );
 
+  registerDemoBackup(browser, out.log.bind(out), exit);
+  registerBrowserSafetyKpi(browser, out.log.bind(out), exit, deps.safetyRoot);
   registerDeviceLane(browser, out.log.bind(out), exit);
   registerDesktopVerbs(browser, out.log.bind(out), exit, deps);
 

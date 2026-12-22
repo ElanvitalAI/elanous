@@ -29,12 +29,20 @@ const FAILED_TERMINALS = new Set(['failed', 'aborted', 'gate-failed', 'review-bl
 
 /** Summarize one run ledger's text (same terminal rule as `eln tasks doctor`: stop · run-status terminal · terminal event). */
 export function summarizeRunLedger(runId: string, text: string): RunSummary | null {
+  function* rows() {
+    for (const line of text.split('\n')) {
+      if (!line) continue;
+      try { yield JSON.parse(line) as Row; } catch { /* torn row */ }
+    }
+  }
+  return summarizeRows(runId, rows());
+}
+
+function summarizeRows(runId: string, rows: Iterable<Row>): RunSummary | null {
   let startedAt: string | null = null; let lastAt = ''; let graphId = ''; let terminal: RunTerminal | null = null;
   let lastNodeOutcome: string | null = null; let stage: string | null = null;
-  for (const line of text.split('\n')) {
-    if (!line) continue;
-    let r: Row;
-    try { r = JSON.parse(line) as Row; } catch { continue; }
+  for (const r of rows) {
+    if (!r) continue;
     const at = typeof r.timestamp === 'string' ? r.timestamp : '';
     if (at > lastAt) lastAt = at;
     const d = (r.data && typeof r.data === 'object' ? r.data : {}) as Record<string, unknown>;
@@ -62,7 +70,12 @@ export function summarizeRunLedger(runId: string, text: string): RunSummary | nu
 }
 
 /** Run ledgers touched since `sinceMs` (newest first, at most `cap`). null = the ledger directory cannot be read. */
-export function scanRunLedgers(dir: string, sinceMs: number, cap = 600): RunSummary[] | null {
+export function scanRunLedgers(dir: string, sinceMs: number, cap = 600, scan?: {
+  pending: readonly string[];
+  hasTime(): boolean;
+  read(path: string): Row[];
+  checkpoint(remaining: string[]): void;
+}): RunSummary[] | null {
   let names: string[];
   try { names = readdirSync(dir).filter(n => n.endsWith('.jsonl')); } catch { return null; }
   const recent: Array<{ name: string; mtime: number }> = [];
@@ -71,12 +84,21 @@ export function scanRunLedgers(dir: string, sinceMs: number, cap = 600): RunSumm
   }
   recent.sort((a, b) => b.mtime - a.mtime);
   const out: RunSummary[] = [];
-  for (const { name } of recent.slice(0, cap)) {
+  // Finish the previous snapshot before starting a new one, even under constant arrivals.
+  const live = new Set(recent.map(r => r.name));
+  const carry = scan?.pending.filter(name => live.has(name));
+  const queue = carry?.length ? carry : recent.map(r => r.name);
+  let index = 0;
+  while (index < queue.length && index < cap && (!scan || scan.hasTime())) {
+    const name = queue[index++]!;
     try {
-      const s = summarizeRunLedger(name.slice(0, -'.jsonl'.length), readFileSync(join(dir, name), 'utf8'));
+      const id = name.slice(0, -'.jsonl'.length);
+      const path = join(dir, name);
+      const s = scan ? summarizeRows(id, scan.read(path)) : summarizeRunLedger(id, readFileSync(path, 'utf8'));
       if (s) out.push(s);
     } catch { /* unreadable file = skipped, the directory itself was readable */ }
   }
+  scan?.checkpoint(queue.slice(index));
   return out;
 }
 

@@ -1,0 +1,13 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-SUBAGENT-CHECKPOINT-RESUME-PROOF
+    module: src/ux-sim/sim-world/supervisors/subagent-checkpoint-resume.ts
+  - id: SUBAGENT-CHECKPOINT-TIMEOUT
+    module: src/ux-sim/sim-world/supervisors/subagent-checkpoint-resume.ts
+  - id: SUBAGENT-CHECKPOINT-STALE-HEAD
+    module: src/ux-sim/sim-world/supervisors/subagent-checkpoint-resume.ts
+  - id: SUBAGENT-CHECKPOINT-DIRTY-WORKSPACE
+    module: src/ux-sim/sim-world/supervisors/subagent-checkpoint-resume.ts
+  - id: GOAL-SUBAGENT-CHECKPOINT-RESUME-FIX-PROOF
+    module: src/ux-sim/sim-world/supervisors/subagent-checkpoint-resume.ts

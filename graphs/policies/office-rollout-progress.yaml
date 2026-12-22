@@ -1,0 +1,7 @@
+# OFFICE-ROLLOUT-PROGRESS-VIEW: presentation policy, bounded on read.
+staleMs: 60000
+tickMs: 1000
+rowHeight: 112
+viewportHeight: 560
+overscan: 2
+renderBudgetMs: 100

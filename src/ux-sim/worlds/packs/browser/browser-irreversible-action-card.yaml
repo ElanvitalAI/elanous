@@ -1,0 +1,5 @@
+schema: 1
+world: browser
+scenarios:
+  - id: BROWSER-IRREVERSIBLE-ACTION-CARD
+    module: src/ux-sim/sim-world/browser/browser-irreversible-action-card.ts

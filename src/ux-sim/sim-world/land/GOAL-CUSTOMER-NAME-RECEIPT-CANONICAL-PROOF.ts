@@ -82,7 +82,7 @@ elif args and args[0] == 'cat-file':
 elif args and args[0] == 'diff':
     if os.environ.get('RACE_ROLE') == 'old':
         (Path.home() / 'title-read').touch()
-        input()
+        sys.stdin.read()
 else:
     sys.exit(1)
 `, { mode: 0o755 });
@@ -175,7 +175,6 @@ fcntl.flock = observed_flock
       if (newer.exitCode !== null || existsSync(join(home, 'lock-acquired'))) throw new Error('new check passed the lock before release');
       writeFileSync(join(home, 'contended'), '');
     } finally {
-      old.stdin.write('continue\n');
       old.stdin.end();
     }
     const race = [await old.exited, await newer.exited, existsSync(join(home, 'contended')), await observe()];

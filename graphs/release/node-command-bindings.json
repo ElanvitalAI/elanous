@@ -83,6 +83,7 @@
     "recipe": "cmd:desktop-win-sign",
     "command": "bun scripts/release-loop/desktop-win-sign-node.ts"
   },
+  "desktop-win-verdict": { "recipe": "cmd:desktop-win-verdict", "command": "bun scripts/release-loop/desktop-win-sign-node.ts" },
   "approve-win-signed-upload": {
     "recipe": "approval:win-signed-upload"
   }

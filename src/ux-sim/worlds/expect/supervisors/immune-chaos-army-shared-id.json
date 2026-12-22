@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-IMMUNE-CHAOS-ARMY-SHARED-ID-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Every scene has a registered antigen; removing or corrupting any ID is rejected before injection, and a real simulated drill preserves the ID in its receipt and ledger. Process lifecycle edges are n/a for metadata validation."
+    }
+  }
+}

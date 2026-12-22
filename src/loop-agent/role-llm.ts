@@ -82,7 +82,8 @@ export function liveRoleLlmDeps(claudeAcpDeps?: ClaudeAcpVoiceDeps): RoleLlmDeps
       const uc = require('../user-config.js') as typeof import('../user-config.js');
       const cfg = uc.getUserConfig();
       const { getProviderForConfig } = require('../llm.js') as typeof import('../llm.js');
-      const p = getProviderForConfig({ ...cfg, llm: { ...cfg.llm, provider: name, model } } as typeof cfg, model);
+      const { llmConfigFor } = require('../llm/provider-credentials.js') as typeof import('../llm/provider-credentials.js');
+      const p = getProviderForConfig({ ...cfg, llm: llmConfigFor(cfg.llm, name, model) } as typeof cfg, model);
       return p.available() ? p : null;
     },
     async stream(messages, opts) {

@@ -1,0 +1,16 @@
+# W78 owns the production function names and signed registration artifact.
+# Empty until that contract lands: never infer permissions from a remote endpoint.
+office_jea:
+  allowed_functions: []
+  messages:
+    en:
+      title: Windows office connection
+      guide: Register this member once with an administrator using the signed setup script. UAC and the secure desktop require a person. Then verify the endpoint before use.
+      blocked: Connection setup is unavailable. Ask your administrator to configure the office connection provider.
+      missing: Not registered — administrator setup required.
+      refused: RED — endpoint refused. Ask your administrator to repair its permissions or secure transport, then verify again.
+      verified: GREEN — exactly three allowed functions verified.
+      unavailable: Verification unavailable — retry after the member reconnects.
+      signed: Open signed setup script
+      close: Close
+      human: Administrator action required. Run the verified setup script on this member, then reopen this card to verify.

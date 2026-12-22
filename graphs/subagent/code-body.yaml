@@ -1,0 +1,52 @@
+# SUBAGENT-CODE-BODY-ARG — the body graph of a subagent that owes a delivery (code · PR). Same handlers and same session as
+# subagent-body.yaml; it adds the shape of the work and the ARG door:
+#   research → make   the first call of an edit tool (policy edit_tools) moves the walk: no extra model call, and one graph
+#                     visit per phase instead of one per tool batch
+#   verify            asks the host what the delivery still lacks (the capsule's own check, never a second one)
+#   supervise         a missing delivery. Nothing written yet = the work was cut before it began: on to make, in the same session.
+#                     Written but not delivered = ARG appends ONE repair node (graphs/policies/arg-node-adjustment.yaml max_added_nodes),
+#                     within the host's shared count of asks and the policy's idle_ms; else the run ends undelivered
+#   record            the delivery facts, in the run ledger
+graph_id: subagent-code-body
+version: 1
+entry_node: research
+terminal_nodes: [done, undelivered, failed]
+terminal_status: { done: done, undelivered: failed, failed: failed }
+supervisors:
+  - { ref: 'loop:subagent-capsule@1', role: primary, scope: run, authority: [repair, add-node], requires: [elanous.dev/arg] }
+nodes:
+  - { node_id: research, kind: agent, recipe: 'handler:subagent-work', max_visits: 1 }
+  - { node_id: make, kind: agent, recipe: 'handler:subagent-work', max_visits: 24 }
+  - { node_id: tools, kind: gate, recipe: 'handler:subagent-tools', max_visits: 1 }
+  - node_id: route
+    kind: decision
+    recipe: none
+    max_visits: 24
+    decision:
+      mode: rule
+      choices: [continue, verify, stop]
+      rules:
+        - { when: 'exit == same-reply', choice: stop, rationale: 'the same reply twice — no progress' }
+        - { when: 'exit == cap-spent', choice: stop, rationale: 'continue-inside cap spent (worker-capability.yaml)' }
+        - { when: 'exit == incomplete', choice: continue, rationale: 'interim report — continue inside' }
+        - { when: 'exit == preface', choice: continue, rationale: 'announcement without tool calls — do it now' }
+      default_choice: verify
+  - { node_id: verify, kind: gate, recipe: 'handler:subagent-verify', max_visits: 8 }
+  - { node_id: supervise, kind: gate, recipe: 'handler:subagent-supervise', max_visits: 8, emits: [subagent.delivery.missing] }
+  # the appended repair node runs on this node's wake, then verify runs again
+  - { node_id: resume, kind: gate, recipe: none, max_visits: 8, subscribes: [{ event: subagent.delivery.missing, action: wake }] }
+  - { node_id: record, kind: gate, recipe: 'handler:subagent-record', max_visits: 1 }
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: stopped, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: undelivered, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+edges:
+  - { from: research, on: outcome, map: { ok: route, tools: tools, fail: failed } }
+  - { from: make, on: outcome, map: { ok: route, tools: tools, late: undelivered, fail: failed } }
+  - { from: tools, on: outcome, map: { make: make, fail: failed } }
+  - { from: route, on: outcome, map: { continue: make, verify: verify, stop: stopped, failed: failed, hitl: stopped } }
+  - { from: verify, on: outcome, map: { ok: record, missing: supervise, fail: failed } }
+  - { from: supervise, on: outcome, map: { make: make, repair: resume, spent: undelivered, fail: failed } }
+  - { from: resume, to: verify }
+  - { from: record, on: outcome, map: { ok: done, fail: failed } }
+  - { from: stopped, to: undelivered }

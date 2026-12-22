@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { applyActions, decideLease, loadElanImplementPolicy, nextBody, parseElanImplementPolicy, type CellView, type Lease } from './index.js';
+import { applyActions, decideLease, loadElanImplementPolicy, nextBody, parseElanImplementPolicy, rxTasks, type CellView, type Lease, type RxTaskInput } from './index.js';
 
 const p = loadElanImplementPolicy();
 const NOW = new Date('2026-12-19T13:00:00Z');
@@ -67,5 +67,36 @@ describe('a refused relet', () => {
     // the hand's leftover writer mark is the Elan's own release — not «taken»
     const b = decideLease(s.leases[0]!, { ...cell, writer: 'HAND-07' }, pr, { state: 'gone', commits: 0, head: pr.head }, i);
     expect(b).toMatchObject({ do: 'relet', pick: { body: 'subagent', brain: 'codex' }, n: 2, why: 'the body before was refused' });
+  });
+});
+
+describe('rxTasks (M5-DSP-RX-TO-ELAN-RENT)', () => {
+  const rx = (patch: Partial<RxTaskInput> = {}): RxTaskInput => ({
+    id: 'tc:FEAT-10@0.4.24@2026-12-22T00:00:00Z', organ: 'tc', actor: 'DSP', door: 'eln work next --seat TC',
+    kpi: 'oldest_cell_wait_min', symptom: 'front red', status: 'open', ...patch,
+  });
+  const cells: CellView[] = [
+    { id: 'FEAT-10', status: 'yellow', updatedAt: NOW.toISOString() },
+    { id: 'LAND-REPAIR-1', status: 'yellow', updatedAt: NOW.toISOString() },
+    { id: 'HELD-1', status: 'yellow', owner: 'seat-busy', updatedAt: NOW.toISOString() },
+  ];
+  const prs = new Map([[1, pr]]);
+  test('maps implement and repair prescriptions once per cell and skips other boards, held cells and non-lease doors', () => {
+    const out = rxTasks([
+      rx(),
+      rx({ id: 'ux:FEAT-10@0.4.24@2026-12-22T00:05:00Z', organ: 'ux' }),
+      rx({ id: 'tc:LAND-REPAIR-1@0.4.24@2026-12-22T00:01:00Z', door: 'repair' }),
+      rx({ id: 'tc:FEAT-10@0.4.20@2026-12-22T00:00:00Z' }),
+      rx({ id: 'tc:HELD-1@0.4.24@2026-12-22T00:00:00Z' }),
+      rx({ id: 'tc:stage-jam:hands:hands-idle-with-work@2026-12-22T00:00:00Z', door: 'dsp-reassign' }),
+    ], 'DSP', '0.4.24', cells, prs, p);
+    expect(out.map(t => [t.cell, t.kind, t.pr, t.rx?.id])).toEqual([
+      ['FEAT-10', 'implement', null, 'tc:FEAT-10@0.4.24@2026-12-22T00:00:00Z'],
+      ['LAND-REPAIR-1', 'repair', 1, 'tc:LAND-REPAIR-1@0.4.24@2026-12-22T00:01:00Z'],
+    ]);
+  });
+  test('malformed rx policy is refused on parse', () => {
+    const text = require('node:fs').readFileSync(require('./index.js').ELAN_IMPLEMENT_POLICY, 'utf8').replace('rx:\n  kinds: [implement, repair]', 'rx:\n  kinds: []');
+    expect(() => parseElanImplementPolicy(text)).toThrow(/rx\.kinds/);
   });
 });

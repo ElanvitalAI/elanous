@@ -10,7 +10,7 @@ export function landingPolicy(stateRoot?: string) {
     owner: string; ceo_urgent_mark: string; lag_card_min: number; facts_unknown_min: number; ops_paths: string[]; excluded: string[];
     step_tail: number; spacing_min: number; install_slo_min: number; handoff: string;
     leverage_threshold: number; leverage_paths: Record<string, string[]>;
-    risky: { security4: string; irreversible: string[]; 'data-migration': string[] };
+    risky: { security4: string; security4_extra?: string[]; irreversible: string[]; 'data-migration': string[] };
     council: { members: string[]; deadline_min: number; default: 'install' | 'reject' };
   };
   const minutes = (v: number, fallback: number, min = 1, max = 1440) =>

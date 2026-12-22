@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/CRED-VAULT-FILL-AFTER-CLOSE": {
+      "expect": "green",
+      "greenSince": "2026-12-22 CRED-VAULT-FILL-AFTER-CLOSE",
+      "reason": "Closing the session while the vault begin row is being written skips vault.inject, ends the ledger row as failed, and replies session closed."
+    },
+    "desktop/CRED-VAULT-FILL-AFTER-CLOSE-OPEN": {
+      "expect": "green",
+      "greenSince": "2026-12-22 CRED-VAULT-FILL-AFTER-CLOSE",
+      "reason": "Without a close, the same session signs in via the bound vault exactly once."
+    },
+    "desktop/CRED-VAULT-FILL-AFTER-CLOSE-UNWRITABLE": {
+      "expect": "green",
+      "greenSince": "2026-12-22 CRED-VAULT-FILL-AFTER-CLOSE",
+      "reason": "If the screen ledger becomes unwritable during the begin wait, vault.inject is not called."
+    },
+    "desktop/CRED-VAULT-FILL-AFTER-CLOSE-STARTED": {
+      "expect": "green",
+      "greenSince": "2026-12-22 CRED-VAULT-FILL-AFTER-CLOSE",
+      "reason": "If close() is called after vault injection started, it is reported as applied-unknown and never retried."
+    }
+  }
+}

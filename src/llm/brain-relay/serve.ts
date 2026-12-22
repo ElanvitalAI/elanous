@@ -13,7 +13,10 @@ import { debug } from '../../debug/log.js';
 import { makeMissionShipper } from './mission-shipping.js';
 import { makePregatePullHandlers } from './pregate-pull.js';
 import { RelayAdmission } from './admission.js';
+import { nextRelayBrain } from '../../kit/fleet-conductor/mission-brain.js';
+import { liveSpotKey } from './spot-key.js';
 import { liveRelayPolicy, liveRelayRef, type RelayPolicy } from './policy.js';
+import { seatPools } from './seats.js';
 import { makeBrainRelayHandler, tailnetAddress, type RelayAuditRow } from './server.js';
 
 export function relayAuditPath(): string {
@@ -50,8 +53,9 @@ export async function startBrainRelay(o: ServeOptions = {}): Promise<{ url: stri
     if (!memo || Date.now() - memo.at > 10_000) {
       const r = liveRelayPolicy();
       if (r.errors.length) debug.log('brain.relay', 'policy-errors', { errors: r.errors }, { level: 'warn' });
-      memo = { at: Date.now(), policy: r.policy };
-      admission?.setPolicy(r.policy);
+      const seated = seatPools(r.policy);
+      memo = { at: Date.now(), policy: seated };
+      admission?.setPolicy(seated);
     }
     return memo.policy;
   };
@@ -67,8 +71,8 @@ export async function startBrainRelay(o: ServeOptions = {}): Promise<{ url: stri
     payerFactor: (payer) => {
       try {
         // eslint-disable-next-line @typescript-eslint/no-require-imports
-        const { livePacing } = require('../../kit/resource-facts/llm-mix.js') as typeof import('../../kit/resource-facts/llm-mix.js');
-        const f = livePacing()?.factors[payer];
+        const { livePoolFactor } = require('../../kit/resource-facts/llm-mix.js') as typeof import('../../kit/resource-facts/llm-mix.js');
+        const f = livePoolFactor(payer);
         return typeof f === 'number' ? f : null;
       } catch { return null; }
     },
@@ -92,6 +96,7 @@ export async function startBrainRelay(o: ServeOptions = {}): Promise<{ url: stri
   const handler = makeBrainRelayHandler({
     start, draining: () => draining(dir),
     policy, admission, token: () => token,
+    spotKey: (bearer, peer) => liveSpotKey(bearer, peer, policy()),
     tailnetPeer: (r) => peers.get(r) ?? null,
     refOf: (backend) => {
       const b = policy().backends[backend];
@@ -100,6 +105,7 @@ export async function startBrainRelay(o: ServeOptions = {}): Promise<{ url: stri
       return r.ref && r.provider ? { ref: r.ref, provider: r.provider } : null;
     },
     provider: (ref, routeProvider) => relayProvider(ref, routeProvider),
+    next: (tried) => nextRelayBrain(tried),
     endSession: (sid, reason) => endAcpParkedForSession(sid, reason),
     record: (row) => appendRelayAudit(row),
     shipMission: makeMissionShipper(),

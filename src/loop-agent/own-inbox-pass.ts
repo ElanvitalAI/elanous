@@ -49,6 +49,7 @@ import {
   type OwnInboxDeps,
   type OwnInboxReport,
   type OwnInboxVoice,
+  mailDigestItemIds,
   voiceThought,
 } from './own-inbox.js';
 import type { VoiceMessage } from './runtime.js';
@@ -372,8 +373,9 @@ export async function receiveContext(d: Pick<OwnInboxPassDeps, 'address' | 'l0' 
   const ids = all.map(i => i.id);
   if (!all.length || d.receptor === false) return { via: 'none', items: ids, delivered: ids };
   // a thinking mail turn saw exactly the items its digest text shows (5 per space) — the rest still need a turn
-  const byMail = (inbox.contextRode ?? 0) > 0 ? all.filter(i => (bus.text ?? '').includes(i.id)) : [];
-  const rest = all.filter(i => !byMail.includes(i));
+  const visible = inbox.contextRode ? mailDigestItemIds(bus.text) : undefined;
+  const byMail = all.filter(i => visible?.has(i.id));
+  const rest = all.filter(i => !visible?.has(i.id));
   const hold = (why: string): ReceptorReport => ({ via: 'held', items: ids, delivered: [], why });
   const writeStatus = (got: readonly ReceptorItem[], model: string, line: string): string | null => {
     try {

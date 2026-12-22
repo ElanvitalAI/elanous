@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: CONTRACT-SCENE-PLANNED-NAME
+    module: src/ux-sim/sim-world/supervisors/CONTRACT-SCENE-PLANNED-NAME.ts

@@ -50,7 +50,7 @@ export function createCoordHomeostasisBody(env: BodyEnv, deps: { observe?: (now:
         if (!pending) return { ok: false, line: '이번 틱 관측 없음' };
         const { commitCycle } = await import('../../kit/coord-homeostasis/live.js');
         const r = await commitCycle(pending); pending = null;
-        return { ok: true, line: `${r.line} · 처방 행 ${r.diagnosis.prescriptions.length} · 카드 ${r.mail.cards} · 폭풍 ${r.mail.storms} · 상향 ${r.mail.escalations} · 요약 ${r.mail.digest}`, ref: `file:${r.page}`,
+        return { ok: true, line: `${r.line} · Prescription rows ${r.view.prescriptionRows.length} · 카드 ${r.mail.cards} · 폭풍 ${r.mail.storms} · 상향 ${r.mail.escalations} · 요약 ${r.mail.digest}`, ref: `file:${r.page}`,
           undo: '없음 — 원장 행·카드(상태 변화는 수호자가 행을 소비할 때)' };
       },
     },

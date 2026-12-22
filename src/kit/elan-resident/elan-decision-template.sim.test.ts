@@ -2,7 +2,7 @@
 // Scene on the shipped TC agent.yaml ⊕ the shipped tc organ ⊕ a temp release ledger, through the REAL listed entry (runListedTick):
 //   SAME-WORLD   T0 a new head is prescribed (acted) · +35 the same head (dedupe · acted 0) → self-check breach → apex turn
 //   NO-DECISION  the brain answers picks [] ⊕ missing scale-dispatch with no owner/due → the line says «결정 무효» · ONE card to the
-//                supervisor (idempotent within the hour: +40 the same answer → no second card) · the receipt carries noDecision
+//                supervisor (one per breach per day: +40 the same answer → no second card) · the receipt carries noDecision
 //   OWNED        the same missing WITH owner ⊕ due is a decision → no card, the owner shows on the line
 //   PROMPT       the judge prompt carries the decision template (owner · due)
 //   REPAIR-OFF   with the verdict branch disabled the NO-DECISION scene is RED (no card · no noDecision) — checked by hand 12-19
@@ -74,7 +74,7 @@ async function tickWith(root: string, now: Date, answerOf: () => string, seen: S
 }
 
 describe('ELAN-DECISION-TEMPLATE', () => {
-  test('NO-DECISION: picks [] ⊕ ownerless missing on a breach → «결정 무효» · one supervisor card per hour · receipt noDecision', async () => {
+  test('NO-DECISION: picks [] ⊕ ownerless missing on a breach → «결정 무효» · one supervisor card · receipt noDecision', async () => {
     const root = world();
     const seen: Seen = { systems: [], cards: [], receipts: [] };
     await tick(root, T0, OWNERLESS, seen);
@@ -103,6 +103,22 @@ describe('ELAN-DECISION-TEMPLATE', () => {
     expect(seen.receipts.at(-1)!.missing).toEqual([{ organ: 'scale-dispatch', why: '없는 기관', owner: 'GUARDIAN', due: '10:00 KST' }]);
   });
 
+  test('NOTHING-TO-DO: a stated reason with no invented organ is a valid answer → no card · the reason on the line and the receipt', async () => {
+    const root = world();
+    const seen: Seen = { systems: [], cards: [], receipts: [] };
+    const answer = JSON.stringify({ picks: [], missing: [], nothing: '주인이 이미 수리 중' });
+    await tick(root, T0, answer, seen);
+    const r = await tick(root, at(35), answer, seen);
+    expect(seen.systems.length).toBe(1);
+    expect(seen.cards).toEqual([]);
+    expect(JSON.stringify(r.elanPass)).toContain('할 일 없음: 주인이 이미 수리 중');
+    expect(seen.receipts.at(-1)!.nothing).toBe('주인이 이미 수리 중');
+    expect(seen.receipts.at(-1)!.noDecision).toBeUndefined();
+    // a placeholder reason, or a reason next to an ownerless invented organ, is not a decision
+    expect(judgeElanDecision('{"picks":[],"nothing":"<이유>"}', 0).valid).toBe(false);
+    expect(judgeElanDecision('{"picks":[],"missing":[{"organ":"ab"}],"nothing":"없음"}', 0, ['TC']).valid).toBe(false);
+  });
+
   test('UNPARSEABLE on a breach: a non-JSON answer is no decision too → «결정 무효» · one card · receipt noDecision', async () => {
     const root = world();
     const seen: Seen = { systems: [], cards: [], receipts: [] };
@@ -125,15 +141,16 @@ describe('ELAN-DECISION-TEMPLATE', () => {
     await tick(root, T0, bad, seen);
     const r = await tick(root, at(35), bad, seen);
     expect(JSON.stringify(r.elanPass)).toContain('결정 무효(주인·기한 없음');
-    // one card per organ (keyed organ ⊕ hour)
-    expect(seen.cards.map(c => c.key.split(':')[2]).sort()).toEqual(['(이름 없음)', 'hand-pool', 'scale-dispatch']);
+    // one card that names them all
+    expect(seen.cards.length).toBe(1);
+    for (const o of ['(이름 없음)', 'hand-pool', 'scale-dispatch']) expect(seen.cards[0]!.body).toContain(o);
     expect(seen.receipts.at(-1)!.noDecision).toEqual({ kind: 'no-action-no-owner', organs: ['scale-dispatch', '(이름 없음)', 'hand-pool'] });
     // a placeholder organ name is never an organ: `<due>` is nameless, not «due»
     const ph = JSON.stringify({ picks: [], missing: [{ organ: '<due>', why: 'x', owner: 'TC', due: '10:00' }] });
     expect(judgeElanDecision(ph, 0, ['TC']).missingWithoutOwner).toEqual(['(이름 없음)']);
   });
 
-  test('PER-ORGAN KEY: order change · list shrink · list growth in the same hour (2 apex turns/h) card only a new organ', async () => {
+  test('ONE CARD PER BREACH: the brain renames the same gap on the next turn → no second card', async () => {
     const ans = (organs: string[]) => JSON.stringify({ picks: [], missing: organs.map(organ => ({ organ, why: 'x' })) });
     const run = async (first: string[], second: string[]): Promise<Seen> => {
       const root = world();
@@ -146,12 +163,10 @@ describe('ELAN-DECISION-TEMPLATE', () => {
       expect(seen.systems.length).toBe(2);
       return seen;
     };
-    expect((await run(['scale-dispatch', 'hand-pool'], ['hand-pool', 'scale-dispatch'])).cards.length).toBe(2);   // order change → none new
-    expect((await run(['scale-dispatch', 'hand-pool'], ['scale-dispatch'])).cards.length).toBe(2);                  // shrink → none new
-    const grown = await run(['scale-dispatch'], ['scale-dispatch', 'review-slots']);                                  // growth
-    expect(grown.cards.length).toBe(2);
-    expect(grown.cards[1]!.body).toContain('review-slots');
-    expect(grown.cards[1]!.body).not.toContain('scale-dispatch');
+    expect((await run(['scale-dispatch', 'hand-pool'], ['hand-pool', 'scale-dispatch'])).cards.length).toBe(1);
+    const renamed = await run(['body-inventory-repair'], ['body-reconcile', 'registry-reconcile']);
+    expect(renamed.cards.length).toBe(1);
+    expect(renamed.cards[0]!.body).toContain('body-inventory-repair');
   });
 
   for (const [label, owners] of [['empty', () => []], ['throws', () => { throw new Error('liaison-map unreadable'); }]] as const) {

@@ -1,0 +1,13 @@
+schema: 1
+world: acp
+scenarios:
+  - id: ACP-V1-SHIM-STEER-NO-LOSS-queued-error
+    module: src/ux-sim/sim-world/acp/shim-steer-no-loss.ts
+  - id: ACP-V1-SHIM-STEER-NO-LOSS-urgent-error
+    module: src/ux-sim/sim-world/acp/shim-steer-no-loss.ts
+  - id: ACP-V1-SHIM-STEER-NO-LOSS-empty-error
+    module: src/ux-sim/sim-world/acp/shim-steer-no-loss.ts
+  - id: ACP-V1-SHIM-STEER-NO-LOSS-queued-success
+    module: src/ux-sim/sim-world/acp/shim-steer-no-loss.ts
+  - id: ACP-V1-SHIM-STEER-NO-LOSS-carried-error
+    module: src/ux-sim/sim-world/acp/shim-steer-no-loss.ts

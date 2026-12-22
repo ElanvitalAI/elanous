@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/RELAY-PAID-FALLBACK-ALLOWED": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "With paying allowed the paid brain answers and is named in the row and the receipt."
+    },
+    "fleet/RELAY-PAID-FALLBACK-CLOSED": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "With paying switched off no paid turn is made and the failure is named."
+    },
+    "fleet/RELAY-PAID-FALLBACK-SUBSCRIPTION": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A subscription brain answers whatever the switch says."
+    }
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-RTCU-VOICE-WAKE-WORD-PROOF": {
+      "expect": "green", "greenSince": "2026-12-21",
+      "reason": "One synthetic final wake at the live socket transcript handler releases standby locally; addressed command dispatch rearms standby."
+    },
+    "supervisors/RTCU-VOICE-WAKE-WORD-NONFINAL": {
+      "expect": "green", "greenSince": "2026-12-21",
+      "reason": "Partial, assistant, empty, substring and embedded wake events cannot release standby; the subsequent exact final wake must work."
+    },
+    "supervisors/RTCU-VOICE-WAKE-WORD-CLOSED": {
+      "expect": "green", "greenSince": "2026-12-21",
+      "reason": "Closed sessions reject late wake and command events; a fresh session wakes independently. All scenes fail with the wake transition disabled."
+    }
+  }
+}

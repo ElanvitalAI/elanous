@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: GOAL-COUNCIL-ROOM-VIEW-PROOF
+    module: src/ux-sim/sim-world/desktop/GOAL-COUNCIL-ROOM-VIEW-PROOF.ts

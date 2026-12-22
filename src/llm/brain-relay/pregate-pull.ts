@@ -57,6 +57,8 @@ export function makePregatePullHandlers(deps: PregatePullHandlerDeps = {}): Pick
       if (!checked.ok) return checked;
       const { isSpotFact } = await import('../../kit/resource-facts/spot-fact.js');
       if (!(deps.hosts?.() ?? resourceFacts().hosts).some(h => h.host === checked.host && isSpotFact(h))) return refuse('not-spot', 403);
+      // The spot's own readiness check: same door, same identity checks, no work is taken back.
+      if (body.signal === 'test') return { ok: true };
       if ((body.signal !== 'interrupt' && body.signal !== 'rebalance') || typeof body.time !== 'string' || !Number.isFinite(Date.parse(body.time))) return refuse('invalid-notice', 400);
       const { healSpot } = await import('../../worker/spot-park.js');
       await (deps.healSpot ?? healSpot)((deps.stateRoot ?? defaultStateRoot)(), checked.host, body.signal, body.time,

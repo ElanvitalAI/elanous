@@ -94,7 +94,7 @@ describe('ELS-HOSTS-FROM-WORLD-LEDGER', () => {
       '  stopped-vm: { ssh: stopped-vm }', '  live-nourl: { ssh: live-nourl }',
       'spaces:', '  OP: { coordinator: OP, seats: [OP] }', 'seats:', '  OP: { runtime: shell, host: local, cwd: /tmp, title: OP }', '',
     ].join('\n'));
-    for (const host of ['msb1', 'stopped-vm']) writeHost({ op: 'add', host, by: 'GUARDIAN', reason: 'world host' }, { ledgerPath });
+    for (const host of ['msb1', 'stopped-vm']) writeHost({ op: 'add', host, by: 'GUARDIAN', reason: 'world host', addTags: ['role:els'] }, { ledgerPath });
     for (const host of ['hq-self', 'live-nourl']) writeHost({ op: 'add', host, by: 'GUARDIAN', reason: 'world els host', addTags: ['role:els'] }, { ledgerPath });
     writeHost({ op: 'set', host: 'stopped-vm', by: 'GUARDIAN', reason: 'stopped', health: 'down' }, { ledgerPath });
 
@@ -119,7 +119,7 @@ describe('ELS-HOSTS-FROM-WORLD-LEDGER', () => {
       'version: 1', 'hosts:', '  msb1: { ssh: msb1 }', '  aws2: { ssh: aws2 }', '  els-vm: { ssh: els-vm }',
       'spaces:', '  OP: { coordinator: OP, seats: [OP] }', 'seats:', '  OP: { runtime: shell, host: local, cwd: /tmp, title: OP }', '',
     ].join('\n'));
-    writeHost({ op: 'add', host: 'msb1', by: 'GUARDIAN', reason: 'world host' }, { ledgerPath });
+    writeHost({ op: 'add', host: 'msb1', by: 'GUARDIAN', reason: 'world host', addTags: ['role:els'] }, { ledgerPath });
     writeHost({ op: 'add', host: 'aws2', by: 'GUARDIAN', reason: 'codex mirror', addTags: ['role:codex-mirror', 'cloud:aws'] }, { ledgerPath });
     writeHost({ op: 'add', host: 'els-vm', by: 'GUARDIAN', reason: 'els peer', addTags: ['role:els'] }, { ledgerPath });
 
@@ -182,8 +182,8 @@ describe('ELS-HOSTS-FROM-WORLD-LEDGER', () => {
         }),
       );
 
-      writeHost({ op: 'add', host: 'up-host', by: 'GUARDIAN', reason: 'active' }, { ledgerPath });
-      writeHost({ op: 'add', host: 'down-host', by: 'GUARDIAN', reason: 'active-unreachable' }, { ledgerPath });
+      writeHost({ op: 'add', host: 'up-host', by: 'GUARDIAN', reason: 'active', addTags: ['role:els'] }, { ledgerPath });
+      writeHost({ op: 'add', host: 'down-host', by: 'GUARDIAN', reason: 'active-unreachable', addTags: ['role:els'] }, { ledgerPath });
       writeHost({ op: 'add', host: 'retired-host', by: 'GUARDIAN', reason: 'retiring' }, { ledgerPath });
       writeHost({ op: 'retire', host: 'retired-host', by: 'GUARDIAN', reason: 'retired' }, { ledgerPath });
 
@@ -237,10 +237,11 @@ describe('ELS-HOSTS-FROM-WORLD-LEDGER', () => {
       fetch: () => Response.json({ host: 'up-cli', panes: [{ ws: 'W1', tab: 't1', pane: 'p1', title: 'cli', cwd: '/tmp', state: 'idle' }] }),
     });
     const slowDelayMs = 1500;
+    let slowReplies = 0;
     const slowServer = Bun.serve({
       port: 0,
       hostname: '127.0.0.1',
-      fetch: async () => { await Bun.sleep(slowDelayMs); return Response.json({ host: 'slow-cli', panes: [] }); },
+      fetch: async () => { await Bun.sleep(slowDelayMs); slowReplies++; return Response.json({ host: 'slow-cli', panes: [] }); },
     });
     const retiredServer = Bun.serve({
       port: 0,
@@ -259,18 +260,16 @@ describe('ELS-HOSTS-FROM-WORLD-LEDGER', () => {
           ],
         }),
       );
-      writeHost({ op: 'add', host: 'up-cli', by: 'GUARDIAN', reason: 'active' }, { ledgerPath });
-      writeHost({ op: 'add', host: 'slow-cli', by: 'GUARDIAN', reason: 'active' }, { ledgerPath });
+      writeHost({ op: 'add', host: 'up-cli', by: 'GUARDIAN', reason: 'active', addTags: ['role:els'] }, { ledgerPath });
+      writeHost({ op: 'add', host: 'slow-cli', by: 'GUARDIAN', reason: 'active', addTags: ['role:els'] }, { ledgerPath });
       writeHost({ op: 'add', host: 'retired-cli', by: 'GUARDIAN', reason: 'retiring' }, { ledgerPath });
       writeHost({ op: 'retire', host: 'retired-cli', by: 'GUARDIAN', reason: 'retired' }, { ledgerPath });
 
-      const t0 = Date.now();
       const proc = await simCli(['side', 'ls', '--json'], {
         mode: 'spawn',
         stateRoot,
         allowPaths: [['side', 'ls']],
       });
-      const elapsedMs = Date.now() - t0;
 
       expect(proc.exitCode, proc.stderr).toBe(0);
       const parsed = JSON.parse(proc.stdout) as { hosts: Array<{ name: string; reach: string }> };
@@ -278,8 +277,8 @@ describe('ELS-HOSTS-FROM-WORLD-LEDGER', () => {
       expect(parsed.hosts.find((h) => h.name === 'up-cli')?.reach).toBe('up');
       expect(parsed.hosts.find((h) => h.name === 'slow-cli')?.reach).toBe('down');
       expect(retiredHits).toBe(0);
-      // Policy timeout is 200ms (plus bun CLI boot ~300ms) — completes well before the 1500ms slow server sleep.
-      expect(elapsedMs < slowDelayMs).toBe(true);
+      // The slow response is still pending when the CLI classifies it down; CLI boot time is irrelevant.
+      expect(slowReplies).toBe(0);
     } finally {
       upServer.stop(true);
       slowServer.stop(true);
@@ -297,7 +296,7 @@ describe('ELS-HOSTS-FROM-WORLD-LEDGER', () => {
       fetch: () => Response.json({ host: 'iso-only', panes: [] }),
     });
     writeFileSync(elsHostsPath(stateRoot), JSON.stringify({ hosts: [{ name: 'iso-only', baseUrl: `http://127.0.0.1:${isoServer.port}` }] }));
-    writeHost({ op: 'add', host: 'iso-only', by: 'GUARDIAN', reason: 'isolated' }, { ledgerPath });
+    writeHost({ op: 'add', host: 'iso-only', by: 'GUARDIAN', reason: 'isolated', addTags: ['role:els'] }, { ledgerPath });
 
     const prevHerdr = process.env.HERDR_ENV;
     process.env.HERDR_ENV = '1';

@@ -51,7 +51,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         const cmd = browser.commands.find(c => c.name() === rt.id.replace(/^desktop_browser_/, ''));
         assert.equal(cmd?.description(), rt.spec.description);
       }
-      await program.parseAsync(['browser', verb, '--args', JSON.stringify(args), '--json', ...options], { from: 'user' });
+      await program.parseAsync(['browser', verb, '--args', JSON.stringify(args), '--json', ...(options.includes('--host') ? [] : ['--local']), ...options], { from: 'user' });
       assert.equal(status, reply.ok ? 0 : 1);
       return reply;
     };
@@ -78,7 +78,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       assert.equal((await cli('snapshot', {}, '--host', 'unknown')).ok, false);
       assert.equal(command, '');
       assert.equal((await cli('snapshot', { instance: marker }, '--host', 'fixture')).snapshot, 'remote');
-      assert.ok(command.endsWith('fixture elanous browser snapshot --args - --json --no-wait'));
+      assert.ok(command.endsWith('fixture elanous browser snapshot --args - --json --no-wait --local'));
       assert.ok(!command.includes(marker));
       assert.deepEqual(JSON.parse(stdin), { instance: marker });
       return { ok: true };

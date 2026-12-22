@@ -1,0 +1,5 @@
+site: https://vault-login.example.invalid/login
+other_site: https://other.example.invalid/login
+seed: GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ
+now_ms: 59000
+expected_code: '287082'

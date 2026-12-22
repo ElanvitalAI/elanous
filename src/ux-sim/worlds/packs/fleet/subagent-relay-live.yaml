@@ -1,0 +1,11 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: SUBAGENT-RELAY-LIVE-HANDS-OVER
+    module: src/ux-sim/sim-world/fleet/subagent-relay-live.ts
+  - id: SUBAGENT-RELAY-LIVE-TOOL-RUNNING
+    module: src/ux-sim/sim-world/fleet/subagent-relay-live.ts
+  - id: SUBAGENT-RELAY-LIVE-OTHER-PROCESS
+    module: src/ux-sim/sim-world/fleet/subagent-relay-live.ts
+  - id: SUBAGENT-RELAY-LIVE-OFF
+    module: src/ux-sim/sim-world/fleet/subagent-relay-live.ts

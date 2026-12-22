@@ -86,7 +86,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         for (const infra of [3, 1]) {
           write(join(root, 'land-graph/ledger.jsonl'), Array.from({ length: 4 }, (_, i) =>
             ({ event: 'refused', at: now.toISOString(), cls: i < infra ? 'infra' : 'test' })));
-          const f = await observe(root, +now + infra * 60000, config, { idle: async () => null, env: {}, followUps: false,
+          const f = await observe(root, +now + infra * 60000, config, { idle: async () => null, env: { NODE_ENV: 'test' }, followUps: false,
             greenOutsideQueue: async () => 0, jobKindZeroSuccess: async () => [] });
           f.metrics.lands_per_hour = infra === 3 ? 0 : config.targets.landsPerHour;
           const pick = decide(f, config.policy, config.risk, config.targets, config.owners).candidates[0]!;

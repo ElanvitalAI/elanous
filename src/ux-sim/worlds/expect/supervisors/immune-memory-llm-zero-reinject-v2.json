@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/IMMUNE-MEMORY-LLM-ZERO-REINJECT-V2": {
+      "expect": "green",
+      "greenSince": "IMMUNE-MEMORY-LLM-ZERO-REINJECT-V2",
+      "reason": "Installed success-streak reinjection uses zero LLM calls and preserves distinct receipts."
+    },
+    "supervisors/IMMUNE-MEMORY-LLM-ZERO-REINJECT-V2-FAILED-WRITE": {
+      "expect": "green",
+      "greenSince": "IMMUNE-MEMORY-LLM-ZERO-REINJECT-V3",
+      "reason": "Negative evidence blocks live automatic replay and leaves the queue unchanged."
+    },
+    "supervisors/IMMUNE-MEMORY-LLM-ZERO-REINJECT-V2-FALSE-POSITIVE": {
+      "expect": "green",
+      "greenSince": "IMMUNE-MEMORY-LLM-ZERO-REINJECT-V3",
+      "reason": "Negative evidence blocks live automatic replay and leaves the queue unchanged."
+    },
+    "supervisors/GOAL-IMMUNE-MEMORY-LLM-ZERO-REINJECT-V3-PROOF": {
+      "expect": "green",
+      "greenSince": "IMMUNE-MEMORY-LLM-ZERO-REINJECT-V3",
+      "reason": "Contract proof runs the success streak, failed-write owner-confirm, and false-positive demotion scenes."
+    }
+  }
+}

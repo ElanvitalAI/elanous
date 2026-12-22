@@ -624,6 +624,12 @@ export async function loadFreshCodexAuthState(
   return loadFreshCodexAccount(opts, resolveCodexAccountForRun(), new Set());
 }
 
+/** The HQ-pushed snapshot has a usable token for this very account. */
+function ownerMirrorFresh(storeKey: string): boolean {
+  const path = codexOwnerMirrorAuthPath();
+  try { return !!loadTokens(storeKey, path) && !!readCodexOwnerAccessMirror(storeKey, { path }); } catch { return false; }
+}
+
 async function loadFreshCodexAccount(
   opts: { fetchImpl?: typeof fetch; mirrorCodex?: boolean; ownerMirrorPath?: string;
     onSelectedAccount?: (storeKey: string, storePath: string) => void },
@@ -670,7 +676,10 @@ async function loadFreshCodexAccount(
   //   builder ranked first — rotation picks the account, the read path only decides
   //   where its entry is. Bind the owner mirror whenever it carries the selected key
   //   (allowlist contract), regardless of which store won the freshness contest.
-  if (!stored) {
+  // CODEX-STALE-LOGIN-USES-MIRROR — a host with no configured token owner looks standalone, so its old local login won over the live
+  //   snapshot HQ pushes (12-22 msb1: a login 42 days past expiry was refreshed, refused, and the turn went on with paid credits).
+  const staleHere = stored && isExpiringSoon(stored, 0) && !resolveCodexCredentialOwnerHost(getUserConfig());
+  if (!stored || (staleHere && ownerMirrorFresh(account.storeKey))) {
     const mirrorPathForRun = codexOwnerMirrorAuthPath();
     if (loadTokens(account.storeKey, mirrorPathForRun)) {
       // ⛔ 미러에 «그 계정의» 항목이 있는데 못 쓰면(만료·불량) null 로 끝낸다 — 다른 스토어의

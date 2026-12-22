@@ -28,7 +28,6 @@ import {
   type ShellRequest,
   type ShellResult,
   DEFAULT_TIMEOUT_MS,
-  MAX_TIMEOUT_MS,
 } from '../../shell-primitive/index.js';
 import {
   runShell as runnerDispatch,
@@ -37,7 +36,7 @@ import {
 import type { ShellHandle, ShellResult as RunnerResult } from '../../shell-runner/types.js';
 import { debug, redactSecretText, redactSecrets } from '../../debug/log.js';
 import { getSessionCwd } from '../../session/working-dir.js';
-import { clampShellTimeoutMs } from '../../tool-runtime/shell-watchdog.js';
+import { clampShellTimeoutMs, shellTimeLimits } from '../../tool-runtime/shell-watchdog.js';
 import { getUserConfig } from '../../user-config/reader.js';
 import { knownLongShellRunner, type CapsulePolicy, type CapsuleStatus } from '../../turn-capsule/contract.js';
 import { runShellCapsule, shellCapsulePolicy, type ShellCapsuleDeps } from '../../turn-capsule/shell-capsule.js';
@@ -129,7 +128,7 @@ export function buildRunShellTool(): LLMToolSpec {
         },
         timeoutMs: {
           type: 'integer',
-          description: `Hard timeout in ms. Default ${DEFAULT_TIMEOUT_MS}, capped ${MAX_TIMEOUT_MS}.`,
+          description: `Hard timeout in ms. Default ${DEFAULT_TIMEOUT_MS}, capped ${shellTimeLimits().maxMs}.`,
         },
         approval: {
           type: 'string',

@@ -1,0 +1,9 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-BROWSER-RUN-TO-MOTION-LIVE-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-BROWSER-RUN-TO-MOTION-LIVE-PROOF.ts
+  - id: GOAL-BROWSER-RUN-TO-MOTION-LIVE-TIMEOUT
+    module: src/ux-sim/sim-world/supervisors/GOAL-BROWSER-RUN-TO-MOTION-LIVE-PROOF.ts
+  - id: GOAL-BROWSER-RUN-TO-MOTION-LIVE-INCOMPLETE
+    module: src/ux-sim/sim-world/supervisors/GOAL-BROWSER-RUN-TO-MOTION-LIVE-PROOF.ts

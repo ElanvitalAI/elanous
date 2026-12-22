@@ -14,7 +14,8 @@ function fakeWorld() {
   const now = new Date('2026-11-25T10:00:00.000Z');
   const deps: PatrolRunDeps = {
     now: () => now,
-    config: () => ({ mode: 'live', dormant: false, vmStartCommand: 'fake-start {host}' }),
+    config: () => ({ mode: 'live', dormant: false, vmStartCommand: 'fake-start {host}',
+      policy: { preApprovedTestHosts: ['msb1'], cloudHosts: ['aws1'] } }),
     ledger: () => [{ event: 'host-readiness-heartbeat', at: '2026-11-25T09:58:00.000Z', heartbeat: { host: 'msb1', at: '2026-11-25T09:58:00.000Z', sshAvailable: true, maintenance: false, gateProtected: false, tools: {}, sample: { loadPercent: 700, load15Percent: 600, memoryAvailablePercent: 5, rootDiskUsedPercent: 50, tmpDiskUsedPercent: 50, load1: 72 } } }],
     processTable: () => [], localHost: () => 'mshq', inflightDir: () => join(root, 'missing'), alive: () => false,
     cloud: async () => [{ id: 'fake-aws1', name: 'aws1', state: 'stopped', protected: null }],

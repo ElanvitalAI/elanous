@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: SPOT-RETIRE-KEEPS-WORK
+    module: src/ux-sim/sim-world/ops/spot-retire-keeps-work.ts

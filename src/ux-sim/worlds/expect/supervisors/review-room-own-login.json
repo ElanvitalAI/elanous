@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REVIEW-ROOM-OWN-LOGIN-PROOF": {
+      "expect": "green",
+      "greenSince": "REVIEW-ROOM-OWN-LOGIN",
+      "reason": "With every review host over the load line, the loop places a review on a free signed-in hand host, also one without a review_cap row. An overloaded, a gate-only and a relay-less spot host stay out. Reading only the review room must fail."
+    }
+  }
+}

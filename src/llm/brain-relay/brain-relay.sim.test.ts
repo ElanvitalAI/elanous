@@ -36,9 +36,10 @@ const toolThenAnswer = (tag: string): Script => async function* (m) {
   yield { type: 'finish', reason: 'stop' };
 };
 
-function world(o: { policy?: Partial<RelayPolicy>; max?: Record<string, number>; providers: Record<string, LLMProvider>; payerFactor?: (p: string) => number | null; peer?: string | null }) {
+const doorOf = (policy: RelayPolicy) => (tried: readonly { id: string }[]) => { const id = policy.order.find(x => !tried.some(t => t.id === x)); return id ? { id, why: 'door order' } : null; };
+function world(o: { policy?: Partial<RelayPolicy>; max?: Record<string, number>; providers: Record<string, LLMProvider>; payerFactor?: (p: string) => number | null; peer?: string | null; next?: 'none' }) {
   const max = o.max ?? { claude: 2, codex: 1 };
-  const policy: RelayPolicy = { ...RELAY_OFF, enabled: true, order: Object.keys(max), queueWaitSec: 0.05, toolResultWaitSec: 0.08, turnTimeoutSec: 5, cooldownSec: 60,
+  const policy: RelayPolicy = { ...RELAY_OFF, enabled: true, order: Object.keys(max), queueWaitSec: 0.05, fullRetrySec: 0.01, toolResultWaitSec: 0.08, turnTimeoutSec: 5, cooldownSec: 60,
     backends: Object.fromEntries(Object.entries(max).map(([id, m]) => [id, { id, route: id, payer: id, maxSessions: m, enabled: m > 0 }])), ...o.policy };
   const admission = new RelayAdmission(policy, { payerFactor: o.payerFactor });
   const audit: RelayAuditRow[] = [];
@@ -51,6 +52,8 @@ function world(o: { policy?: Partial<RelayPolicy>; max?: Record<string, number>;
     provider: (ref) => o.providers[ref.split(':')[0]!]!,
     endSession: (sid) => { ended.push(sid); return 1; },
     record: (row) => audit.push(row),
+    // the brain door's answer: the next brain nobody tried
+    ...(o.next === 'none' ? {} : { next: doorOf(policy) }),
   });
   let down = false;
   const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
@@ -232,6 +235,39 @@ describe('HQ-ACP-RELAY scenes', () => {
     expect(parked.audit.at(-1)).toMatchObject({ outcome: 'closed', code: 'idle', parkedEnded: 1 });
   });
 
+  test('every brain full: the capsule is told at once and when to ask again — it is not left waiting on the relay', async () => {
+    _resetRelayClientForTest();
+    let release!: () => void; const gate = new Promise<void>(r => { release = r; });
+    const claude = scripted('acp:claude', async function* (m, o, call) { if (call === 1) await gate; yield* toolThenAnswer('claude')(m, o, call); });
+    const w = world({ max: { claude: 1 }, policy: { queueWaitSec: 5, fullRetrySec: 0.02 }, providers: { claude } });
+    const busy = relayTryLoop(w.capsule('claude', 'spot-a') as never, 'x', '/a', w.runOnSpot);
+    await sleep(10);
+    const second = relayTryLoop(w.capsule('claude', 'spot-b') as never, 'x', '/b', w.runOnSpot);
+    await sleep(30);
+    expect(w.frames.some(f => f.includes('"code":"saturated"') && f.includes('"retryAfterSec":0.02') && f.includes('"retryForSec":5'))).toBe(true);
+    expect(w.admission.snapshot()[0]).toMatchObject({ running: 1, queued: 0 });
+    release();
+    expect((await busy).ok).toBe(true);
+    expect((await second).ok).toBe(true);                                              // a seat came free: the same turn, the same brain
+  });
+
+  test('every brain stays full: the capsule asks until its waiting time is up, however slow each answer is — not one interval short', async () => {
+    _resetRelayClientForTest();
+    const w = world({ max: { claude: 1 }, policy: { queueWaitSec: 60, fullRetrySec: 10 }, providers: { claude: scripted('acp:claude', toolThenAnswer('claude')) } });
+    const held = await w.admission.admit('claude', 'holder');
+    if (!held.ok) throw new Error(held.detail);
+    const slow = 1_000, whole = w.policy.queueWaitSec * 1_000;   // not-policy: scene clock
+    let clock = 0; const asks: number[] = []; const naps: number[] = [];
+    const p = makeHqRelayProvider('claude', { url: () => 'http://100.64.0.1:7841', token: () => TOKEN, capsuleBase: () => 'spot-z', now: () => clock, log: () => {},
+      fetch: (async (input: string, init?: RequestInit) => { asks.push(clock); clock += slow; return w.relay.handle(new Request(input, init)); }) as never,
+      sleep: async (ms: number) => { naps.push(ms); clock += ms; }, fallback: async () => null } as never);
+    await expect((async () => { for await (const _ of p.chat([{ role: 'user', content: 'x' }])) { /* none */ } })()).rejects.toThrow('saturated');
+    held.release();
+    expect(asks.at(-1)).toBe(whole);
+    expect(naps.at(-1)).toBeLessThan(w.policy.fullRetrySec * 1_000);
+    expect(clock).toBe(whole + slow);
+  });
+
   test('⑤ eln OP keeps its brain: relayed turns never exceed the spot share · a payer at its cap is refused (HQ keeps the window)', async () => {
     _resetRelayClientForTest();
     let live = 0; let peak = 0;
@@ -247,7 +283,7 @@ describe('HQ-ACP-RELAY scenes', () => {
     expect(capped.audit[0]).toMatchObject({ outcome: 'refused', code: 'payer-at-cap' });
   });
 
-  test('⑥ codex at its limit → the backend cools down, the turn falls back, the next turn spills along hq_relay.order · no account name leaves HQ', async () => {
+  test('⑥ codex at its limit → the backend cools down, the turn falls back, the next turn goes where the brain door says · no account name leaves HQ', async () => {
     _resetRelayClientForTest();
     // HQ picks the codex account per call (src/oauth/codex.ts resolveCodexAccountForRun — HQ's rotation as today); the relay
     // never names one. When every account is spent the provider answers a limit whose text names an account: it stays on HQ.
@@ -269,6 +305,22 @@ describe('HQ-ACP-RELAY scenes', () => {
     const next = await relayTryLoop(w2.capsule('codex', 'spot-y') as never, 'x', '/y', w2.runOnSpot);
     expect(next.answer).toBe('claude saw: spot-host\n/y');
     expect(spent.calls).toBe(1);                                                      // cooled: no second hit on the spent backend
+  });
+
+  test('⑥a a full brain is never swapped by the relay itself: no word from the brain door = a named refusal · with one, the row and the answer say who ran and why', async () => {
+    _resetRelayClientForTest();
+    const post = (w: ReturnType<typeof world>) => w.relay.handle(new Request('http://hq/v1/brain/relay', { method: 'POST', headers: { authorization: `Bearer ${TOKEN}` },
+      body: JSON.stringify({ capsule: 'spot-full', backend: 'agy', messages: [{ role: 'user', content: 'go' }] }) }));
+    const codex = scripted('openai-codex', toolThenAnswer('codex'));
+    const make = (next?: 'none') => world({ max: { agy: 1, codex: 1 }, payerFactor: p => p === 'agy' ? 0 : 1, providers: { codex }, ...(next ? { next } : {}) });
+    const alone = make('none');
+    const refused = await post(alone);
+    expect(refused.status).toBe(503);
+    expect(await refused.text()).toContain('tried agy:payer-at-cap');
+    expect(codex.calls).toBe(0);
+    const told = make();
+    expect(await (await post(told)).text()).toContain('"asked":"agy"');
+    expect(told.audit.at(-1)).toMatchObject({ backend: 'codex', asked: 'agy', why: 'agy payer-at-cap → door order', outcome: 'ok' });
   });
 
   test('⑥b review must-fix: a turn whose provider ignores the abort is ended by the timeout (answer · slot · stream)', async () => {
@@ -465,7 +517,7 @@ describe('HQ-ACP-RELAY scenes', () => {
     let routes = true;
     const relay = makeBrainRelayHandler({ policy: () => policy, admission, token: () => TOKEN, tailnetPeer: () => '100.64.0.7',
       refOf: (b) => (routes || b !== 'codex' ? { ref: `${b}:sim`, provider: b } : null), provider: (ref) => (ref.startsWith('claude') ? claude : codex),
-      endSession: (sid) => { ended.push(sid); return 1; }, record: (r) => audit.push(r) });
+      endSession: (sid) => { ended.push(sid); return 1; }, next: doorOf(policy), record: (r) => audit.push(r) });
     const post = (body: unknown) => relay.handle(new Request('http://hq/v1/brain/relay', { method: 'POST', headers: { authorization: `Bearer ${TOKEN}` }, body: JSON.stringify(body) }));
     await (await post({ capsule: 'spot-r', backend: 'claude', messages: [{ role: 'user', content: 'go' }] })).text();   // parks on claude
     factor = 0;                                                                                                       // claude's window is at its cap now

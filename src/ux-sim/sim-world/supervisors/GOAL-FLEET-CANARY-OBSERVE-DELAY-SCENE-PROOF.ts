@@ -49,7 +49,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
             harvest = harvestCanary(root, request, {
               sleep: async () => {},
               facts: { ...facts, hosts: [{ host, preemptible: true, source: 'ledger', roles: ['hand'],
-                readiness: { verdict: 'ready', failed: [], at: at(0).toISOString() }, hq: false, paid: false,
+                readiness: { verdict: 'ready', failed: [], passed: ['base', 'work_tree', 'git_identity', 'eln_version', 'gh', 'codex'], at: at(0).toISOString() }, hq: false, paid: false,
                 paidApproved: false, health: 'healthy', priority: 0, ncpu: 8, note: null }] },
               device: () => ({ repo: hq, seams, gh: args => {
                 if (args[1] === 'create' && args.includes('--draft')) return 'https://sim.invalid/pull/1';
@@ -72,21 +72,21 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       await tick(1); // dispatch canary
       assert.equal(starts, 1);
       const missing = await tick(2); // first observation, before mission completes
-      assert.equal(missing.fact, 'fleet-bulk-hold');
+      assert.equal(missing.fact, 'fleet-canary-pending');
       assert(!missing.actions.includes('fleet-bulk-open'));
-      assert(bulkHeld(root));
-      assert.equal(launchIfOpen(root, () => launches++), false);
+      assert(!bulkHeld(root));
+      assert.equal(launchIfOpen(root, () => launches++), true);
       assert.equal(db.query('SELECT 1 FROM results WHERE installSha=?').get(sha), null);
       assert.equal(await harvest, sha);
       const verified = verifyCanary(root, sha);
       assert.equal(verified.passed, rule.required, JSON.stringify(verified));
-      assert(bulkHeld(root));
-      assert.equal(launchIfOpen(root, () => launches++), false);
+      assert(!bulkHeld(root));
+      assert.equal(launchIfOpen(root, () => launches++), true);
       const opened = await tick(3);
       assert.equal(opened.fact, 'fleet-canary-open');
       assert(opened.actions.includes('fleet-bulk-open'));
       assert.equal(launchIfOpen(root, () => launches++), true);
-      assert.equal(launches, 1);
+      assert.equal(launches, 3);
       assert.equal(starts, 1);
       return { ok: true };
     } finally { db.close(); await harvest; }

@@ -1,0 +1,106 @@
+// GUARDIAN-IDLE-WHILE-QUEUED: existing desk + resource facts; no observation probes.
+import { appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { selfBreachLogPath } from '../elan-organ/lever-pulls.js';
+import { parse } from 'yaml';
+import { opsNumber } from '../ops-values/reader.js';
+import { fileAgentMemory } from '../../loop-agent/memory.js';
+import { resourceFacts } from '../resource-facts/index.js';
+import { liveReadinessGate, readinessBlocks, readinessCurrent } from '../host-readiness/index.js';
+import { eligibility } from '../resource-facts/route.js';
+import type { ScaleTickReport } from '../gate-desk/live.js';
+import type { HostFact } from '../resource-facts/types.js';
+
+type Policy = { queued: number; spread: number; maxAge: number; retry: number; repeats: number; idle: number; overloaded: number; penalty: number; owners: Record<string, string>; purposes: Record<string, string> };
+type Attempt = { action: string; count: number; at: number; evidence: number };
+type State = { attempts: Record<string, Attempt>; penalties: Record<string, number>; until: number };
+export type IdlePorts = { post(key: string, to: string, body: string): number | null; reprobe(): boolean; clearReady?(host: HostFact): boolean };
+export type IdleInput = { desk: ScaleTickReport | null; hosts: readonly HostFact[]; eligible(host: HostFact, lane: string): boolean; ready(host: HostFact): boolean };
+export function idlePolicy(root: string): Policy {
+  const n = (key: string) => opsNumber(`guardian-idle-capacity.yaml#${key}`, root);
+  const doc = parse(readFileSync(join(import.meta.dir, '../../../graphs/policies/guardian-idle-capacity.yaml'), 'utf8'));
+  return { queued: n('queued_while_room_min'), spread: n('local_load_spread'), maxAge: n('max_age_min'), retry: n('retry_min'), repeats: n('repeat_max'), idle: n('idle_ratio'), overloaded: n('overloaded_ratio'), penalty: n('placement_penalty'), owners: doc.owners, purposes: doc.purposes };
+}
+function read<T>(path: string, fallback: T): T { try { return JSON.parse(readFileSync(path, 'utf8')); } catch { return fallback; } }
+const home = (root: string) => join(root, 'loop-agents/guardian');
+export function liveIdleInput(root: string, now: Date, p: Policy): IdleInput {
+  const hosts = resourceFacts({ fresh: true, now }).hosts;
+  const gate = liveReadinessGate(now.getTime(), hosts);
+  return { hosts, desk: read(join(root, 'gate-desk/last-scale.json'), null),
+    ready: h => readinessCurrent(h)?.verdict === 'ready' && !!gate.policy && now.getTime() - Date.parse(h.readiness!.at) >= 0 && now.getTime() - Date.parse(h.readiness!.at) <= p.maxAge * 60_000,
+    eligible: (h, lane) => { const purpose = p.purposes[lane]; return !!purpose && eligibility(h, purpose as Parameters<typeof eligibility>[1], undefined, gate, now.getTime()).ok && !readinessBlocks(h, purpose, gate.policy, gate.done, gate.contract, now.getTime()); } };
+}
+/** Runs on every live pulse; failed/refused or unchanged evidence twice → owner escalation, not another scale request. */
+export function runIdleCapacity(root: string, now: Date, ports: IdlePorts, input?: IdleInput, policy = idlePolicy(root)) {
+  const dir = home(root); mkdirSync(dir, { recursive: true });
+  const ledger = selfBreachLogPath(root, 'GUARDIAN'); mkdirSync(dirname(ledger), { recursive: true });
+  const path = join(dir, 'idle-capacity.json'); const ms = now.getTime();
+  const state = read<State>(path, { attempts: {}, penalties: {}, until: 0 });
+  const i = input ?? liveIdleInput(root, now, policy);
+  const age = i.desk ? (ms - Date.parse(i.desk.at)) / 60_000 : NaN;
+  const lanes = Number.isFinite(age) && age >= 0 && age <= policy.maxAge ? i.desk!.lanes : null;
+  const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0;
+  const measured = lanes !== null && lanes.every(l => [l.queued, l.room, l.hostRoom, l.running, l.oldestAgeMin, l.targetMin].every(finite) && (l.capRoom === null || finite(l.capRoom)));
+  const waiting = measured ? lanes!.filter(l => l.queued > 0 && l.hostRoom! > 0 && l.oldestAgeMin > l.targetMin) : [];
+  const queued = measured ? Math.max(0, ...waiting.map(l => l.oldestAgeMin - l.targetMin)) : null;
+  const ready = i.hosts.filter(h => !h.paid && !h.hq && i.ready(h) && h.registryHealth === 'ready');
+  const load = (h: HostFact) => h.load1! / h.ncpu!;
+  const known = ready.length > 0 && ready.every(h => finite(h.load1) && finite(h.ncpu) && h.ncpu! > 0 && ms - Date.parse(h.loadAt ?? h.factsAt ?? '') >= 0 && ms - Date.parse(h.loadAt ?? h.factsAt ?? '') <= policy.maxAge * 60_000);
+  const spread = known ? Math.max(...ready.map(load)) - Math.min(...ready.map(load)) : null;
+  const kpis = { queued_while_room_min: queued, local_load_spread: spread };
+  const ok = queued !== null && spread !== null && queued <= policy.queued && spread <= policy.spread;
+  for (const [name, value] of Object.entries(kpis)) appendFileSync(ledger, JSON.stringify({ at: now.toISOString(), actor: 'GUARDIAN', kpi: name, result: value === null ? 'held' : value > (name === 'local_load_spread' ? policy.spread : policy.queued) ? 'unverified' : 'verified', value, why: value === null ? 'Unmeasured KPI is a breach' : 'Existing desk and resource snapshot' }) + '\n');
+  const active = new Set<string>(); const actions: string[] = []; const penalties: Record<string, number> = {};
+  const act = (key: string, action: string, owner: string, evidence: number, detail: string, effect?: () => boolean) => {
+    active.add(key); const prev = state.attempts[key];
+    if (prev && ms >= prev.at && ms - prev.at < policy.retry * 60_000) return;
+    const count = prev && evidence >= prev.evidence ? prev.count : 0;
+    const escalate = count >= policy.repeats;
+    if (prev?.action === 'escalate' && count >= policy.repeats) return;
+    const chosen = escalate ? 'escalate' : action;
+    const body = `[P0] ${chosen}: ${detail}; previous attempts=${count}; use existing room, no scale-up. ${action === 'cap-request' ? 'TC/GATE: adjust the stage-slot ledger lever with this evidence.' : ''}`;
+    let accepted = false;
+    try { accepted = !escalate && effect ? effect() : ports.post(`guardian-idle:${key}:${now.toISOString()}`, escalate ? 'OP' : owner, body) !== null; } catch { /* persisted as refused */ }
+    state.attempts[key] = { action: chosen, count: count + 1, at: ms, evidence };
+    actions.push(chosen);
+    appendFileSync(ledger, JSON.stringify({ at: now.toISOString(), actor: 'GUARDIAN', kpi: 'queued_while_room_min', result: accepted ? (escalate ? 'escalated' : 'pulled') : 'failed', lever: chosen, value: queued, target: policy.queued, why: body, ref: key }) + '\n');
+  };
+  if (!measured || !known) act('unmeasured', 'restore-observation', 'TC', 1, `Unmeasured KPI: ${JSON.stringify(kpis)}`);
+  for (const l of waiting) {
+    if (l.oldestAgeMin - l.targetMin <= policy.queued) continue;
+    const peers = ready.filter(h => l.eligibleHosts?.includes(h.host) && i.eligible(h, l.lane) && load(h) <= policy.idle);
+    const detail = JSON.stringify({ ...l, eligibleIdle: peers.map(h => ({ host: h.host, loadRatio: load(h) })) });
+    const capped = l.capRoom !== null && l.capRoom! <= l.hostRoom!;
+    act(`lane:${l.lane}:${l.jobKind ?? ''}`, capped ? 'cap-request' : 'dispatcher-underfill', capped ? 'TC' : policy.owners[l.lane] ?? 'TC', l.queued, detail);
+    if (spread !== null && spread > policy.spread && peers.length) for (const h of ready.filter(h => i.eligible(h, l.lane) && load(h) > policy.overloaded)) {
+      penalties[h.host] = policy.penalty;
+      act(`placement:${h.host}`, 'placement-weight', 'GUARDIAN', load(h), detail, () => {
+        const weighted = { ...state, penalties: { ...penalties }, until: ms + policy.maxAge * 60_000 };
+        writeFileSync(`${path}.tmp`, JSON.stringify(weighted)); renameSync(`${path}.tmp`, path); return true;
+      });
+    }
+    for (const h of i.hosts.filter(h => h.registryHealth === 'degraded' && i.ready(h))) {
+      const key = `health:${h.host}`; const prev = state.attempts[key];
+      const verified = prev && Date.parse(h.readiness?.at ?? '') > prev.at;
+      act(key, verified ? 'health-clear' : 'readiness-reprobe', 'GUARDIAN', verified ? 0 : 1, `${h.host}: degraded health conflicts with fresh ready evidence`,
+        verified ? () => ports.clearReady?.(h) ?? false : ports.reprobe);
+    }
+  }
+  for (const key of Object.keys(state.attempts)) if (!active.has(key)) delete state.attempts[key];
+  state.penalties = penalties; state.until = ms + policy.maxAge * 60_000;
+  const report = { ...state, at: now.toISOString(), kpis, verdicts: { queued_while_room_min: queued !== null && queued <= policy.queued, local_load_spread: spread !== null && spread <= policy.spread }, ok, lanes, hosts: i.hosts.map(h => ({ host: h.host, ready: i.ready(h), loadRatio: finite(h.load1) && finite(h.ncpu) && h.ncpu! > 0 ? load(h) : null })), actions };
+  writeFileSync(`${path}.tmp`, JSON.stringify(report)); renameSync(`${path}.tmp`, path);
+  return report;
+}
+/** Placement reads the pulse's expiring weights, retaining its own eligibility and capacity gates. */
+export function idlePlacementPenalty(root: string, host: string, now: number): number {
+  const state = read<State | null>(join(home(root), 'idle-capacity.json'), null);
+  const v = state?.penalties[host];
+  return state && state.until > now && typeof v === 'number' && Number.isFinite(v) ? Math.max(0, v) : 0;
+}
+export function recordGuardianKpi(root: string, now: Date, value: number | null, ok: boolean) {
+  const mem = fileAgentMemory(root, 'guardian', 'OP'); const s = mem.readState(); const at = now.toISOString();
+  s.lastTickAt = at; s.ticks++; s.lastKpi = value; s.kpiOk = ok && value !== null;
+  s.breachSince = s.kpiOk ? null : s.breachSince ?? at;
+  s.kpiHistory = [...s.kpiHistory.filter(h => h.at !== at), { at, v: value }]; mem.writeState(s);
+}

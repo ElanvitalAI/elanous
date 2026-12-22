@@ -1,6 +1,6 @@
 // DAILY-REGRESSION device: one real next-TUI seat process in a PTY, inside a scenario-owned temp universe.
 // The TUI is the tree's own `bin/elanous.mjs` (the build under test); only the model is faked (network-free fake LLM).
-// Seat identity comes from the universe layout only (<base>/seats/<SEAT> cwd + <base>~/seat-state/<SEAT>),
+// Seat identity is explicitly opted into the isolated universe layout (<base>/seats/<SEAT> cwd + <base>~/seat-state/<SEAT>),
 // the same synthetic layout the landed seat PTY tests use — never a real HQ path.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -25,7 +25,8 @@ export interface SeatTuiRun {
   readonly evidence: SeatPtySequenceEvidence;
 }
 
-export function seatTuiUniverse(base: string, seat: string): SeatTuiUniverse {
+export function seatTuiUniverse(base: string, fixtureSeat: string): SeatTuiUniverse {
+  const seat = `SIM-${fixtureSeat}`;
   const root = join(base, 'seats', seat);
   const home = join(base, 'home');
   mkdirSync(root, { recursive: true });
@@ -61,6 +62,7 @@ export async function runSeatTui(options: {
     root: universe.root, rows: options.rows ?? 30, cols: options.cols ?? 110, exitTimeoutMs: 15_000,
     env: {
       HOME: universe.home, ELANOUS_SESSION_ROOT: join(universe.root, 'sessions'),
+      ELANOUS_CONFIG_DIR: universe.root, ELANOUS_TEST_SEAT: universe.seat, ELANOUS_TEST_SEAT_ROOT: options.base,
       ELANOUS_TEST_FAKE_LLM: '1', ELANOUS_TEST_FAKE_LLM_AS_PROVIDER: '1', ELANOUS_TUI_GOAL_CONTINUE: '0',
       ELANOUS_TEST_FAKE_LLM_RESPONSE: options.reply,
       [TEST_FAKE_LLM_CAPTURE_ENV]: join(options.base, 'provider-requests.jsonl'),

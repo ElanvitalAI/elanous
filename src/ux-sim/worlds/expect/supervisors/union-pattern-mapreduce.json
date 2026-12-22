@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-UNION-PATTERN-MAPREDUCE-PROOF": {
+      "expect": "green",
+      "reason": "Six patches merge through the validated Union entry point",
+      "greenSince": "2026-12-22 UNION-PATTERN-MAPREDUCE"
+    },
+    "supervisors/UNION-MAP-CONCURRENT-WRITER": {
+      "expect": "green",
+      "reason": "L2: two parts writing one file report both owners",
+      "greenSince": "2026-12-22 UNION-PATTERN-MAPREDUCE"
+    },
+    "supervisors/UNION-RACE-CANCEL": {
+      "expect": "green",
+      "reason": "L2: first good completion cancels and releases unfinished folders",
+      "greenSince": "2026-12-22 UNION-PATTERN-MAPREDUCE"
+    },
+    "supervisors/UNION-VOTE-DEAD-MEMBER": {
+      "expect": "green",
+      "reason": "L2: dead member allows agreeing quorum; disagreement names no-quorum",
+      "greenSince": "2026-12-22 UNION-PATTERN-MAPREDUCE"
+    },
+    "supervisors/UNION-MAP-MISSING-REF": {
+      "expect": "green",
+      "reason": "L2: unreadable PR affects only its shard; batch continues",
+      "greenSince": "2026-12-22 UNION-PATTERN-MAPREDUCE"
+    },
+    "supervisors/UNION-MAP-NO-CAPABILITY": {
+      "expect": "green",
+      "reason": "L2: missing advertisements refuse launch",
+      "greenSince": "2026-12-22 UNION-PATTERN-MAPREDUCE"
+    }
+  }
+}

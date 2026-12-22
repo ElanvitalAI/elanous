@@ -14,6 +14,13 @@ describe('RESOURCE-READINESS-CONTRACT', () => {
     expect([...laneRequires(c, 'release-prepare')].sort()).toEqual(['base', 'gh', 'git_identity', 'work_tree']);
   });
 
+  test('a setting of one tree in the shared config fails the git identity check', () => {
+    const of = (extra: Record<string, string>) => readinessBlocks(host({ ...baseLines, work_tree: 'true', git_name: 'w', git_email: 'w@x', eln_version: '0.4.22', ...extra }),
+      'release-prepare', policy, null, shipped.contract) ?? '';
+    expect(of({ git_shared_stray: '' })).not.toContain('git_identity');
+    expect(of({ git_shared_stray: 'core.worktree,core.bare' })).toContain('git_identity');
+  });
+
   test('missing gh closes only the roles that require it, even with no lane contract supplied', () => {
     expect(policy.roleChecks).toEqual(shipped.contract!.roles);
     const f = host({ ...baseLines, gh: 'missing', work_tree: 'true', git_name: 'w', git_email: 'w@x', eln_version: '0.4.22' });
@@ -26,7 +33,7 @@ describe('RESOURCE-READINESS-CONTRACT', () => {
   test('all placement profiles refer to readiness lanes and reject an invalid concentration limit', () => {
     const c = shipped.contract!;
     const actions = c.placement!.actions;
-    expect(Object.keys(actions).sort()).toEqual(['fleet-goal', 'gate-pregate', 'hand-tab', 'mission', 'rail', 'release-prepare', 'review', 'test-shard']);
+    expect(Object.keys(actions).sort()).toEqual(['cheap-check', 'fleet-goal', 'gate-pregate', 'hand-tab', 'mission', 'rail', 'release-prepare', 'review', 'test-shard']);
     for (const profile of Object.values(actions)) expect(laneRequires(c, profile.runtime).has('base')).toBe(true);
     const text = readFileSync(readinessContractPath(), 'utf8');
     expect(parseReadinessContract(text.replace(/max_lead: .+/, 'max_lead: 0')).contract).toBeNull();

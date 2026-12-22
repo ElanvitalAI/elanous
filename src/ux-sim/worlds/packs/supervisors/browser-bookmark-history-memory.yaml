@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-BROWSER-BOOKMARK-HISTORY-MEMORY-PROOF
+    module: src/ux-sim/sim-world/supervisors/browser-bookmark-history-memory.ts

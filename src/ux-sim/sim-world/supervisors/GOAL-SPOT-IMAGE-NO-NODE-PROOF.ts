@@ -29,14 +29,15 @@ export function spotNodeProof(root: string) {
     const boot = readFileSync(join(home, 'boot'), 'utf8').split('tailscale up')[0]!;
     const step = boot.split('# BEGIN spot-node\n')[1]?.split('# END spot-node')[0];
     if (!step) throw Error('AWS user-data missing Node before tailnet join');
-    const pin = p.providers.aws.node;
-    const apt = boot.split('# BEGIN spot-node')[0]!.split('install -y -qq ').pop()!;
-    if (!pin.apt.every(pkg => apt.split(/\s+/).includes(pkg))) throw Error('missing Node dependencies before install');
+    const pin = { ...p.providers.aws.node, ...p.providers.aws.node.architectures.arm64 };
+    stub('uname', 'echo aarch64');
+    const apt = boot.split('# BEGIN spot-node')[0]!.match(/^PK=(.*)$[^]*install -y -qq \$PK /m)?.[1]?.replaceAll('\\ ', ' ').split(' ') ?? [];
+    if (!pin.apt.every(pkg => apt.includes(pkg))) throw Error('missing Node dependencies before install');
     if (!step.includes(pin.target) || !step.includes(pin.url) || !step.includes(pin.sha256)) throw Error('missing policy pin');
     const member = `node-${pin.version}-linux-arm64/bin`;
     const bin = join(home, member);
     mkdirSync(bin, { recursive: true });
-    writeFileSync(join(bin, 'node'), `#!/bin/sh\necho ${pin.version}\n`, { mode: 0o755 });
+    writeFileSync(join(bin, 'node'), `#!/bin/sh\nif [ "$1" = --version ]; then echo ${pin.version}; else echo arm64; fi\n`, { mode: 0o755 });
     const tar = spawnSync('tar', ['-cJf', 'fixture.tar.xz', join(member, 'node')], { cwd: home });
     if (tar.status !== 0) throw Error(tar.stderr.toString());
     const digest = createHash('sha256').update(readFileSync(join(home, 'fixture.tar.xz'))).digest('hex');
@@ -49,11 +50,12 @@ export function spotNodeProof(root: string) {
     const version = spawnSync(target, ['--version'], { encoding: 'utf8' }).stdout.trim();
     const policy = loadReadinessPolicy();
     const admitted = (node: string) => {
-      const readiness = judgeReadiness({ node, bun: 'ok', git: 'ok', tailnet: 'ok', native: 'ok', epoch: '0', repo: home, modules: home,
+      const readiness = judgeReadiness({ gate_runtime: 'ok', gate_role: 'ok', gate_mirror: 'ok', pty_spawn: 'ok',
+        data_disk: 'ok', unheld: 'ok', tailnet_name: 'ok', root_free_kb: String(policy.minFreeGb * 1048576), node, bun: 'ok', git: 'ok', tailnet: 'ok', native: 'ok', epoch: '0', repo: home, modules: home,
         disk_free_kb: String(policy.minFreeGb * 1048576), mem_total_kb: String(policy.minTotalGb * 1048576) }, policy, 0);
       return eligibility({ host, roles: ['gate'], paid: true, paidApproved: true, hq: false, health: 'healthy', priority: 0, ncpu: null,
         diskFreeMb: null, note: null, source: 'ledger', preemptible: true, state: 'active', registryHealth: 'ready',
-        readiness: { ...readiness, at: new Date(0).toISOString() } }, 'pregate').ok;
+        readiness: { ...readiness, at: new Date(0).toISOString() } }, 'pregate', undefined, undefined, 0).ok;
     };
     return { rejected, missing: admitted(''), installed: version === pin.version && admitted(version) };
   } finally { rmSync(home, { recursive: true, force: true }); }

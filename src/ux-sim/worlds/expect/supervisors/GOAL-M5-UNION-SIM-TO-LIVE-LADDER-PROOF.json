@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-M5-UNION-SIM-TO-LIVE-LADDER-PROOF": {
+      "expect": "green",
+      "reason": "Three evidence rungs replay composition and recovery without claiming a synthetic run is live.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

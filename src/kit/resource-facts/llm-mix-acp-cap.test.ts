@@ -89,7 +89,7 @@ test('the consumption gate: claude at 80 % → payer factor 0 → claude-hand / 
   const { caps } = packPacingCaps();
   // the dated row (mix.yaml · CLAUDE-PAYER-ZERO-UNTIL-RESET, #45973) zeroes claude until the 12-18 reset → the 79 % share is measured after it
   const gate = (used: number, now = NOW) => {
-    const rows = paceRowsWithBudgets([row('claude', 'third', used), row('agy', 'default', 10)], caps, policy, now);
+    const rows = paceRowsWithBudgets([row('claude', 'third', used), row('agy', policy.payers['agy-hand']!.split(':').slice(1).join(':'), 10)], caps, policy, now);
     const factors = payerFactors(rows, policy, null, now);
     return { factor: factors.claude, mix: effectiveMix({ 'claude-hand': 50, 'claude-acp': 20, 'agy-hand': 30 }, policy, factors) };
   };

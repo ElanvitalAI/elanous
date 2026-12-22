@@ -28,10 +28,32 @@ export function playBlockedReason(context: Pick<GraphCanvasContext, 'graphId' | 
 export async function runPlay(client: WeavePlayClient, graphId: string, epoch: number, request: Parameters<typeof playWeave>[2],
   onSession: SessionUpdate, onStatus: (status: Record<string, NodeRunStatus> | undefined) => void, live: () => boolean): Promise<void> {
   const mine = (s: WeavePlaySession) => s.graphId === graphId && s.epoch === epoch;
-  onSession((s) => (mine(s) ? { ...s, phase: { kind: 'playing', request }, shown: null, ...(request.yaml ? { playedYaml: request.yaml } : {}) } : s));
+  onSession((s) => (mine(s) ? { ...s, phase: { kind: 'playing', request }, shown: null, comparison: undefined, ...(request.yaml ? { playedYaml: request.yaml } : {}) } : s));
   const phase = phaseOf(await playWeave(client, graphId, request));
   if (!live()) return;
   onSession((s) => (mine(s) ? { ...s, phase } : s));
+  const result = resultOf(phase);
+  onStatus(result ? canvasStatusOf(result) : undefined);
+}
+
+/** Two full Plays of one draft. Keep refusals attributable to their requested set. */
+export async function runPlayAB(client: WeavePlayClient, graphId: string, epoch: number,
+  yaml: string, doc: NonNullable<WeavePlaySession['doc']>, sets: readonly [string, string],
+  onSession: SessionUpdate, onStatus: (status: Record<string, NodeRunStatus> | undefined) => void,
+  live: () => boolean): Promise<void> {
+  if (sets[0] === sets[1] || sets.some(name => !doc.sets.some(set => set.name === name))) return;
+  const mine = (s: WeavePlaySession) => s.graphId === graphId && s.epoch === epoch;
+  const request = { yaml, universe: 'sim' as const, assumptions: doc };
+  onSession(s => mine(s) ? { ...s, phase: { kind: 'playing', request }, comparison: undefined, shown: null, playedYaml: yaml } : s);
+  const comparison: Array<NonNullable<WeavePlaySession['comparison']>[number]> = [];
+  for (const set of sets) {
+    if (!live()) return;
+    const response = await playWeave(client, graphId, { ...request, set });
+    if (!live()) return;
+    comparison.push({ set, response });
+  }
+  const phase = phaseOf(comparison[1]!.response);
+  onSession(s => mine(s) ? { ...s, phase, comparison } : s);
   const result = resultOf(phase);
   onStatus(result ? canvasStatusOf(result) : undefined);
 }
@@ -68,10 +90,13 @@ export function WeavePlayControl({ context, client, session, onSession, onStatus
     return () => { stop = true; };
   }, [context.graphId, client, onSession, onStatus]);
 
+  const [compareSet, setCompareSet] = useState('');
   const [monkey, setMonkey] = useState('chaos.cos-down');
   const blocked = playBlockedReason(context);
   const busy = session.phase.kind === 'playing';
   const set = activeSet(session)?.name ?? session.set;
+  const alternatives = (session.doc?.sets ?? []).filter(s => s.name !== set);
+  const setB = alternatives.find(s => s.name === compareSet)?.name ?? alternatives[0]?.name ?? '';
   const nodes = context.graph?.nodes ?? [];
   const target = nodes.some((node) => node.id === session.target) ? session.target : '';
   const last = resultOf(session.phase);
@@ -90,6 +115,17 @@ export function WeavePlayControl({ context, client, session, onSession, onStatus
     <button type="button" data-el="weave.play.run" onClick={() => start({})} disabled={off}
       title={blocked ?? '가정 세트로 sim 우주에서 돌립니다 — 외부 효과 0 · 토큰 0원'}
       className={`${btn} border-violet-600/60 bg-violet-600/10 text-violet-800 dark:text-violet-300`}>▶ 플레이 (Play)</button>
+    <button type="button" data-el="weave.play.ab.run" disabled={off || !setB} className={`${btn} border-border`}
+      onClick={() => {
+        const epoch = epochRef.current;
+        if (session.doc) void runPlayAB(client, context.graphId, epoch, context.yaml, session.doc, [set, setB],
+          onSession, onStatus, () => mounted.current && epochRef.current === epoch);
+      }}>▶ Play A/B</button>
+    <select data-el="weave.play.ab.set" aria-label="Assumption set B" value={setB} disabled={busy || !setB}
+      onChange={event => setCompareSet(event.target.value)} className="rounded border border-border bg-background px-1.5 py-1 text-xs">
+      {!setB && <option value="">Add a second assumption set</option>}
+      {alternatives.map(s => <option key={s.name} value={s.name}>B · {s.name}</option>)}
+    </select>
     <select data-el="weave.play.target" aria-label="플레이 대상 노드" value={target} disabled={busy || nodes.length === 0}
       onChange={(event) => { const value = event.target.value; onSession((s) => ({ ...s, target: value })); }}
       className="rounded border border-border bg-background px-1.5 py-1 text-xs">

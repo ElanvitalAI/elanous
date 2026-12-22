@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/GOAL-UNION-CODE-FAULTS-LATE-DUPLICATE-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A late copy of the same branch and head is merged once and counted once."
+    },
+    "elan-organ/UNION-CODE-FAULTS-PATCH-CONFLICT": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Same lines name the unmerged member, the files and the branches already merged, and push nothing."
+    },
+    "elan-organ/UNION-CODE-FAULTS-SAME-BRANCH-TWO-HEADS": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Two receipts on one branch with different heads are refused before a temporary worktree is added."
+    }
+  }
+}

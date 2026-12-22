@@ -1,0 +1,5 @@
+schema: 1
+world: enterprise
+scenarios:
+  - id: SUBAGENT-FLEET-UNION-MEMBER
+    module: src/ux-sim/sim-world/enterprise/subagent-fleet-union-member.ts

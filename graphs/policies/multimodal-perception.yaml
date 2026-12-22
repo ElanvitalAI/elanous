@@ -1,0 +1,20 @@
+# WEAVE-PERCEIVE-AV-ADAPTER: one shared cap across all multimodal applications.
+# CEO 12-22 02:5x; operating changes go through the GUARDIAN ops-value ledger.
+version: 1
+monthly_cap_usd: 500
+chain: [subscription, responses, human]
+timeout_ms: 120000
+max_seconds: 1200
+max_frames: 64
+cli: { route: claude-acp }
+api:
+  endpoint: https://api.openai.com/v1/responses
+  route: av-responses
+  secret: cred:openai.api_key
+  # Upper context bound per tool turn, output bound and tool count bound the reservation.
+  output_tokens: 4096
+  tool_calls: 2
+  # Conservative long-context cache-write input and Standard output rates; cost is an upper bound.
+  # Source: https://developers.openai.com/api/docs/pricing (2026-12-21).
+  input_usd_per_million: 40
+  output_usd_per_million: 60

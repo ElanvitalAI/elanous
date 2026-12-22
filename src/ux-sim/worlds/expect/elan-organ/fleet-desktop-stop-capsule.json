@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/GOAL-FLEET-DESKTOP-STOP-CAPSULE-PROOF": {
+      "expect": "green",
+      "reason": "Desktop action reaches the official stop door once and returns stopped.",
+      "greenSince": "FLEET-DESKTOP-STOP-CAPSULE"
+    },
+    "elan-organ/FLEET-DESKTOP-STOP-FINISHED": {
+      "expect": "green",
+      "reason": "Finished capsule remains done without a stop signal.",
+      "greenSince": "FLEET-DESKTOP-STOP-CAPSULE"
+    },
+    "elan-organ/FLEET-DESKTOP-STOP-NON-OWNER": {
+      "expect": "green",
+      "reason": "Non-owner credentials are refused without a stop signal.",
+      "greenSince": "FLEET-DESKTOP-STOP-CAPSULE"
+    }
+  }
+}

@@ -8,6 +8,7 @@
 // a native `readClipboardImage` for speed, but the osascript route is the
 // fallback path they also keep — and it's plenty fast for a TUI paste flow.
 
+import { redactSecretText } from '../debug/secret-redaction.js';
 import { windowsPowerShellEnv } from '../platform/win-powershell-child.cjs';
 import { existsSync, readdirSync, statSync, unlinkSync } from 'fs';
 import { join } from 'path';
@@ -240,9 +241,10 @@ export function encodeOsc52(
 }
 
 /** Write an OSC 52 escape for `text` to stdout. Returns false when
- *  the payload is too large. TUI-safe: the terminal intercepts the
+ *  the payload contains a known secret or is too large. TUI-safe: the terminal intercepts the
  *  escape without visible rendering. */
 export function writeOsc52ToStdout(text: string, opts: { selection?: 'c' | 'p' } = {}): boolean {
+  if (redactSecretText(text) !== text) return false;
   const env = detectClipboardEnv();
   const seq = encodeOsc52(text, { selection: opts.selection, tmuxWrap: env.tmux });
   if (seq === null) return false;
@@ -310,32 +312,49 @@ async function writeToFile(text: string): Promise<string | null> {
   }
 }
 
+/** Transport seams for synthetic receivers; admission always runs before any receiver. */
+export interface ClipboardWriteTransports {
+  local(text: string): Promise<boolean>;
+  osc52(text: string): boolean;
+  file(text: string): Promise<string | null>;
+}
+const clipboardTransports: ClipboardWriteTransports = {
+  local: writeLocalTool, osc52: writeOsc52ToStdout, file: writeToFile,
+};
+
 /** Rich-return clipboard write — callers surface `via` to the user so
  *  they know whether the payload went to the local clipboard, through
  *  OSC 52 to their terminal, or fell back to a file. */
-export async function writeClipboardDetailed(text: string): Promise<ClipboardWriteResult> {
+export async function writeClipboardDetailed(
+  text: string, transports: ClipboardWriteTransports = clipboardTransports,
+): Promise<ClipboardWriteResult> {
+  // Refuse the whole payload before routing: a failed OSC 52 write must not spill a secret to a file.
+  // Known patterns only (shared detector); never echo the rejected text in the refusal.
+  if (redactSecretText(text) !== text) {
+    return { ok: false, via: 'none', note: 'Clipboard blocked: possible secret. Remove secrets and retry.' };
+  }
   const mode = readClipboardMode();
   const env = detectClipboardEnv();
 
   if (mode === 'off') return { ok: false, via: 'none', note: 'ELANOUS_CLIPBOARD_MODE=off' };
 
   if (mode === 'file') {
-    const path = await writeToFile(text);
+    const path = await transports.file(text);
     return path
       ? { ok: true, via: 'file', path, note: 'ELANOUS_CLIPBOARD_MODE=file' }
       : { ok: false, via: 'none', note: 'file-write-failed' };
   }
 
   if (mode === 'osc52') {
-    if (writeOsc52ToStdout(text)) return { ok: true, via: 'osc52' };
-    const path = await writeToFile(text);
+    if (transports.osc52(text)) return { ok: true, via: 'osc52' };
+    const path = await transports.file(text);
     return path
       ? { ok: true, via: 'file', path, note: 'osc52 payload too large — wrote file' }
       : { ok: false, via: 'none', note: 'osc52-too-large-and-file-write-failed' };
   }
 
   if (mode === 'local') {
-    const ok = await writeLocalTool(text);
+    const ok = await transports.local(text);
     return ok ? { ok: true, via: 'local' } : { ok: false, via: 'none', note: 'local-tool-failed' };
   }
 
@@ -343,14 +362,14 @@ export async function writeClipboardDetailed(text: string): Promise<ClipboardWri
   // SSH session: the local tool writes to the remote clipboard, which
   // is useless — prefer OSC 52.
   if (env.ssh) {
-    if (writeOsc52ToStdout(text)) return { ok: true, via: 'osc52' };
+    if (transports.osc52(text)) return { ok: true, via: 'osc52' };
     // Payload too large for OSC 52 — fall back to file on the remote
     // so the user can at least `scp` / `rsync` it out.
-    const path = await writeToFile(text);
+    const path = await transports.file(text);
     if (path) return { ok: true, via: 'file', path, note: 'payload too large for OSC 52' };
     // Last resort — try the remote tool anyway so at least SOMETHING
     // is captured on the remote side.
-    const ok = await writeLocalTool(text);
+    const ok = await transports.local(text);
     return ok
       ? { ok: true, via: 'local', note: 'remote clipboard (OSC 52 + file both failed)' }
       : { ok: false, via: 'none', note: 'all-routes-failed' };
@@ -358,7 +377,7 @@ export async function writeClipboardDetailed(text: string): Promise<ClipboardWri
 
   // Local machine — use the native tool; no benefit from OSC 52 and
   // we avoid writing escape noise to stdout.
-  const ok = await writeLocalTool(text);
+  const ok = await transports.local(text);
   return ok ? { ok: true, via: 'local' } : { ok: false, via: 'none', note: 'local-tool-failed' };
 }
 

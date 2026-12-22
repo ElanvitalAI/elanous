@@ -220,6 +220,10 @@ test('observe bounds the real job-kind child when the incident ledger blocks', a
     const facts = await observe(root, at, bounded, io);
     expect(facts.metrics).toMatchObject({ job_kind_zero_success: null, idle_with_work: 0 });
     expect(facts.probes?.job_kind_zero_success).toMatchObject({ ok: false, error: 'Error: timed out after 1000 ms' });
+    // the timed-out child is gone, not left waiting on the FIFO
+    const left = () => execFileSync('ps', ['-axww', '-o', 'command=']).toString().split('\n').filter(line => line.includes(root));
+    for (let i = 0; i < 40 && left().length; i++) await Bun.sleep(50);
+    expect(left()).toEqual([]);
     rmSync(blocked);
     const recovered = await observe(root, at + MINUTE, config, io);
     expect(recovered.metrics.job_kind_zero_success).toBe(0);

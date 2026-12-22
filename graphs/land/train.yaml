@@ -61,6 +61,7 @@ nodes:
         - { when: 'verdict == unmeasured', choice: unmeasured, rationale: 'the check never measured the train — not a verdict on any car' }
         - { when: 'cars == 1', choice: red-evidence, rationale: 'red with one car — classify the failure before blaming it' }
       default_choice: isolate
+  - { node_id: mission-window, kind: gate, recipe: 'handler:land-train-mission-window', max_visits: 128 }
   - { node_id: land, kind: git, recipe: 'handler:land-train-land', max_visits: 128 }
   - { node_id: isolate, kind: judge, recipe: 'handler:land-train-isolate', max_visits: 128 }
   - { node_id: red-evidence, kind: observe, recipe: 'handler:land-train-red-evidence', max_visits: 128 }
@@ -118,7 +119,8 @@ edges:
   - { from: compose, on: outcome, map: { ok: build, fail: failed } }
   - { from: build, on: outcome, map: { ok: check, empty: next, fail: failed } }
   - { from: check, on: outcome, map: { ok: verdict, fail: failed } }
-  - { from: verdict, on: outcome, map: { land: land, red-evidence: red-evidence, isolate: isolate, unmeasured: unmeasured, failed: failed, hitl: failed } }
+  - { from: verdict, on: outcome, map: { land: mission-window, red-evidence: red-evidence, isolate: isolate, unmeasured: unmeasured, failed: failed, hitl: failed } }
+  - { from: mission-window, on: outcome, map: { open: land, wait: next, fail: failed } }
   - { from: land, on: outcome, map: { ok: next, refused: autopsy, fail: failed } }
   - { from: isolate, on: outcome, map: { ok: next, fail: failed } }
   - { from: red-evidence, on: outcome, map: { ok: classify-red, culprit: culprit, stale: next, main-red: next, fail: failed } }

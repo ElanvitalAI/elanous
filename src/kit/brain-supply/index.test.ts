@@ -45,7 +45,7 @@ describe('brain supply receipt', () => {
 
   test('12-09 scene: agy answers text but calls no tool → next brain in the same launch, every reason kept', async () => {
     const p = port({ 'agy:opus-x': { ok: true, toolCalls: 0 }, 'agy:gem-x': { ok: false, toolCalls: 0, reason: 'weekly limit' }, 'codex-x': { ok: true, toolCalls: 1 } });
-    const r = await issueBrainReceipt(req({ brain: 'r-opus' }), contract(), p.port);
+    const r = await issueBrainReceipt(req(), contract(), p.port);
     expect(r.ok).toBe(true);
     if (!r.ok) return;
     expect(r.receipt.env).toEqual({ ELANOUS_LLM_MODEL: 'codex-x', ELANOUS_LLM_PROVIDER: 'openai-codex' });
@@ -73,8 +73,18 @@ describe('brain supply receipt', () => {
     expect([r.ok, p.pinged]).toEqual([false, []]);
   });
 
-  test('ladder: preferred first, each once · unknown shape → default', () => {
-    expect(brainLadder(req({ shape: 'nope', brain: 'r-gem' }), contract()).names).toEqual(['r-gem', 'r-opus', 'r-codex']);
+  test('12-22 scene: the asked brain cannot run there → refused with its reason, never another brain · only the brain door’s own order goes on', async () => {
+    const p = port({ 'agy:opus-x': { ok: false, toolCalls: 0, reason: 'no relay token' }, 'codex-x': { ok: true, toolCalls: 1 } });
+    const r = await issueBrainReceipt(req({ brain: 'r-opus' }), contract(), p.port);
+    expect([r.ok, p.pinged]).toEqual([false, ['agy:opus-x']]);
+    expect(!r.ok && r.refused).toContain('no relay token');
+    const door = await issueBrainReceipt(req({ brain: 'r-opus', tierLadder: ['r-codex'] }), contract(), p.port);
+    expect(door.ok && door.receipt.brain.name).toBe('r-codex');
+  });
+
+  test('ladder: the asked brain alone · none asked = the shape’s ladder · unknown shape → default', () => {
+    expect(brainLadder(req({ shape: 'nope', brain: 'r-gem' }), contract()).names).toEqual(['r-gem']);
+    expect(brainLadder(req({ shape: 'nope' }), contract()).names).toEqual(['r-opus', 'r-gem', 'r-codex']);
   });
 
   test('the shipped contract parses and every ladder route resolves in the LLM catalog, first rung on a subscription', () => {
@@ -105,5 +115,18 @@ describe('brain supply receipt', () => {
     expect(r.ok).toBe(false);
     expect(p.pinged).toEqual([]);
     expect(r.ok ? '' : r.refused).toContain('no-such-brain');
+  });
+
+  test('FLEET-BRAIN-ROUTE-REF-RESOLVE: route, provider:route, provider:model id and provider:catalog model name one pooled brain', () => {
+    const medium = { model: 'agy:gemini-4-hydrogen-medium', billing: 'subscription', poolKey: 'agy:Gemini Models' };
+    for (const name of ['gemini-acp-medium', 'agy:gemini-acp-medium', 'agy:gemini-4-hydrogen-medium']) expect(resolveBrain(name)).toEqual({ name, ...medium });
+    const opus = { model: 'agy:claude-opus-5-5-high', billing: 'subscription', poolKey: 'agy:Claude and GPT models' };
+    for (const name of ['agy-claude-opus', 'agy:agy-claude-opus', 'agy:claude-opus-5-5-high', 'agy:claude-opus-5-5', 'agy:opus']) expect(resolveBrain(name)).toEqual({ name, ...opus });
+    // a provider without pools: its route name resolves, any other id still goes to its CLI as written
+    expect([resolveBrain('claude:claude-acp')?.model, resolveBrain('claude:claude-opus-5-5')?.model]).toEqual(['claude:opus', 'claude:claude-opus-5-5']);
+  });
+
+  test('FLEET-BRAIN-ROUTE-REF-RESOLVE: an unknown id, another provider\'s route and a bare pool key stay refused', () => {
+    for (const name of ['agy:no-such-route', 'agy:terra', 'agy:claude-acp', 'agy:or-hydrogen', 'agy:Gemini Models', 'agy:']) expect([name, resolveBrain(name)]).toEqual([name, null]);
   });
 });

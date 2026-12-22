@@ -140,7 +140,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     ctx.recorder.step('spot-ship-via-hq');
     const r = await runSpotShipScene(ctx.universeRoot);
     const checks = [
-      { ok: eq(r.place, [{ host: 'spot-sim-1', env: { ELANOUS_CAPSULE_SHIP: 'hq' }, pushStep: false, hqStep: true }, { host: 'hand-perm', env: {}, pushStep: true, hqStep: false }]), reason: 'the preemptible capsule was not launched in ship mode without the push/PR step (or the permanent host changed)' },
+      { ok: eq(r.place, [{ host: 'spot-sim-1', env: { ELANOUS_CAPSULE_SHIP: 'hq', ELANOUS_CAPSULE_PROD_DISPATCH: '1' }, pushStep: false, hqStep: true }, { host: 'hand-perm', env: { ELANOUS_CAPSULE_PROD_DISPATCH: '1' }, pushStep: true, hqStep: false }]), reason: 'the preemptible capsule was not launched in ship mode without the push/PR step (or the permanent host changed)' },
       { ok: eq(r.capsule, { line: 'CAPSULE_SHIP SHIP-CELL branch=capsule/cap-sim-1 head=<sha>', branchHead: 'local branch at head', replyLine: true }), reason: 'the capsule did not leave its work on a local branch named on its envelope' },
       { ok: eq(r.harvest, { goal: 'done', pr: 9001, pregate: 'queued', shipHead: true, originHead: true, shipped: { 'SHIP-CELL': '#9001' } }), reason: 'HQ did not push the branch, open the PR and queue the pregate' },
       { ok: eq(r.permanent, { goal: 'autopsy' }), reason: 'a permanent host without a PR was shipped instead of autopsied' },

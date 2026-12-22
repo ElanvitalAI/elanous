@@ -114,7 +114,7 @@ export function judgeSceneAuthorLever(root: string, doors = liveDoors(), max = s
         const parsed = parseGoalContract(c.contract);
         if ('error' in parsed) { why = `${c.id} needs contract intake first`; continue; }
         const worlds = doors.worlds ?? simWorldScenes;
-        for (const ref of contractUnregisteredScenes(parsed.value, worlds)) {
+        for (const ref of contractUnregisteredScenes(parsed.value, worlds, c.id)) {
           if (items.length >= max) break;
           const [world, scene] = ref.split('/');
           if (!world || !worlds(world) || !SIM_WORLD_IDS.some(w => w === world) || !/^[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*$/u.test(scene ?? '') ||

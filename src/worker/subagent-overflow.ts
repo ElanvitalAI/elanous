@@ -1,3 +1,6 @@
+import type { HostFact } from '../kit/resource-facts/types.js';
+import { workLimitsEnv } from './work-limits.js';
+import { createDensityQueue } from './subagent-density-queue.js';
 // SUBAGENT-SCALE-OUT — the overflow port the Agent tool (src/skills/tools/agent.ts) calls when a session's local fan-out
 // ceiling is full. The decision is placeSubagent (src/worker/subagent-scale-out.ts) · the body is this port: the live port runs
 // the SAME envelope as a child harness (`eln agent --json`, argv from worker-fleet.yaml child-harness.runtimes.eln) on a worker
@@ -103,6 +106,8 @@ export function remoteChildHarnessCommand(argv: readonly string[], env: Subagent
 }
 
 export interface LiveOverflowOptions {
+  readonly densityHosts?: () => readonly HostFact[];
+  readonly now?: () => number;
   readonly timeoutMs: number;
   readonly cacheMs?: number;
   /** Fleet-pool room probe (UNIFIED-FLEET-POOL) — absent = ssh probe of the host. */
@@ -137,12 +142,22 @@ export async function preemptibleHosts(): Promise<string[]> {
   return (doc?.join ?? []).filter(r => r.kind === 'child-harness' && typeof r.host === 'string' && !existsSync(join(away, `${r.host}.json`))).map(r => r.host as string);
 }
 
-export function createLiveSubagentOverflow(opts: LiveOverflowOptions): SubagentOverflowPort {
+export function createLiveSubagentOverflow(opts: LiveOverflowOptions): SubagentOverflowPort & { densitySnapshot(): { running: number; queued: number } } {
+  const now = opts.now ?? Date.now;
+  const densityHosts = opts.densityHosts ?? (() => {
+    const { resourceFacts } = require('../kit/resource-facts/facts.js') as typeof import('../kit/resource-facts/facts.js');
+    return resourceFacts({ fresh: true, now: new Date(now()) }).hosts;
+  });
+  const density = createDensityQueue({ hosts: densityHosts, now, log: (event, data) => log(event, data) });
   const liveOn: Record<string, number> = {};
   const facts = new Map<string, { at: number; probe: HostProbe | null }>();
   let cache: { at: number; names: string[] } | null = null;
   async function room(name: string): Promise<{ online: boolean; free: number }> {
     const { bodyRoom, loadFleetPoolPolicy } = await import('./fleet-pool.js');
+    let measured: HostFact | undefined;
+    try { measured = densityHosts().find(h => shortHost(h.host) === shortHost(name)); } catch { return { online: false, free: 0 }; }
+    const free = density.room(name);
+    if (free !== undefined) return { online: measured?.health === 'healthy', free };
     const held = liveOn[name] ?? 0;
     const known = facts.get(name);
     if (!known || (held === 0 && Date.now() - known.at > (opts.cacheMs ?? 60_000))) {
@@ -194,7 +209,9 @@ export function createLiveSubagentOverflow(opts: LiveOverflowOptions): SubagentO
     return value;
   }
   return {
+    densitySnapshot: density.snapshot,
     async hosts() {
+      density.tick();
       return Promise.all((await names()).map(async (name) => {
         const r = await room(name);
         return { name, target: 'child-harness' as const, online: r.online, freeSlots: r.free };
@@ -221,12 +238,13 @@ export function createLiveSubagentOverflow(opts: LiveOverflowOptions): SubagentO
           : REMOTE_UNIVERSE_COMMAND;
       const patch = stamp.patchHash && stamp.patchHash === cap.stamp.patchHash ? cap.patch : null;
       if (stamp.patchHash && !patch) throw new Error(`remote-universe: the envelope names patch ${stamp.patchHash.slice(0, 12)} but this process holds no such patch`);
-      const stdin = remoteUniverseScript({ stamp, patch, argv: childArgv(argv, env), child: env.argv && !env.fleetCapsule ? 'command' : 'agent',
+      const limits = Object.entries(workLimitsEnv()).map(([k, v]) => `export ${k}=${shq(v)}\n`).join('');
+      const stdin = limits + remoteUniverseScript({ stamp, patch, argv: childArgv(argv, env), child: env.argv && !env.fleetCapsule ? 'command' : 'agent',
         runTag: `${randomBytes(8).toString('hex')}-${env.taskId}`, policy });
       const { parseChildHarnessTurn } = await import('./child-harness-continue.js');
       liveOn[host] = (liveOn[host] ?? 0) + 1;
       try {
-        const r = await ssh(host, command, stdin, { timeoutMs: opts.timeoutMs, ...(signal ? { signal } : {}), ...(env.fleetCapsule ? { controlStdin: true } : {}) });
+        const r = await density.run(host, env.taskId, signal, () => ssh(host, command, stdin, { timeoutMs: opts.timeoutMs, ...(signal ? { signal } : {}), ...(env.fleetCapsule ? { controlStdin: true } : {}) }));
         const receipt: RemoteStartupRecord = { ...stamp, host, taskId: env.taskId, ok: r.code === 0, exit: r.code, lines: universeLines(r.stderr) };
         log('overflow-universe', { ...receipt });
         if (r.code === 255) throw new HostOfflineError(host);

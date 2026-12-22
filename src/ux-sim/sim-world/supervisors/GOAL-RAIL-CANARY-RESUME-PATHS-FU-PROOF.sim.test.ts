@@ -1,3 +1,4 @@
+import { mainCheck } from './GOAL-RAIL-EVENT-DRIVEN-INSTALL-PROOF.test.js';
 import { expect, test } from 'bun:test';
 import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -30,6 +31,7 @@ for (const stop of ['handoff', 'receipt', 'harvest']) test('rail resumes after i
     };
     let installed = commit('base');
     const sha = commit('approved');
+    mainCheck(root, 'green', sha);
     mkdirSync(join(root, 'loops'));
     writeFileSync(decisions(root), JSON.stringify({ ...inspectLanding(root, installed, sha), decision: 'auto' }) + '\n');
     const host = 'sim-' + process.pid;
@@ -52,7 +54,7 @@ for (const stop of ['handoff', 'receipt', 'harvest']) test('rail resumes after i
       incident: { stateRoot: root, policy: loadIncidentPolicy().policy!, fanout: () => {} } }, undefined, true);
     if (stop === 'receipt') {
       expect(await install(() => {})).toBe(0);
-      expect(db.query('SELECT installSha, fact FROM installs').values()).toEqual([[sha, 'fleet-bulk-hold']]);
+      expect(db.query('SELECT installSha, fact FROM installs').values()).toEqual([[sha, 'fleet-canary-pending']]);
     } else {
       db.exec(`CREATE TRIGGER interrupt BEFORE INSERT ON ${stop === 'handoff' ? 'events' : 'results'}
         BEGIN SELECT RAISE(ABORT, 'Interrupted write'); END`);
@@ -62,8 +64,8 @@ for (const stop of ['handoff', 'receipt', 'harvest']) test('rail resumes after i
       if (stop === 'harvest') db.exec('UPDATE installs SET started=1');
     }
     expect(calls).toEqual([sha]);
-    expect(bulkHeld(root)).toBe(true);
-    expect(launchIfOpen(root, () => { throw Error('bulk escaped'); })).toBe(false);
+    expect(bulkHeld(root)).toBe(false);
+    expect(launchIfOpen(root, () => {})).toBe(true);
     expect(db.query('SELECT * FROM results').values()).toEqual([]);
     const next = commit('undecided');
     expect(await install(() => {})).toBe(78);
@@ -80,6 +82,6 @@ for (const stop of ['handoff', 'receipt', 'harvest']) test('rail resumes after i
     expect(checked.path[checked.path.indexOf('install') + 1]).toBe('checked');
     expect(codes.slice(-2)).toEqual([4, 4]);
     expect(calls).toEqual([sha]);
-    expect(bulkHeld(root)).toBe(true);
+    expect(bulkHeld(root)).toBe(false);
   } finally { db.close(); rmSync(root, { recursive: true, force: true }); }
 }, 30000);

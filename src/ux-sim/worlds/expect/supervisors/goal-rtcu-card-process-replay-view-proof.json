@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-RTCU-CARD-PROCESS-REPLAY-VIEW-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21 RTCU-CARD-PROCESS-REPLAY-VIEW",
+      "reason": "Real card click opens one view@1 tab; recorded steps navigate without executing actions."
+    },
+    "supervisors/GOAL-RTCU-CARD-PROCESS-REPLAY-VIEW-PROOF-EMPTY": {
+      "expect": "green",
+      "greenSince": "2026-12-21 RTCU-CARD-PROCESS-REPLAY-VIEW",
+      "reason": "Empty provider evidence shows absence and the blocked handoff without inventing steps."
+    },
+    "supervisors/GOAL-RTCU-CARD-PROCESS-REPLAY-VIEW-PROOF-CHANGED-RUN": {
+      "expect": "green",
+      "greenSince": "2026-12-21 RTCU-CARD-PROCESS-REPLAY-VIEW",
+      "reason": "Replacing the card run closes stale evidence; reopening starts at the new first step."
+    }
+  }
+}

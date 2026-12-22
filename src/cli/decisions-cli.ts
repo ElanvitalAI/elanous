@@ -308,7 +308,9 @@ export function registerDecisionsCommands(program: Command, config: DecisionLedg
         key: { command: 'decisions-list', filters: { ...stableFilters, since: o.since ?? null } }, sourcePaths: [ledger.path], ttlMs: 500,
         load: () => ledger.list(stableFilters) });
       const rows = filterDecisionKind(filterDecisionListSince(cachedRows, since), o.kind);
-        const status = o.kind ? readCardStatus(dirname(dirname(ledger.path))) : null;
+      const elsewhere = rows.length || config.stateDir ? null : (require('../hq/ledger-read-view.js') as typeof import('../hq/ledger-read-view.js')).ledgerNotHere('decisions list');
+      if (elsewhere) { console.error(elsewhere.say); if (o.json) emit(elsewhere, true, ''); process.exitCode = elsewhere.exit; return; }
+      const status = o.kind ? readCardStatus(dirname(dirname(ledger.path))) : null;
       return emit(rows, o.json, rows.length ? rows.map(e => (status ? formatDecisionRowWithStatus(e, status) : formatDecisionRow(e))).join('\n') : '결정 0건');
     }));
   root.command('show <id>').description('SCQA · 선택지 · 권고 · 이력 · 판').option('--json')

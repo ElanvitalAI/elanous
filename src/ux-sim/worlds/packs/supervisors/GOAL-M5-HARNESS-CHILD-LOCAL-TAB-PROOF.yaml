@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-M5-HARNESS-CHILD-LOCAL-TAB-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-M5-HARNESS-CHILD-LOCAL-TAB-PROOF.ts }

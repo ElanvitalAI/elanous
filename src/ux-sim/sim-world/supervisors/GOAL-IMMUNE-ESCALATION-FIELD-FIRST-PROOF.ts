@@ -1,0 +1,53 @@
+import { strict as assert } from 'node:assert';
+import { join } from 'node:path';
+import { closeFailure, failures, submitFailure, sweepFailures } from '../../../kit/failure-inbox/index.js';
+import { openMsgStore } from '../../../msg/msg-store.js';
+import type { SimWorldScenario } from '../types.js';
+
+// No process lifecycle changes: setsid, double-fork, sync-busy, reaper, Windows and inherited-fd are N/A.
+export const simWorldScenarios: readonly SimWorldScenario[] = [{
+  id: 'GOAL-IMMUNE-ESCALATION-FIELD-FIRST-PROOF',
+  title: 'Unresolved field failures climb to coordinators, OP and irreversible-only CEO',
+  async run({ universeRoot: root }) {
+    const start = Date.UTC(2026, 11, 21), minute = 60_000;
+    // Pinned shipped policy: 15 minutes per rung. These are synthetic incidents at the live intake.
+    const host = await submitFailure('Synthetic unresolved capacity', { kind: 'host', ref: 'synthetic-worker' }, root, start);
+    const irreversible = await submitFailure('Synthetic irreversible action required',
+      { kind: 'disk', irreversible: true }, root, start);
+    const supply = await submitFailure('Synthetic unresolved supply', { kind: 'loop', ref: 'supply-refill' }, root, start);
+    const row = (id: string) => failures(root).find(r => r.id === id)!;
+    await sweepFailures(root, start);
+    assert.deepEqual(failures(root).map(r => r.owner), ['HEAL', 'HEAL', 'SUPPLY']);
+    await sweepFailures(root, start + 15 * minute - 1);
+    assert.ok(failures(root).every(r => r.escalationStep === undefined));
+    await sweepFailures(root, start + 15 * minute);
+    assert.deepEqual(failures(root).map(r => [r.escalationStep, r.escalationTo]),
+      [[1, 'GUARDIAN'], [1, 'GUARDIAN'], [1, 'COS']]);
+    // Repeated reports and repeated sweeps cannot reset the timer or duplicate the rung.
+    await submitFailure('Synthetic unresolved capacity', { kind: 'host', ref: 'synthetic-worker' }, root, start + 16 * minute);
+    await sweepFailures(root, start + 16 * minute);
+    assert.equal(row(host.id).count, 2);
+    assert.equal(row(host.id).escalated, start + 15 * minute);
+    await closeFailure(supply.id, 'test green synthetic-supply-receipt', root, start + 16 * minute);
+    await sweepFailures(root, start + 30 * minute - 1);
+    assert.equal(row(host.id).escalationStep, 1);
+    await sweepFailures(root, start + 30 * minute);
+    assert.equal(row(host.id).escalationTo, 'OP');
+    assert.equal(row(irreversible.id).escalationTo, 'OP');
+    await sweepFailures(root, start + 45 * minute);
+    await sweepFailures(root, start + 120 * minute);
+    assert.equal(row(host.id).escalationStep, 2); // reversible failures stop at OP even when old
+    assert.equal(row(irreversible.id).escalationTo, 'CEO');
+    assert.equal(row(irreversible.id).escalationStep, 3);
+    assert.equal(row(supply.id).escalationStep, 1); // closure stops the ladder
+    assert.ok(failures(root).every(r => !r.cell)); // HEAL / BRD handoffs never become software repairs
+    const store = openMsgStore(join(root, 'msg', 'messages.db'));
+    try {
+      for (const [to, count] of [['GUARDIAN', 2], ['COS', 1], ['OP', 2], ['CEO', 1]] as const) {
+        const messages = store.list(to, 0, 100, { includeAcked: true }).filter(m => m.body.startsWith('Escalate-'));
+        assert.equal(messages.length, count, to + ' receives each escalation once');
+      }
+    } finally { store.close(); }
+    return { ok: true };
+  },
+}];

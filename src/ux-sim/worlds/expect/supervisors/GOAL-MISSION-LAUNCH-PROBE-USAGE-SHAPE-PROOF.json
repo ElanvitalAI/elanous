@@ -1,0 +1,64 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MISSION-LAUNCH-PROBE-USAGE-SHAPE-PROOF": {
+      "expect": "green",
+      "event": "ready",
+      "location": "path",
+      "result": {
+        "status": "ok",
+        "passed": true,
+        "path": "path"
+      },
+      "greenSince": "2026-12-22",
+      "reason": "Worker probe measures ok for ready with Codex path."
+    },
+    "supervisors/GOAL-MISSION-LAUNCH-PROBE-USAGE-SHAPE-PROOF-path-gap": {
+      "expect": "green",
+      "event": "ready",
+      "location": "install_dirs",
+      "result": {
+        "status": "ok",
+        "passed": true,
+        "path": "install_dirs"
+      },
+      "greenSince": "2026-12-22",
+      "reason": "Worker probe measures ok for ready with Codex install_dirs."
+    },
+    "supervisors/GOAL-MISSION-LAUNCH-PROBE-USAGE-SHAPE-PROOF-missing-agent": {
+      "expect": "green",
+      "event": "missing-agent",
+      "location": "path",
+      "result": {
+        "status": "agent_flag_missing",
+        "passed": false,
+        "path": "path"
+      },
+      "greenSince": "2026-12-22",
+      "reason": "Worker probe measures agent_flag_missing for missing-agent with Codex path."
+    },
+    "supervisors/GOAL-MISSION-LAUNCH-PROBE-USAGE-SHAPE-PROOF-malformed": {
+      "expect": "green",
+      "event": "malformed",
+      "location": "path",
+      "result": {
+        "status": "usage_invalid",
+        "passed": false,
+        "path": "path"
+      },
+      "greenSince": "2026-12-22",
+      "reason": "Worker probe measures usage_invalid for malformed with Codex path."
+    },
+    "supervisors/GOAL-MISSION-LAUNCH-PROBE-USAGE-SHAPE-PROOF-missing-codex": {
+      "expect": "green",
+      "event": "ready",
+      "location": "missing",
+      "result": {
+        "status": "codex_missing",
+        "passed": false
+      },
+      "greenSince": "2026-12-22",
+      "reason": "Worker probe measures codex_missing for ready with Codex missing."
+    }
+  }
+}

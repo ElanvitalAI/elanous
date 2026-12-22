@@ -67,7 +67,7 @@ test('slow node: main returns at the budget with outcome offloaded · the late r
   expect(verdicts(root)).toEqual(['offloaded', 'still-running', 'consumed-late']);
 });
 
-test('hung node: past sub_timeout_ms its whole group is killed and the node fails; the next tick starts fresh', async () => {
+test('hung node: past sub_timeout_ms its whole group is killed and the node fails; that same tick starts the next copy', async () => {
   const root = tmp();
   const marker = join(root, 'grandchild-alive');
   // the grandchild touches a file every 50 ms — if the group kill missed it the file keeps changing
@@ -76,12 +76,14 @@ test('hung node: past sub_timeout_ms its whole group is killed and the node fail
   pids.push(meta.pid);
   await new Promise((r) => setTimeout(r, 500));
   await expect(runner(root, 'r2', 100, 400)('echo x', {})).rejects.toThrow('sub-thread timed out after 400 ms');
+  await until(() => existsSync(join(subThreadDir(root, 'g', 'tick'), 'exit')));
   await new Promise((r) => setTimeout(r, 300));
   const a = readFileSync(marker, 'utf8'); await new Promise((r) => setTimeout(r, 200));
   expect(readFileSync(marker, 'utf8')).toBe(a);
-  const fresh = await runner(root, 'r3', 2_000, 10_000)('printf fresh', {});
-  expect(fresh.stdout).toBe('fresh');
-  expect(verdicts(root)).toEqual(['offloaded', 'sub-timeout', 'inline-done']);
+  // r2 failed for r1, and its own command ran: r3 reads that result, so one overrun costs one tick
+  const next = await runner(root, 'r3', 2_000, 10_000)('echo SHOULD-NOT-RUN', {});
+  expect(next.stdout).toBe('x\n');
+  expect(verdicts(root)).toEqual(['offloaded', 'sub-timeout', 'offloaded', 'consumed-late']);
 });
 
 test('sub-thread host dies: the pid is gone without a receipt → sub-lost row and a fresh run in the same tick', async () => {
@@ -105,7 +107,7 @@ test('hard cap without any tick: the wrapper watchdog kills the group at sub_tim
   expect(existsSync(join(dir, 'exit.timeout'))).toBe(true);
   expect(psProcessStartMs(meta.pid)).toBeNull();
   await expect(runner(root, 'r2', 100, 1_000)('echo x', {})).rejects.toThrow('sub-thread timed out');
-  expect(verdicts(root)).toEqual(['offloaded', 'sub-timeout']);
+  expect(verdicts(root)).toEqual(['offloaded', 'sub-timeout', 'offloaded']);
 });
 
 test('two ticks at once for the same node: one owner, the other refuses — never two copies', async () => {

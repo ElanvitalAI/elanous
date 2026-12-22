@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"desktop/GOAL-COUNCIL-ROOM-VIEW-PROOF":{"expect":"green","greenSince":"2026-12-21","reason":"Council room view@1 shows ledger-backed speech, minutes and red-cell pointing in 2D/3D, replay/live, redacted, with an empty 회의 없음 room; disabling mutations fail the same checks."}}}

@@ -12,6 +12,7 @@ import {
   computeLlmRecordingKey,
   createSimLlmRouter,
   type SimLlmBudget,
+  type SimLlmReceipt,
 } from './fake-llm.js';
 
 export interface SimLlmCallSpec {
@@ -34,7 +35,7 @@ export interface SimLlmWarning {
   readonly message: string;
 }
 
-export interface SimLlmRecordedCall {
+export interface SimLlmRecordedCall extends SimLlmReceipt {
   readonly nodeId: string;
   readonly key: string;
   readonly recordingId: string;
@@ -71,6 +72,8 @@ export interface ReplayLlmCassetteInput {
 }
 
 export interface ReplayLlmCallResult {
+  readonly source?: 'replayed';
+  readonly realRunEvidence: false;
   readonly hit: boolean;
   readonly nodeId: string;
   readonly key: string;
@@ -180,7 +183,8 @@ export async function recordLlmCassette(input: RecordLlmCassetteInput): Promise<
     for await (const ev of stream) events.push(ev);
 
     const key = computeLlmRecordingKey(call.nodeId, call.messages, call.opts);
-    const saved = router.recordings.get(key) ?? events;
+    const saved = router.recordings.get(key);
+    if (!saved || router.receipts.at(-1)?.source !== 'live') throw new Error('No live recording was published');
     const recordingId = computeLlmCassetteContentId(key, saved);
     const eventsJson = JSON.stringify(saved);
     const sha256 = sha256Text(eventsJson);
@@ -191,6 +195,7 @@ export async function recordLlmCassette(input: RecordLlmCassetteInput): Promise<
     nextNodes[call.nodeId] = { keys: mergedKeys, updatedAt: wallNow().toISOString() };
 
     results.push({
+      ...router.receipts.at(-1)!,
       nodeId: call.nodeId,
       key,
       recordingId,
@@ -243,7 +248,7 @@ export async function replayLlmCassette(input: ReplayLlmCassetteInput): Promise<
       const eventsJson = JSON.stringify(events);
       const recordingId = computeLlmCassetteContentId(actualKey, events);
       results.push({
-        hit: true,
+        hit: true, source: 'replayed', realRunEvidence: false,
         nodeId: call.nodeId,
         key: actualKey,
         recordingId,
@@ -276,7 +281,7 @@ export async function replayLlmCassette(input: ReplayLlmCassetteInput): Promise<
       warnings.push(warning);
       input.onWarning?.(warning);
       results.push({
-        hit: false,
+        hit: false, realRunEvidence: false,
         nodeId: call.nodeId,
         key: actualKey,
         text: '',

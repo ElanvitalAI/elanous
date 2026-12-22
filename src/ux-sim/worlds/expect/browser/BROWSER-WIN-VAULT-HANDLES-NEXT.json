@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "browser/BROWSER-WIN-VAULT-HANDLES-NEXT": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Protected capture persists across reader recreation and feeds the desktop TOTP entry point."
+    }
+  }
+}

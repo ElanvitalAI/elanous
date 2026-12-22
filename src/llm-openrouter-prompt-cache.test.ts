@@ -2,6 +2,7 @@ import type { LLMToolSpec } from './llm/tool-spec.js';
 // OR-ANTHROPIC-CACHE (2026-10-10) — OpenRouter 뒤 anthropic/* · moonshotai/* 에만 cache_control 중단점을 싣는다.
 import { expect, test } from 'bun:test';
 import { getProviderForConfig, type LLMMessage } from './llm.js';
+import { resolveModelProfile } from './llm-model-profiles.js';
 import { applyOpenRouterCacheControl, openRouterPromptCacheFamily } from './prompt-cache/openrouter.js';
 import { withRealProviderFakeFetchDevice } from './ux-sim/fake-fetch.js';
 import type { UserConfig } from './user-config/types.js';
@@ -114,9 +115,14 @@ test('invariant: non-targeted OpenRouter models and compat providers keep byte-i
   expect(glmOn.raw).toBe(glmOff.raw);
   expect(glmOn.raw).not.toContain('cache_control');
   expect(glmOn.body.messages[0]).toEqual({ role: 'system', content: 'You are elanous. '.repeat(20) });
-  // anthropic with cache off == the shape a non-targeted model gets (only the model id differs).
+  // anthropic with cache off == the shape a non-targeted model gets (only the model id differs — and the sampling fields a model
+  // profile pins, #37860: glm-5.3's profile temperature; claude-haiku has no profile).
   const anthOff = await capture('openrouter', 'openrouter/anthropic/claude-haiku-5.5', { promptCache: false });
-  expect(anthOff.raw.replace('anthropic/claude-haiku-5.5', 'z-ai/glm-5.3')).toBe(glmOff.raw);
+  expect(resolveModelProfile('openrouter/anthropic/claude-haiku-5.5')).toBeUndefined();
+  const glmSampling = resolveModelProfile('openrouter/z-ai/glm-5.3')?.sampling ?? {};
+  const glmUnprofiled = JSON.parse(glmOff.raw) as Record<string, unknown>;
+  for (const [field, value] of Object.entries(glmSampling)) { expect(glmUnprofiled[field]).toBe(value); delete glmUnprofiled[field]; }
+  expect(anthOff.raw.replace('anthropic/claude-haiku-5.5', 'z-ai/glm-5.3')).toBe(JSON.stringify(glmUnprofiled));
   for (const p of [['openai', 'gpt-5.5'], ['local', 'qwen3.6']] as const) {
     const on = await capture(p[0], p[1]);
     const off = await capture(p[0], p[1], { promptCache: false });

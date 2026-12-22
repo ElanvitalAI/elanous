@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-PRELAND-SPOT-CHECK-ORGAN-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Live mainRatchetGate.compare verifies complete, scope-matched, pinned baseline evidence and persists the per-PR/head gate verdict."
+    },
+    "supervisors/PRELAND-INCOMPLETE-BASELINE": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Live mainRatchetGate.compare verifies complete, scope-matched, pinned baseline evidence and persists the per-PR/head gate verdict."
+    },
+    "supervisors/PRELAND-MODULE-LOAD": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Live mainRatchetGate.compare verifies complete, scope-matched, pinned baseline evidence and persists the per-PR/head gate verdict."
+    },
+    "supervisors/PRELAND-STALE-MAIN": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Live mainRatchetGate.compare verifies complete, scope-matched, pinned baseline evidence and persists the per-PR/head gate verdict."
+    },
+    "supervisors/PRELAND-SCOPE-MISMATCH": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Live mainRatchetGate.compare verifies complete, scope-matched, pinned baseline evidence and persists the per-PR/head gate verdict."
+    }
+  }
+}

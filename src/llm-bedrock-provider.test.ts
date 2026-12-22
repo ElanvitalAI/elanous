@@ -1,3 +1,4 @@
+import { resolveBrain } from './kit/brain-supply/live.js';
 import { beforeEach, afterEach } from 'bun:test';
 import type { LLMToolSpec } from './llm/tool-spec.js';
 // BEDROCK-PROVIDER — 공급자 본체(요청 몸 꼴·응답 파싱·캐시·관측) ⊕ 불변식(다른 공급자·자동 선택 불변).
@@ -160,6 +161,8 @@ test('invariants: other providers unchanged · bedrock never chosen automaticall
   expect(anth.name).toBe('anthropic');
   expect(isModelCompatible('anthropic', 'claude-sonnet-5-5')).toBe(true);
   expect(isModelCompatible('grok', 'claude-sonnet-5-5')).toBe(false);
+  expect(['glm', 'glm-flash'].map(r => isModelCompatible('glm', resolveBrain(r)!.model))).toEqual([true, true]);
+  expect(isModelCompatible('openai-codex', resolveBrain('glm')!.model)).toBe(false);
   expect(isModelCompatible('bedrock', 'gpt-6-sol')).toBe(false);
   expect(isModelCompatible('bedrock', 'claude-opus-5-5')).toBe(true);
   // 폴백·자동 후보에 없다(가용이어도).

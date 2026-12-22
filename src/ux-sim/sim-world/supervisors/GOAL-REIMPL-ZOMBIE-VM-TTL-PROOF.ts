@@ -22,7 +22,7 @@ export async function proveRetirement(universe: string) {
       w.load[host] = 16; // housekeeping alone looks busy
       saveFleet(d, { ...emptyFleet(), workers: [{ host, offerId: offer.id, provider: offer.provider,
         region: offer.region, market: offer.market, zone: offer.zone, type: offer.type, instanceId: host,
-        state: 'ready', launchedAt: at, stateAt: at, hourlyUsd: offer.maxHourlyUsd, publicIp: null, tailnetIp: null }] });
+        state: 'ready', launchedAt: at, stateAt: at, firstWorkAt: at, hourlyUsd: offer.maxHourlyUsd, publicIp: null, tailnetIp: null }] });
       const row = { host, at, requester: 'sim', reason: mode };
       const idle = ['unused', 'resampled', 'ended', 'ends-only'].includes(mode);
       const betweenSamples = ['ended', 'ends-only', 'incident-ended'].includes(mode);

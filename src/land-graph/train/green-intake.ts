@@ -2,7 +2,7 @@ import { basename, dirname, join } from 'node:path';
 import { readFileSync, statSync, watch, watchFile, unwatchFile } from 'node:fs';
 import { customerNameRefusal } from '../../kit/receipt/customer-name.js';
 import { retryHost } from './host-environment.js';
-import { focusedDisagreement } from '../focused-disagreement.js';
+import { focusedDisagreement, otherHeadWitness } from '../focused-disagreement.js';
 import { indexPregateReceiptDirs, readPregateReceipt, readPregateRedReceipts } from '../../kit/receipt/index.js';
 import { fileQueueStore, isP0Line, parseQueue, type QueueLine, type ServeDeps } from './queue.js';
 import type { RoundTriage } from '../../kit/review-loop/inter-round.js';
@@ -490,6 +490,11 @@ export function createGreenIntake(d: GreenIntakeDeps, policy: { cap: number; win
             identity = measured.live ?? { same: false, unmeasured: true, reason: 'Current PR unavailable' };
           }
         }
+        // A title refusal retires the scanned GREEN. Record it before conflict checks can defer a missing peer.
+        if (why === 'admit' && customerNameRefusal(redDir, r.pr, pr.head)) {
+          why = 'customer-name';
+          heldReceipts.add(r.receipt);
+        }
         // A conflicting GREEN must neither spend a repeat nor trigger the repeat-cap card.
         // Check under the lock: another host may have published during readCurrent.
         if (why === 'admit' || why === 'repeat-cap') {
@@ -504,8 +509,7 @@ export function createGreenIntake(d: GreenIntakeDeps, policy: { cap: number; win
             });
             if (greens.length !== peers.length || !greens.some(g => g.dir === join(d.dir, r.receipt) && g.mtimeMs === r.at)) continue;
             const { conflict: red } = focusedDisagreement(greens, reds, failure =>
-              conflictWitness.get(conflictKey(failure)) ??
-              greens.find(g => g.head !== pr.head && g.host && g.host !== failure.host)?.host);
+              otherHeadWitness(greens, failure, pr.head, conflictWitness.get(conflictKey(failure))));
             if (red) {
               if (red.hostDisagreement) retries.set(r.pr, red);
               const key = conflictKey(red);
@@ -518,11 +522,6 @@ export function createGreenIntake(d: GreenIntakeDeps, policy: { cap: number; win
               continue;
             }
           }
-        }
-        // A title can change after the scan. Check the target head under the queue lock, including carried GREENs.
-        if (why === 'admit' && customerNameRefusal(join(dirname(d.dir), 'PREGATE-RED'), r.pr, pr.head)) {
-          why = 'customer-name';
-          heldReceipts.add(r.receipt);
         }
         if (why === 'admit' && r.receipt.startsWith('opwaiver-') && !d.op?.ticket(r.pr, pr.head)) continue;
         if (why === 'admit' && d.reviewNow) {

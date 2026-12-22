@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RTCU-BARGE-IN-STOP": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Final STT at the live PWA handler: addressed stop cancels, revision cancels before dispatch, continue or ambient speech preserves playback."
+    },
+    "supervisors/RTCU-BARGE-IN-REVISE": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Final STT at the live PWA handler: addressed stop cancels, revision cancels before dispatch, continue or ambient speech preserves playback."
+    },
+    "supervisors/RTCU-BARGE-IN-CONTINUE": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Final STT at the live PWA handler: addressed stop cancels, revision cancels before dispatch, continue or ambient speech preserves playback."
+    },
+    "supervisors/GOAL-RTCU-BARGE-IN-THREE-BRANCHES-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Final STT at the live PWA handler: addressed stop cancels, revision cancels before dispatch, continue or ambient speech preserves playback."
+    }
+  }
+}

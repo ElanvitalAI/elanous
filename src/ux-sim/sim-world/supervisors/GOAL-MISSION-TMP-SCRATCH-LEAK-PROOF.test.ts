@@ -8,7 +8,7 @@ import { createMissionOutStore, createProcessAgentRunner, runMissionOutWorker } 
 import { missionScratchProbe, registerMissionScratch } from '../../../agent-mission/mission-scratch.js';
 import { failures } from '../../../kit/failure-inbox/index.js';
 import { loadReadinessPolicy } from '../../../kit/host-readiness/index.js';
-import { sweepReadiness } from '../../../kit/host-readiness/live.js';
+import { liveRoleCtx, sweepReadiness } from '../../../kit/host-readiness/live.js';
 import { writeSyntheticMissionLease } from '../worker/mission-env-lease.js';
 
 const roots: string[] = [];
@@ -52,12 +52,23 @@ test('the readiness sweep files one HEAL host intake only for oversized stale or
   const policy = { ...loadReadinessPolicy(), scratchMaxMiB: 1 };
   const host = crypto.randomUUID();
   const probe = missionScratchProbe(policy.scratchHours);
-  const sweep = () => sweepReadiness({ policy, done: null, now: () => new Date(), inboxRoot: root, writeRows: rows => rows.length,
+  const role = liveRoleCtx();
+  const sweep = () => sweepReadiness({ policy, role, done: null, now: () => new Date(), inboxRoot: root, writeRows: rows => rows.length,
     hosts: [{ host, tags: ['role:hand'], roles: [], paid: false, paidApproved: false, hq: false, health: 'healthy', priority: 1, ncpu: 1, note: null, source: 'ledger' }],
     ssh: async (_, script) => {
       expect(script).toContain(probe);
-      const stdout = execFileSync('sh', ['-c', probe.replace('"/tmp"', 'process.cwd()')], { cwd: root, encoding: 'utf8' });
-      return { status: 0, stdout, stderr: '', startMs: 0, endMs: 0 };
+      const scratch = execFileSync('sh', ['-c', probe.replace('"/tmp"', 'process.cwd()')], { cwd: root, encoding: 'utf8' });
+      // This port answers the full readiness probe, including healthy hand capabilities.
+      // Missing fields create unrelated capability-gap incidents before scratch is judged.
+      const now = Date.now();
+      const stdout = scratch + Object.entries({
+        epoch: String(now / 1000), tailnet: 'ok', bun: 'synthetic', node: `v${policy.nodeMinMajor}.0.0`,
+        git: 'synthetic', repo: root, modules: root, native: 'ok',
+        disk_free_kb: String(policy.minFreeGb * 1048576), mem_total_kb: String(policy.minTotalGb * 1048576),
+        work_tree: 'true', git_name: 'Synthetic', git_email: 'synthetic@example.invalid', gh: 'synthetic', codex: 'synthetic',
+        remote_peer: 'ok', data_disk: 'ok', brain_login: 'ok', eln_version: role.hqVersion!,
+      }).map(([key, value]) => `${key}=${value}`).join('\n');
+      return { status: 0, stdout, stderr: '', startMs: now, endMs: now };
     } });
   const old = new Date(Date.now() - (policy.scratchHours + 1) * 3600000);
   const live = registerMissionScratch(crypto.randomUUID(), root);

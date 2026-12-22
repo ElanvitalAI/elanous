@@ -1,0 +1,9 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-AGY-OBS-ACP-ROWS-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-AGY-OBS-ACP-ROWS-PROOF.ts
+  - id: AGY-OBS-ACP-ROWS-QUOTA
+    module: src/ux-sim/sim-world/supervisors/GOAL-AGY-OBS-ACP-ROWS-PROOF.ts
+  - id: AGY-OBS-ACP-ROWS-CRASH
+    module: src/ux-sim/sim-world/supervisors/GOAL-AGY-OBS-ACP-ROWS-PROOF.ts

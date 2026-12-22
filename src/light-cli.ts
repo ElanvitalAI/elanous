@@ -1,3 +1,6 @@
+// First, as in index.ts: cron starts elanous with PATH=/usr/bin:/bin, and every child of a scheduled run needs gh, aws, bun …
+import './ensure-bin-path.js';
+import { testLiveRequested } from './cli/test-live-llm.js';
 import { Command, CommanderError } from 'commander';
 import { formatCliUserError, isCliUserError } from './cli/cli-user-error.js';
 import { registerPrLandOptions } from './cli/pr-land-options.js';
@@ -22,7 +25,7 @@ export async function runLightCli(route: LightCliRoute): Promise<void> {
   }
   const hasRootInstanceFlag = args.some(arg => ['--test', '--config-dir', '--test-state-dir', '--state-dir']
     .some(flag => arg === flag || arg.startsWith(`${flag}=`)));
-  if (hasRootInstanceFlag || process.env.ELANOUS_STATE_DIR || process.env.ELANOUS_TEST_FAKE_LLM === '1') {
+  if (testLiveRequested() || hasRootInstanceFlag || process.env.ELANOUS_STATE_DIR || process.env.ELANOUS_TEST_FAKE_LLM === '1') {
     const { applyCliUniverseFlags } = await import('./cli/universe-flags.js');
     applyCliUniverseFlags();
   }

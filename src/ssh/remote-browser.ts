@@ -229,7 +229,7 @@ export const _testing = { mapEntry, parentDir, sortEntries };
 export async function remoteBrowserCommand(host: string, verb: string, args: Record<string, unknown>, deps: SshFsDeps) {
   if (!/^[a-z0-9][a-z0-9._-]*$/i.test(host) || !/^[a-z_]+$/.test(verb)) throw Error('Invalid browser destination');
   const result = await execSsh([...sshBaseArgv('ssh', deps), host,
-    `elanous browser ${verb} --args - --json --no-wait`], deps, JSON.stringify(args));
+    `elanous browser ${verb} --args - --json --no-wait --local`], deps, JSON.stringify(args));
   if ('timeout' in result || ![0, 1].includes(result.exitCode)) throw Error('Remote browser unavailable');
   const reply = JSON.parse(result.stdout) as Record<string, unknown>;
   if (reply?.ok !== (result.exitCode === 0)) throw Error('Invalid remote browser result');

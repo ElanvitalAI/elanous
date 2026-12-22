@@ -39,7 +39,8 @@ test('synthetic supervisor run detects breach, respects policy and records timed
   expect(mail[0]!.body).toContain('기한 2026-11-27T06:30:00.000Z');
   expect(mail[0]!.body).toContain('담당 SIM-HAND');
   const second = await tickAgent(card, body, ports, new Date(now.getTime() + 60_000));
-  expect(second.kpi).toBe(0);
+  // ELAN-INTELLIGENCE-CONTRACT (#42230): KPI is unfiltered demand (hinted idle hand still counts as 1), while policy keeps acted empty.
+  expect(second.kpi).toBe(1);
   expect(second.acted).toEqual([]);
   expect(mail).toHaveLength(1);
   const rows = memory.cases(100);

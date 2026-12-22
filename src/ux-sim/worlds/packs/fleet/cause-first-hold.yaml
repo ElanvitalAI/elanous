@@ -1,0 +1,9 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: CAUSE-FIRST-HOLD-ON
+    module: src/ux-sim/sim-world/fleet/cause-first-hold.ts
+  - id: CAUSE-FIRST-HOLD-OFF
+    module: src/ux-sim/sim-world/fleet/cause-first-hold.ts
+  - id: CAUSE-FIRST-HOLD-PAUSED
+    module: src/ux-sim/sim-world/fleet/cause-first-hold.ts

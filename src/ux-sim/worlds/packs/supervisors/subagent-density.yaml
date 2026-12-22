@@ -1,0 +1,11 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-SUBAGENT-DENSITY-GOVERNOR-PROOF
+    module: src/ux-sim/sim-world/supervisors/subagent-density.ts
+  - id: SUBAGENT-DENSITY-MEMORY-SPIKE
+    module: src/ux-sim/sim-world/supervisors/subagent-density.ts
+  - id: SUBAGENT-DENSITY-STALE-SAMPLE
+    module: src/ux-sim/sim-world/supervisors/subagent-density.ts
+  - id: SUBAGENT-DENSITY-HOST-LOSS
+    module: src/ux-sim/sim-world/supervisors/subagent-density.ts

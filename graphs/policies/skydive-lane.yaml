@@ -1,0 +1,4 @@
+# Read-time clamps: steps 1..64, text 1..16384, retries 0..1.
+max_steps: 16
+max_text: 4096
+act_retries: 1

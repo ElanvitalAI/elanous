@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "entries": {
+    "acp/ACP-V1-SHIM-STEER-NO-LOSS-queued-error": {
+      "expect": "green",
+      "reason": "Steering is delivered or returned with an explicit failure reason; empty queues preserve existing behavior.",
+      "greenSince": "2026-12-21"
+    },
+    "acp/ACP-V1-SHIM-STEER-NO-LOSS-urgent-error": {
+      "expect": "green",
+      "reason": "Steering is delivered or returned with an explicit failure reason; empty queues preserve existing behavior.",
+      "greenSince": "2026-12-21"
+    },
+    "acp/ACP-V1-SHIM-STEER-NO-LOSS-empty-error": {
+      "expect": "green",
+      "reason": "Steering is delivered or returned with an explicit failure reason; empty queues preserve existing behavior.",
+      "greenSince": "2026-12-21"
+    },
+    "acp/ACP-V1-SHIM-STEER-NO-LOSS-queued-success": {
+      "expect": "green",
+      "reason": "Steering is delivered or returned with an explicit failure reason; empty queues preserve existing behavior.",
+      "greenSince": "2026-12-21"
+    },
+    "acp/ACP-V1-SHIM-STEER-NO-LOSS-carried-error": {
+      "expect": "green",
+      "reason": "Steering is delivered or returned with an explicit failure reason; empty queues preserve existing behavior.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

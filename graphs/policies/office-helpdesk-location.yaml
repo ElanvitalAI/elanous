@@ -1,0 +1,8 @@
+# Safe resolution limits; device groups and membership belong to scoped world facts.
+maxAutomaticDevices: 1
+maxSuggestions: 5
+maxSentenceChars: 512
+limits:
+  maxAutomaticDevices: 100
+  maxSuggestions: 20
+  maxSentenceChars: 4096

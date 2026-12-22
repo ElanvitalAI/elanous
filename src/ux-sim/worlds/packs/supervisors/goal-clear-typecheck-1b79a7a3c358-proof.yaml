@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-CLEAR-TYPECHECK-1B79A7A3C358-PROOF
+    module: src/ux-sim/sim-world/supervisors/goal-clear-typecheck-1b79a7a3c358-proof.ts

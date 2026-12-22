@@ -1,4 +1,8 @@
 import { registerMissionScratch } from './mission-scratch.js';
+import { assertSessionHome, continuedArgs, continueMismatch, continueRefusal, firstGoalOf, sessionIdOf, type MissionContinues, type MissionSession } from './mission-continue.js';
+import { codexMissionEffort, codexMissionModel, codexPrompt, measureModel, modelArgs, modelRefusal } from './mission-model.js';
+import { approvalWait, waitingMissions } from './approval-wait.js';
+import type { PushScope } from './push-scope.js';
 import { reportMission } from '../land-graph/train/known-tests.js';
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, utimesSync, writeFileSync, writeSync } from 'node:fs';
 import { terminateTree } from '../shell-primitive/terminate-tree.js';
@@ -11,7 +15,8 @@ import type { Command } from 'commander';
 import { isPidAlive } from '../process/pid-liveness.js';
 import { debug, redactSecretText } from '../debug/log.js';
 import type { AsyncLockHandle } from '../storage/file-lock.js';
-import { applyCodexCliHome, pinCodexWorkerHome, type LiveCodexHomePorts } from './codex-cli-home.js';
+import { applyMissionCodexHome, pinCodexWorkerHome, type LiveCodexHomePorts } from './codex-cli-home.js';
+import { missionBodyReady, nextMissionBody, reportMissionBody, type MissionBodyChoice, type MissionBodyReady } from './mission-body.js';
 import { applyMissionWorkerPin, MISSION_PINNED_ELN_BIN, resolvePinnedMissionWorker } from './cli-worker-session.js';
 import { loadElanWorkdirPolicy } from '../worker/workdir-contract.js';
 import { StaticLeaseExpiredError } from '../secret/static-lease-consumer.js';
@@ -31,6 +36,7 @@ import {
   readPendingHeadlessCorrections,
   renderHeadlessCorrectionPrompt,
 } from './headless-correction.js';
+import { missionNeedsCommit, refuseMissionDeliverable } from './mission-deliverable.js';
 
 const MISSION_CONTEXT_ENV = 'ELANOUS_MISSION_CONTEXT';
 const MISSION_RUNTIME_ENV_KEYS = [
@@ -88,7 +94,7 @@ export function missionChildEnv(root: string, missionId: string, base: Readonly<
 }
 
 /** Mission hands. codex/claude/grok are CLI children (grok = `grok -p` headless on the subscription login · MISSION-AGENT-GROK); agy is an ACP hand (`agy acp` · acp-hand-runner). */
-const missionAgents = ['codex', 'claude', 'agy', 'grok', 'acp-hq-relay'] as const;
+const missionAgents = ['codex', 'claude', 'agy', 'grok', 'subagent', 'acp-hq-relay'] as const;
 export type MissionAgent = typeof missionAgents[number];
 
 function missionLineAgent(agent: MissionAgent): 'codex' | 'claude' | undefined {
@@ -148,8 +154,35 @@ export interface MissionReplyMessageFields {
 export interface MissionBodyTry { body: MissionAgent; class: string; why: string; code?: number | null; items?: number | null; output?: boolean }
 export interface MissionOutRecord {
   missionId: string;
+  /** The body that runs this mission — after a permitted swap, the replacement's real name. */
   agent: MissionAgent;
+  /** The body first asked for, kept once another one took over. */
+  requestedAgent?: MissionAgent;
+  /** The codex account the brain door picked with the body, or the one the caller named (ELANOUS_CODEX_ACCOUNT). */
+  account?: string;
+  /** The codex account the caller or the door named, and the one the body really started on (names only). null = nobody named one. */
+  codexAccount?: { requested: string | null; used: string | null };
+  /** The model the caller asked for, or the one the continued mission ran on. Absent = the policy's codex model · another CLI's own default. */
+  model?: string;
+  /** The model that answered, read from the CLI's own record (MISSION-MODEL-MEASURED). Absent = not known. */
+  answeredModel?: string;
+  /** The brain door chose the current body (the caller named none, or allowed a replacement). */
+  doorChosen?: true;
+  /** The caller lets the brain door replace a body that cannot run. Absent = the asked body runs or the mission fails. */
+  allowFallback?: true;
+  /** Stamped by the worker itself: the body's process really started. */
+  workerStartedAt?: string;
   prompt: string;
+  /** The push scope written into this goal text (MISSION-PUSH-SCOPE). */
+  pushScope?: PushScope;
+  /** The provider session of the body that ran last (MISSION-RETURN-TO-BODY). */
+  session?: MissionSession;
+  /** This mission goes on in an ended mission's session. */
+  continues?: MissionContinues;
+  /** The mission that went on in this one's session: one session has one next run. */
+  continuedBy?: string;
+  /** What the caller says this mission makes (`--deliverable` · the fleet policy's kinds). Absent = the caller named none. */
+  deliverable?: string;
   cwd: string;
   outputPath: string;
   targetOutputPath: string;
@@ -337,7 +370,7 @@ export function createMissionOutStore(root: string, deps: MissionOutStoreDeps = 
     } catch { return []; }
   };
   return {
-    create(input: { missionId?: string; agent: MissionAgent; prompt: string; cwd: string; outputPath: string; targetOutputPath: string; linearLink?: LinearMissionLink }): MissionOutRecord {
+    create(input: { missionId?: string; agent: MissionAgent; prompt: string; deliverable?: string; cwd: string; outputPath: string; targetOutputPath: string; linearLink?: LinearMissionLink; requestedAgent?: MissionAgent; account?: string; model?: string; doorChosen?: true; allowFallback?: true; pushScope?: PushScope; continues?: MissionContinues }): MissionOutRecord {
       const dir = join(root, 'agent-missions');
       mkdirSync(dir, { recursive: true, mode: 0o700 });
       const createdAt = now().toISOString();
@@ -508,7 +541,26 @@ export function createMissionOutStore(root: string, deps: MissionOutStoreDeps = 
         return record;
       });
     },
-    setPids(missionId: string, pids: { workerPid?: number; agentPid?: number }): Promise<MissionOutRecord> {
+    setBody(missionId: string, body: MissionBodyChoice): Promise<MissionOutRecord> {
+      return withLock(missionId, (lock) => {
+        const record = read(missionId);
+        if (!record) throw new Error(`미션을 찾을 수 없습니다: ${missionId}`);
+        if (record.status === 'running' && record.agent !== body.agent) {
+          record.requestedAgent ??= record.agent;
+          record.agent = body.agent;
+          delete record.account;
+          delete record.doorChosen;
+          delete record.session;
+          if (body.account) record.account = body.account;
+          if (body.doorChosen) record.doorChosen = true;
+          record.updatedAt = now().toISOString();
+          if (!lock.stillHeld()) throw new Error('미션 상태 잠금을 잃어 몸 교대를 저장하지 않았습니다');
+          atomicJson(safeRecordPath(root, missionId), record);
+        }
+        return record;
+      });
+    },
+    setPids(missionId: string, pids: { workerPid?: number; agentPid?: number; workerStartedAt?: string; codexAccount?: MissionOutRecord['codexAccount']; account?: string; answeredModel?: string }): Promise<MissionOutRecord> {
       return withLock(missionId, (lock) => {
         const record = read(missionId);
         if (!record) throw new Error(`미션을 찾을 수 없습니다: ${missionId}`);
@@ -518,6 +570,23 @@ export function createMissionOutStore(root: string, deps: MissionOutStoreDeps = 
           atomicJson(safeRecordPath(root, missionId), record);
         }
         return read(missionId)!;
+      });
+    },
+    setSession(missionId: string, session: MissionSession): Promise<void> {
+      return withLock(missionId, (lock) => {
+        const record = read(missionId);
+        if (record?.status !== 'running' || !lock.stillHeld()) return;
+        atomicJson(safeRecordPath(root, missionId), { ...record, session, updatedAt: now().toISOString() });
+      });
+    },
+    /** Under the prior mission's lock, so two callers cannot both take its session. Returns the refusal, or null when it is taken. */
+    takeSession(priorId: string, missionId: string): Promise<string | null> {
+      return withLock(priorId, (lock) => {
+        const refused = continueRefusal(read, priorId);
+        if (refused) return refused;
+        if (!lock.stillHeld()) return `continue-busy: the lock of ${priorId} was lost`;
+        atomicJson(safeRecordPath(root, priorId), { ...read(priorId)!, continuedBy: missionId });
+        return null;
       });
     },
     cancel(missionId: string): Promise<MissionCancelResult> {
@@ -567,6 +636,31 @@ async function recoverInterruptedShipment(store: ReturnType<typeof createMission
   });
 }
 
+/** How long a mission may stay `running` with no worker PID recorded before it counts as never started. */
+const MISSION_NO_WORKER_MS = 120_000;   // not-policy: the launcher writes the PID right after the spawn
+
+/** MISSION-RUN-REFUSE-MISSING-BODY: `running` is a claim about a live worker. A worker that is gone without a terminal state ends
+ *  the mission as failed the first time anyone reads it. */
+export async function settleDeadMission(store: ReturnType<typeof createMissionOutStore>, record: MissionOutRecord, now = Date.now()): Promise<MissionOutRecord> {
+  if (record.status !== 'running' || record.shipping) return record;
+  if (record.workerPid ? isPidAlive(record.workerPid) : now - Date.parse(record.createdAt) < MISSION_NO_WORKER_MS) return record;
+  // the worker writes its terminal state before it exits — read again after seeing it gone
+  const latest = store.read(record.missionId);
+  if (!latest || latest.status !== 'running' || latest.shipping || latest.workerPid !== record.workerPid) return latest ?? record;
+  return store.finish(record.missionId, { status: 'failed', error: latest.workerStartedAt
+    ? `worker-died: the mission worker (pid ${String(latest.workerPid)}) exited without recording a result`
+    : 'worker-never-started: the mission worker exited or was never spawned before its body started' });
+}
+
+/** A session is held only by a live mission: settle every mission that continued this one before asking who holds it. */
+async function settleChain(store: ReturnType<typeof createMissionOutStore>, missionId: string): Promise<void> {
+  const seen = new Set<string>();
+  for (let at = store.read(missionId); at && !seen.has(at.missionId); at = at.continuedBy ? store.read(at.continuedBy) : null) {
+    seen.add(at.missionId);
+    await settleDeadMission(store, at);
+  }
+}
+
 const missionSpawnFailures = new WeakMap<Error, number>();
 export type MissionAgentResult = { code: number | null; stderr?: string; failureClass?: string; turns?: number; /** provider work frames · null = not provable */ items?: number | null };
 type MissionAttemptLine = { token: string; attemptId: string; finalLineId: string; agent: 'codex' | 'claude'; nexusUrl: string };
@@ -578,7 +672,7 @@ function startupClass(result: MissionAgentResult): string | undefined {
   if (/handshake.*(?:timeout|timed out)|timeout-at-handshake/i.test(text)) return 'timeout-at-handshake';
   if (/gatekeeper/i.test(text)) return 'gatekeeper';
   if (/auth|login|log.in|sign.in|signed.out|unauthorized|not.logged.in/i.test(text)) return 'auth';
-  if (/unavailable|not.installed|ENOENT|command not found/i.test(text)) return 'unavailable';
+  if (/unavailable|not.installed|binary-missing|binary-not-executable|ENOENT|command not found/i.test(text)) return 'unavailable';
   return undefined;
 }
 
@@ -595,16 +689,8 @@ async function createObservedMissionOutStore(root: string, category = 'agent-mis
   return createMissionOutStore(root, { emit: (event) => debug.log(category, 'reply', event) });
 }
 
-/** The mission body order: the same policy rows `handler:body` reads (copilot-goal bodies × mix body_fallback live weights) — first = the asked body. */
+/** A fixed body order for tests. Production has none here: the central brain door names every replacement (mission-body.ts). */
 export type MissionBodyOrder = (first: MissionAgent) => MissionAgent[];
-async function policyBodyOrder(first: MissionAgent): Promise<MissionAgent[]> {
-  // MISSION-AGENT-GROK (no shadow): a grok mission ends on grok or fails — a failed login must never read as a grok completion by running codex.
-  if (first === 'grok') return ['grok'];
-  const { loadBodyHandlerPolicy, nextBodies, liveFallbackWeights } = await import('../graph-runner/body-handler.js');
-  const { loadHeteroBodyContract } = await import('../kit/hetero-body/contract.js');
-  return nextBodies(loadBodyHandlerPolicy(), loadHeteroBodyContract(), 'code', first, liveFallbackWeights())
-    .filter((body): body is MissionAgent => body === 'agy' || body === 'claude' || body === 'codex');
-}
 
 /** MISSION-BODY-ROTATE-ON-NO-PROGRESS — what a body left in the mission's folder: its git HEAD and whether the tree has edits. */
 export type MissionProgressProbe = (cwd: string) => { readonly head: string; readonly dirty: boolean } | null;
@@ -616,9 +702,11 @@ const gitProgress: MissionProgressProbe = (cwd) => {
   return { head: head.stdout.trim(), dirty: status.status === 0 ? status.stdout.trim() !== '' : true };
 };
 
-/** Worker seams: the body order, plus the HQ relay mission's own deps (env · slots · relay client) when the agent is acp-hq-relay. */
+/** Worker seams: the body order (test only) or the door's next body, plus the HQ relay mission's own deps (env · slots · relay client) when the agent is acp-hq-relay. */
 export type MissionWorkerDeps = {
   bodyOrder?: MissionBodyOrder;
+  /** The next body after the tried ones — default: the brain door (kit/brain-door), asked only when the caller allowed a fallback. */
+  nextBody?: typeof nextMissionBody;
   /** MISSION-BODY-ROTATE-ON-NO-PROGRESS: the work tree's HEAD and whether it has edits (null = not a git work tree) — default: git. */
   progress?: MissionProgressProbe;
   relay?: Parameters<typeof import('./hq-relay-mission.js').prepareHqRelayMission>[1];
@@ -629,7 +717,7 @@ export async function runMissionOutWorker(root: string, missionId: string, runAg
   if (!record || record.status !== 'running') return;
   let releaseRelay: (() => void) | undefined;
   try {
-    await store.setPids(missionId, { workerPid: process.pid });
+    await store.setPids(missionId, { workerPid: process.pid, workerStartedAt: new Date().toISOString() });
     if (store.read(missionId)?.status !== 'running') return;
     const basePrompt = record.agent === 'acp-hq-relay'
       ? record.prompt
@@ -679,7 +767,15 @@ export async function runMissionOutWorker(root: string, missionId: string, runAg
       return runner(attemptRecord, prompt, currentLine);
     };
     // The HQ relay is its own brain door (its fallback ladder lives in the relay client) — it is not a policy body.
-    const bodies = record.agent === 'acp-hq-relay' ? [record.agent] : deps.bodyOrder ? deps.bodyOrder(record.agent) : await policyBodyOrder(record.agent);
+    const fixedOrder = record.agent === 'acp-hq-relay' ? [record.agent] : deps.bodyOrder?.(record.agent);
+    const triedBodies: Array<{ agent: MissionAgent; why: string }> = [];
+    // An asked body is never replaced unless the caller allowed it (12-22: agy signed out → codex on paid credits, reported as agy).
+    const nextBody = async (): Promise<{ body: MissionBodyChoice } | { refused?: string }> => {
+      if (fixedOrder) { const agent = fixedOrder[triedBodies.length]; return agent ? { body: { agent } } : {}; }
+      if (!record.allowFallback) return {};
+      const next = await (deps.nextBody ?? nextMissionBody)(root, triedBodies);
+      return next.ok ? { body: next.body } : { refused: next.refused };
+    };
     let result: MissionAgentResult = { code: 1, stderr: 'no body available' };
     let bodiesExhausted = false;
     // One run of a body → its result (a missing lease / a spawn failure is a start failure, anything else propagates).
@@ -705,32 +801,56 @@ export async function runMissionOutWorker(root: string, missionId: string, runAg
       return failureClass;
     };
     const probe = deps.progress ?? gitProgress;
+    // MISSION-DELIVERABLE-KIND: the declared kind decides — code must commit, any other kind must answer, no kind keeps the old rule.
+    const needsCommit = await missionNeedsCommit(record);
+    const startHead = needsCommit ? probe(record.cwd)?.head : undefined;
+    if (needsCommit === undefined) {
+      appendMissionWorkerEvent(root, missionId, { kind: 'output', stream: 'stderr', text: 'deliverable-undeclared: 산출 종류 없음 · the old commit rule applies' });
+    }
     const rejectEmptyTurn = (attempt: MissionAgentResult, before: ReturnType<MissionProgressProbe>, after: ReturnType<MissionProgressProbe>): MissionAgentResult => {
       // M5-ONE-TURN-ZERO-COMMIT-FAIL: an answer file or dirty tree is not a commit.
-      // Only measured one-turn git attempts qualify; unknown evidence is not zero.
-      if (attempt.code !== 0 || attempt.turns !== 1 || !before || !after || before.head !== after.head) return attempt;
+      // Only measured git attempts qualify; unknown evidence is not zero.
+      if (attempt.code !== 0 || !before || !after || before.head !== after.head) return attempt;
+      const answered = existsSync(record.outputPath) && statSync(record.outputPath).size > 0;
+      debug.log('agent-mission', 'ended-without-commit', { missionId, body: currentRecord.agent, deliverable: record.deliverable ?? null, answered, turns: attempt.turns ?? null });
+      // The HQ relay asks for the commit itself and ships a dirty tree (hq-relay-mission.ts).
+      if (needsCommit === false || record.agent === 'acp-hq-relay') return attempt;
+      if (needsCommit) {
+        // A later run (a correction, the next body) stands on the commit an earlier one made in this mission.
+        return after.head !== startHead ? attempt
+          : { ...attempt, code: 1, failureClass: 'no-progress', stderr: `The mission ended without a commit (deliverable: ${record.deliverable}). Retry with another body or hand off for investigation.` };
+      }
+      if (attempt.turns !== 1) return attempt;
       return { ...attempt, code: 1, failureClass: 'no-progress', stderr: 'One turn ended without a commit. Retry with another body or hand off for investigation.' };
     };
-    for (let i = 0; i < bodies.length; i++) {
+    let swapRefused = '';
+    for (;;) {
       if (store.read(missionId)?.status !== 'running') return;
-      currentRecord = { ...record, agent: bodies[i]! };
       const before = probe(record.cwd);
       result = await attemptBody(currentRecord, currentPrompt);
       // Probe the final body too: exhausted empty turns must persist as failed.
       const after = before && result.code === 0 ? probe(record.cwd) : null;
       result = rejectEmptyTurn(result, before, after);
       const answered = existsSync(record.outputPath) && statSync(record.outputPath).size > 0;
-      const noProgress = result.failureClass === 'no-progress' || (!!before && !!after && after.head === before.head && !after.dirty && !answered && startupClass(result) === undefined);
+      const noProgress = result.failureClass === 'no-progress' || (needsCommit === false && result.code === 0 && !relay && !answered) || (!!before && !!after && after.head === before.head && !after.dirty && !answered && startupClass(result) === undefined);
       const failureClass = await recordTry(currentRecord.agent, result, noProgress);
       const why = redactSecretText(result.stderr?.trim() || (result.code === 0 ? 'completed' : `exit ${String(result.code)}`));
       // A submitted final reply closes this mission's reply ledger. Fail it rather than
       // allowing a replacement body to publish the rejected body's pending answer.
-      if (failureClass && (i + 1 >= bodies.length || store.read(missionId)?.doneReceived)) bodiesExhausted = true;
-      if (!failureClass || bodiesExhausted || store.read(missionId)?.status !== 'running') break;
+      triedBodies.push({ agent: currentRecord.agent, why });
+      if (!noProgress && (failureClass || result.code === 0)) {
+        await reportMissionBody(root, currentRecord, failureClass ? { ok: false, class: failureClass, why } : { ok: true });
+      }
+      if (!failureClass) break;
+      const swap = store.read(missionId)?.doneReceived ? {} : await nextBody();
+      if (!('body' in swap)) { bodiesExhausted = true; swapRefused = swap.refused ?? ''; }
+      if (!('body' in swap) || store.read(missionId)?.status !== 'running') break;
       // A failed body may have written a partial answer; it cannot validate the next body.
       try { unlinkSync(record.outputPath); }
       catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
-      appendMissionWorkerEvent(root, missionId, { kind: 'tool', name: 'body.swapped', phase: 'end', summary: `${currentRecord.agent} → ${bodies[i + 1]}: ${why}` });
+      appendMissionWorkerEvent(root, missionId, { kind: 'tool', name: 'body.swapped', phase: 'end', summary: `${currentRecord.agent} → ${swap.body.agent}: ${why}` });
+      await store.setBody(missionId, swap.body);
+      currentRecord = { ...record, agent: swap.body.agent, account: swap.body.account, doorChosen: swap.body.doorChosen ? true : undefined };
     }
     const rerunBudget = headlessCorrectionRerunBudget();
     let reruns = 0;
@@ -757,7 +877,7 @@ export async function runMissionOutWorker(root: string, missionId: string, runAg
       result = rejectEmptyTurn(result, before, before && result.code === 0 ? probe(record.cwd) : null);
       await recordTry(currentRecord.agent, result, result.failureClass === 'no-progress');
     }
-    if (result.code !== 0) throw new Error(`agent exited with code ${String(result.code)}${result.stderr?.trim() ? `: ${result.stderr.trim()}` : ''}${bodiesExhausted ? '\nAll mission bodies failed to start or make progress; human intervention required.' : ''}`);
+    if (result.code !== 0) throw new Error(`agent exited with code ${String(result.code)}${result.stderr?.trim() ? `: ${result.stderr.trim()}` : ''}${!bodiesExhausted ? '' : triedBodies.length === 1 && !record.allowFallback && !fixedOrder ? `\n${record.agent} was asked for by name and was not replaced (--allow-fallback lets the brain door choose another body).` : `\nAll mission bodies failed to start or make progress; human intervention required.${swapRefused ? ` ${swapRefused}` : ''}`}`);
     if (!relay && (!existsSync(record.outputPath) || statSync(record.outputPath).size === 0)) throw new Error('결과 파일이 없어 미션을 실패 처리했습니다');
     const latest = relay && !relay.blocked ? await store.beginShipment(missionId) : store.read(missionId);
     if (!latest || latest.status !== 'running') return;
@@ -795,9 +915,9 @@ export async function runMissionOutWorker(root: string, missionId: string, runAg
         }
       } else await store.reply(missionId, finalText, true, lineAgent ? { agent: lineAgent } : undefined);
     }
-    await store.complete(missionId);
-    appendMissionWorkerEvent(root, missionId, { kind: 'state', state: 'done' });
-    appendMissionWorkerEvent(root, missionId, { kind: 'result', ok: true, artifacts: [toWorkerArtifact(record.targetOutputPath)] });
+    const waits = approvalWait(await store.complete(missionId));
+    appendMissionWorkerEvent(root, missionId, waits ? { kind: 'state', state: 'needs-approval', message: waits } : { kind: 'state', state: 'done' });
+    appendMissionWorkerEvent(root, missionId, { kind: 'result', ok: !waits, ...(waits ? { summary: `waiting for approval: ${waits}` } : {}), artifacts: [toWorkerArtifact(record.targetOutputPath)] });
   } catch (e) {
     const latest = store.read(missionId);
     if (latest?.status === 'running') {
@@ -814,6 +934,7 @@ export async function runMissionOutWorker(root: string, missionId: string, runAg
       }
     }
   } finally {
+    if (record.pushScope) appendMissionWorkerEvent(root, missionId, { kind: 'tool', name: 'push.scope', phase: 'end', summary: (await import('./push-scope.js')).endPushScope(root, record, record.pushScope) });
     // The attempt credential belongs to this worker job, including failure and
     // cancellation paths. Revocation is idempotent when a final line already
     // closed the token at the NEXUS ingress.
@@ -844,9 +965,10 @@ export function scrubGrokBillingEnv(env: Record<string, string | undefined>): vo
   env.GROK_DISABLE_API_KEY_AUTH = '1';
 }
 
-export function createProcessAgentRunner(root: string, spawnProcess: typeof spawn = spawn, baseEnv: Readonly<Record<string, string | undefined>> = process.env, codexHomePorts?: LiveCodexHomePorts): MissionAgentRunner {
+export function createProcessAgentRunner(root: string, spawnProcess: typeof spawn = spawn, baseEnv: Readonly<Record<string, string | undefined>> = process.env, codexHomePorts?: LiveCodexHomePorts, subagentDeps?: import('../agent/subagent-callable.js').CreateSubagentCallableOpts): MissionAgentRunner {
   return async (record, prompt, line) => {
     if (record.agent === 'acp-hq-relay') throw new Error('HQ relay requires the mission worker');
+    if (record.agent === 'subagent') return (await import('./subagent-mission.js')).runSubagentMission(root, record, prompt, subagentDeps);
     if (record.agent === 'agy') return (await import('./agy-acp-mission.js')).runAgyAcpMission(root, record, prompt, { baseEnv });
     const scratch = registerMissionScratch(record.missionId);
     try {
@@ -867,7 +989,15 @@ export function createProcessAgentRunner(root: string, spawnProcess: typeof spaw
     const env = missionChildEnv(root, record.missionId, baseEnv, line, record.agent);
     env.TMPDIR = env.TMP = env.TEMP = path;
     // CODEX-CLI-BODY-ACCOUNT-HOME: the account (pin · else lowest pace) → its CODEX_HOME (llm/accounts.yaml homes) before the login probe.
-    if (record.agent === 'codex') applyCodexCliHome(env as Record<string, string | undefined>, baseEnv, codexHomePorts);
+    const continued = record.continues?.session;
+    const picked = record.agent === 'codex' ? applyMissionCodexHome(env as Record<string, string | undefined>, baseEnv, continued?.account ? { ...record, account: continued.account } : record, codexHomePorts) : null;
+    const home = record.agent === 'codex' ? (env.CODEX_HOME ?? null) : null;
+    if (continued) assertSessionHome(continued, home);
+    // No model named: the policy's own, never the CLI's default (it may be a far dearer one).
+    const model = record.model ?? (record.agent === 'codex' ? codexMissionModel(picked?.account ?? record.account) : undefined);
+    if (record.agent !== 'grok') backend.args = modelArgs(record.agent, backend.args, model, record.agent === 'codex' ? codexMissionEffort(model) : undefined);
+    if (record.continues && record.agent !== 'grok') backend.args = continuedArgs(record.agent, backend.args, record.continues.session.id);
+    if (picked) await createMissionOutStore(root).setPids(record.missionId, { codexAccount: { requested: record.account ?? null, used: picked.account } });
     // MISSION-LEASE-NATIVE: the host's subscription login first (no key) · a static lease only where no native login exists.
     const auth = resolveMissionCliAuth(root, record.agent, env);
     if (auth.kind === 'lease') env[auth.envName] = auth.value;
@@ -905,6 +1035,8 @@ export function createProcessAgentRunner(root: string, spawnProcess: typeof spaw
     let items = 0; let itemsKnown = true;
     let unknownFrame = false;
     let liveState: WorkerState = 'working';
+    let sessionSaved: Promise<void> | undefined;
+    const measured = measureModel(record.agent, model, home, () => { try { child.kill('SIGTERM'); } catch { /* already exited */ } });
     appendMissionWorkerEvent(root, record.missionId, { kind: 'state', state: 'working' });
     // claude -p ends its turn with a {"type":"result"} line but stays alive while a background shell it started still runs
     // (live 12-04: a filesystem-wide browser search held a finished mission «running» for minutes) — the result line ends
@@ -919,6 +1051,10 @@ export function createProcessAgentRunner(root: string, spawnProcess: typeof spaw
       const line = redactCredential(rawLine);
       if (stream === 'stdout') {
         reapAfterResult(line.trim());
+        measured.line(line.trim());
+        const sessionId = sessionSaved ? null : sessionIdOf(line.trim());
+        if (sessionId) sessionSaved = createMissionOutStore(root).setSession(record.missionId, { id: sessionId, home, account: picked?.account ?? null })
+          .catch((error: unknown) => { debug.log('agent-mission', 'session-not-recorded', { missionId: record.missionId, error: redactSecretText(String(error)) }, { level: 'warn' }); });
         try {
           const event = JSON.parse(line) as { type?: string; subtype?: string };
           if (typeof event.type === 'string' && PROVIDER_WORK_FRAMES.has(event.type)) items += 1;
@@ -972,9 +1108,14 @@ export function createProcessAgentRunner(root: string, spawnProcess: typeof spaw
     });
     if (child.pid) await createMissionOutStore(root).setPids(record.missionId, { agentPid: child.pid });
     if (spawnFailure) throw spawnFailure;
-    child.stdin?.end(prompt);
+    child.stdin?.end(record.agent === 'codex' ? codexPrompt(prompt, backend.args) : prompt);
     const outcome = await processOutcome;
+    await sessionSaved;
     if (outcome.error) throw outcome.error;
+    const modelRefused = measured.end(record.model !== undefined && outcome.code === 0);
+    if (measured.answered) await createMissionOutStore(root).setPids(record.missionId, { answeredModel: measured.answered });
+    debug.log('agent-mission', 'model-measured', { missionId: record.missionId, agent: record.agent, asked: model ?? null, answered: measured.answered });
+    if (modelRefused) throw new Error(modelRefused);
     const code = outcome.code ?? null;
     return { code, stderr: redactSecretText(stderrTail), ...(code !== 0 ? { turns: turns === 0 && unknownFrame ? undefined : turns, items: itemsKnown ? items : null } : {}) };
   };
@@ -1001,7 +1142,7 @@ const missionUsage = {
   command: 'eln mission',
   commands: {
     run: {
-      args: [], flags: [`--agent ${missionAgents.join('|')}`, '--prompt <text>|--prompt-file <path>', '--out <path>', '--linear-issue-id <id>', '--dry-run', '--output-format json'],
+      args: [], flags: [`--agent ${missionAgents.join('|')}`, '--model <model>', '--allow-fallback', '--prompt <text>|--prompt-file <path>', '--out <path>', '--deliverable code|document|data|media', '--linear-issue-id <id>', '--dry-run', '--output-format json'],
       responseSchema: { type: 'object', required: ['id', 'missionId', 'status'], properties: { id: { type: 'string', format: 'uuid' }, missionId: { type: 'string', format: 'uuid' }, status: { const: 'running' }, artifacts: { type: 'array', items: { type: 'string' } } } },
     },
     status: {
@@ -1024,6 +1165,16 @@ const missionUsage = {
       args: ['<missionId>'], flags: [`--agent ${missionAgents.join('|')}`],
       description: 'Start an ended mission again on another agent — the same prompt, folder and output (MISSION-AUTO-HARVEST C2).',
       responseSchema: { type: 'object', required: ['id', 'missionId', 'status'], properties: { id: { type: 'string', format: 'uuid' }, missionId: { type: 'string', format: 'uuid' }, status: { const: 'running' }, artifacts: { type: 'array', items: { type: 'string' } } } },
+    },
+    continue: {
+      args: ['<missionId>'], flags: ['--prompt-file <path>', '--out <path>', '--output-format json'],
+      description: 'Give an ended codex or claude mission one more task in the same session, folder and account',
+      responseSchema: { type: 'object', required: ['id', 'missionId', 'status'], properties: { id: { type: 'string', format: 'uuid' }, missionId: { type: 'string', format: 'uuid' }, status: { const: 'running' } } },
+    },
+    waiting: {
+      args: [], flags: ['--hours <n>', '--output-format json'],
+      description: 'Count missions that stopped because the approval review refused an action',
+      responseSchema: { type: 'object', required: ['count', 'unread', 'waiting'], properties: { count: { type: 'integer' }, unread: { type: 'integer' }, waiting: { type: 'array', items: { type: 'object', required: ['missionId', 'at', 'cwd', 'result', 'why'] } } } },
     },
     cancel: {
       args: ['<missionId>'],
@@ -1051,6 +1202,8 @@ export function registerMissionOutCommand(program: Command, deps: {
   write?: (text: string) => void;
   error?: (text: string) => void;
   startWorker?: (root: string, missionId: string) => number;
+  /** Can the body start on this host? Default: missionBodyReady; an injected startWorker launches no body, so it has nothing to check. */
+  bodyReady?: (body: MissionBodyChoice) => Promise<MissionBodyReady>;
   /** Test seam; production resolves the registered current NEXUS endpoint. */
   resolveNexusUrl?: () => string | null;
   handoffEnv?: Readonly<Record<string, string | undefined>>;
@@ -1125,22 +1278,31 @@ export function registerMissionOutCommand(program: Command, deps: {
         || args.some((arg, i) => arg === '--output-format' && args[i + 1] === 'json'), message);
     },
   })
-    .option('--agent <name>', missionAgents.join(', '))
+    .option('--agent <name>', missionAgents.join(', ') + ' (subagent-tools@1) · this body or a failure; omitted = the brain door chooses')
+    .option('--model <model>', 'Model the codex or claude CLI must use; another one answering stops the mission')
+    .option('--allow-fallback', 'Let the brain door replace the body when it cannot start')
     .option('--prompt <text>', 'Mission prompt')
     .option('--prompt-file <path>', 'Read the prompt from a UTF-8 file')
     .option('--out <path>', 'Internal result file required for fail-closed completion')
+    .option('--deliverable <kind>', 'What the mission makes: code must end with a commit in this folder · document, data and media with an answer')
     .option('--linear-issue-id <id>', 'Bind this mission to a verified DEMO subtask')
+    .option('--continue-of <missionId>', 'Go on in the session of this ended mission (`eln mission continue` fills it in)')
     .option('--dry-run', 'Resolve and print request without creating a job')
     .option('--json', 'Emit JSON')
     .option('--output-format <format>', 'text or json', 'text')
-    .action(async (opts: { agent?: string; prompt?: string; promptFile?: string; out?: string; linearIssueId?: string; dryRun?: boolean; json?: boolean; outputFormat?: string; usage?: boolean }, command: Command) => {
+    .action(async (opts: { agent?: string; model?: string; allowFallback?: boolean; prompt?: string; promptFile?: string; out?: string; deliverable?: string; linearIssueId?: string; continueOf?: string; dryRun?: boolean; json?: boolean; outputFormat?: string; usage?: boolean }, command: Command) => {
       if (opts.usage || command.optsWithGlobals().usage) { out({ json: true }, missionUsage.commands.run); return; }
       const json = !!opts.json || opts.outputFormat === 'json';
-      if (!opts.agent) return refuse(json, '--agent is required', 2);
       if (!opts.out) return refuse(json, '--out is required', 2);
-      if (!missionAgents.some(agent => agent === opts.agent)) return refuse(json, `--agent: ${missionAgents.join(' · ')}`, 2);
+      if (opts.agent !== undefined && !missionAgents.some(agent => agent === opts.agent)) return refuse(json, `--agent: ${missionAgents.join(' · ')}`, 2);
       if ((opts.prompt === undefined) === (opts.promptFile === undefined)) return refuse(json, 'Specify exactly one of --prompt and --prompt-file', 2);
+      const noModel = opts.model === undefined ? null : !opts.model.trim() ? '--model is empty' : opts.allowFallback ? '--model and --allow-fallback exclude each other' : modelRefusal(opts.agent);
+      if (noModel) return refuse(json, noModel, 2);
       if (opts.outputFormat && !['text', 'json'].includes(opts.outputFormat)) return refuse(json, '--output-format must be text or json', 2);
+      if (opts.deliverable !== undefined) {
+        const refused = await refuseMissionDeliverable(opts.deliverable);
+        if (refused) return refuse(json, refused, 2);
+      }
       const advice: string[] = [];
       const printAdvice = () => { for (const line of advice) error(`advice: ${line}\n`); };
       let store: Awaited<ReturnType<typeof storeAt>> | undefined;
@@ -1156,23 +1318,56 @@ export function registerMissionOutCommand(program: Command, deps: {
         // Outside a checkout, leave proof lookup to the lint kit's own repository root.
         if (repoRoot || statSync(join(hqRoot, 'seat-state'), { throwIfNoEntry: false })?.isDirectory()) {
           const { contractFromDocument } = await import('../kit/goal-contract/index.js');
+          const missions = await storeAt();
           const { principlesDoor } = await import('../kit/principles-lint/live.js');
-          principlesDoor('launch', { subject: 'goal', id: 'mission run', evidenceTags: [], contract: contractFromDocument(prompt), goalText: prompt, repoRoot }, { warn: line => advice.push(line) });
+          // A continuation is judged by the goal its session started from; the red it carries back is no new goal.
+          const goalText = opts.continueOf ? firstGoalOf(id => missions.read(id), opts.continueOf) : prompt;
+          principlesDoor('launch', { subject: 'goal', id: 'mission run', evidenceTags: [], contract: contractFromDocument(goalText), goalText, repoRoot }, { warn: line => advice.push(line) });
         }
         const targetOutputPath = resolve(opts.out);
         if (opts.dryRun) {
           printAdvice();
-          out(opts, { agent: opts.agent, promptChars: prompt.length, outputConfigured: true, cwd: process.cwd(), resolved: true });
+          out(opts, { agent: opts.agent ?? 'brain-door', promptChars: prompt.length, outputConfigured: true, cwd: process.cwd(), resolved: true });
           return;
+        }
+        const stateRootForBody = await root();
+        const ready = deps.bodyReady ?? (deps.startWorker ? async (): Promise<MissionBodyReady> => ({ ok: true }) : (b: MissionBodyChoice) => missionBodyReady(stateRootForBody, b));
+        const missions = await storeAt();
+        if (opts.continueOf) await settleChain(missions, opts.continueOf);
+        const prior = opts.continueOf ? missions.read(opts.continueOf) : null;
+        const cannot = opts.continueOf ? continueRefusal(id => missions.read(id), opts.continueOf) ?? continueMismatch(prior!, process.cwd(), opts.deliverable) : null;
+        if (cannot) return refuse(json, cannot);
+        // Only the body that owns the session can go on in it.
+        const allowFallback = !prior && (!opts.agent || !!opts.allowFallback);
+        let chosen: MissionBodyChoice | undefined = prior ? { agent: prior.agent, ...(prior.account ? { account: prior.account } : {}), ...(prior.doorChosen ? { doorChosen: true as const } : {}) }
+          : opts.agent ? { agent: opts.agent as MissionAgent } : undefined;
+        const tried: Array<{ agent: MissionAgent; why: string }> = [];
+        if (chosen) {
+          const verdict = await ready(chosen);
+          if (!verdict.ok) {
+            await reportMissionBody(stateRootForBody, chosen, { ok: false, class: verdict.reason, why: verdict.detail });
+            if (!allowFallback) return refuse(json, `${verdict.reason}: ${verdict.detail}`);
+            tried.push({ agent: chosen.agent, why: `${verdict.reason}: ${verdict.detail}` });
+            chosen = undefined;
+          }
+        }
+        if (!chosen) {
+          const next = await nextMissionBody(stateRootForBody, tried, { ready });
+          if (!next.ok) return refuse(json, `no-body: ${[...tried.map(t => t.why), next.refused].join(' · ')}`);
+          chosen = next.body;
         }
         store = await storeAt();
         const linearLink = opts.linearIssueId
           ? await (await import('../intake-plane/linear-mission-sync.js')).resolveDemoLinearMissionLink(opts.linearIssueId)
           : undefined;
         const missionId = randomUUID();
+        const { launchPushScope, pushScopeText } = await import('./push-scope.js');
+        const pushScope = chosen.agent === 'acp-hq-relay' ? undefined : launchPushScope(await root(), process.cwd());   // HQ pushes for a relay mission
         // FLEET-CODEX-OUTPUT-SYMLINK: the agent writes the internal file under the real directory · the reported target is unchanged
         const outputPath = canonicalOutputPath(`${targetOutputPath}.eln-mission-${missionId}.tmp`);
-        record = store.create({ missionId, agent: opts.agent as MissionAgent, prompt, cwd: process.cwd(), outputPath, targetOutputPath, ...(linearLink ? { linearLink } : {}) });
+        record = store.create({ missionId, agent: chosen.agent, ...(opts.agent && opts.agent !== chosen.agent ? { requestedAgent: opts.agent as MissionAgent } : {}), ...(chosen.account ? { account: chosen.account } : {}), ...(opts.model ?? prior?.model ?? prior?.answeredModel ? { model: opts.model ?? prior!.model ?? prior!.answeredModel } : {}), ...(chosen.doorChosen ? { doorChosen: true as const } : {}), ...(allowFallback ? { allowFallback: true as const } : {}), ...(prior ? { continues: { missionId: prior.missionId, session: prior.session! } } : {}), prompt: pushScope ? `${prompt.trimEnd()}\n\n${pushScopeText(pushScope)}\n` : prompt, ...(pushScope ? { pushScope } : {}), ...(opts.deliverable ? { deliverable: opts.deliverable } : {}), cwd: process.cwd(), outputPath, targetOutputPath, ...(linearLink ? { linearLink } : {}) });
+        // The new record comes first: a session is never promised to a mission that does not exist.
+        if (prior) { const taken = await store.takeSession(prior.missionId, missionId); if (taken) throw new Error(taken); }
         // Injected state roots are test fixtures: avoid discovering a global
         // daemon whose state belongs to another instance. Production callers
         // use effectiveInstanceRoot and resolve their registered NEXUS here.
@@ -1189,6 +1384,7 @@ export function registerMissionOutCommand(program: Command, deps: {
         const { mkdirSync } = await import('node:fs');
         mkdirSync(dirname(targetOutputPath), { recursive: true });
         let workerPid: number;
+        let workerGone: (() => boolean) | undefined;
         if (deps.startWorker) workerPid = deps.startWorker(await root(), record.missionId);
         else {
           const { spawn } = await import('node:child_process');
@@ -1208,7 +1404,9 @@ export function registerMissionOutCommand(program: Command, deps: {
             ...(pin ? { [MISSION_PINNED_ELN_BIN]: pin.eln.binDir } : {}),
           };
           // CODEX-CLI-BODY-ACCOUNT-HOME: the worker env drops ELANOUS_CODEX_ACCOUNT — a parent pin travels as the kept CODEX_HOME.
-          if (record.agent === 'codex') pinCodexWorkerHome(workerEnv, process.env);
+          // Its name travels on the record: the worker judges the same account again, and a run whose account nobody can name is refused.
+          const pinned = record.agent === 'codex' ? pinCodexWorkerHome(workerEnv, process.env)?.account : null;
+          if (pinned) await store.setPids(record.missionId, { account: pinned });
           const verdict = wd.validateElanWorkdirContract({ ...body, env: workerEnv }, {
             scope: 'mission', policy: wpolicy, extraEnv: MISSION_GENERATED_ENV_KEYS,
           });
@@ -1229,10 +1427,23 @@ export function registerMissionOutCommand(program: Command, deps: {
           if (!child.pid) throw new Error('Mission worker did not return a PID');
           child.unref();
           workerPid = child.pid;
+          workerGone = () => child.exitCode !== null || child.signalCode !== null;
         }
         await store.setPids(record.missionId, { workerPid });
+        if (workerGone) {
+          // `running` is answered only after the worker itself said it started; a slow start keeps `running` and status settles it.
+          const until = Date.now() + 15_000;   // not-policy: a local process start bound
+          let live = store.read(record.missionId);
+          while (live?.status === 'running' && !live.workerStartedAt && !workerGone() && Date.now() < until) {
+            await Bun.sleep(50);
+            live = store.read(record.missionId);
+          }
+          if (live?.status === 'running' && !live.workerStartedAt && workerGone()) live = store.read(record.missionId);
+          if (live?.status === 'running' && !live.workerStartedAt && workerGone()) throw new Error('worker-never-started: the mission worker exited before its body started');
+          if (live?.status === 'failed') throw new Error(live.error ?? 'the mission failed at its start');
+        }
         printAdvice();
-        out(opts, { id: record.missionId, missionId: record.missionId, status: 'running', artifacts: [] });
+        out(opts, { id: record.missionId, missionId: record.missionId, body: record.agent, status: 'running', artifacts: [] });
       } catch (e) {
         if (record && store) {
           try { await store.finish(record.missionId, { status: 'failed', error: redactSecretText(String(e)) }); }
@@ -1250,7 +1461,7 @@ export function registerMissionOutCommand(program: Command, deps: {
       const store = await storeAt();
       const current = store.read(missionId);
       if (!current) { error(`미션을 찾을 수 없습니다: ${missionId}\n`); process.exitCode = 1; return; }
-      const record = await recoverInterruptedShipment(store, current);
+      const record = await settleDeadMission(store, await recoverInterruptedShipment(store, current));
       const lockStale = store.lockStale(missionId);
       if (lockStale && !deps.emit) {
         const { registerStandaloneLogSink } = await import('../domains/standalone-log-sink.js');
@@ -1258,12 +1469,18 @@ export function registerMissionOutCommand(program: Command, deps: {
         debug.log('agent-mission', 'lock-stale', { missionId, recovery: 'manual-or-retry', observedBy: 'status' });
       }
       const workerEvents = readMissionWorkerEvents(stateRoot, missionId);
+      const waits = approvalWait(record);
       const publicRecord = {
         id: record.missionId, missionId: record.missionId, agent: record.agent,
         status: missionOutPublicStatus(record.status),
-        workerState: resolveMissionLiveWorkerView(record.status, workerEvents, { lockStale }),
+        workerState: waits ? { state: 'needs-approval' as const, reason: waits } : resolveMissionLiveWorkerView(record.status, workerEvents, { lockStale }),
         lockStale,
+        ...(record.requestedAgent !== undefined ? { requestedAgent: record.requestedAgent } : {}),
+        ...(record.account !== undefined ? { account: record.account } : {}),
+        ...(record.model !== undefined ? { model: record.model } : {}),
+        ...(record.answeredModel !== undefined ? { answeredModel: record.answeredModel } : {}),
         ...(record.tried !== undefined ? { tried: record.tried } : {}),
+        ...(record.deliverable !== undefined ? { deliverable: record.deliverable } : {}),
         ...(record.result !== undefined ? { body: record.result, artifacts: [record.targetOutputPath] }
           : record.error !== undefined ? { body: record.error, artifacts: [] as string[] }
             : { artifacts: [] as string[] }),
@@ -1452,6 +1669,19 @@ export function registerMissionOutCommand(program: Command, deps: {
       } catch (e) { error(`${String(e)}\n`); process.exitCode = 1; }
     });
 
+  cmd.command('waiting').description(missionUsage.commands.waiting.description)
+    .option('--hours <n>', 'How far back to look', '24')
+    .option('--json', 'Emit JSON').option('--output-format <format>', 'text or json', 'text')
+    .action(async (opts: { hours: string; json?: boolean; outputFormat?: string; usage?: boolean }, command: Command) => {
+      if (opts.usage || command.optsWithGlobals().usage) { out({ json: true }, missionUsage.commands.waiting); return; }
+      const hours = Number(opts.hours);
+      if (!(hours > 0)) { error('--hours must be a positive number\n'); process.exitCode = 2; return; }
+      const { waiting, unread } = waitingMissions(await root(), Date.now() - hours * 3_600_000);
+      if (opts.json || opts.outputFormat === 'json') { out(opts, { count: waiting.length, unread, waiting }); return; }
+      write(`${waiting.length} mission(s) waiting for approval in the last ${hours} h${unread ? ` · ${unread} record(s) unreadable` : ''}\n`);
+      for (const w of waiting) write(`  ${w.missionId} · ${w.at} · ${w.result}\n    ${w.why}\n    ${w.cwd}\n`);
+    });
+
   cmd.command('cancel <missionId>')
     .option('--json', 'Emit JSON').option('--output-format <format>', 'text or json', 'text')
     .action(async (missionId: string, opts: { json?: boolean; outputFormat?: string; usage?: boolean }, command: Command) => {
@@ -1477,7 +1707,7 @@ export function registerMissionOutCommand(program: Command, deps: {
   // the other provider — the same prompt · folder · output through the one `mission run` door (dispatched in this process).
   cmd.command('relaunch <missionId>')
     .description(missionUsage.commands.relaunch.description)
-    .option('--agent <name>', missionAgents.join(', ')).option('--json', 'Emit JSON').option('--output-format <format>', 'text or json', 'text')
+    .option('--agent <name>', missionAgents.join(', ') + ' (subagent-tools@1)').option('--json', 'Emit JSON').option('--output-format <format>', 'text or json', 'text')
     .action(async (missionId: string, opts: { agent?: string; json?: boolean; outputFormat?: string; usage?: boolean }, command: Command) => {
       if (opts.usage || command.optsWithGlobals().usage) { out({ json: true }, missionUsage.commands.relaunch); return; }
       if (!missionAgents.some(agent => agent === opts.agent)) { error(`--agent: ${missionAgents.join(' · ')}\n`); process.exitCode = 2; return; }
@@ -1489,7 +1719,26 @@ export function registerMissionOutCommand(program: Command, deps: {
       const here = process.cwd();
       process.chdir(record.cwd);   // `mission run` records its folder from the cwd
       try {
-        await cmd.parseAsync(['run', '--agent', opts.agent!, '--prompt-file', promptFile, '--out', record.targetOutputPath, '--output-format', opts.json ? 'json' : (opts.outputFormat ?? 'text')], { from: 'user' });
+        await cmd.parseAsync(['run', '--agent', opts.agent!, '--prompt-file', promptFile, '--out', record.targetOutputPath, ...(record.deliverable ? ['--deliverable', record.deliverable] : []), '--output-format', opts.json ? 'json' : (opts.outputFormat ?? 'text')], { from: 'user' });
+      } finally { process.chdir(here); }
+    });
+
+  cmd.command('continue <missionId>')
+    .description(missionUsage.commands.continue.description)
+    .requiredOption('--prompt-file <path>', 'What the ended session must do now').option('--out <path>', 'Result file (default: next to the ended mission\'s)')
+    .option('--json', 'Emit JSON').option('--output-format <format>', 'text or json', 'text')
+    .action(async (missionId: string, opts: { promptFile: string; out?: string; json?: boolean; outputFormat?: string; usage?: boolean }, command: Command) => {
+      if (opts.usage || command.optsWithGlobals().usage) { out({ json: true }, missionUsage.commands.continue); return; }
+      const json = !!opts.json || opts.outputFormat === 'json';
+      const missions = await storeAt();
+      await settleChain(missions, missionId);
+      const prior = missions.read(missionId), refused = continueRefusal(id => missions.read(id), missionId);
+      if (refused || !prior) return refuse(json, refused ?? missionId);
+      const promptFile = resolve(opts.promptFile), target = opts.out ? resolve(opts.out) : `${prior.targetOutputPath}.continue-${missionId.slice(0, 8)}`;
+      const here = process.cwd();
+      process.chdir(prior.cwd);   // `mission run` records its folder from the cwd
+      try {
+        await cmd.parseAsync(['run', '--continue-of', missionId, '--prompt-file', promptFile, '--out', target, ...(prior.deliverable ? ['--deliverable', prior.deliverable] : []), ...(json ? ['--output-format', 'json'] : [])], { from: 'user' });
       } finally { process.chdir(here); }
     });
 

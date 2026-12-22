@@ -9,6 +9,12 @@
 #    Known-pattern file lists are NOT copied: they stay in src/kit/smart-merge/policy.yaml (repair_lane.take_main · generators ·
 #    v2.lockfile_paths · v2.generated_patterns · registry/append files) and the graph reads them from there.
 schema: smart-merge-graph/1
+head_move_cooldown_min: 5
+# SMART-MERGE-FINISHER-SEAT ②: the same head-move refusal this many times in a row → one signal to the landing owner (failure inbox ·
+# a seat refusal sat 16× unseen on 12-22). Absent = 3.
+head_move_same_refusal_signal: 3
+# Same-head retries require a new main SHA and exponential delay from the terminal row.
+head_move_backoff_max_min: 60
 auto_merge_target: 0.6
 
 # The merge loop.

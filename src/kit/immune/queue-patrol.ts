@@ -1,7 +1,9 @@
+import { debug } from '../../debug/log.js';
+import { patrolStuckQueue } from './queue-stuck.js';
 import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parse } from 'yaml';
-import type { AntigenSignature, Evidence, MemoryRow, Treatment } from './types.js';
+import { signatureKey, type AntigenSignature, type Evidence, type MemoryRow, type Treatment } from './types.js';
 import { loadMemoryPolicy, readMemory, recall, type MemoryPolicy } from './memory-ledger.js';
 import { moveCase, openCase, readCases } from '../case-ledger/index.js';
 import { fileQueueStore, landTrainQueuePath, parseQueue } from '../../land-graph/train/queue.js';
@@ -97,6 +99,8 @@ export interface QueueImmunePorts {
   queueFile?: string;
   trainLedger?: string;
   policyDir?: string;
+  /** Running package root, including installed policy assets. */
+  codeRoot?: string;
   alert?: (key: string, owner: string, body: string) => void;
   supervisor?: string;
   verifyReplay?: (sha: string) => boolean;
@@ -155,17 +159,19 @@ export function runQueueImmunePatrol(p: QueueImmunePorts): QueueImmuneResult {
   const policyDir = p.policyDir ?? resolve(import.meta.dir, '../../../graphs/policies');
   const doc = parse(readFileSync(join(policyDir, 'immune.yaml'), 'utf8')) as { queue_patrol?: { lookback_min?: unknown; tail_kb?: unknown; owner?: unknown } } & Record<string, unknown>;
   const qp = doc.queue_patrol;
-  if (!qp || typeof qp.lookback_min !== 'number' || typeof qp.tail_kb !== 'number' || typeof qp.owner !== 'string') { res.skipped = 'invalid queue_patrol policy'; return res; }
+  if (!qp || typeof qp.lookback_min !== 'number' || !Number.isFinite(qp.lookback_min) || typeof qp.tail_kb !== 'number' || typeof qp.owner !== 'string') { res.skipped = 'invalid queue_patrol policy'; return res; }
   const memoryPolicy = loadMemoryPolicy(policyDir);
   const queueFile = p.queueFile ?? landTrainQueuePath(p.stateRoot);
   const ledgerFile = p.trainLedger ?? join(p.stateRoot, 'land-graph', 'train.jsonl');
-  // an install has no .git — the install record names the source checkout ⊕ commit (vaccine.ts replayVerifier)
-  const verifyReplay = p.verifyReplay ?? replayVerifier(resolve(import.meta.dir, '../../..'));
+  // An installed package verifies shipped vaccine proofs without a checkout (vaccine.ts replayVerifier).
+  const verifyReplay = p.verifyReplay ?? replayVerifier(p.codeRoot ?? resolve(import.meta.dir, '../../..'));
   const lines = tailLines(ledgerFile, qp.tail_kb * 1024);
   if (!lines) { res.skipped = 'train ledger unreadable'; return res; }
   if (!existsSync(queueFile)) { res.skipped = 'queue unreadable'; return res; }
+  try { res.recovered.push(...patrolStuckQueue(p, queueFile, ledgerFile)); }
+  catch (e) { debug.log('guardian.immune', 'queue-stuck-unavailable', { error: String(e).slice(0, 200) }); }
   const rows = lines.map(l => { try { const r = JSON.parse(l) as unknown; return r && typeof r === 'object' && !Array.isArray(r) ? r as Record<string, unknown> : null; } catch { return null; } });
-  const nowMs = p.now.getTime(); const sinceMs = nowMs - qp.lookback_min * 60_000;
+  const nowMs = p.now.getTime(); const sinceMs = nowMs - Math.max(1, qp.lookback_min) * 60_000;
   const cases = readCases(p.stateRoot, CASE_DOMAIN);
   const caseIds = new Set(cases.map(c => c.id));
   // Count attempts, including failed writes. Refusals and lock races never reached treatment.
@@ -245,15 +251,32 @@ export function runQueueImmunePatrol(p: QueueImmunePorts): QueueImmuneResult {
     failure = w.error;
     const verified = failure === null && w.readBack;
     const sha = (recall(observation.signature, memory, memoryPolicy, nowMs) as { row?: { body: { simReplaySha?: string } } }).row?.body.simReplaySha;
+    const failureSignature = `${id}:failure`;
+    const eventId = verified ? id : `${failureSignature}:${p.now.toISOString()}`;
+    const memoryKey = signatureKey(observation.signature);
+    const prior = cases.find(c => c.id === failureSignature);
+    const recentResolution = cases.some(c => c.meta.memoryKey === memoryKey && c.state === 'resolved'
+      && c.meta.kind === 'failure-signature' && Date.parse(c.updatedAt) >= sinceMs && Date.parse(c.updatedAt) <= nowMs);
     const meta = {
+      failureSignature, memoryKey, memory: 'hit', llmCalls: 0,
+      detectedAt: observation.evidence.observedAt,
+      mttrMs: verified ? Math.max(0, nowMs - Date.parse(observation.evidence.observedAt)) : null,
       signature: observation.signature, treatment: { action: verdict.treatment.action, target: verdict.treatment.target, undo: verdict.treatment.undo },
-      outcome: verified ? 'success' : 'failure', at: p.now.toISOString(), eventId: id, reason: 'requeued car left the lane queue',
+      outcome: verified ? 'success' : 'failure', at: p.now.toISOString(), eventId, reason: 'requeued car left the lane queue',
       ...(sha ? { simReplaySha: sha } : {}), evidence: observation.evidence, decision: 'approved',
       requeueReceipt: { verified, pr, line: queueLine, queue: queueFile, ...(failure ? { error: failure } : {}) },
     };
-    write(verified ? id : `${id}:failure:${p.now.toISOString()}`, `PR #${pr} 큐 재투입`, verified ? `requeued · read back ${queueLine}` : `requeue not verified${failure ? ` (${failure})` : ''}`, meta);
-    if (!verified && p.supervisor && !cases.some(c => c.meta.eventId === id && c.meta.outcome === 'failure')) {
-      p.alert?.(`${id}:failure`, p.supervisor, `Guardian could not verify requeue for PR #${pr}. Inspect the immune-queue receipt.`);
+    write(eventId, `PR #${pr} queue recovery`, verified ? `requeued · read back ${queueLine}` : `requeue not verified${failure ? ` (${failure})` : ''}`, meta);
+    // Occurrences feed memory individually; this separate case owns the alert lifecycle.
+    if (verified && prior && prior.state !== 'resolved') {
+      moveCase(p.stateRoot, CASE_DOMAIN, failureSignature, 'resolved', { by: p.by, why: 'Retry readback verified' }, p.now);
+    } else if (!verified && !prior) {
+      const opened = openCase(p.stateRoot, { domain: CASE_DOMAIN, id: failureSignature,
+        subject: `PR #${pr} queue recovery failure`, owner: p.supervisor ?? qp.owner, slaMin: 60,
+        by: p.by, why: 'Requeue readback failed', meta: { kind: 'failure-signature', memoryKey, failureSignature } }, p.now);
+      if (opened && p.supervisor && !recentResolution) {
+        p.alert?.(failureSignature, p.supervisor, `Guardian could not verify requeue for PR #${pr}. Inspect the immune-queue receipt.`);
+      }
     }
     if (verified) res.recovered.push(pr); else res.refused.push({ pr, reason: 'requeue-unverified' });
   }

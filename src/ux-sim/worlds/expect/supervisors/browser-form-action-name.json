@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-BROWSER-FORM-ACTION-NAME-PROOF": {
+      "expect": "green",
+      "reason": "Runs the shipped type and click code on the hosted expense portal, whose buttons are named action. Before the native getter both steps were refused on a real Windows machine. Process lifecycle edges are not applicable: no child processes are introduced.",
+      "greenSince": "2026-12-22 BROWSER-FORM-ACTION-NAME"
+    }
+  }
+}

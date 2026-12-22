@@ -6,6 +6,9 @@ import { join } from 'node:path';
 import { runSelfImplement } from './orchestrator.js';
 import { seams } from './test-seams.js';
 import { buildImplementReport } from './off-diff-evidence.js';
+import { knownGithubCaller } from '../../test/known-github-caller.js';
+
+knownGithubCaller();
 
 test('passing child tool output is transcribed into tdd-green ledger evidence', async () => {
   const root = mkdtempSync(join(tmpdir(), 'orchestrator-tdd-green-warning-'));

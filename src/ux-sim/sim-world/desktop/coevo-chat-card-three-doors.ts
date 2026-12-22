@@ -28,7 +28,7 @@ const owner = 'sim-owner-bearer';
  *  (ChatMessageView → OutputCardView) → a person clicks a door or submits a correction → the card's daemon client posts
  *  through the product router (routeRequest · owner auth) → the daemon handler → the recipe ledger.
  *  Only the network listener is replaced (the client hands its request straight to the router). */
-async function chatSurface(root: string) {
+export async function chatSurface(root: string) {
   const { createElement } = requirePwa('react');
   const { act, create } = requirePwa('react-test-renderer');
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;

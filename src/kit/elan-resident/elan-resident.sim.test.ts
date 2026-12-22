@@ -141,6 +141,15 @@ describe('self-check on a toy body (contradiction · budget · fail-safe)', () =
     expect((await body.observe(ctx(20, state))).incidents).toBeUndefined();   // 6 min after the act < after_min 10
     expect((await body.observe(ctx(25, state))).incidents?.map(i => i.key)).toEqual(['elan-contradiction:dsp:acted-0']);
   });
+  test('ticks further apart than the window: the previous tick\'s act counts, an older one does not', async () => {
+    const state: { acted: Record<string, string>; lastTickAt?: string } = { acted: {} };
+    const body = withElanOrgans(toy(1, 1, ['A']), { ...spec, brain: null }, { agentId: 'dsp', existence: 'x', brain: () => null });
+    await body.observe(ctx(0, state));
+    state.acted['fix:B'] = state.lastTickAt = at(5).toISOString();
+    expect((await body.observe(ctx(25, state))).incidents).toBeUndefined();
+    state.lastTickAt = at(25).toISOString(); // the tick at 25 did nothing
+    expect((await body.observe(ctx(45, state))).incidents?.map(i => i.key)).toEqual(['elan-contradiction:dsp:acted-0']);
+  });
   test('brain budget: 1 turn per hour — the second breach in the hour asks nothing', async () => {
     const calls: string[] = []; const state = { acted: {} as Record<string, string> };
     const body = withElanOrgans(toy(0, 2, []), spec, { agentId: 'dsp', existence: 'x', brain: () => fakeLlm(() => '{"picks":[{"action":"fix","target":"B","why":"b"}]}', calls) });

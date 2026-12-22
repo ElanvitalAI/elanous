@@ -9,6 +9,7 @@ import { parseLandTrainPolicy } from '../../../land-graph/train/plan.js';
 import { mainStatus, recordFastMain, watchMainStatus } from '../../../land-graph/train/main-status.js';
 import { serveMainStatus, refreshMain } from '../../../land-graph/train/main-refresh.js';
 import type { MainVerifier } from '../../../land-graph/train/main-red-kpi.js';
+import { defaultSilenceSourcesPolicy } from '../../../kit/silence-sources/index.js';
 import { failures } from '../../../kit/failure-inbox/index.js';
 import { setOpsValue } from '../../../kit/ops-values/door.js';
 import { createBody } from '../../../loop-agent/bodies/silence-watch.js';
@@ -84,6 +85,11 @@ test('GOAL-MAIN-STATUS-PER-HEAD-STALE-2-PROOF', async () => {
     expect(status().status).toBe('green-at-ancestor');
     expect(failures(root)).toHaveLength(0);
     head = 'd'.repeat(40); // a tip with no fast-main edge is stale again
+    // #49544 treats a fresh ancestor GREEN as info; #50468 escalates after the silence policy window.
+    expect(watchMainStatus(root, now, head)?.silent).toBeFalse();
+    expect(failures(root)).toHaveLength(0);
+    now = new Date(+now + defaultSilenceSourcesPolicy().sources.mainRed.silenceMin * 60_000);
+    expect(watchMainStatus(root, now, head)?.silent).toBeTrue();
 
     const card = readGraphBody('silence-watch-agent').card;
     const body = createBody({ stateRoot: root, card }, {

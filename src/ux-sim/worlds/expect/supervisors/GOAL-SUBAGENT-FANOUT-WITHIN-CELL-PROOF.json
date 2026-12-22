@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SUBAGENT-FANOUT-WITHIN-CELL-PROOF": {
+      "expect": "green", "greenSince": "2026-12-21",
+      "reason": "L2 synthetic worker receipts enter the real coordinator: density four, six files, shared snapshot, one verified patch. Serial execution mutation fails peak concurrency."
+    },
+    "supervisors/SUBAGENT-FANOUT-OVERLAP": {
+      "expect": "green", "greenSince": "2026-12-21",
+      "reason": "L2 patch merge conflict requires re-slicing and a second merge attempt. Removing conflict recovery fails the green/plans invariant."
+    },
+    "supervisors/SUBAGENT-FANOUT-STALE": {
+      "expect": "green", "greenSince": "2026-12-21",
+      "reason": "L2 concurrent head change blocks stale patches before merge. Removing snapshot checks fails the blocked/no-output invariant."
+    }
+  }
+}

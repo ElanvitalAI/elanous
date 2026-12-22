@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-BROWSER-SELFHEAL-SELECTOR-REPAIR-ROW-V2-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21 BROWSER-SELFHEAL-SELECTOR-REPAIR-ROW-V2",
+      "reason": "Missing selectors reach screen fallback without a repair port or after one failed repair; only a blocked screen hands off. Exact action traces reject the old early-stop guard."
+    },
+    "supervisors/BROWSER-SELECTOR-REPAIR-FAILED-SCREEN-RECOVERS": {
+      "expect": "green",
+      "greenSince": "2026-12-21 BROWSER-SELFHEAL-SELECTOR-REPAIR-ROW-V2",
+      "reason": "Missing selectors reach screen fallback without a repair port or after one failed repair; only a blocked screen hands off. Exact action traces reject the old early-stop guard."
+    },
+    "supervisors/BROWSER-SELECTOR-REPAIR-AND-SCREEN-BLOCKED": {
+      "expect": "green",
+      "greenSince": "2026-12-21 BROWSER-SELFHEAL-SELECTOR-REPAIR-ROW-V2",
+      "reason": "Missing selectors reach screen fallback without a repair port or after one failed repair; only a blocked screen hands off. Exact action traces reject the old early-stop guard."
+    }
+  }
+}

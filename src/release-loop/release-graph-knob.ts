@@ -23,6 +23,8 @@ import { withFileLockSync } from '../storage/file-lock.js';
 import { userConfigPath } from '../user-config.js';
 import { compareBoardVersions, isBoardVersion } from './current-board.js';
 import { createRun, loadRun, type ReleaseClock } from './release-graph-exec.js';
+import { writeSchedule } from './feature-store.js';
+import { nextBoardSchedule } from './next-board-schedule.js';
 import { loadReleaseCadencePolicy } from '../kit/release-cadence/index.js';
 
 /** The config file the release graph reads (release-graph-cli readConfig): the instance root in a config-dir universe. */
@@ -44,29 +46,50 @@ export function knobLedgerPath(stateRoot: string): string { return join(stateRoo
 
 /**
  * Set `release.graph.version` = `version` (raw JSON read-modify-write under the config lock — every other key kept). Same
- * value = no write. Older than the current value = refused (the knob only moves forward). One ledger row per change.
+ * value keeps the config and still repairs a pending publish schedule. Older than the current value = refused (the knob only moves forward). One ledger row per change.
  */
-export function setGraphVersion(input: { stateRoot: string; version: string; by: string; cause: string; now: Date; path?: string; published?: string }): { from: string | null; to: string; changed: boolean } {
+export function setGraphVersion(input: { stateRoot: string; version: string; by: string; cause: string; now: Date; path?: string; published?: string; ledgerRoot?: string; recovery?: boolean }): { from: string | null; to: string; changed: boolean } {
   if (!isBoardVersion(input.version)) throw new Error(`release.graph.version must be x.y.z: ${input.version}`);
   const path = input.path ?? releaseGraphConfigPath();
   mkdirSync(dirname(path), { recursive: true });
   const r = withFileLockSync(`${path}.lock`, () => {
-    const raw = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown> : {};
+    const original = existsSync(path) ? readFileSync(path, 'utf8') : '{}';
+    const raw = JSON.parse(original) as Record<string, unknown>;
     const release = (raw.release && typeof raw.release === 'object' ? raw.release : (raw.release = {})) as Record<string, unknown>;
     const graph = (release.graph && typeof release.graph === 'object' ? release.graph : (release.graph = {})) as Record<string, unknown>;
     const from = typeof graph.version === 'string' ? graph.version : null;
-    if (from === input.version) return { from, to: input.version, changed: false };
+    const changed = from !== input.version;
+    if (!changed && !input.published) return { from, to: input.version, changed };
     // Recheck the delegation under the lock. A concurrent operator edit wins.
-    if (input.published && (graph.mode !== 'live' || from !== input.published)) {
+    if (input.published && (graph.mode !== 'live' || (changed && (input.recovery || from !== input.published)))) {
       throw new Error(`release approval changed while publishing ${input.published}`);
     }
     if (from && isBoardVersion(from) && compareBoardVersions(input.version, from) < 0) throw new Error(`release.graph.version ${from} → ${input.version} refused: the knob only moves forward`);
     graph.version = input.version;
     const tmp = `${path}.knob.tmp`;
-    writeFileSync(tmp, `${JSON.stringify(raw, null, 2)}\n`, { mode: 0o600 });
-    renameSync(tmp, path);
-    try { chmodSync(path, 0o600); } catch { /* best effort, as saveUserConfig */ }
-    return { from, to: input.version, changed: true };
+    let renamed = false;
+    const approve = () => {
+      if (!changed) return;
+      writeFileSync(tmp, `${JSON.stringify(raw, null, 2)}\n`, { mode: 0o600 });
+      renameSync(tmp, path);
+      renamed = true;
+      try { chmodSync(path, 0o600); } catch { /* best effort, as saveUserConfig */ }
+    };
+    if (input.published) {
+      const root = input.ledgerRoot ?? input.stateRoot;
+      const schedule = nextBoardSchedule(input.version, root, input.stateRoot, input.now, true);
+      try {
+        writeSchedule(input.version, schedule, input.by, root, approve);
+      } catch (error) {
+        // SQLite COMMIT failed after rename. Restore while we still hold the config lock.
+        if (renamed) {
+          writeFileSync(tmp, original, { mode: 0o600 });
+          renameSync(tmp, path);
+        }
+        throw error;
+      }
+    } else approve();
+    return { from, to: input.version, changed };
   });
   if (r.changed) {
     const ledger = knobLedgerPath(input.stateRoot);

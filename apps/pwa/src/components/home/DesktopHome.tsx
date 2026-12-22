@@ -14,6 +14,8 @@ import { debugLog } from '@/lib/debug';
 import { decide } from '@/lib/decisions-api';
 import { stageHomeChatSubmit } from '@/lib/home-chat-submit';
 import { DESKTOP_MENU_TREE } from '@/lib/desktop-menu-tree';
+import { CapsuleStop } from './CapsuleStop';
+import { messagesEn as capsuleText } from '../../../../../src/expression/i18n/messages.en';
 import { StatusDot } from './StatusDot';
 import { NoticedPanel } from './NoticedPanel';
 import {
@@ -281,7 +283,7 @@ export function DesktopHome() {
           <ul className="divide-y divide-border rounded-[10px] border border-border bg-card">
             {working.slice(0, HOME.workingMax).map((item) => (
               <li key={`${item.kind}:${item.id}`} className="flex items-center gap-2 px-3 py-2 text-[13.5px]">
-                <StatusDot status={item.needsYou ? 'need' : 'running'} />
+                <StatusDot status={item.step === 'stopped' ? 'idle' : item.needsYou ? 'need' : 'running'} />
                 {workSession(item, sessions) ? (
                   <button type="button" className="min-w-0 flex-1 truncate text-left underline-offset-2 hover:underline focus-visible:underline" onClick={() => {
                     const id = workSession(item, sessions);
@@ -290,7 +292,12 @@ export function DesktopHome() {
                     window.location.assign('/app/chat/');
                   }}>{item.title}</button>
                 ) : <span className="min-w-0 flex-1 truncate">{item.title}</span>}
-                <span className="shrink-0 text-xs text-muted-foreground">{item.step}</span>
+                <span className="shrink-0 text-xs text-muted-foreground">{item.step === 'stopped' ? capsuleText.capsuleStopped : item.step}</span>
+                {item.kind === 'worker' && <CapsuleStop id={item.id} client={client} onStopped={() => setBody(current => current ? {
+                  ...current, working: { ...current.working, workers: { ...current.working.workers,
+                    items: current.working.workers.items.map(row => row.id === item.id ? { ...row, step: 'stopped', needsYou: false } : row),
+                  } },
+                } : current)} />}
                 <span className="shrink-0 rounded border border-border px-1.5 text-[11px] text-muted-foreground">{item.body}</span>
                 <span className="w-10 shrink-0 text-right text-xs text-muted-foreground">{sinceLabel(item.since, now)}</span>
                 {item.watch && (

@@ -71,5 +71,5 @@ test('sustained land waiting expands after the policy period', () => {
 });
 
 test('all pipeline stages have independent slots', () => {
-  expect(STAGES).toEqual(['review', 'land', 'release', 'impl', 'test', 'author', 'judge', 'repair', 'cheap-check', 'cleanup', 'gate', 'rail']);
+  expect(STAGES).toEqual(['review', 'land', 'release', 'impl', 'test', 'author', 'fleet-impl', 'judge', 'repair', 'cheap-check', 'cleanup', 'gate', 'rail']);
 });

@@ -2,12 +2,16 @@
 // The pool receives only a readiness verdict and a start-failure classification.
 import { spawn } from 'node:child_process';
 import { resolveBackend } from '../agent-mission/backends.js';
+import { codexHomeCandidates, liveCodexHomePorts } from '../agent-mission/codex-cli-home.js';
+import { codexMissionModel } from '../agent-mission/mission-model.js';
 import { NESTED_AGENT_ENV_BLOCKLIST } from '../agent/nested-agent-env.js';
 import { bodySignedOut, loadBodyFallbackPayers } from '../graph-runner/body-handler.js';
 import { BODY_NAMES, loadBodyLoginPolicy } from '../kit/body-login/index.js';
 import { livePorts, probeOn, probeVerdict } from '../kit/body-login/live.js';
 import { buildSshArgs } from '../kit/host-exec/index.js';
+import { codexAccountRefusal } from '../kit/resource-facts/codex-account-refusal.js';
 import { redactSecretText } from '../debug/secret-redaction.js';
+import { CODEX_LEASE_REMOTE_DIR } from '../secret/codex-cli-mirror.js';
 import { CliStartError, HETERO_CLIS, type AttemptContext, type BodyFact, type HeteroCli, type PoolEnvelope, type TaskResult } from './fleet-pool.js';
 
 export interface CliProbeFact {
@@ -20,6 +24,30 @@ const quote = (s: string): string => "'" + s.replaceAll("'", "'\\''") + "'";
 const cliEnvironment = (cli: HeteroCli, additional: readonly string[] = []): string[] =>
   [...new Set([...(resolveBackend(cli).scrubEnv ?? []), ...NESTED_AGENT_ENV_BLOCKLIST, ...additional])];
 const envCommand = (unset: readonly string[]): string[] => ['env', ...unset.flatMap((key) => ['-u', key])];
+
+/** Which login the codex CLI of a pool host runs on. 12-22: it took the host's own ~/.codex, the account that bills paid credits.
+ *  The managed logins HQ allows come first (lowest pace); the host's own one runs only where HQ does not refuse it. */
+export interface CodexPoolLogin { readonly accounts: readonly { readonly account: string; readonly model: string }[]; readonly ownAllowed: boolean }
+export function codexPoolLogin(): CodexPoolLogin {
+  const accounts = codexHomeCandidates(liveCodexHomePorts()).filter(c => c.account !== 'default' && codexAccountRefusal(c.account) === null)
+    .sort((a, b) => (a.pace ?? Number.MAX_VALUE) - (b.pace ?? Number.MAX_VALUE)).flatMap(({ account }) => {
+      // An account no policy gives a model would run on the CLI's own default: it is left out.
+      try { const model = codexMissionModel(account); return model ? [{ account, model }] : []; } catch { return []; }
+    });
+  return { accounts, ownAllowed: codexAccountRefusal('default') === null };
+}
+/** Shell run on the host before codex: sets `codex_home` and the model of that account, or stops when no allowed login is there. */
+export function codexLoginShell(login: CodexPoolLogin): string {
+  return `codex_home= codex_model=
+${login.accounts.map(({ account, model }) => `h="$HOME/${CODEX_LEASE_REMOTE_DIR}/codex-accounts/"${quote(account)}; [ -n "$codex_home" ] || [ ! -r "$h/auth.json" ] || { codex_home=$h; codex_model=${quote(model)}; }`).join('\n')}
+${login.ownAllowed ? ':' : `[ -n "$codex_home" ] || { echo 'codex: no allowed login on this host (its own account is refused)' >&2; exit 125; }`}`;
+}
+/** The codex command line, on the home (and model) `codexLoginShell` picked. */
+export function codexCommand(unset: readonly string[], argv: readonly string[]): string {
+  const [bin, verb, ...rest] = argv;
+  const named = verb === 'exec' ? ' ${codex_model:+-m} ${codex_model:+"$codex_model"}' : '';
+  return `${envCommand(unset).map(quote).join(' ')} \${codex_home:+"CODEX_HOME=$codex_home"} ${quote(bin!)} ${quote(verb!)}${named} ${rest.map(quote).join(' ')}`;
+}
 
 export async function probeCliBodies(host: string, local: boolean): Promise<CliProbeFact[]> {
   const base = loadBodyLoginPolicy();
@@ -37,7 +65,7 @@ export async function probeCliBodies(host: string, local: boolean): Promise<CliP
     if (cli === 'codex') {
       // Same vendor status command used by tool-install's authenticated preflight.
       const verdict = probeVerdict({ probeOkPattern: '^Logged in using ChatGPT' },
-        await probeOn(policy, host, [...envCommand(cliEnvironment(cli)), 'codex', 'login', 'status'].map(quote).join(' '),
+        await probeOn(policy, host, `${codexLoginShell(codexPoolLogin())}\n${codexCommand(cliEnvironment(cli), ['codex', 'login', 'status'])}`,
           policy.timeouts.probeSec * 1000));
       return { cli, payer, ...(!verdict.ok ? { reason: 'Codex subscription login could not be verified' } : {}) };
     }
@@ -59,7 +87,8 @@ export function runCliBody(
   const policy = loadBodyLoginPolicy();
   const unset = cliEnvironment(body.cli, body.cli === 'codex' ? [] : policy.bodies[body.cli].envUnset);
   const prompt = env.resume ? `Resume from checkpoint ${env.resume.step} (ref ${env.resume.ref ?? 'none'}).\n\n${env.prompt}` : env.prompt;
-  const command = [...envCommand(unset), bin, ...args, prompt].map(quote).join(' ');
+  const login = body.cli === 'codex' ? codexPoolLogin() : null;
+  const command = login ? codexCommand(unset, [bin, ...args, prompt]) : [...envCommand(unset), bin, ...args, prompt].map(quote).join(' ');
   const shell = `export PATH="${policy.remotePath}:$PATH"
 umask 077
 root="\${XDG_STATE_HOME:-$HOME/.local/state}/elanous/fleet-cli"
@@ -68,6 +97,7 @@ work=$(mktemp -d "$(pwd -P)/attempt.XXXXXX") || exit 125
 keep=
 trap '[ -n "$keep" ] || rm -rf -- "$work"' EXIT
 cd "$work" || exit 125
+${login ? codexLoginShell(login) : ':'}
 printf '%s\\000' "$work"
 ${command} & pid=$!
 trap 'kill "$pid" 2>/dev/null; wait "$pid"; exit 143' HUP INT TERM

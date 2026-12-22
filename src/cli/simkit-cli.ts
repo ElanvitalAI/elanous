@@ -71,6 +71,7 @@ export async function runSimKitCli(ref: string | undefined, opts: SimKitRunCliOp
   try {
     const { parseSeeds, runSimKit } = await import('../ux-sim/simkit/run.js');
     const { formatSimKitReceipt } = await import('../ux-sim/simkit/receipt.js');
+    const { onlyToolsMissing, TOOL_MISSING, TOOL_MISSING_EXIT } = await import('../ux-sim/sim-world/scene-tools.js');
     const engine = engineOf(opts.engine);
     const pr = positiveInt(opts.pr, '--pr');
     const parallel = positiveInt(opts.parallel, '--parallel');
@@ -79,7 +80,11 @@ export async function runSimKitCli(ref: string | undefined, opts: SimKitRunCliOp
       ...(opts.json ? {} : { onRow: (row) => console.error(`${row.status.toUpperCase()} ${row.scene} seed ${row.seed} ${Object.entries(row.verdicts).map(([e, v]) => `${e}=${v}`).join(' ')} ${row.wallMs}ms${row.firstDiff ? ` · ${row.firstDiff}` : ''}`) }) });
     if (opts.json) console.log(JSON.stringify({ ...result.receipt, receiptPath: result.receiptPath }));
     else console.log(`${formatSimKitReceipt(result.receipt)}\n  receipt ${result.receiptPath ?? '(none — setup failed)'}`);
-    if (result.receipt.verdict === 'red') process.exitCode = 1;
+    if (result.receipt.verdict === 'red') {
+      const tools = onlyToolsMissing(result.receipt.runs);
+      if (tools) console.error(`UNMEASURED ${ref} · ${TOOL_MISSING}${tools}`);
+      process.exitCode = tools ? TOOL_MISSING_EXIT : 1;
+    }
   } catch (error) {
     console.error(`sim run: ${error instanceof Error ? error.message : String(error)}`);
     process.exitCode = 2;

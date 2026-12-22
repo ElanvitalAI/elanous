@@ -1,3 +1,4 @@
+import { queueHeadMoves } from './smart-merge/head-move.js';
 import { guardCrashed } from '../land-guard/direct-land-result.js';
 import { sweepFinisherKnobs } from './finisher-knob.js';
 /**
@@ -43,6 +44,8 @@ import { indexLandLedger } from './ledger-index.js';
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { security4Hits } from '../judge-butler/done-when.js';
+import { opsNumber } from '../kit/ops-values/reader.js';
+import { mainSecurityStatus, measureMainSecurity, readMainSecurityState, windowRoom, writeMainSecurityState, type MainLandReads } from './post-land-main.js';
 import { appendSecurityFu, checkHitsFromWhy, DEFAULT_SECURITY_FU_POLICY, inSecurityWindow, loadSecurityFuPolicy, readSecurityFuQueue, scorePostLandReview, securityClassesOf } from './post-land-security-fu.js';
 import { reviewSubject } from '../kit/stage-ledger/review.js';
 import { DEFAULT_SECURITY_RECEIPT_LINE, skippedReview, type SecurityReviewState } from './security-review-policy.js';
@@ -110,6 +113,8 @@ export { CHURN_REFUSALS, byWait, churnVictims, isChurnRow, isPriority, landOrder
 export type Mode = 'shadow' | 'live';
 
 export interface PrInfo {
+  mergeableNow?: boolean;
+  headMove?: 'CONFLICTING' | 'BEHIND';
   number: number; head: string; base: string; draft: boolean; state: 'OPEN' | 'CLOSED' | 'MERGED';
   title: string; author: string; files: string[];
   /** Head branch name (same-repo PRs) — the finisher merges fresh main into it. */
@@ -894,7 +899,10 @@ export interface LandDeps {
   slotsNow?(): number | null;
   cardSeat?: string;
   listPrs(caller?: 'pr-triage' | 'land-graph'): Promise<PrInfo[]>;
-  prNow(pr: number): Promise<PrInfo | null>;
+  /** `snapshot` = the open-PR snapshot this caller already read (one sweep, many PRs) · absent = read the shared file again. */
+  prNow(pr: number, snapshot?: import('../kit/gh-governor/open-pr-snapshot.js').OpenPrSnapshotCopy): Promise<PrInfo | null>;
+  /** The shared open-PR snapshot file as it is now. Never refreshes it and never waits for a refresher. */
+  openSnapshot?(): import('../kit/gh-governor/open-pr-snapshot.js').OpenPrSnapshotCopy | null;
   receipt(pr: number, head: string): Receipt | null;
   olderReceiptHead(pr: number, head: string): string | null;
   focused(r: Receipt): Focused;
@@ -919,6 +927,8 @@ export interface LandDeps {
   postLandPolicy?: { scope: string; readbackMaxH: number | null; cc: string | null; receiptLine: string };
   /** SECURITY-REVIEW-POST-LAND-ALIGN: is the twice-daily security pass window open? (absent = security-review.yaml windows_kst) */
   postLandWindow?(now: Date): boolean;
+  /** FLEET-CANDIDATES-TRUTH: the lands main really holds — a hand land has no `landed` row (absent = status says «미측정»). */
+  mainLands?: MainLandReads;
   /** Baseline failure-name diff receipt for this head (only asked when focused has failures). */
   baselineDiff?(pr: number, head: string): BaselineDiff | null;
   /** JUD veto verdicts on file for this head (JUD HOLD review results) — a veto like a hold. */
@@ -1332,7 +1342,7 @@ export function planPostLandReviews(rows: readonly LedgerRow[], o: {
 export function postLandSecurityStatus(stateRoot: string, receiptLine: string): string {
   const plan = planPostLandReviews(readLedgerIndex(stateRoot).rows(false), { receiptLine, nowMs: 0, readbackMaxH: null });
   const queue = readSecurityFuQueue(stateRoot);
-  return `사후 보안 리뷰 대기 ${plan.pending + plan.queue.length} · 보안 FU 대기 ${queue.length} · 최고 점수 ${queue[0]?.score ?? 0}`;
+  return `사후 보안 리뷰 대기 ${plan.pending + plan.queue.length} · 보안 FU 대기 ${queue.length} · 최고 점수 ${queue[0]?.score ?? 0} · ${mainSecurityStatus(stateRoot)}`;
 }
 
 function lastFor(rows: LedgerRow[], pr: number, head: string, event: LedgerRow['event']): LedgerRow | undefined {
@@ -1681,14 +1691,27 @@ export async function tickLand(d0: LandDeps): Promise<TickResult> {
         // only checked (its row stays pending · 0 security review requests); inside a window each checked land is scored once —
         // score ≥ threshold → ONE security FU (owner fu_owner) ⊕ ONE security-only review request, highest first · below → closed.
         const inWindow = d.postLandWindow ? d.postLandWindow(now) : inSecurityWindow(now, scoring.windowsKst, scoring.windowMin);
-        const checked: Array<{ pr: number; head: string; score: number; author: string | null; hits: string[] }> = [];
+        const checked: Array<{ pr: number; head: string; score: number; author: string | null; hits: string[]; carried?: boolean }> = [];
+        const main = d.mainLands ? measureMainSecurity(d.mainLands, rows, now, scoring, readMainSecurityState(d.stateRoot)) : null;
+        let room = 0; let held: string | null = null;
+        try { room = windowRoom(rows, now, scoring.windowMin, opsNumber('security-review.yaml#post_land_review.max_per_window', d.stateRoot)); } catch (e) { held = String(e).slice(0, 160); }
         if (inWindow) for (const q of plan.queue) {
           const p = await landedNow(q.pr);
-          if (!p) continue; // facts unreadable → still pending (next tick of the window)
+          if (!p) continue; // facts unreadable → still pending (next tick of the window · main below may know it)
           const hits = [...new Set([...checkHitsFromWhy(q.why), ...security4Hits(p.files ?? [])])];
           checked.push({ pr: q.pr, head: q.head, score: scorePostLandReview({ securityFindings: hits }, scoring.weights), author: p.author || null, hits });
         }
-        checked.sort((a, b) => b.score - a.score || a.pr - b.pr);
+        if (main && d.mainLands) {
+          const owed = inWindow ? main.waiting.filter(w => !checked.some(c => c.pr === w.pr)) : [];
+          const heads = d.mainLands.heads(owed.map(w => w.pr));
+          for (const w of owed) {
+            const head = heads.ok ? heads.heads.get(w.pr) : undefined;
+            if (head) checked.push({ pr: w.pr, head, score: scorePostLandReview({ securityFindings: w.hits }, scoring.weights), author: w.author, hits: w.hits, carried: w.carried });
+          }
+          if (!d.dry) writeMainSecurityState(d.stateRoot, { ...main.state, held, ...(heads.ok ? {} : { unmeasured: heads.why }) });
+        }
+        // A land carried past the look-back goes before every newer one, so a full window cannot starve it.
+        checked.sort((a, b) => Number(b.carried ?? false) - Number(a.carried ?? false) || b.score - a.score || a.pr - b.pr);
         for (const q of checked) {
           if (!(q.score > 0 && q.score >= scoring.threshold)) {
             let review: TerraReview | null = null;
@@ -1701,6 +1724,7 @@ export async function tickLand(d0: LandDeps): Promise<TickResult> {
             row({ pr: q.pr, head: q.head, event: 'post-land-reviewed', why: `clear · check score ${q.score} < ${scoring.threshold} · no security review` });
             continue;
           }
+          if (room-- <= 0) continue; // the window is full · this land stays owed and goes first by score in the next one
           if (!d.dry) appendSecurityFu(d.stateRoot, {
             at, pr: q.pr, head: q.head, score: q.score, findingsRef: reviewSubject(q.pr, q.head),
             owner: scoring.fuOwner, cc: 'OP', state: 'open', source: 'check', classes: securityClassesOf(q.hits), ...(q.author ? { author: q.author } : {}),
@@ -1789,6 +1813,18 @@ export async function tickLand(d0: LandDeps): Promise<TickResult> {
     const finBook = d.finisher ? readBook(d.stateRoot) : null;
     const finDeps: FinishDeps | null = d.finisher ? { stateRoot: d.stateRoot, ...d.finisher, now: d.now, hasReceipt: (n, h) => { try { const r = d.receipt(n, h); if (!r || r.disagreeingGreenHost) return null; const rv = redVerdict(r); if (rv?.kind === 'launcher-infra' || rv?.kind === 'infra-only') return null; return { baseline: !!r.focusedBaseline, tscTimeout: !!rv?.tscTimeout }; } catch { return null; } } } : null;
     const currentPrs = new Map(prs.map(p => [p.number, p] as const));
+    // LAND-PRNOW-LISTED (12-22 · DIRECTOR): a decide-phase read of a PR reuses this tick's list (list-prs reads the same open-PR snapshot
+    // and local refs as prNow) — 14:09 tick: prNow 119 reads · 377 s of a 581 s loop, so 114 of 145 dirty PRs waited for the next tick.
+    // A PR the list does not hold (merged · closed · another tick's) is read once per tick. The reads that decide a merge stay fresh:
+    // the pre-merge re-read (head · draft/state · hold · order), the post-merge state and the desk settle read never use this.
+    const listedReads = new Map<number, Promise<PrInfo | null>>();
+    const listedPrNow = (n: number): Promise<PrInfo | null> => {
+      const listed = currentPrs.get(n);
+      if (listed) return Promise.resolve(listed);
+      let read = listedReads.get(n);
+      if (!read) { read = d.prNow(n); listedReads.set(n, read); read.catch(() => listedReads.delete(n)); }
+      return read;
+    };
     // ③ overlap record: the real files of every open PR whose cell has a record (fail-open · never changes a decision).
     const hot = (() => { try { return d.hotFiles && !d.dry ? d.hotFiles() : null; } catch { return null; } })();
     // one read per tick (the rows this tick appends are kept in memory)
@@ -1808,11 +1844,13 @@ export async function tickLand(d0: LandDeps): Promise<TickResult> {
     const finishStatus: NonNullable<TickResult['finisherDesk']> = { inFlight: [], collected: [], errors: [] };
     const harvested: FinishOutcome[] = [];
     let finisherDeskReadable = true;
+    const moving = new Set<number>();
     if (finishDesk && finBook) {
       out.finisherDesk = finishStatus;
       try {
         // Sample running work first. A job that finishes between the reads is
         // either held for this tick or represented by its harvested outcome.
+        for (const n of finishDesk.headMoves?.() ?? []) moving.add(n);
         finishStatus.inFlight = [...new Set(finishDesk.open())];
         finishDesk.collect(result => {
           finishStatus.collected.push(result.key);
@@ -2126,6 +2164,7 @@ export async function tickLand(d0: LandDeps): Promise<TickResult> {
       }
       return false;
     };
+    let deskOpenReadable = true;
     const deskOpenPrs = new Set<number>();
     // TRAIN-LANE-DOUBLE-CLAIM: a PR a land train holds is the train's to land (live only).
     const trainBoarded = d.mode === 'live' && !d.dry && !d.synthetic ? trainBoardedClaims(readTrainLedgerTail(d.stateRoot, 4000)) : new Set<number>();
@@ -2168,7 +2207,6 @@ export async function tickLand(d0: LandDeps): Promise<TickResult> {
       }
       // the desk's open land jobs hold their slots and files across ticks (the lock no longer spans the land)
       let open: ReadonlyArray<Pick<LandDeskJob, 'key' | 'pr' | 'head'>> = [];
-      let deskOpenReadable = true;
       try { open = d.desk!.open(); } catch { open = []; deskOpenReadable = false; }
       deskOut.inFlight = open.length;
       used += open.length;
@@ -2263,7 +2301,15 @@ export async function tickLand(d0: LandDeps): Promise<TickResult> {
         }
       : () => '';
     steps.mark('repair-facts');
-    const ordered0 = (d.order ?? landOrder)(prs, rows, now.getTime());
+    if (finishDesk?.submitHeadMove && finBook && finisherDeskReadable && deskOpenReadable) {
+      try {
+        queueHeadMoves(d.stateRoot, prs, now.getTime(), moving,
+          p => trainBoarded.has(p.number) || activeFinisherPrs.has(p.number) || deskOpenPrs.has(p.number) || !!vetoFor(d, holds, p),
+          finishDesk.submitHeadMove, curMainSha);
+      } catch (e) { finishStatus.errors.push(String(e)); }
+    }
+    for (const n of moving) activeFinisherPrs.add(n);
+    const ordered0 = (d.order ?? landOrder)(prs.filter(p => !moving.has(p.number)), rows, now.getTime());
     // LAND-DECIDE-BUDGET-MEMO → LAND-DECIDE-BUDGET-STARVATION (12-12 10Z: 57 of 100 decisions «decide budget 180 s spent» · the parked
     // tail went first and was mostly no-receipt / RED re-measures, so a GREEN car behind it parked again): under a decide budget the
     // cars that can land go first (decideBudgetRank 0), then the budget-parked tail, the longest parked first (LAND-DECIDE-HOLD-CHANGED-
@@ -2525,7 +2571,7 @@ export async function tickLand(d0: LandDeps): Promise<TickResult> {
             && !receiptFp.includes(`g:${h12}`) && !receiptFp.includes(`r:${h12}`)
             && !d.receipt(pr.number, pr.head)?.red) {
             const rh = await rehomeCurrent(rehome, pr.number, pr.head, rehomeOut.requested,
-              async () => (await d.prNow(pr.number))?.head ?? null, undefined, 'receipt supply: no same-head receipt · decide budget parked');
+              async () => (await listedPrNow(pr.number))?.head ?? null, undefined, 'receipt supply: no same-head receipt · decide budget parked');
             if (rh.action === 'skipped') parkedWhy = `${parked} · ${rh.why}`;
             rehomeOut.outcomes.push(rh);
             if (rh.action === 'requested') rehomeOut.requested++;
@@ -2559,7 +2605,7 @@ export async function tickLand(d0: LandDeps): Promise<TickResult> {
         };
         refusalCtx = prevEntry.refusalCtx;
         if (dec.action === 'land') {
-          const ordering = await orderedAfter(pr, d.prNow);
+          const ordering = await orderedAfter(pr, listedPrNow);
           if (ordering) dec = ordering;
         }
         decidedLand = dec.action === 'land';
@@ -2663,7 +2709,7 @@ export async function tickLand(d0: LandDeps): Promise<TickResult> {
           };
         }
         if (dec.action === 'land') {
-          const ordering = await orderedAfter(pr, d.prNow);
+          const ordering = await orderedAfter(pr, listedPrNow);
           if (ordering) dec = ordering;
         }
         decidedLand = dec.action === 'land';
@@ -2716,7 +2762,7 @@ export async function tickLand(d0: LandDeps): Promise<TickResult> {
           };
         }
         if (dec.action === 'land') {
-          const ordering = await orderedAfter(pr, d.prNow);
+          const ordering = await orderedAfter(pr, listedPrNow);
           if (ordering) dec = ordering;
         }
         decidedLand = dec.action === 'land';
@@ -2764,7 +2810,7 @@ export async function tickLand(d0: LandDeps): Promise<TickResult> {
       // TRAIN-DESK-NO-FALLBACK: the desk is refusing → the land waits (never runs here) · nothing reserved
       { const blocked = !submitRetired && dec.action === 'land' ? deskBlocked() : null; if (blocked) dec = { action: 'wait', why: blocked }; }
       if (dec.action === 'land') {
-        const order = await checkDeclaredOrder(pr, n => d.prNow(n));
+        const order = await checkDeclaredOrder(pr, listedPrNow);
         if (order) dec = { action: order.includes('cycle') ? 'refuse' : 'wait', why: order };
       }
       reasons.set(pr.number, `${dec.action}${dec.cls ? ` ${dec.cls}` : ''} · ${dec.why}`);
@@ -2784,7 +2830,7 @@ export async function tickLand(d0: LandDeps): Promise<TickResult> {
         const ph = fk === 'refresh' ? parentHeads() : undefined;
         // Pre-running pregate while a PR still waits on declared `after:` deps or un-cleared security-4 review is speculative and yields to budget caps.
         const depOrder = fk === 'pregate' && declaredAfter(pr.body ?? '').length > 0
-          ? await checkDeclaredOrder(pr, n => d.prNow(n))
+          ? await checkDeclaredOrder(pr, listedPrNow)
           : null;
         const depBlocked = !!depOrder && !depOrder.includes('cycle');
         // SECURITY-REVIEW-POST-LAND-ALIGN: post-land, an unreviewed security-4 path is not a reason to deprioritise its pregate.
@@ -2818,7 +2864,7 @@ export async function tickLand(d0: LandDeps): Promise<TickResult> {
       // These stale heads have one owner for receipt supply: the prioritized finisher batch.
       const prioritySupply = finishDesk && dec.cls === 'stale-head' && smartMergePregate(pr);
       const rh = rehome && !parkedRepair && !prioritySupply && (dec.cls === 'focused-unreadable' || dec.cls === 'receipt-security-repair' || supply)
-        ? await rehomeCurrent(rehome, pr.number, pr.head, rehomeOut.requested, async () => (await d.prNow(pr.number))?.head ?? null,
+        ? await rehomeCurrent(rehome, pr.number, pr.head, rehomeOut.requested, async () => (await listedPrNow(pr.number))?.head ?? null,
           dec.cls === 'receipt-security-repair' ? dec.why : undefined,
           supply ? `receipt supply: ${dec.why}` : undefined) : null;
       if (rh) {

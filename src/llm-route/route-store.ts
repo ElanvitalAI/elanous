@@ -73,7 +73,7 @@ function readUsage(): UsageSnapshotIn | null {
   try {
     const { llmUsageCachePath, parseLlmUsageSnapshot } = require('../statusline/sources/llm-usage.js') as typeof import('../statusline/sources/llm-usage.js');
     const snap = parseLlmUsageSnapshot(readFileSync(llmUsageCachePath(), 'utf8'));
-    return snap ? { ts: snap.ts, accounts: snap.accounts } : null;
+    return snap ? { ts: snap.ts, accounts: snap.accounts, ...(snap.logins ? { logins: snap.logins } : {}) } : null;
   } catch { return null; }
 }
 

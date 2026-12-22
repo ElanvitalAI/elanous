@@ -8,9 +8,8 @@ test('PR facts envelope checks its identity, current inputs, reasons and result'
   try {
     const input: PrFactsInput = { pr: 42, head: 'a'.repeat(40), old: null, policyHash: 'd'.repeat(64), build: 'b'.repeat(40), main: 'c'.repeat(40) };
     expect(prFactsJobInput(prFactsJobParams(input))).toEqual(input);
-    // SMART-RECEIPT-ONE: the job identity is the rule hash ⊕ the measured main — a new build (rail install) is the same job.
+    // A new build is the same job. That main movement is also the same job is measured in kit/pr-facts/main-independent.test.ts.
     expect(prFactsJobParams({ ...input, build: 'e'.repeat(40) }).policy).toBe(prFactsJobParams(input).policy);
-    expect(prFactsJobParams({ ...input, main: 'e'.repeat(40) }).policy).not.toBe(prFactsJobParams(input).policy);
     expect(readVerifiedEnvelope(home, { ...input, build: 'e'.repeat(40) })).toEqual({ status: 'miss' });
     expect(readVerifiedEnvelope(home, input)).toEqual({ status: 'miss' });
     const envelope: PrFactsEnvelope = { ...input, schema: 1, kind: 'pr-facts', inputFp: makeInputFp(input),

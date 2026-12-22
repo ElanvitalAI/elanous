@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/GOAL-OFFICE-DEMO-REHEARSAL-RUNBOOK-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Synthetic carrier events at the script rehearsal trigger; durable receipts and explicit terminal disposition. Physical office adapter remains a predecessor."
+    },
+    "desktop/office-rehearsal-run-fails": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Synthetic carrier events at the script rehearsal trigger; durable receipts and explicit terminal disposition. Physical office adapter remains a predecessor."
+    },
+    "desktop/office-rehearsal-carrier-busy": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Synthetic carrier events at the script rehearsal trigger; durable receipts and explicit terminal disposition. Physical office adapter remains a predecessor."
+    },
+    "desktop/office-rehearsal-secure-desktop": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Synthetic carrier events at the script rehearsal trigger; durable receipts and explicit terminal disposition. Physical office adapter remains a predecessor."
+    },
+    "desktop/office-rehearsal-stale-receipt": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Synthetic carrier events at the script rehearsal trigger; durable receipts and explicit terminal disposition. Physical office adapter remains a predecessor."
+    },
+    "desktop/office-rehearsal-missing-port": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Synthetic carrier events at the script rehearsal trigger; durable receipts and explicit terminal disposition. Physical office adapter remains a predecessor."
+    }
+  }
+}

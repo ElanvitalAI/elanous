@@ -23,7 +23,7 @@
 //            admitted · a drop of an old head keeps a queued line of a newer head · an unreadable drop file admits nothing.
 //            Mutation: no drop port = re-added (the 07:50 shape).
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { localGitLatestPath, type LocalGitLatestState } from '../../../kit/gh-governor/open-pr-snapshot.js';
 import { writePregateReceipt } from '../../../kit/receipt/index.js';
@@ -159,6 +159,22 @@ async function serveOnce(w: World, prs: readonly number[], during: (pr: number) 
   return { merged, events, lines: () => lines.map(l => l.pr) };
 }
 
+/** The live merge door itself: a FAIL that arrives after every re-read, while the car waits for the merge lock (12-19 #48337: 12 seconds
+ *  before its merge). Only the land command is a stand-in; it leaves a file when it runs. */
+async function underLock(w: World, fail: boolean) {
+  const ran = join(w.paths.tools, 'land-command-ran');
+  writeFileSync(join(w.paths.tools, 'op-direct-land-v2.sh'), `touch '${ran}'\necho 'OK batch-preflight'\n`);
+  mkdirSync(join(w.paths.stateRoot, 'land-graph', 'train-receipts'), { recursive: true });
+  const events: Record<string, unknown>[] = [];
+  let asked = 0;
+  const live = livePorts(parseLandTrainPolicy(loadLandTrainPolicyFile()), w.paths, () => {}, w.deps);
+  const head = w.heads.get(CODE)!;
+  const r = await live.land.call({ ...live, ledger: (e: Record<string, unknown>) => { events.push(e); } },
+    { pr: CODE, head, files: [FILES[CODE]!], changedLines: 1, priorRefusals: 0, receipt: `${CODE}-sim` },
+    { main: execFileSync('git', ['rev-parse', 'origin/main'], { cwd: w.paths.repo, encoding: 'utf8' }).trim(), commit: head, prs: { [CODE]: head }, checks: 'sim' }, undefined, () => { if (fail && ++asked === 2) w.save(CODE, CORE_FAIL); return true; }); // the second call holds the merge lock
+  return { landed: r.landed, ran: existsSync(ran), row: events.some(e => e.event === 'train.review-fail-at-merge' && e.pr === CODE) };
+}
+
 async function mergeStep(ctx: SimWorldScenarioContext) {
   const base = join(ctx.universeRoot, `merge-step-${ctx.engine}-s${ctx.seed}`);
   const coreFail = (w: World) => (pr: number) => { if (pr === DOCS || pr === CODE || pr === LATE) w.save(pr, CORE_FAIL); };
@@ -174,6 +190,8 @@ async function mergeStep(ctx: SimWorldScenarioContext) {
   const w5 = world(join(base, 'waived'));
   const waived = await serveOnce(w5, [CODE], (pr) => { w5.save(pr, CORE_FAIL); w5.waive(pr, OVER_STRICT, WAIVER_AT); });
   const waivedVia = (() => { const a = w5.deps.reviewHold!({ number: CODE, head: w5.heads.get(CODE)!, title: 'x', files: [FILES[CODE]!] } as PrInfo, null); return a?.admit ? a.via : a?.cls; })();
+  const lockFail = await underLock(world(join(base, 'lock-fail')), true);
+  const lockPass = await underLock(world(join(base, 'lock-pass')), false);
   const rf = (r: { events: Record<string, unknown>[] }) => r.events.filter(e => e.event === 'train.review-fail-at-merge').map(e => e.pr as number).sort();
   const parked = (r: { events: Record<string, unknown>[] }, pr: number) => r.events.some(e => e.event === 'train.parked' && e.pr === pr
     && String(e.why).startsWith(`hold: ${REVIEW_FAIL_AFTER_BOARDING}: review fail by ${REVIEWER} on this head`));
@@ -185,7 +203,7 @@ async function mergeStep(ctx: SimWorldScenarioContext) {
       lateMerged: late.merged, lateReviewFailAtMerge: rf(late), lateParked: parked(late, LATE),
       frozenMerged: [...frozen.merged].sort(),
       edgeOnlyMerged: edge.merged, edgeOnlyReviewFailAtMerge: rf(edge),
-      waivedMerged: waived.merged, waivedVia,
+      waivedMerged: waived.merged, waivedVia, lockFail, lockPass,
     },
     expected: {
       docsBoardedWithoutReview: true,
@@ -194,6 +212,7 @@ async function mergeStep(ctx: SimWorldScenarioContext) {
       frozenMerged: [DOCS, CODE, MATE],
       edgeOnlyMerged: [CODE], edgeOnlyReviewFailAtMerge: [],
       waivedMerged: [CODE], waivedVia: 'waiver',
+      lockFail: { landed: false, ran: false, row: true }, lockPass: { landed: true, ran: true, row: false },
     },
   };
 }

@@ -83,7 +83,7 @@ describe('MsgPost collapsed result summary (first slice)', () => {
   const callFor = (result: unknown) => ({
     id: 'msgpost-1',
     name: 'MsgPost',
-    args: { from: 'OP', to: 'TC', body: longBody },
+    args: { from: 'OP', to: 'TC', body: longBody, refs: ['act:rail-now'] },
     result,
   });
 
@@ -155,10 +155,10 @@ describe('MsgPost collapsed result summary (first slice)', () => {
     const dir = mkdtempSync(join(tmpdir(), 'msgpost-render-'));
     try {
       const result = await dispatchMsgPost(
-        { from: 'OP', to: 'TC', body: longBody },
+        { from: 'OP', to: 'TC', body: longBody, refs: ['act:rail-now'] },
         { openStore: () => new MsgStore(join(dir, 'messages.db')) },
       );
-      const call = { id: 'msgpost-live', name: 'MsgPost', args: { from: 'OP', to: 'TC', body: longBody }, result };
+      const call = { id: 'msgpost-live', name: 'MsgPost', args: { from: 'OP', to: 'TC', body: longBody, refs: ['act:rail-now'] }, result };
       const variants = renderToolResultVariants(call, baseConfig);
       const collapsed = variants?.collapsed.join('\n') ?? '';
       const expanded = variants?.expanded?.join('\n') ?? '';
@@ -234,10 +234,10 @@ describe('MsgPost collapsed result summary (first slice)', () => {
     const dir = mkdtempSync(join(tmpdir(), 'msgpost-render-success-tui-'));
     try {
       const result = await dispatchMsgPost(
-        { from: 'OP', to: 'TC', body: longBody },
+        { from: 'OP', to: 'TC', body: longBody, refs: ['act:rail-now'] },
         { openStore: () => new MsgStore(join(dir, 'messages.db')) },
       );
-      const call = { id: 'msgpost-live-success-tui', name: 'MsgPost', args: { from: 'OP', to: 'TC', body: longBody }, result };
+      const call = { id: 'msgpost-live-success-tui', name: 'MsgPost', args: { from: 'OP', to: 'TC', body: longBody, refs: ['act:rail-now'] }, result };
       const generic = tuiEventsFor(call, true);
       const current = tuiEventsFor(call, false);
       expect(current).not.toEqual(generic);

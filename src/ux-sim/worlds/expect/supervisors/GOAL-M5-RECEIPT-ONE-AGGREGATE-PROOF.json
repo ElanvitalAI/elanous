@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-M5-RECEIPT-ONE-AGGREGATE-PROOF": {
+      "expect": "green",
+      "reason": "One aggregate receipt preserves five member evidence links; failed, missing, unlinked or duplicate members prevent a PASS receipt.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

@@ -8,7 +8,7 @@ git ls-files 'test/*.test.ts' 'test/**/*.test.ts' | grep -v '^test/integration/'
 wc -l < $A/list.tsv > $A/TOTAL
 run_one() {
   n="$1"; f="$2"; s=$(date +%s)
-  ( ulimit -v 8000000 2>/dev/null; timeout 120 ~/.local/share/elanous/bin/bun test "./$f" --coverage --coverage-reporter=lcov --coverage-dir "$HOME/f-audit/cov/$n" > "$HOME/f-audit/logs/$n.log" 2>&1 ); rc=$?
+  ( ulimit -v 8000000 2>/dev/null; timeout -k 10 120 ~/.local/share/elanous/bin/bun test "./$f" --coverage --coverage-reporter=lcov --coverage-dir "$HOME/f-audit/cov/$n" > "$HOME/f-audit/logs/$n.log" 2>&1 ); rc=$?
   printf '%s\t%s\t%s\t%s\n' "$f" "$n" "$rc" "$(( $(date +%s) - s ))" >> "$HOME/f-audit/index.tsv"
 }
 export -f run_one

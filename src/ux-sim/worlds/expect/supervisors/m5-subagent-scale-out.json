@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-M5-SUBAGENT-SCALE-OUT-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Five real in-process capsules overlap at a tool barrier, harvest unique outputs and clean all worktrees. Serial lane mutation is RED. Process lifecycle edges are n/a: no child agent process."
+    }
+  }
+}

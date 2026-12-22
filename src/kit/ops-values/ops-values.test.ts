@@ -89,6 +89,14 @@ describe('the door ⊕ the reader hook (live · isolated state root)', () => {
     expect(resolveOpsValues(root).source).toBe('none');
   });
 
+  test('HOTFIX 12-22: the reader accepts a numeric now (liveFleetSlots passed a number → TypeError → cap 0)', async () => {
+    expect((await setOpsValue({ key: MAX, value: '41', by: 'guardian', why: 'test' }, { stateRoot: root })).ok).toBe(true);
+    const doc = parse(readFileSync(join(repoRoot(), 'graphs/policies/burst-actuators.yaml'), 'utf8'));
+    expect(() => withOpsValues('burst-actuators.yaml', doc, { stateRoot: root, now: Date.now() })).not.toThrow();
+    expect(() => withOpsValues('burst-actuators.yaml', doc, { stateRoot: root, now: new Date() })).not.toThrow();
+    expect((await unsetOpsValue(MAX, 'OP', 'back', { stateRoot: root })).ok).toBe(true);
+  });
+
   test('set → the reader sees the ledger value · show names source, rev, snapshot and reader rev · unset → YAML again', async () => {
     const r = await setOpsValue({ key: MAX, value: '40', by: 'guardian', why: 'test' }, { stateRoot: root });
     expect(r).toMatchObject({ ok: true, value: 40, prev: null });

@@ -1,0 +1,7 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: GOAL-CAPSULE-FOLDER-CONTRACT-PROOF
+    module: src/ux-sim/sim-world/fleet/capsule-folder-contract.ts
+  - id: CAPSULE-FOLDER-CONTRACT-ESCAPE
+    module: src/ux-sim/sim-world/fleet/capsule-folder-contract.ts

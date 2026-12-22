@@ -1,0 +1,11 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: SUBAGENT-NO-STALL
+    module: src/ux-sim/sim-world/fleet/subagent-no-stall.ts
+  - id: SUBAGENT-NO-STALL-THREAD-DIES
+    module: src/ux-sim/sim-world/fleet/subagent-no-stall.ts
+  - id: SUBAGENT-NO-STALL-PUSH-REPAIR
+    module: src/ux-sim/sim-world/fleet/subagent-no-stall.ts
+  - id: SUBAGENT-NO-STALL-LATE-COLLECT
+    module: src/ux-sim/sim-world/fleet/subagent-no-stall.ts

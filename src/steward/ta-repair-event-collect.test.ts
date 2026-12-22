@@ -7,6 +7,9 @@ import { publishInsideEvent, startInsideEventRelay } from '../nexus/api/inside-e
 import { getTestStateRoot, setTestStateRoot } from '../nexus/paths.js';
 import { updateTaskCard } from '../task-agent/task-hand.js';
 import { collectTaRepairCompleted, parseTaRepairCompleted, startTaRepairEventCollector } from './ta-repair-event-collect.js';
+import { knownGithubCaller } from '../../test/known-github-caller.js';
+
+knownGithubCaller();
 
 const HEAD = 'a'.repeat(40);
 const RUN = 'run-123';

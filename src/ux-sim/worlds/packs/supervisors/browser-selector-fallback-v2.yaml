@@ -1,0 +1,12 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-BROWSER-SELFHEAL-SELECTOR-REPAIR-ROW-V2-PROOF
+    module: src/ux-sim/sim-world/supervisors/browser-selector-fallback-v2.ts
+    packages: [src/graph-runner]
+  - id: BROWSER-SELECTOR-REPAIR-FAILED-SCREEN-RECOVERS
+    module: src/ux-sim/sim-world/supervisors/browser-selector-fallback-v2.ts
+    packages: [src/graph-runner]
+  - id: BROWSER-SELECTOR-REPAIR-AND-SCREEN-BLOCKED
+    module: src/ux-sim/sim-world/supervisors/browser-selector-fallback-v2.ts
+    packages: [src/graph-runner]

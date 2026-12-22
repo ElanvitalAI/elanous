@@ -16,6 +16,7 @@ import { fileAgentMemory } from '../memory.js';
 import { withPolicies } from '../policy-context.js';
 import type { AgentPorts, VoiceLlm } from '../runtime.js';
 import { supervisorTick } from '../v3/supervisor.js';
+import { restartHold } from '../../kit/stall-elan/restart-hold.js';
 import { createBody, type HandStallRow, type RunDoctorDeps } from './run-doctor.js';
 
 const T0 = Date.parse('2026-12-03T07:00:00Z');
@@ -69,7 +70,9 @@ function harness(organs?: Partial<ElanOrganDeps>) {
       incidents: { stateRoot: root, policy: loadIncidentPolicy().policy! } } : {}) };
   const body = createBody({ stateRoot: root, card }, deps);
   const tick = async (m: number) => (await supervisorTick(card, body, ports, new Date(at(m)))).report;
-  return { w, card, memory, tick };
+  const direct = async (m: number, action: string, target: string) =>
+    withPolicies(card.policies, async () => body.actions[action]!.run(target, { now: new Date(at(m)), card, state: memory.readState(), recall: null, level: 'live', obs: {}, by: 'test' } as unknown as Parameters<(typeof body.actions)[string]['run']>[1]));
+  return { w, card, memory, tick, deps, direct };
 }
 
 /** No silence: every breached KPI of the tick has a contract row (action or missing organ) — kpis = the breached names. */
@@ -159,6 +162,29 @@ describe('RUN-DOCTOR-FULL-ELAN — 12-03 real cases end to end', () => {
     h.w.views = [{ seat: 'HAND-21', address: 'aws2:w1:p4', host: 'aws2', status: { state: 'WORKING', since: at(3) }, activity: 'working', lastOutputAtMs: at(3) }];
     await h.tick(3);
     expect([lastKpi(h.w).over10, lastKpi(h.w).handsStalledMin, lastKpi(h.w).stallToResolveP50]).toEqual([0, 0, 43]);
+  });
+
+  scene('S5-HOLD', 'a direct call of restart-hand is held too: release hours · running turn · person unknown · person recent', async () => {
+    const limits = { quietStartMin: 200, quietEndMin: 420, personQuietMin: 30 };
+    const cases: Array<[string, string, number, number | null | undefined, string[]]> = [
+      ['release-hours', 'idle', 13 * 60, null, []],            // 05:00 KST
+      ['turn-running', 'working', 0, null, []],
+      ['person-unknown', 'idle', 0, undefined, []],
+      ['person-recent', 'idle', 0, at(-10), []],
+      ['', 'idle', 0, at(-60), ['HAND-12']],
+    ];
+    for (const [why, activity, m, personAtMs, restarted] of cases) {
+      const h = harness();
+      h.deps.elan!.restartHold = facts => restartHold({ ...facts, ...(personAtMs === undefined ? {} : { personAtMs }) }, limits);
+      h.w.views = [{ seat: 'HAND-12', address: 'minih:w3:p1', host: 'minih', status: { state: activity === 'working' ? 'WORKING' : 'IDLE', since: at(m - 5) },
+        activity: activity as 'idle' | 'working', lastOutputAtMs: at(m - 1), screen: 'tests 412 pass\n⟳ 재기동 필요 (새 판 5e1f)\n' }];
+      await h.tick(m);
+      if (why) {
+        const r = await h.direct(m, 'restart-hand', 'stall:HAND-12');
+        expect([why, r.ok, r.line]).toEqual([why, false, `HAND-12 재기동 보류 — ${why}`]);
+      }
+      expect([why, h.w.restarts]).toEqual([why, restarted]);
+    }
   });
 
   scene('S5', 'stale-build hand («⟳ 재기동 필요») → same-session restart (context kept)', async () => {

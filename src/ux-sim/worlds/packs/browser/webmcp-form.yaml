@@ -1,0 +1,9 @@
+schema: 1
+world: browser
+scenarios:
+  - id: BROWSER-WEBMCP-DECLARATIVE-FORM
+    module: src/ux-sim/sim-world/browser/webmcp-form.ts
+  - id: BROWSER-WEBMCP-EXTERNAL-OWNER
+    module: src/ux-sim/sim-world/browser/webmcp-form.ts
+  - id: BROWSER-WEBMCP-MULTILINE
+    module: src/ux-sim/sim-world/browser/webmcp-form.ts

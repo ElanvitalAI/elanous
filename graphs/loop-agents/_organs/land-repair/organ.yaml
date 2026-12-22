@@ -20,6 +20,7 @@ form:
   window_min: $policies.surge_window_min
   repair_progress_min: $policies.repair_progress_min
   aged_fail_min: $policies.aged_fail_min
+  body_shift_max: $policies.body_shift_max   # a started unit whose head did not move after repair_progress_min gets this many more generations on another body
 dissolve:
   when_all_done: true
   on_budget_exhausted: true
@@ -77,3 +78,4 @@ policies:
   aggregate_rounds_max: 2
   repair_progress_min: 30
   aged_fail_min: 60
+  body_shift_max: 1

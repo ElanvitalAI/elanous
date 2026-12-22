@@ -1,0 +1,65 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SUBAGENT-RETRY-ESCALATE-LADDER-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Synthetic failure at the live L2 entry point exercises recovery and the L3 host interface."
+    },
+    "supervisors/GOAL-SUBAGENT-RETRY-ESCALATE-LADDER-QUOTA": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Synthetic failure at the live L2 entry point exercises recovery and the L3 host interface."
+    },
+    "supervisors/GOAL-SUBAGENT-RETRY-ESCALATE-LADDER-REDS": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Synthetic failure at the live L2 entry point exercises recovery and the L3 host interface."
+    },
+    "supervisors/GOAL-SUBAGENT-RETRY-ESCALATE-LADDER-CRASH": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Synthetic failure at the live L2 entry point exercises recovery and the L3 host interface."
+    },
+    "supervisors/GOAL-SUBAGENT-RETRY-ESCALATE-LADDER-GRAPH-CRASH": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Synthetic failure at the live L2 entry point exercises recovery and the L3 host interface."
+    },
+    "supervisors/GOAL-SUBAGENT-RETRY-ESCALATE-LADDER-TOOLS": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Synthetic failure at the live L2 entry point exercises recovery and the L3 host interface."
+    },
+    "supervisors/GOAL-SUBAGENT-RETRY-ESCALATE-LADDER-TIMEOUT": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Synthetic failure at the live L2 entry point exercises recovery and the L3 host interface."
+    },
+    "supervisors/GOAL-SUBAGENT-RETRY-ESCALATE-LADDER-CANCEL": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Synthetic failure at the live L2 entry point exercises recovery and the L3 host interface."
+    },
+    "supervisors/GOAL-SUBAGENT-RETRY-ESCALATE-LADDER-UNBOUND": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Synthetic failure at the live L2 entry point exercises recovery and the L3 host interface."
+    },
+    "supervisors/GOAL-SUBAGENT-RETRY-ESCALATE-LADDER-HEAVY": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Eight file edits and test execution finish in one long L2 body."
+    },
+    "supervisors/GOAL-SUBAGENT-RETRY-ESCALATE-LADDER-FIX-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Sim-fenced entry resumes after a synthetic body crash with completed tool receipts."
+    },
+    "supervisors/GOAL-SUBAGENT-RETRY-ESCALATE-LADDER-NO-POLICY": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Unconfigured recovery preserves the original provider failure without retries."
+    }
+  }
+}

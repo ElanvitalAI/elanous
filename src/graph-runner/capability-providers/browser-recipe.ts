@@ -6,6 +6,7 @@ export interface BrowserRecipeHost {
   recipe: Recipe;
   click(dataEl: string): Promise<'clicked' | 'missing' | 'paused'>;
   screen(target: string, reason: string, signal?: AbortSignal): Promise<'done' | 'vault' | 'blocked'>;
+  selfHeal?(target: string, runId: string, step: number, signal?: AbortSignal): Promise<'done' | 'vault' | 'blocked'>;
 }
 
 const activeRecipeRuns = new Set<string>();
@@ -15,7 +16,7 @@ export function createBrowserRecipeProvider(host: BrowserRecipeHost): GraphCapab
   return async context => {
     const { runId } = context;
     if (activeRecipeRuns.has(runId)) {
-      const evidence = { runId, lines: [], stopReason: 'controller busy' };
+      const evidence = { runId, lines: [], layerCounts: { api: 0, dom: 0, a11y: 0, screen: 0 }, stopReason: 'controller busy' };
       return { ok: true, outcome: 'rejected', result: { outcome: 'rejected', ...evidence }, evidence };
     }
     activeRecipeRuns.add(runId);
@@ -29,9 +30,10 @@ function recipeProvider(host: BrowserRecipeHost): GraphCapabilityProvider {
     const lines: string[] = [];
     const steps: RecipeStep[] = [];
     const events: Record<string, unknown>[] = [];
-    const count = { dom: 0, screen: 0 };
+    const count = { api: 0, dom: 0, a11y: 0, screen: 0 };
+    let healed = false;
     const finish = (outcome: 'done' | 'needs-human' | 'rejected' | 'failed', stopReason: string) => {
-      const evidence = { runId, lines, steps, events, stopReason, card: `dom ${count.dom} · screen ${count.screen}` };
+      const evidence = { runId, lines, steps, events, stopReason, layerCounts: { ...count }, card: `dom ${count.dom} · screen ${count.screen}` };
       return { ok: true, outcome, result: { outcome, ...evidence }, evidence };
     };
     try {
@@ -53,7 +55,15 @@ function recipeProvider(host: BrowserRecipeHost): GraphCapabilityProvider {
         }
         if (actual.layer === 'screen') {
           signal?.throwIfAborted();
-          const result = await host.screen(actual.target, step.layer === 'dom' ? 'dom-missing' : 'recipe', signal);
+          let result: 'done' | 'vault' | 'blocked' = 'blocked';
+          if (step.layer === 'dom' && host.selfHeal && !healed) {
+            healed = true; // One repair attempt per run; screen fallback remains available.
+            result = await host.selfHeal(actual.target, runId, steps.length + 1, signal);
+          }
+          if (result !== 'done') {
+            signal?.throwIfAborted();
+            result = await host.screen(actual.target, step.layer === 'dom' ? 'dom-missing' : 'recipe', signal);
+          }
           if (result !== 'done') return finish('needs-human', result);
         }
         const from = steps.at(-1)?.layer;

@@ -1,4 +1,6 @@
 scenario:
+  # RTCU-DEMO-SCENE-4-REAL-3X: three uninterrupted live receipts; reader caps at 10.
+  consecutive_runs: 3
   # Dedicated logged-in test account. Stage the signed, auto-start installer by commit.
   # Never the product exe name (WIN-INSTALLER-NAME-SELF-KILL): an NSIS installer first runs `taskkill /IM <product>.exe /T /F`
   # and a file named like the product kills itself (rc 1 · 2 s · rtcu9 Azure x64 12-17).

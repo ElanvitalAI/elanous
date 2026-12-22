@@ -1,0 +1,11 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: RTCU-BARGE-IN-STOP
+    module: src/ux-sim/sim-world/supervisors/GOAL-RTCU-BARGE-IN-THREE-BRANCHES-PROOF.ts
+  - id: RTCU-BARGE-IN-REVISE
+    module: src/ux-sim/sim-world/supervisors/GOAL-RTCU-BARGE-IN-THREE-BRANCHES-PROOF.ts
+  - id: RTCU-BARGE-IN-CONTINUE
+    module: src/ux-sim/sim-world/supervisors/GOAL-RTCU-BARGE-IN-THREE-BRANCHES-PROOF.ts
+  - id: GOAL-RTCU-BARGE-IN-THREE-BRANCHES-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-RTCU-BARGE-IN-THREE-BRANCHES-PROOF.ts

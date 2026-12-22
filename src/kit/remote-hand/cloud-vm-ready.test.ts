@@ -112,7 +112,7 @@ describe('CLOUD-VM-HAND-READY', () => {
 
   for (const reason of ['missing tree', 'stale head', 'lock mismatch']) {
     test(`remeasures source tree after preparing ${reason}`, () => {
-      const vm: FakeVmState = { home: '/home/ubuntu', tailscaleOnline: true, hasOpenRouterKey: true, hasHqSsh: true, hasNodePty: true, systemdActive: true, systemdEnabled: true, linger: true, unitBody: 'unit', dirsCreated: false, rebootSurvives: true };
+      const vm: FakeVmState = { home: '/home/vmuser', tailscaleOnline: true, hasOpenRouterKey: true, hasHqSsh: true, hasNodePty: true, systemdActive: true, systemdEnabled: true, linger: true, unitBody: 'unit', dirsCreated: false, rebootSurvives: true };
       const base = makeDepsForPool({ spot: vm });
       let measurements = 0;
       const report = sanitizeCloudVmHost('spot', { hqSsh: 'hq' }, { ...base,
@@ -124,8 +124,48 @@ describe('CLOUD-VM-HAND-READY', () => {
     });
   }
 
+  // The real scripts against a local origin. Only uname and bun are fakes: this bun builds node-pty when `builds` says so.
+  const prepared = (builds: string) => {
+    const dir = mkdtempSync(join(tmpdir(), 'spot-prepare-')), bin = join(dir, '.bun/bin'), origin = join(dir, 'origin');
+    const sh = (cmd: string) => spawnSync('bash', ['-c', cmd], { cwd: dir, encoding: 'utf8' });
+    try {
+      mkdirSync(bin, { recursive: true });
+      const git = 'git -c user.name=t -c user.email=t@t';
+      expect(sh(`git init -q -b main origin && cd origin && printf 'node_modules\n' > .gitignore && echo lock > bun.lock && ${git} add -A && ${git} commit -qm x`).status).toBe(0);
+      writeFileSync(join(bin, 'uname'), '#!/bin/sh\necho Linux\n', { mode: 0o755 });
+      writeFileSync(join(bin, 'bun'), `#!/bin/bash
+echo "$*" >> "$HOME/calls"
+if [ "$1" = x ]; then touch "$HOME/gyp"; exit 0; fi
+n=$(grep -c ^install "$HOME/calls"); mkdir -p node_modules/node-pty node_modules/.bin; printf '#!/bin/sh\\n' > node_modules/.bin/tsc; chmod +x node_modules/.bin/tsc
+echo 'throw new Error("Failed to load native module: pty.node")' > node_modules/node-pty/index.js
+if ${builds}; then : > node_modules/node-pty/index.js; else echo "Error: ENOENT: no such file or directory, lstat nopt-lib.js"; fi
+exit 0
+`, { mode: 0o755 });
+      const result = sanitizeSourceTree('spot-test', 'linux', { ...loadSourceTreePolicy(), origin }, (_host, script, args) => {
+        const r = spawnSync('bash', ['-s', '--', ...args], { input: script, encoding: 'utf8', env: { ...process.env, HOME: dir, PATH: `${bin}:${process.env.PATH}` } });
+        return { status: r.status, stdout: r.stdout, stderr: r.stderr };
+      });
+      return { result, calls: readFileSync(join(dir, 'calls'), 'utf8').trim().split('\n').map(c => c.split(' ')[0]) };
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  };
+
+  test('node-gyp is fetched once before the packages that compile with it in parallel', () => {
+    const { result, calls } = prepared('[ -f "$HOME/gyp" ]');
+    expect(result).toMatchObject({ ok: true, remediated: true });
+    expect(calls).toEqual(['x', 'install']);
+  });
+
+  test('a native module that bun left out with exit 0 is built again, and a second failure names its error', () => {
+    const again = prepared('[ "$n" -gt 1 ]');
+    expect(again.result).toMatchObject({ ok: true, remediated: true });
+    expect(again.calls).toEqual(['x', 'install', 'install']);
+    const never = prepared('false');
+    expect(never.result).toMatchObject({ ok: false, remediated: false,
+      detail: 'node-pty-build-failed: Error: ENOENT: no such file or directory, lstat nopt-lib.js' });
+  });
+
   test('successful preparation cannot substitute for a successful remeasurement', () => {
-    const vm: FakeVmState = { home: '/home/ubuntu', tailscaleOnline: true, hasOpenRouterKey: true, hasHqSsh: true, hasNodePty: true, systemdActive: true, systemdEnabled: true, linger: true, unitBody: 'unit', dirsCreated: false, rebootSurvives: true };
+    const vm: FakeVmState = { home: '/home/vmuser', tailscaleOnline: true, hasOpenRouterKey: true, hasHqSsh: true, hasNodePty: true, systemdActive: true, systemdEnabled: true, linger: true, unitBody: 'unit', dirsCreated: false, rebootSurvives: true };
     const report = sanitizeCloudVmHost('spot', { hqSsh: 'hq' }, { ...makeDepsForPool({ spot: vm }),
       checkSourceTree: () => ({ ok: false, detail: 'not fresh' }),
       prepareSourceTree: () => ({ ok: true, detail: 'prepared' }),
@@ -142,8 +182,8 @@ describe('CLOUD-VM-HAND-READY', () => {
 
     // 4 Linux cloud VMs reproducing every real blocker from the cell spec
     const vms: Record<string, FakeVmState> = {
-      'vm-cloud-1': { home: '/home/ubuntu', tailscaleOnline: true, hasOpenRouterKey: false, hasHqSsh: false, hasNodePty: true, systemdActive: false, systemdEnabled: false, linger: false, unitBody: null, dirsCreated: false, rebootSurvives: true },
-      'vm-cloud-2': { home: '/home/ubuntu', tailscaleOnline: true, hasOpenRouterKey: false, hasHqSsh: false, hasNodePty: true, systemdActive: false, systemdEnabled: false, linger: false, unitBody: null, dirsCreated: false, rebootSurvives: true },
+      'vm-cloud-1': { home: '/home/vmuser', tailscaleOnline: true, hasOpenRouterKey: false, hasHqSsh: false, hasNodePty: true, systemdActive: false, systemdEnabled: false, linger: false, unitBody: null, dirsCreated: false, rebootSurvives: true },
+      'vm-cloud-2': { home: '/home/vmuser', tailscaleOnline: true, hasOpenRouterKey: false, hasHqSsh: false, hasNodePty: true, systemdActive: false, systemdEnabled: false, linger: false, unitBody: null, dirsCreated: false, rebootSurvives: true },
       'vm-cloud-3': { home: '/home/agent', tailscaleOnline: true, hasOpenRouterKey: false, hasHqSsh: true, hasNodePty: false, systemdActive: false, systemdEnabled: false, linger: false, unitBody: null, dirsCreated: false, rebootSurvives: true },
       'vm-cloud-4': { home: '/home/agent', tailscaleOnline: true, hasOpenRouterKey: true, hasHqSsh: true, hasNodePty: true, systemdActive: false, systemdEnabled: false, linger: false, unitBody: null, dirsCreated: false, rebootSurvives: true },
     };
@@ -235,7 +275,7 @@ describe('CLOUD-VM-HAND-READY', () => {
 
   test('fail-closed on Tailscale logged out, missing OR key, node-pty fault, or macOS path on Linux', () => {
     const loggedOutVm: Record<string, FakeVmState> = {
-      'vm-offline': { home: '/home/ubuntu', tailscaleOnline: false, hasOpenRouterKey: true, hasHqSsh: true, hasNodePty: true, systemdActive: true, systemdEnabled: true, linger: true, unitBody: '[Unit]', dirsCreated: true, rebootSurvives: true },
+      'vm-offline': { home: '/home/vmuser', tailscaleOnline: false, hasOpenRouterKey: true, hasHqSsh: true, hasNodePty: true, systemdActive: true, systemdEnabled: true, linger: true, unitBody: '[Unit]', dirsCreated: true, rebootSurvives: true },
     };
     const rOffline = sanitizeCloudVmHost('vm-offline', { hqSsh: 'hq-host' }, makeDepsForPool(loggedOutVm));
     expect(rOffline.ready).toBe(false);
@@ -251,24 +291,24 @@ describe('CLOUD-VM-HAND-READY', () => {
 
     // probeRemoteHostLayout detects Linux and derives /home/<user>/... seats root
     const probed = probeRemoteHostLayout('vm-linux', {
-      run: () => ({ status: 0, stdout: 'Linux\n/home/ubuntu\n', stderr: '' }),
+      run: () => ({ status: 0, stdout: 'Linux\n/home/vmuser\n', stderr: '' }),
     });
     expect(probed.platform).toBe('linux');
-    expect(probed.home).toBe('/home/ubuntu');
-    expect(probed.remoteSeatsRoot.startsWith('/home/ubuntu/')).toBe(true);
+    expect(probed.home).toBe('/home/vmuser');
+    expect(probed.remoteSeatsRoot.startsWith('/home/vmuser/')).toBe(true);
 
     // Linux wrapper & command shapes
     expect(remoteHandWrapper('hq-host', 'VMH_1', '/Users/hq/seats', { platform: 'linux' })).toContain('#!/usr/bin/env bash');
-    expect(remoteHandCommand('VMH_1', '/home/ubuntu/seats/VMH_1', { platform: 'linux', provider: 'openrouter', model: 'openrouter:neon' })[0]).toBe('/bin/bash');
+    expect(remoteHandCommand('VMH_1', '/home/vmuser/seats/VMH_1', { platform: 'linux', provider: 'openrouter', model: 'openrouter:neon' })[0]).toBe('/bin/bash');
   });
 
   test('systemd unit and golden image script render cleanly for Linux VMs', () => {
-    const unit = renderElsSystemdUnit({ remoteHome: '/home/ubuntu' });
-    expect(unit).toContain('ExecStart=/home/ubuntu/.local/share/elanous/bin/els serve --http --port 17891');
+    const unit = renderElsSystemdUnit({ remoteHome: '/home/vmuser' });
+    expect(unit).toContain('ExecStart=/home/vmuser/.local/share/elanous/bin/els serve --http --port 17891');
     expect(unit).toContain('Restart=always');
     expect(unit).toContain('WantedBy=default.target');
 
-    const bake = renderCloudVmGoldenImageScript({ remoteHome: '/home/ubuntu', user: 'ubuntu' });
+    const bake = renderCloudVmGoldenImageScript({ remoteHome: '/home/vmuser', user: 'ubuntu' });
     expect(bake).toContain('build-essential');
     expect(bake).toContain('node-pty');
     expect(bake).toContain('elanous-els.service');
@@ -310,7 +350,7 @@ test('real source preparation clones, remeasures, repairs lock mismatch and refu
   };
   try {
     mkdirSync(home); mkdirSync(source); mkdirSync(join(home, '.bun', 'bin'), { recursive: true });
-    writeFileSync(join(home, '.bun', 'bin', 'bun'), '#!/bin/sh\nmkdir -p node_modules/.bin\nprintf "#!/bin/sh\\nexit 0\\n" > node_modules/.bin/tsc\nchmod +x node_modules/.bin/tsc\n', { mode: 0o755 });
+    writeFileSync(join(home, '.bun', 'bin', 'bun'), '#!/bin/sh\nmkdir -p node_modules/.bin node_modules/node-pty\nprintf "module.exports = {}\\n" > node_modules/node-pty/index.js\nprintf "#!/bin/sh\\nexit 0\\n" > node_modules/.bin/tsc\nchmod +x node_modules/.bin/tsc\n', { mode: 0o755 });
     writeFileSync(join(home, '.bun', 'bin', 'uname'), '#!/bin/sh\necho Linux\n', { mode: 0o755 });
     cmd(source, 'init', '-b', 'main');
     cmd(source, 'config', 'user.email', 'test@example.invalid'); cmd(source, 'config', 'user.name', 'Test');
@@ -325,6 +365,13 @@ test('real source preparation clones, remeasures, repairs lock mismatch and refu
     const first = sanitizeSourceTree('spot-test', 'linux', policy, run);
     expect(first).toMatchObject({ ok: true, remediated: true });
     const tree = join(home, policy.checkout);
+    // A lock-matched install with tsc but missing or unloadable native dependency must not report ready.
+    rmSync(join(tree, 'node_modules/node-pty'), { recursive: true });
+    expect(sanitizeSourceTree('spot-test', 'darwin', policy, run)).toMatchObject({ ok: false, detail: 'node-pty-load-failed' });
+    expect(sanitizeSourceTree('spot-test', 'linux', policy, run)).toMatchObject({ ok: true, remediated: true });
+    writeFileSync(join(tree, 'node_modules/node-pty/index.js'), 'throw new Error("broken native addon")\n');
+    expect(sanitizeSourceTree('spot-test', 'darwin', policy, run)).toMatchObject({ ok: false, detail: 'node-pty-load-failed' });
+    expect(sanitizeSourceTree('spot-test', 'linux', policy, run)).toMatchObject({ ok: true, remediated: true });
     // SPOT-SOURCE-PROBE-FETCH: origin moved after the prepare (a landing during bun install) — the probe fetches the commit
     // ls-remote names and measures «behind but fresh» instead of «unknown-or-diverged-head».
     writeFileSync(join(source, 'moved.txt'), 'landed\n');
@@ -350,7 +397,7 @@ test('real source preparation clones, remeasures, repairs lock mismatch and refu
     writeFileSync(join(home, '.bun', 'bin', 'bun'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
     expect(sanitizeSourceTree('spot-test', 'linux', policy, run)).toMatchObject({ ok: false, remediated: false });
     expect(sanitizeSourceTree('spot-test', 'linux', policy, run)).toMatchObject({ ok: false, remediated: false });
-    writeFileSync(join(home, '.bun', 'bin', 'bun'), '#!/bin/sh\nmkdir -p node_modules/.bin\nprintf "#!/bin/sh\\nexit 0\\n" > node_modules/.bin/tsc\nchmod +x node_modules/.bin/tsc\n', { mode: 0o755 });
+    writeFileSync(join(home, '.bun', 'bin', 'bun'), '#!/bin/sh\nmkdir -p node_modules/.bin node_modules/node-pty\nprintf "module.exports = {}\\n" > node_modules/node-pty/index.js\nprintf "#!/bin/sh\\nexit 0\\n" > node_modules/.bin/tsc\nchmod +x node_modules/.bin/tsc\n', { mode: 0o755 });
     expect(sanitizeSourceTree('spot-test', 'linux', policy, run)).toMatchObject({ ok: true, remediated: true });
     const active = join(home, 'active-worktree');
     cmd(tree, 'worktree', 'add', '--detach', active, 'HEAD');

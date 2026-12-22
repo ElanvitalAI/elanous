@@ -7,10 +7,12 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'FLEET-CANARY-AFTER-RAIL',
   title: 'Rail install fleet canaries',
   async run(ctx) {
-    for (const mode of ['spot', 'open', 'fault', 'short', 'race'] as const) {
+    for (const mode of ['spot', 'open', 'fault', 'short', 'fixed', 'race'] as const) {
       const rows = await canaryScene(join(ctx.universeRoot, mode), mode);
       if (mode === 'short') {
         assert.deepEqual(rows.map(r => r.kind), ['canary-short']);
+      } else if (mode === 'fixed') {
+        assert(rows.length && rows.every(r => !r.spot && r.reason === 'ok'));
       } else {
         assert.equal(rows.length, 3);
         assert.equal(new Set(rows.map(r => r.host)).size, 3);

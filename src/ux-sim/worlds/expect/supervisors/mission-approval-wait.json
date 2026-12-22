@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MISSION-APPROVAL-WAIT-SHOWN": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Failed on main: the mission read done and nothing counted it."
+    },
+    "supervisors/MISSION-APPROVAL-WAIT-LATER-ALLOWED": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Edge: ten of twelve refused missions went on to open their PR."
+    },
+    "supervisors/MISSION-APPROVAL-WAIT-WORDS-ONLY": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Edge: the answer alone is no evidence."
+    },
+    "supervisors/MISSION-APPROVAL-WAIT-HARVEST": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "The card names the reviewer reason, and another blocker keeps its own."
+    }
+  }
+}

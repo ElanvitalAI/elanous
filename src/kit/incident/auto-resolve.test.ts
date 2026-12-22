@@ -6,9 +6,11 @@ import { describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { liveAutoResolveFacts } from './live.js';
 import { runCaseAutoResolve } from '../../cli/case-resolve-cli.js';
 import { autoResolvePlan, autoResolveSweep, loadIncidentPolicy, parseIncidentPolicy, POLICY_PATH, raise, readIncidents, tick, type AutoResolveFacts, type IncidentIo, type IncidentNotice } from './index.js';
 
+const open = (key: string) => ({ key, seenAt: 0, by: ['DET'] });
 const T0 = Date.parse('2026-12-11T12:00:00Z');
 const at = (m: number) => new Date(T0 + m * 60_000);
 const facts = (over: Partial<AutoResolveFacts> = {}): AutoResolveFacts => ({
@@ -37,7 +39,7 @@ const state = (w: IncidentIo) => Object.fromEntries(readIncidents(w).map(i => [i
 describe('INCIDENT-CASE-RESOLVE-VERB auto-resolve', () => {
   test('the shipped policy declares the rules · a bad rule is an error, never a silent default', () => {
     const { policy } = loadIncidentPolicy();
-    expect([policy!.autoResolve!.maxPerSweep, policy!.autoResolve!.rules.map(r => `${r.id}:${r.fact}`), policy!.lockStaleEmptyMs]).toEqual([50, ['host-gone:host-gone', 'kpi-recovered:kpi-ok', 'readback-met:readback-met'], 10000]);
+    expect([policy!.autoResolve!.maxPerSweep, policy!.autoResolve!.rules.map(r => `${r.id}:${r.fact}`), policy!.lockStaleEmptyMs]).toEqual([50, ['host-gone:host-gone', 'kpi-recovered:kpi-ok', 'readback-met:readback-met', 'pr-closed:pr-closed', 'loop-ticks-again:loop-ticked', 'not-seen-again:quiet'], 10000]);
     const text = readFileSync(POLICY_PATH, 'utf8');
     expect(parseIncidentPolicy(text.replace('fact: kpi-ok', 'fact: guess')).error).toContain('auto_resolve.rules');
     expect(parseIncidentPolicy(text.replace('max_per_sweep: 50', 'max_per_sweep: 0')).error).toContain('max_per_sweep');
@@ -77,15 +79,46 @@ describe('INCIDENT-CASE-RESOLVE-VERB auto-resolve', () => {
 
   test('readback-met: a later confirmed readback of the same action · target closes readback:<id>', () => {
     const { policy } = loadIncidentPolicy();
-    const plan = autoResolvePlan(['readback:bounce:HAND-05:msg:1', 'unmeasured:bounce:UX:msg:2', 'readback:bounce:CLAUDE-OP:msg:3'], policy!.autoResolve!,
+    const plan = autoResolvePlan(['readback:bounce:HAND-05:msg:1', 'unmeasured:bounce:UX:msg:2', 'readback:bounce:CLAUDE-OP:msg:3'].map(open), policy!.autoResolve!,
       facts({ readbackMet: id => (id === 'bounce:HAND-05:msg:1' ? true : id === 'bounce:UX:msg:2' ? false : null) }));
     expect(plan.map(s => s.key)).toEqual(['readback:bounce:HAND-05:msg:1']);
   });
 
   test('max_per_sweep caps one sweep', () => {
     const { policy } = loadIncidentPolicy();
-    const keys = Array.from({ length: 80 }, (_, i) => `elan-contradiction:run-doctor:${i}`);
+    const keys = Array.from({ length: 80 }, (_, i) => open(`elan-contradiction:run-doctor:${i}`));
     expect(autoResolvePlan(keys, policy!.autoResolve!, facts()).length).toBe(50);
+  });
+
+  test('a fault reported again between the reading and the write stays open', () => {
+    const w = world(); seed(w);
+    const key = 'elan-contradiction:run-doctor:acted-0';
+    const io = { ...w, facts: facts({ kpiOk: a => { if (a !== 'run-doctor') return null; raise(w, { key, owner: 'OP', detail: 'again', by: 'DET-3' }, at(4)); return true; } }) };
+    expect(autoResolveSweep(io, at(5)).resolved.map(s => s.key)).toEqual(['vm-roster-warn:elanous-spot-aws-12062309-odpo:not-in-map']);
+    expect(state(w)[key]).toBe('detected');
+  });
+
+  test('live readers: silence counts only from a detector that kept ticking · a KPI measured before the fault says nothing', () => {
+    const w = world(undefined); const now = T0 + 25 * 3_600_000;
+    const live = liveAutoResolveFacts(w.stateRoot, { now: () => new Date(now) });
+    const ticks = (agent: string, minutesAgo: number[], v: number | null = 1) => {
+      const dir = join(w.stateRoot, 'loop-agents', agent); mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, 'state.json'), JSON.stringify({ kpiOk: true, kpiHistory: minutesAgo.map(m => ({ at: new Date(now - m * 60_000).toISOString(), v })) }));
+    };
+    const quiet = (by: string[], seenAt = T0) => live.quietFor!({ key: 'k', seenAt, by }, 24, 12, 6);
+    const running = Array.from({ length: 12 }, (_, i) => 22 * 60 - i * 120);
+    expect(quiet(['DSP'])).toBeNull(); // no tick ledger
+    ticks('dsp', running);
+    expect([quiet(['DSP']), quiet(['loop:dsp']), quiet(['DSP', 'COS']), quiet([]), quiet(['DSP'], now - 3_600_000)]).toEqual([true, true, null, null, false]);
+    ticks('dsp', running.map(m => m + 120)); // its newest tick is two hours old: it stopped
+    expect(quiet(['DSP'])).toBeNull();
+    ticks('dsp', running.slice(1)); expect(quiet(['DSP'])).toBeNull(); // too few ticks
+    ticks('dsp', [23 * 60, ...Array.from({ length: 12 }, (_, i) => 110 - i * 10)]); expect(quiet(['DSP'])).toBeNull(); // away for 21 hours, then twelve quick ticks
+    ticks('dsp', Array.from({ length: 12 }, (_, i) => 110 - i * 10)); expect(quiet(['DSP'])).toBeNull(); // the same, with nothing left from before
+    ticks('dsp', running, null); expect(quiet(['DSP'])).toBeNull(); // ticks that measured nothing
+    // kpiOk stays true in the file of a loop that stopped
+    ticks('dsp', [60]);
+    expect([live.kpiOk('dsp', now - 2 * 3_600_000), live.kpiOk('dsp', now - 1_800_000)]).toEqual([true, null]);
   });
 
   test('the CLI door: eln case auto-resolve prints the counts per rule', () => {

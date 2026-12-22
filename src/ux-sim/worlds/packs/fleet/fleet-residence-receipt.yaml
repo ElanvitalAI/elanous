@@ -1,0 +1,7 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: FLEET-RESIDENCE-RECEIPT
+    module: src/ux-sim/sim-world/fleet/fleet-residence-receipt.ts
+  - id: FLEET-RESIDENCE-UNKNOWN-HOME
+    module: src/ux-sim/sim-world/fleet/fleet-residence-receipt.ts

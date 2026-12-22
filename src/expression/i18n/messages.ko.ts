@@ -3,6 +3,14 @@
 import type { Messages } from './types.js';
 
 export const messagesKo: Messages = {
+  browserConditionalAccess: '회사 정책이 이 브라우저나 기기를 막았습니다. 승인된 프로필을 쓰거나 관리자에게 문의한 뒤 Done을 누르세요.',
+  capsuleStop: 'Stop',
+  capsuleStopping: 'Stopping…',
+  capsuleStopped: 'Stopped',
+  capsuleFinished: 'Finished',
+  capsulePending: 'Stop pending — retry to check',
+  capsuleRefused: 'Stop refused',
+  capsuleFailed: 'Could not stop — retry',
   // Action labels
   ok: '확인',
   cancel: '취소',

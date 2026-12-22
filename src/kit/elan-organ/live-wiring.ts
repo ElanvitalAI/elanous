@@ -164,7 +164,7 @@ export function captainFleetOpen(parts: import('../../worker/assign.js').DoorPar
         const h = await start();
         if ('refused' in h) { busy = h.busy === true; permanent = h.permanent === true; return { ok: false, detail: h.refused }; }
         handle = h;
-        return { ok: true, model: brain.model, host: h.host === undefined ? host : h.host, worker: `elan:${h.elan}`, detail: `${brain.route} (${brain.channel}) → ${brain.model}` };
+        return { ok: true, model: brain.model, host: h.host === undefined ? host : h.host, worker: h.body ?? `elan:${h.elan}`, detail: `${brain.route} (${brain.channel}) → ${brain.model}` };
       } },
     });
     if (!r.ok || !handle) return { refused: r.ok ? 'the door answered no Elan' : `${r.why}: ${r.detail}`, ...(busy ? { busy: true } : {}), ...(permanent ? { permanent: true } : {}) };
@@ -172,7 +172,7 @@ export function captainFleetOpen(parts: import('../../worker/assign.js').DoorPar
   };
 }
 
-export async function liveOrganDeps(spec: OrganSpec, stateRoot: string, opts: { readonly cwd?: string; readonly print?: (line: string) => void } = {}): Promise<LiveOrganDeps> {
+export async function liveOrganDeps(spec: OrganSpec, stateRoot: string, opts: { readonly cwd?: string; readonly print?: (line: string) => void; readonly unionMembers?: import('./union-members.js').UnionMemberPorts } = {}): Promise<LiveOrganDeps> {
   const { goalCell, liveAssignParts } = await import('../../worker/assign.js');
   const { foldLeases, releaseLease } = await import('../../nexus/cell-writer-lease.js');
   const { openTemplateElan } = await import('../../loop-agent/v5/elan-template-run.js');
@@ -266,7 +266,8 @@ export async function liveOrganDeps(spec: OrganSpec, stateRoot: string, opts: { 
       },
     },
     autopsy: reason => memberAutopsy(stateRoot, reason),
-    start: templateElanStart(openTemplateElan, owner, opts.cwd, log),
+    start: opts.unionMembers ? (await import('./union-members.js')).unionMemberStart(opts.unionMembers) : await (await import('./captain-code.js')).liveCaptainCodeStart(
+      templateElanStart(openTemplateElan, owner, opts.cwd, log), opts.cwd ?? process.cwd(), host),
     brainOf: (need) => elanBrain({ member: need.brain ?? null, template: need.template ? brainOfTemplate(need.template) : null, agent: need.template ?? spec.id }, voice, routes, families, new Set(), chooser),
     brainReport: (brain, result) => {
       const c = door.policy().policy ? catalogCandidate(door.policy().policy!, brain.route) : null;

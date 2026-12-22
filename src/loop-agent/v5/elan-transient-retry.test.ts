@@ -51,7 +51,11 @@ async function run(results: { ok: boolean; summary: string }[], opts: { organBud
   const deps: ElanDeps = {
     template, fleet: createWorkerFleet({ store, policy: loadWorkerFleetPolicy(), drivers: [driver] }),
     worldGuide: null,
-    minimalWorld: () => ({ ...minimalWorld({ stateRoot: join(dir, 'state'), localOrgan: 'subagent', cwd: join(dir, 'repo'), universe: 'sim', envKeep: ['PATH'] }), locations: { repo: join(dir, 'repo'), train: 'sim-train', gate: 'sim-gate' } }),
+    minimalWorld: () => ({
+      ...minimalWorld({ stateRoot: join(dir, 'state'), localOrgan: 'subagent', cwd: join(dir, 'repo'), universe: 'sim', envKeep: ['PATH'] }),
+      host: { hostname: 'sim-host', totalRamMb: 65_536, freeRamMb: 65_536, cpus: 16, load1: 0 },
+      locations: { repo: join(dir, 'repo'), train: 'sim-train', gate: 'sim-gate' },
+    }),
     memoryPort: () => null, secrets: () => null, skills: () => null, env: { PATH: '/bin' }, now,
     sleep: async ms => { if (opts.stopOnRetry && logs.some(l => l.event === 'elan.organ.retry')) handleForStop?.stop('test stop'); clock += ms; await new Promise(r => setTimeout(r, 1)); },
     ledger: () => ledger,

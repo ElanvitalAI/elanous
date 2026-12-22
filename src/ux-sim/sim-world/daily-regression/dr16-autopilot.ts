@@ -1,4 +1,4 @@
-// DR16 · SESSION-AUTOPILOT — a coordinator session starts in autopilot with no goal, a person's «자율주행 꺼/시작»
+// DR16 · SESSION-AUTOPILOT — a coordinator session starts with autopilot off and no goal, a person's «자율주행 꺼/시작»
 // (fake model → autopilot_set tool call) flips the persisted state, an explicit hold pauses it, and a publish-verified
 // release sets NO goal (NO-RELEASE-GOAL · CEO 11-27). AUTOPILOT-DYNAMIC-GOAL-FEED: no goal → crown mail → goal swap →
 // 3 duplicate ticks (one block) → crown closes → no goal; 10 ordinary mails never move the goal. Universe-local files only.
@@ -8,7 +8,7 @@ import type { DailyRegressionScenario } from './scenarios.js';
 
 export const dr16: DailyRegressionScenario = {
   id: 'DR16', prs: [],
-  title: 'session autopilot: coordinator default ON (no volume stop) · tool on/off · human takeover + 10 min resume · no release goal · goal feed',
+  title: 'session autopilot: coordinator default OFF (no volume stop) · tool on/off · human takeover + 10 min resume · no release goal · goal feed',
   async run(ctx) {
     const failures: string[] = [];
     const eq = (label: string, actual: unknown, expected: unknown) => {
@@ -28,7 +28,10 @@ export const dr16: DailyRegressionScenario = {
       raiseDecision: (card) => { cards.push(card.title); return 'D-1'; }, postProgress: () => {} });
     pilot.refresh();
     eq('coordinator default goal', pilot.state().goal, undefined);
-    eq('coordinator default on', pilot.state().on, true);
+    eq('coordinator default off', pilot.state().on, false);
+    eq('default off persisted', readAutopilotState(file)?.on, false);
+    eq('default off → no wake', pilot.turnEnded({ selfInitiated: true, failed: false }), { arm: null });
+    eq('explicit start', pilot.set({ on: true }, 'slash').ok, true);
     eq('turn end arms a wake', pilot.turnEnded({ selfInitiated: true, failed: false })?.arm?.delayMs, 30 * 60_000);
     // A person: «자율주행 꺼» → the (fake) model emits autopilot_set({on:false}).
     await dispatchAutopilotTool('autopilot_set', { on: false }, { cwd: ctx.universeRoot, file, now: () => t });
@@ -47,7 +50,7 @@ export const dr16: DailyRegressionScenario = {
     pilot.tick();
     eq('release published → no goal', pilot.state().goal, undefined);
     eq('release published → no 🚗 line', lines.filter((l) => l.startsWith('🚗 목표')), []);
-    eq('events', events.filter((e) => ['on', 'off', 'pause', 'resume', 'goal-rolled', 'goal-derived'].includes(e)), ['on', 'pause', 'resume']); // pause = explicit hold
+    eq('events', events.filter((e) => ['on', 'off', 'pause', 'resume', 'goal-rolled', 'goal-derived'].includes(e)), ['off', 'on', 'pause', 'resume']); // pause = explicit hold
     eq('cards', cards, []);
     ctx.note('dr16-run', { goal: pilot.state().goal, events: events.length });
     // ── AUTOPILOT-DYNAMIC-GOAL-FEED: a fresh coordinator seat in the same universe ──
@@ -57,6 +60,7 @@ export const dr16: DailyRegressionScenario = {
     const seat = createAutopilot({ file: feedFile, now: () => t, coordinator: true,
       log: (e, d) => { if (e === 'goal-derived') derived.push(d); }, raiseDecision: () => 'D-2', postProgress: () => {} });
     seat.refresh();
+    eq('feed: explicit start', seat.set({ on: true }, 'slash').ok, true);
     eq('feed: no goal at start', seat.state().goal, undefined);
     for (let i = 0; i < 10; i += 1) seat.observeMail([{ msgId: 300 + i, crownDirective: null, text: `[from TC · request]\nmsg:${300 + i} · 리뷰 부탁 ${i}` }]);
     eq('feed: 10 ordinary mails → goal unchanged', seat.state().goal, undefined);

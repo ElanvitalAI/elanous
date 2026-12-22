@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-COEVO-BROWSER-SCREEN-HANDOFF-LIVE-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21 COEVO-BROWSER-SCREEN-HANDOFF-LIVE",
+      "reason": "Two live bridge boundary events, ordered device actions, durable screen ledger and safe human fallback."
+    }
+  }
+}

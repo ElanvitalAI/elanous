@@ -55,6 +55,7 @@ test('freshness diversion already handed to the repair lane bypasses the queue b
   const strikes: string[] = [];
   w.deps.breaker = {
     blockedUntil: () => 0,
+    get: () => undefined,
     clear: () => {},
     strike: (subject: string) => { strikes.push(subject); throw new Error('diverted heads must not strike'); },
   } as unknown as NonNullable<ServeDeps['breaker']>;

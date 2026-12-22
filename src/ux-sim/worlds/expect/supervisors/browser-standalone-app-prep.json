@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-BROWSER-STANDALONE-APP-PREP-PROOF": {
+      "expect": "green",
+      "reason": "Real Bun build exports BrowserPane and writes a matching build-only receipt.",
+      "greenSince": "2026-12-21"
+    },
+    "supervisors/BROWSER-STANDALONE-APP-PREP-OCCUPIED": {
+      "expect": "green",
+      "reason": "Exclusive output reservation refuses a second writer without damaging the first.",
+      "greenSince": "2026-12-21"
+    },
+    "supervisors/BROWSER-STANDALONE-APP-PREP-MISSING-SOURCE": {
+      "expect": "green",
+      "reason": "A real missing-entry build failure removes owned partial output and emits no success receipt.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

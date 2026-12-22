@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/JUDGE-USES-HAND-PAD": {
+      "expect": "green",
+      "reason": "A proof runs on the gate fallback or on one fixed hand pad; a second, busy or unfit pad gets none.",
+      "greenSince": "2026-12-22 JUDGE-USES-HAND-PAD"
+    }
+  }
+}

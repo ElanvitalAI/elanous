@@ -1,5 +1,8 @@
 import { expect, test } from 'bun:test';
-import type { UserConfig } from '../../user-config.js';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { buildUserConfig, type UserConfig } from '../../user-config.js';
 import { buildPodConfigSnapshot } from './pod-config-snapshot.js';
 
 test('effective Pod config snapshot carries allowlisted settings with sources and excludes credentials', () => {
@@ -44,12 +47,18 @@ test('invalid blank Pod child provider is not carried into the snapshot', () => 
 
 test('runtime overrides produce one canonical snapshot regardless of host key placement', () => {
   const runtime = { steps: ['codex-rotate'], overage: 'stop' as const, worktreeAddTimeoutSec: 1200 };
-  const withoutRuntimeKeys = buildPodConfigSnapshot({ llm: { provider: 'codex' }, harness: { authorGrade: 'lite' } } as UserConfig, runtime);
-  const withRuntimeKeys = buildPodConfigSnapshot({
-    llm: { fallbackChain: ['grok'], zaiCodingPlan: { overage: 'balance' }, provider: 'codex' },
-    harness: { worktreeAddTimeoutSec: 900, authorGrade: 'lite' },
-  } as UserConfig, runtime);
-  expect(withoutRuntimeKeys.configJson).toBe(withRuntimeKeys.configJson);
-  expect(withoutRuntimeKeys.envelopeJson).toBe(withRuntimeKeys.envelopeJson);
-  expect(withoutRuntimeKeys.hash).toBe(withRuntimeKeys.hash);
+  const root = mkdtempSync(join(tmpdir(), 'pod-snapshot-config-'));
+  try {
+    const defaults = buildUserConfig(join(root, 'config.json'));
+    const host: UserConfig = { ...defaults, llm: { provider: 'openai-codex' }, harness: { authorGrade: 'lite' } };
+    const withoutRuntimeKeys = buildPodConfigSnapshot(host, runtime);
+    const withRuntimeKeys = buildPodConfigSnapshot({
+      ...host,
+      llm: { ...host.llm, fallbackChain: ['grok'], zaiCodingPlan: { overage: 'balance' } },
+      harness: { ...host.harness, worktreeAddTimeoutSec: 900 },
+    }, runtime);
+    expect(withoutRuntimeKeys.configJson).toBe(withRuntimeKeys.configJson);
+    expect(withoutRuntimeKeys.envelopeJson).toBe(withRuntimeKeys.envelopeJson);
+    expect(withoutRuntimeKeys.hash).toBe(withRuntimeKeys.hash);
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });

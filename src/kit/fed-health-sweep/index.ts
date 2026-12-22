@@ -747,46 +747,44 @@ interface StageClampRow {
   readonly stage: string;
   readonly expiresAt?: string;
   readonly setAt?: string;
+  readonly until?: string;
+  readonly at?: string;
 }
 
-/** Check ⑪: stale stage-clamp rows. */
+type StageClampDocument = StageClampRow[] | {
+  clamps?: StageClampRow[];
+  stages?: Record<string, Omit<StageClampRow, 'stage'>>;
+};
+
+function clampRows(doc: StageClampDocument | null): StageClampRow[] {
+  if (Array.isArray(doc)) return doc;
+  return [...(doc?.clamps ?? []), ...Object.entries(doc?.stages ?? {}).map(([stage, row]) => ({ ...row, stage }))];
+}
+
+function staleClamp(row: StageClampRow, nowMs: number, policy: FedHealthSweepPolicy): boolean {
+  const exp = msFromIsoOrNum(row.until ?? row.expiresAt);
+  const setAt = msFromIsoOrNum(row.at ?? row.setAt);
+  return (exp !== null && exp <= nowMs)
+    || (exp === null && setAt !== null && setAt <= nowMs - policy.stageClampTtlMin * 60_000);
+}
+
+/** Check ⑪: live res-organs arrays and legacy stage-clamp documents. */
 function checkStageClampStale(stateRoot: string, nowMs: number, policy: FedHealthSweepPolicy, liaison: LiaisonRouting): { summary: SweepCheckSummary; findings: SweepFinding[] } {
   const file = join(stateRoot, 'loop-agents', 'guardian', 'stage-clamp.json');
-  const probe = readJsonProbe<{ clamps?: StageClampRow[]; stages?: Record<string, { expiresAt?: string; at?: string }> }>(file);
+  const probe = readJsonProbe<StageClampDocument>(file);
   const findings: SweepFinding[] = probe.kind === 'error' ? [readErrorFinding('stage-clamp-stale', file, probe.error, liaison)] : [];
   const doc = probe.kind === 'ok' ? probe.data : null;
-  const staleBeforeMs = nowMs - policy.stageClampTtlMin * 60_000;
-  for (const row of doc?.clamps ?? []) {
-    const exp = msFromIsoOrNum(row.expiresAt);
-    const setAt = msFromIsoOrNum(row.setAt);
-    if ((exp !== null && exp <= nowMs) || (exp === null && setAt !== null && setAt <= staleBeforeMs)) {
-      findings.push({
-        checkId: 'stage-clamp-stale',
-        topic: CHECK_TOPIC['stage-clamp-stale'],
-        subject: row.stage,
-        severity: 'P1',
-        owner: resolveOwnerForCheck('stage-clamp-stale', liaison, 'COS'),
-        detail: `stale stage-clamp row for stage=${row.stage}`,
-        recoverable: true,
-        requiresHumanTailnetOnly: false,
-      });
-    }
-  }
-  for (const [stage, row] of Object.entries(doc?.stages ?? {})) {
-    const exp = msFromIsoOrNum(row.expiresAt);
-    const setAt = msFromIsoOrNum(row.at);
-    if ((exp !== null && exp <= nowMs) || (exp === null && setAt !== null && setAt <= staleBeforeMs)) {
-      findings.push({
-        checkId: 'stage-clamp-stale',
-        topic: CHECK_TOPIC['stage-clamp-stale'],
-        subject: stage,
-        severity: 'P1',
-        owner: resolveOwnerForCheck('stage-clamp-stale', liaison, 'COS'),
-        detail: `stale stage-clamp stage=${stage}`,
-        recoverable: true,
-        requiresHumanTailnetOnly: false,
-      });
-    }
+  for (const stage of new Set(clampRows(doc).filter(row => staleClamp(row, nowMs, policy)).map(row => row.stage))) {
+    findings.push({
+      checkId: 'stage-clamp-stale',
+      topic: CHECK_TOPIC['stage-clamp-stale'],
+      subject: stage,
+      severity: 'P1',
+      owner: resolveOwnerForCheck('stage-clamp-stale', liaison, 'COS'),
+      detail: `stale stage-clamp row for stage=${stage}`,
+      recoverable: true,
+      requiresHumanTailnetOnly: false,
+    });
   }
   return {
     findings,
@@ -955,10 +953,18 @@ export function recoverFederationHealth(
         actions.push({ at, actor, checkId: f.checkId, action: 'sanitize-host-baseline', target: f.subject, outcome: 'applied', detail: `sanitized baseline on ${f.subject}` });
       } else if (f.checkId === 'stage-clamp-stale') {
         const clampFile = join(stateRoot, 'loop-agents', 'guardian', 'stage-clamp.json');
-        const doc = readJsonSafe<{ clamps?: StageClampRow[]; stages?: Record<string, { expiresAt?: string; at?: string }> }>(clampFile) ?? {};
-        const nextClamps = (doc.clamps ?? []).filter(c => c.stage !== f.subject);
-        const nextStages = Object.fromEntries(Object.entries(doc.stages ?? {}).filter(([stage]) => stage !== f.subject));
-        writeJsonAtomic(clampFile, { ...doc, clamps: nextClamps, stages: nextStages, prunedAt: at, prunedBy: actor });
+        // Re-read at treatment time: a renewal after observation must survive.
+        // Parse errors fail into the existing recovery/handoff ledger; never replace them with {}.
+        const doc = JSON.parse(readFileSync(clampFile, 'utf8')) as StageClampDocument;
+        const remove = (row: StageClampRow) => row.stage === f.subject && staleClamp(row, nowMs, policy);
+        if (!clampRows(doc).some(remove)) continue;
+        const next = Array.isArray(doc) ? doc.filter(row => !remove(row)) : {
+          ...doc,
+          clamps: (doc.clamps ?? []).filter(row => !remove(row)),
+          stages: Object.fromEntries(Object.entries(doc.stages ?? {}).filter(([stage, row]) => !remove({ ...row, stage }))),
+          prunedAt: at, prunedBy: actor,
+        };
+        writeJsonAtomic(clampFile, next);
         actions.push({ at, actor, checkId: f.checkId, action: 'prune-stage-clamp', target: f.subject, outcome: 'applied', detail: `removed stale clamp for ${f.subject}` });
       }
     } catch (err) {

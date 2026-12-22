@@ -15,3 +15,4 @@ tests:
   - src/self-implement/elanous-tui-spawn-identity.test.ts
   - apps/pwa/src/components/shell/sidebar-nav-items.test.ts
   - apps/desktop/test/electron-builder-studio-mcp.test.ts
+  - src/kit/union-spec/union-spec-ratchet.test.ts

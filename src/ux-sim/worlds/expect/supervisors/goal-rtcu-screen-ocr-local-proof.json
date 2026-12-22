@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-RTCU-SCREEN-OCR-LOCAL-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Confident local screen text skips vision; uncertain, empty, missing and failed OCR falls back."
+    }
+  }
+}

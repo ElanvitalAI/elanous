@@ -4,12 +4,12 @@
 // port) over a minute-tick world. Only the outside is fake: the clock, the guardian's room, and the runner processes (a fleet of
 // pids that finish · die · hang · lose their host). Shipped kinds = graphs/policies/job-kinds.yaml.
 //   GATE-DESK-E1  orphan: the desk restarts while runners live → re-adopted by launchKey · launches = jobs (no duplicate)
-//   GATE-DESK-E2  runner dies / hangs → lost (pid gone · past timeout + grace, the hung pid killed) → re-submit once → cap
+//   GATE-DESK-E2  runner dies → automatic infra retry; hangs → lost (past timeout + grace, pid killed) → re-submit once → cap
 //   GATE-DESK-E3  double harvest: two butler instances on one snapshot → one sign (cell CAS) · one collect per requester
 //   GATE-DESK-E4  PR head moves while the scene runs → the old head's result is set aside · the new head is a new job
 //   GATE-DESK-E5  flood 200 · room 0 → 0 launches, the age grows · room back → never above room · never the HQ host
-//   GATE-DESK-E6  host drops mid-run → failed (infra) → re-submit → another host · the late result of the old try is dropped
-//   GATE-DESK-E7  partial failure → the rest done · failures re-submitted · a second failure is a case (fail-closed)
+//   GATE-DESK-E6  host drops mid-run → automatic infra retry on another host · the late result of the old try is dropped
+//   GATE-DESK-E7  partial verification failure → the rest done · failures re-submitted · a second failure is a case (fail-closed)
 //   GATE-DESK-E8  slow job + 10 fast requester ticks → reused 10 · launched 1 · status shows the running host
 //   GATE-DESK-E9  an hour of jobs → no live runner of a finished job · no lock / tmp file left · gc after keep_done_min → empty
 //   GATE-DESK-E10 the butler tick with 60 signable cells never waits: submits ≤ desk_submit_per_tick, the rest next tick
@@ -32,7 +32,7 @@ const T0 = Date.UTC(2026, 11, 1, 10, 0);
 const fail = (reason: string, diff: unknown): SimWorldScenarioOutcome => ({ ok: false, reason, diff: typeof diff === 'string' ? diff : JSON.stringify(diff) });
 const same = (reason: string, got: unknown, want: unknown): SimWorldScenarioOutcome | null => (JSON.stringify(got) === JSON.stringify(want) ? null : fail(reason, { got, want }));
 
-type Behaviour = { mins: number; end: 'done' | 'fail-infra' | 'die' | 'hang' | 'busy'; rc?: number };
+type Behaviour = { mins: number; end: 'done' | 'fail' | 'fail-infra' | 'die' | 'hang' | 'busy'; rc?: number };
 interface Runner { pid: number; key: string; attempt: number; host: string; until: number; b: Behaviour; dead: boolean; settled: boolean }
 
 /** The world: a real file ledger in a scratch dir, a fake clock, the guardian's room, a fleet of fake runner processes. */
@@ -43,8 +43,9 @@ export class DeskWorld {
   fleet = new Map<number, Runner>();
   nextPid = 4000;
   launches: Array<{ key: string; host: string; attempt: number }> = [];
+  infraRetries: string[] = [];
   peak = 0;
-  room: (lane: string) => readonly RoomHost[] = () => [{ host: 'vm1', free: 2 }, { host: 'vm2', free: 2 }];
+  room: (lane: string) => readonly RoomHost[] = () => [{ host: 'vm1', free: 2, tags: ['capability:userns'] }, { host: 'vm2', free: 2, tags: ['capability:userns'] }];
   constructor(public behave: (job: Job, n: number) => Behaviour, readonly runnerHost = 'hq0') { this.store = fileDeskStore(join(this.dir, 'gate-desk'), () => this.now); }
   /** A desk «restart»: a fresh store object over the same files (in-memory state gone · processes keep running). */
   restartDesk(): void { this.store = fileDeskStore(join(this.dir, 'gate-desk'), () => this.now); }
@@ -64,6 +65,7 @@ export class DeskWorld {
         return pid;
       },
     });
+    for (const retry of r.infraRequeued ?? []) this.infraRetries.push(this.store.read(retry.key)!.params.cell!);
     const live = [...this.fleet.values()].filter((x) => !x.dead && !x.settled).length;
     this.peak = Math.max(this.peak, live);
     return r;
@@ -76,6 +78,7 @@ export class DeskWorld {
       if (x.b.end === 'die') { x.dead = true; continue; }
       x.settled = true; x.dead = true; // the runner process exits after finishing
       if (x.b.end === 'busy') { requeueBusy(this.store, x.key, x.attempt, `host ${x.host} busy`, this.now); continue; }
+      if (x.b.end === 'fail') { finish(this.store, x.key, x.attempt, { rc: 1, why: 'verification failed', failed: true }, this.now); continue; }
       if (x.b.end === 'fail-infra') { finish(this.store, x.key, x.attempt, { rc: null, why: `infra ssh-lost @${x.host}`, failed: true }, this.now); continue; }
       finish(this.store, x.key, x.attempt, { rc: x.b.rc ?? 0, outTail: `ran on ${x.host}`, receiptPath: `receipts/${x.key}/receipt.json` }, this.now);
     }
@@ -154,8 +157,8 @@ async function e2DieHang(ctx: SimWorldScenarioContext): Promise<SimWorldScenario
       blockedMs += w.now - before; // the requester's collect/submit never advance the world clock (no wait)
     }
     const hung = [...w.fleet.values()].filter((x) => x.b.end === 'hang');
-    return same('E2 cases · hung pids killed · requester blocked', { cases, hungAlive: hung.filter((x) => !x.dead).length, blockedMs },
-      { cases: ['DIE:lost:1→again', 'DIE:done:2', 'HANG:lost:1→again', 'HANG:lost:2→cap'], hungAlive: 0, blockedMs: 0 }) ?? { ok: true };
+    return same('E2 cases · hung pids killed · requester blocked', { cases, infraRetries: w.infraRetries, hungAlive: hung.filter((x) => !x.dead).length, blockedMs },
+      { cases: ['DIE:done:2', 'HANG:lost:1→again', 'HANG:lost:2→cap'], infraRetries: ['DIE'], hungAlive: 0, blockedMs: 0 }) ?? { ok: true };
   } finally { w.cleanup(); }
 }
 
@@ -194,7 +197,7 @@ async function e5Flood(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOu
   const w = new DeskWorld(() => ({ mins: dur(ctx, 2, 5), end: 'done' }));
   try {
     let open = false;
-    w.room = () => (open ? [{ host: 'vm1', free: 1 }, { host: 'vm2', free: 1 }, { host: 'vm3', free: 1 }, { host: 'vm4', free: 1 }] : []);
+    w.room = () => (open ? [{ host: 'vm1', free: 1, tags: ['capability:userns'] }, { host: 'vm2', free: 1, tags: ['capability:userns'] }, { host: 'vm3', free: 1, tags: ['capability:userns'] }, { host: 'vm4', free: 1, tags: ['capability:userns'] }] : []);
     for (let i = 0; i < 200; i++) w.submit('JUDGE-BUTLER', 'e4-evidence', e4(`F-${i}`));
     let r = w.dispatch();
     for (let t = 0; t < 10; t++) { w.step(1); r = w.dispatch(); }
@@ -211,29 +214,29 @@ async function e6HostDrops(): Promise<SimWorldScenarioOutcome> {
   let h1Up = true;
   const w = new DeskWorld((job, n) => (n === 0 ? { mins: 2, end: 'fail-infra' } : { mins: 3, end: 'done' }));
   try {
-    w.room = () => (h1Up ? [{ host: 'vm1', free: 1 }] : [{ host: 'vm3', free: 1 }]);
+    w.room = () => (h1Up ? [{ host: 'vm1', free: 1, tags: ['capability:userns'] }] : [{ host: 'vm3', free: 1, tags: ['capability:userns'] }]);
     const port = deskPort(w);
-    port.submit('e4-evidence', e4('HD'));
+    const initial = port.submit('e4-evidence', e4('HD'));
     w.dispatch();
-    w.step(2); // the ssh to vm1 drops → failed (infra)
-    h1Up = false;
+    h1Up = false; // #43693: the desk retries the lost host automatically on the surviving host.
+    w.step(2);
     const first = port.collect();
-    const again = port.submit('e4-evidence', first[0]!.params);
+    const again = port.submit('e4-evidence', e4('HD'));
     w.dispatch(); w.step(1);
     // the late result of attempt 1 arrives now (a stale runner) — the ledger keeps attempt 2's run only
-    finish(w.store, first[0]!.key, 1, { rc: 0, outTail: 'late from vm1' }, w.now);
+    finish(w.store, initial.key, 1, { rc: 0, outTail: 'late from vm1' }, w.now);
     w.step(4);
     const j = w.jobs()[0]!;
-    return same('E6 retry host · late result dropped', { first: first.map((x) => `${x.status}:${x.result?.why}`), requeued: again.requeued, final: `${j.status}:${j.attempt}:${j.host}:${j.result?.outTail}` },
-      { first: ['failed:infra ssh-lost @vm1'], requeued: true, final: 'done:2:vm3:ran on vm3' }) ?? { ok: true };
+    return same('E6 retry host · late result dropped', { first: first.map((x) => `${x.status}:${x.result?.why}`), reused: again.reused, infraRetries: w.infraRetries, hosts: w.launches.map(l => l.host), final: `${j.status}:${j.attempt}:${j.host}:${j.result?.outTail}` },
+      { first: [], reused: true, infraRetries: ['HD'], hosts: ['vm1', 'vm3'], final: 'done:2:vm3:ran on vm3' }) ?? { ok: true };
   } finally { w.cleanup(); }
 }
 
 async function e7Partial(): Promise<SimWorldScenarioOutcome> {
   const failing = new Set(['P-1', 'P-3']);
-  const w = new DeskWorld((job, n) => (failing.has(job.params.cell!) && (job.params.cell === 'P-3' || n === 0) ? { mins: 2, end: 'fail-infra' } : { mins: 2, end: 'done' }));
+  const w = new DeskWorld((job, n) => (failing.has(job.params.cell!) && (job.params.cell === 'P-3' || n === 0) ? { mins: 2, end: 'fail' } : { mins: 2, end: 'done' }));
   try {
-    w.room = () => ['vm1', 'vm2', 'vm3', 'vm5', 'vm4'].map((host) => ({ host, free: 1 }));
+    w.room = () => ['vm1', 'vm2', 'vm3', 'vm5', 'vm4'].map((host) => ({ host, free: 1, tags: ['capability:userns'] }));
     const b = butlerWorld(w, 0);
     const port = deskPort(w);
     for (let i = 0; i < 5; i++) port.submit('e4-evidence', e4(`P-${i}`));

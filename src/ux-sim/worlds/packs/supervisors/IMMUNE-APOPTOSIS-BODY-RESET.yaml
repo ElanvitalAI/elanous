@@ -1,0 +1,9 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-IMMUNE-APOPTOSIS-BODY-RESET-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-IMMUNE-APOPTOSIS-BODY-RESET-PROOF.ts
+  - id: IMMUNE-APOPTOSIS-BODY-RESET-concurrent
+    module: src/ux-sim/sim-world/supervisors/GOAL-IMMUNE-APOPTOSIS-BODY-RESET-PROOF.ts
+  - id: IMMUNE-APOPTOSIS-BODY-RESET-failure
+    module: src/ux-sim/sim-world/supervisors/GOAL-IMMUNE-APOPTOSIS-BODY-RESET-PROOF.ts

@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SUBAGENT-SPREAD-OPEN": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "Nine code goals become four subagents over at least two hosts and two subscriptions, never more than two on either."
+    },
+    "fleet/SUBAGENT-SPREAD-CLOSED-BY-DEFAULT": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A missing ceiling row closes code writing instead of opening it."
+    },
+    "fleet/SUBAGENT-SPREAD-ONE-HOST": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "With one host, two subagents run and the rest wait with the reason named."
+    },
+    "fleet/SUBAGENT-SPREAD-ONE-SUBSCRIPTION": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "With one subscription, two subagents run and the rest wait with the reason named."
+    },
+    "fleet/SUBAGENT-SPREAD-ROOM-RETURNS": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A finished batch gives its places back to new code goals."
+    }
+  }
+}

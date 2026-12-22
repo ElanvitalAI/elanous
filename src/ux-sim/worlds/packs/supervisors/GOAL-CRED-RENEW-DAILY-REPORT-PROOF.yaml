@@ -1,0 +1,11 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-CRED-RENEW-DAILY-REPORT-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-CRED-RENEW-DAILY-REPORT-PROOF.ts
+  - id: GOAL-CRED-RENEW-DAILY-REPORT-PROOF-STALE
+    module: src/ux-sim/sim-world/supervisors/GOAL-CRED-RENEW-DAILY-REPORT-PROOF.ts
+  - id: GOAL-CRED-RENEW-DAILY-REPORT-PROOF-EMPTY
+    module: src/ux-sim/sim-world/supervisors/GOAL-CRED-RENEW-DAILY-REPORT-PROOF.ts
+  - id: GOAL-CRED-RENEW-DAILY-REPORT-PROOF-CORRUPT
+    module: src/ux-sim/sim-world/supervisors/GOAL-CRED-RENEW-DAILY-REPORT-PROOF.ts

@@ -1,0 +1,13 @@
+schema: 1
+world: worker
+scenarios:
+  - id: CAPSULE-BASE-SYNC-CONCURRENT
+    module: src/ux-sim/sim-world/worker/GOAL-CAPSULE-WORKTREE-BASE-SYNC-PROOF.ts
+  - id: GOAL-CAPSULE-WORKTREE-BASE-SYNC-PROOF
+    module: src/ux-sim/sim-world/worker/GOAL-CAPSULE-WORKTREE-BASE-SYNC-PROOF.ts
+  - id: CAPSULE-BASE-SYNC-TIMEOUT
+    module: src/ux-sim/sim-world/worker/GOAL-CAPSULE-WORKTREE-BASE-SYNC-PROOF.ts
+  - id: CAPSULE-BASE-SYNC-SHALLOW-REPAIR
+    module: src/ux-sim/sim-world/worker/GOAL-CAPSULE-WORKTREE-BASE-SYNC-PROOF.ts
+  - id: CAPSULE-BASE-HQ-PIN-MOVING-MAIN
+    module: src/ux-sim/sim-world/worker/GOAL-CAPSULE-WORKTREE-BASE-SYNC-PROOF.ts

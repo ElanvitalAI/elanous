@@ -21,8 +21,9 @@ loop:
   trigger:
     condition:
       predicate: { kind: state-changed, parts: [{ file: '{stateRoot}/stage-ledger/review.jsonl' }, { file: '{seatState}/RES/evidence/PREGATE-GREEN' }] }
-      cooldown_min: 1
-      max_wait_min: 5
+      # TRIGGER-CADENCE-FITS (12-22): one run takes 8.4 min (median) · 1/5 asked for 2 of the 6 tick slots and really ran every 60 min
+      cooldown_min: 15
+      max_wait_min: 15
       on_max_wait: fire
   goal:
     kind: file-mtime

@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import type { SimWorldScenarioContext } from '../types.js';
-import { simWorldScenarios } from './CLASS-PRACTICE-CARD-WAIT-HANG-FU.ts';
+import { simWorldScenarios } from './CLASS-PRACTICE-CARD-WAIT-HANG-FU.js';
 
 test('CLASS-PRACTICE-CARD-WAIT-HANG-FU: a no-window start never hangs the 3D step; a late window still gets the retry card and the success line', async () => {
   const events: string[] = [];

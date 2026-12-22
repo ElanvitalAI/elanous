@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FU-MAIN-E3F42D6500178E296C97": {
+      "expect": "green",
+      "reason": "Original notice is refused without intent; explicit informational intent allows the round trip and repeated failure identity remains pinned.",
+      "greenSince": "2026-12-22"
+    }
+  }
+}

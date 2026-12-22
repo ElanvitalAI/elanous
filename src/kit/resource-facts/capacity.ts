@@ -12,7 +12,8 @@
 // 세 얼굴: 관측 = `eln world facts get hosts.pregate` (the order) ⊕ `LAND_CHECK_HOSTS ordered=… skipped=…` · 판단 근거 = the
 //          guardian's host facts ⊕ the policy · 수복과 인계 = a stale or unmeasured fact falls back to priority order; a busy host is
 //          last, never the reason a route is empty.
-import { readFileSync, statfsSync } from 'node:fs';
+import { readFileSync, lstatSync, statfsSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
@@ -24,6 +25,8 @@ export interface CapacityPolicy {
   readonly minFreeCores: number; readonly maxLoadPerCpu: number; readonly maxFactAgeMin: number;
   /** free RAM (GB) below this = busy · 0 = not checked */
   readonly minMemAvailGb?: number;
+  /** BUSY-CORES-NOT-LOAD: a use reading over a shorter span than this is noise */
+  readonly cpuSpanMinSec?: number;
   /** LOCAL-FIRST-PLACEMENT: free cores added to a local (not paid) host's rank · 0 = no bonus */
   readonly localBonusCores?: number;
 }
@@ -40,7 +43,7 @@ export function parseCapacityPolicy(text: string): CapacityPolicy {
     if (typeof v !== 'number' || !Number.isFinite(v) || v < 0) throw new Error(`land-checks-remote policy: capacity.${k} must be a non-negative number`);
     return v;
   };
-  return { minFreeCores: n('min_free_cores'), maxLoadPerCpu: n('max_load_per_cpu'), maxFactAgeMin: n('max_fact_age_min'), minMemAvailGb: n('min_mem_avail_gb', true), localBonusCores: n('local_bonus_cores', true) };
+  return { minFreeCores: n('min_free_cores'), maxLoadPerCpu: n('max_load_per_cpu'), maxFactAgeMin: n('max_fact_age_min'), minMemAvailGb: n('min_mem_avail_gb', true), localBonusCores: n('local_bonus_cores', true), cpuSpanMinSec: n('cpu_span_min_sec', true) };
 }
 /** CAPACITY-OPS-VALUES: the fleet default with the ledger overlay (`eln ops-value set land-checks-remote.yaml#capacity.… `) · the
  *  per-host GUARDIAN knobs (cap-knobs.ts) still win for their host. */
@@ -123,6 +126,40 @@ export function capacityRouteOrder(facts: readonly CapacityFact[], pol: Capacity
   return [...room.map(r => r.host), ...unmeasured, ...busy.map(b => b.host)];
 }
 
+/** BUSY-CORES-NOT-LOAD: Linux's running totals since boot. A core waiting for the disk is not idle here: only the idle column is. */
+export interface CpuTicks { readonly total: number; readonly idle: number; readonly at: string }
+export const CPU_TICKS = `awk '/^cpu /{t=0; for(i=2;i<=9;i++) t+=$i; printf "%.0f %.0f\\n", t, $5; exit}' /proc/stat 2>/dev/null || true`;   // a Mac has no such file: the probe must still succeed
+export function cpuTicks(line: string | undefined, at: string): CpuTicks | null {
+  const m = /^(\d+) (\d+)$/u.exec((line ?? '').trim());
+  return m && Number(m[1]) >= Number(m[2]) && Number(m[1]) > 0 ? { total: Number(m[1]), idle: Number(m[2]), at } : null;
+}
+/** This machine's own totals · null = none (a Mac). The same awk line as the remote probe, so both count alike. */
+export function localCpuTicks(run: typeof spawnSync = spawnSync, at = new Date().toISOString()): CpuTicks | null {
+  return process.platform === 'linux' ? cpuTicks(String(run('sh', ['-c', CPU_TICKS], { encoding: 'utf8', timeout: 5_000 }).stdout ?? ''), at) : null;   // not-policy: a local file read
+}
+export function readTicks(v: unknown): CpuTicks | null {
+  const t = v as CpuTicks | null | undefined;
+  return t && typeof t === 'object' && Number.isFinite(t.total) && Number.isFinite(t.idle) && typeof t.at === 'string' ? t : null;
+}
+/** Pure: the cores in use between two readings · null = no answer (a reboot, too short a span, or one longer than a fact may live). */
+export function coresUsed(prev: CpuTicks | null, next: CpuTicks | null, ncpu: number | null, pol: CapacityPolicy): number | null {
+  if (!prev || !next || !ncpu) return null;
+  const total = next.total - prev.total, idle = next.idle - prev.idle, sec = (Date.parse(next.at) - Date.parse(prev.at)) / 1_000;
+  if (!(sec >= (pol.cpuSpanMinSec ?? 0) && sec <= pol.maxFactAgeMin * 60) || !(total > 0) || idle < 0 || idle > total) return null;
+  return Math.round((1 - idle / total) * ncpu * 100) / 100;   // not-policy: two decimals
+}
+
+/** Pure: what the host row keeps after a probe. No reading clears the old answer. Too short a span has no answer, and keeps the older
+ *  reading so the next probe has a full one. */
+export function cpuRow(prev: { cpuUsed?: number | null; cpuTicks?: CpuTicks | null } | null, ticks: CpuTicks | null | undefined, ncpu: number | null, pol: CapacityPolicy | null):
+  { cpuUsed: number | null; cpuTicks: CpuTicks | null } | null {
+  const old = prev?.cpuTicks ?? null;
+  if (!ticks || !pol) return old || prev?.cpuUsed != null ? { cpuUsed: null, cpuTicks: null } : null;
+  const sec = old ? (Date.parse(ticks.at) - Date.parse(old.at)) / 1_000 : Infinity;
+  if (old && sec >= 0 && sec < (pol.cpuSpanMinSec ?? 0)) return { cpuUsed: null, cpuTicks: old };
+  return { cpuUsed: coresUsed(old, ticks, ncpu, pol), cpuTicks: ticks };
+}
+
 /** Parse the available 1K blocks from df into MiB; invalid measurements fail closed. */
 export function parseDiskFreeKb(value: string | undefined): number | null {
   if (!value || !/^\d+$/.test(value.trim())) return null;
@@ -134,9 +171,23 @@ export function validDiskFreeMb(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0;
 }
 
-export function localDiskFreeMb(): number | null {
-  try { const fs = statfsSync(homedir()); return fs.bavail * fs.bsize / 1024 ** 2; } catch { return null; }
+/** Where work writes. Fleet batches may sit on a disk of their own (12-22: a host read 70 GB free on its home disk while the disk under
+ *  `fleet-work` was full, so placement chose it and every launch died with ENOSPC). The host has the space of the fuller one.
+ *  A folder that is not there is skipped. One that is there and cannot be read makes the whole answer unknown, never the other disk's space. */
+const WORK_DIRS = ['', '/fleet-work'] as const;
+export function localDiskFreeMb(home = homedir(), free: (path: string) => number = p => { const fs = statfsSync(p); return fs.bavail * fs.bsize / 1024 ** 2; }): number | null {
+  const read: number[] = [];
+  for (const d of WORK_DIRS) {
+    try { read.push(free(home + d)); } catch {
+      let there = true;   // a link whose disk is not mounted is there too
+      try { lstatSync(home + d); } catch (e) { there = (e as NodeJS.ErrnoException).code !== 'ENOENT'; }
+      if (there) return null;
+    }
+  }
+  return read.length ? Math.min(...read) : null;
 }
+/** One shell line: free KB of the fuller disk under the work folders · empty = unread. */
+export const DISK_FREE_KB = `for d in ${WORK_DIRS.map(d => `"$HOME${d}"`).join(' ')}; do [ -e "$d" ] || [ -L "$d" ] || continue; k=$(df -Pk "$d" 2>/dev/null | awk 'NR==2 {print $4}'); echo "\${k:--1}"; done | sort -n | awk 'NR==1 && $1>=0'`;
 
 /** One shell line → free RAM in KB (Linux MemAvailable · macOS (free + inactive + speculative) × page size) · empty = unread. */
 export const MEM_AVAIL_KB = `awk '/^MemAvailable:/{print $2; exit}' /proc/meminfo 2>/dev/null || vm_stat 2>/dev/null | awk '/page size of/{ps=$8} /Pages free|Pages inactive|Pages speculative/{gsub(/\\./,"",$NF); n+=$NF} END{if(n) printf "%d\\n", n*ps/1024}'`;

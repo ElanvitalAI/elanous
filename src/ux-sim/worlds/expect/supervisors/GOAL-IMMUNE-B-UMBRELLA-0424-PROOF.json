@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-IMMUNE-B-UMBRELLA-0424-PROOF": {
+      "expect": "green",
+      "reason": "Real inbox routing deduplicates HEAL and BRD handoffs; the existing HEAL replay verifies successful and failed repairs.",
+      "greenSince": "2026-12-21 IMMUNE-B-UMBRELLA-0424"
+    }
+  }
+}

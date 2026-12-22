@@ -2,7 +2,7 @@
 import { readFileSync } from 'node:fs';
 import { parse } from 'yaml';
 import { clampOpsNumber, withOpsValues } from '../ops-values/reader.js';
-import { capabilityView } from './capability.js';
+import { healBundleView } from './capability.js';
 import { loadReadinessContract } from './contract.js';
 import type { HostFact } from '../resource-facts/types.js';
 
@@ -26,17 +26,14 @@ export interface CapabilityGap {
 }
 /** Missing/stale/failed evidence never becomes capacity. Pending probes are not promised abilities. */
 export function capabilityGaps(h: HostFact, now: number, policy: GapPolicy): CapabilityGap[] {
-  const view = capabilityView(h, now);
+  const contract = loadReadinessContract();
+  const view = healBundleView(h, now, contract);
   const out: CapabilityGap[] = [];
-  for (const [bundle, b] of loadReadinessContract().bundles ?? []) {
+  for (const [bundle, b] of contract.bundles ?? []) {
     const grants = b.roles.filter(role => view.grants.includes(role));
-    if (!b.enforced || !grants.length || view.bundles.includes(bundle)) continue;
-    const missing = (ids: string[]) => ids.filter(id => !view.capabilities.includes(id));
-    let ids = missing(b.requires);
-    const alt = missing(b.alternative);
-    if (b.alternative.length && alt.length < ids.length) ids = alt;
-    if (b.maxRepoLagH !== undefined && !((h.readiness?.repoLagH ?? Infinity) <= b.maxRepoLagH)
-      && !ids.includes('repo_fresh')) ids.push('repo_fresh');
+    const paths = view.gaps.get(bundle);
+    if (!grants.length || !paths?.length) continue;
+    const ids = paths.reduce((best, path) => path.length < best.length ? path : best);
     const recipes = Object.entries(policy.recipes).flatMap(([id, r]) => {
       const checks = ids.filter(check => r.checks.includes(check));
       return checks.length ? [{ id, checks, eta_min: r.eta_min, next: r.next }] : [];
@@ -52,7 +49,7 @@ export async function handoffGaps(root: string, host: string, gaps: CapabilityGa
   const { recordFailure, failures, closeFailure } = await import('../failure-inbox/index.js');
   const message = (bundle: string) => `Capability gap ${host}/${bundle}: restore granted abilities and remeasure.`;
   for (const gap of gaps) recordFailure(message(gap.bundle),
-    { kind: 'host', ref: 'fleet-capacity', by: 'HEAL', evidence: JSON.stringify(gap) }, root, now);
+    { kind: 'host', ref: 'fleet-capacity', by: 'HEAL', evidence: JSON.stringify(gap) }, root, now, 'observe');
   for (const row of failures(root)) {
     if (row.closed !== undefined || row.by !== 'HEAL' || row.ref !== 'fleet-capacity') continue;
     const bundle = restored.find(id => row.line === message(id));

@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { createScreenChatGate, type ScreenChatEvent } from '../../../../apps/pwa/src/lib/chat-screen-gate';
+import { createScreenChatGate, submitDictatedScreenTask, type ScreenChatEvent } from '../../../../apps/pwa/src/lib/chat-screen-gate';
 import { createComputerUseProvider } from '../../../graph-runner/capability-providers/computer-use';
 import { runOutputFirstCard } from '../../../rtcu/output-first-card';
 import { fakeBrain } from '../graph/rtcu-capability-adapter';
@@ -34,13 +34,13 @@ test.each([1, 2])('RTCU-VOICE-ADDRESSEE-GATE-LIVE seed %i', async seed => {
     const heard = gate.hearVoice({ local: true, transcript });
     expect(heard.state).toBe('transcript');
     if (heard.state !== 'transcript') throw new Error('missing transcript');
-    return gate.submit({ text: heard.text, via: 'voice' });
+    return submitDictatedScreenTask(gate, heard.text, '');
   }
   // Both meeting speech and unaddressed imperative text must execute nothing.
   const meeting = seed === 1 ? '회의에서 Notes: open the report 라고 했어' : 'She said Elanous, Notes: open the report';
   // Speech without the wake word executes nothing and says nothing (no event, no card).
   for (const heard of [meeting, 'Notes: open the report']) {
-    expect((await speak(heard)).state).toBe('ignored');
+    expect(await speak(heard)).toBe(false);
     expect(events).toEqual([]);
     expect(runs).toBe(0);
     expect(executed).toEqual([]);
@@ -53,7 +53,10 @@ test.each([1, 2])('RTCU-VOICE-ADDRESSEE-GATE-LIVE seed %i', async seed => {
   expect(cards()[0]?.blocked?.humanAction).toBe('Say “Elanous, App: task” with the app you want to use.');
   events.length = 0;
   const command = seed === 1 ? 'Elanous, Notes: open the report' : '엘라누스, Notes: 보고서 열어줘';
-  await speak(command);
+  // Existing composer drafts must remain editable, even for a clear voice command.
+  expect(await submitDictatedScreenTask(gate, command, 'unfinished draft')).toBe(false);
+  expect(runs).toBe(0);
+  expect(await speak(command)).toBe(true);
   expect(runs).toBe(1);
   expect(executed).toEqual(['click 12 34']);
   expect(cards()).toHaveLength(1);

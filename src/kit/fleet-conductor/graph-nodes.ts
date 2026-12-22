@@ -1,3 +1,11 @@
+import { chooseVersion, installedVersions, recordVersionWork, trialFault, versionState, watchVersion, type InstalledVersions, type PlacementVersion, type VersionWatch } from '../../worker/fleet-placement-version.js';
+import { workLimitsEnv } from '../../worker/work-limits.js';
+import { scheduled, codeSubagentLoad, codeSubagentsOut, schedulerRank, schedulerCapacity, escalation, promotionOf, promotedText, contentFailure, schedulerKpi, type SchedulerInput, type PlacementReceipt, type SchedulerUsage } from './subagent-scheduler.js';
+import { approvalWait } from '../../agent-mission/approval-wait.js';
+import type { MissionBodyTry } from '../../agent-mission/mission-out.js';
+import { leaseReply, leaseScript, oldBodyUnconfirmed, renewLeases } from './body-lease.js';
+import { alreadyOnMain, evidenceClose, evidenceCloseInstruction, harvestOutcomes, noChange, updateShippedOutcome } from './harvest-outcomes.js';
+import { bodiesOf, fleetInflight, liveFleetSlots, type FleetStageCap } from '../stage-slots/live.js';
 import { costOrder } from "../flow-council/cost-order.js";
 // FLEET-CONDUCTOR-AS-ELAN (0.4.5 P0 · 대표 12-04 «지휘자를 엘란으로») — node bodies of the `fleet-conductor` graph
 // (graphs/triggers/fleet-conductor.yaml · owner loop:dsp@1 · ticks under the trigger registry · live by default, no shadow).
@@ -26,7 +34,7 @@ import { costOrder } from "../flow-council/cost-order.js";
 //          the envelopes ⊕ the pregate receipts / 수복과 인계 = a held lock → busy (no second conductor) · host down → next host ·
 //          an unknown failure → a card · a moved head → pregate again.
 import { admitRepairs, publishRepair, repairKey as mainRepairKey, repairCap, repairIo, type Repair } from '../../land-graph/train/repair-pr.js';
-import { fleetBatchCap, gatePlacement, type Candidate as PlacementCandidate } from '../gate-desk/placement.js';
+import { fleetBatchCap, fleetResourceRoom, gatePlacement, placementPolicy, unsettled, type PlacementBody, type PlacementRoom, type RunningBody, type Candidate as PlacementCandidate } from '../gate-desk/placement.js';
 import { verdicts, type Park, type Verdict } from '../pr-aging/lead-verdict.js';
 import { reportMission } from '../../land-graph/train/known-tests.js';
 import { sceneAuthorId } from '../elan-organ/scene-author-id.js';
@@ -43,62 +51,80 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { appendRunLedgerEntry, loadRunLedger, runLedgerDir } from '../../self-implement/run-ledger.js';
 import { batchYield } from '../../self-implement/scaffold-pr-filter.js';
 import { captureCurrentUniverse, loadRemoteUniversePolicy } from '../../worker/remote-universe.js';
-import { gatewayInput, stillAuthorized, type GatewayRepair } from './spot-repair.js';
+import { gatewayInput, gatewayMission, stillAuthorized, type GatewayRepair } from './spot-repair.js';
 import { gatewayHost, gitText, hqGateway } from '../compute-grant/spot-hq.js';
 import { harvestGateway } from './spot-harvest.js';
-import { fleetBatchScript } from './remote-fleet-batch.js';
+import { bodyUniverse, fleetBatchScript, fleetVersionCommand } from './remote-fleet-batch.js';
+import { BODY_ENVIRONMENT_GUARD, bodyGate, dispatchRefusal, environmentErrors } from './body-environment.js';
 import { capsuleProvenance } from '../../worker/fleet-capsule-brain.js';
-import { accountPinFor, ACP_HQ_RELAY, liveCapsuleDraw, type CapsuleBrain } from './account-pin.js';
+import { catalogCandidate, liveBrainDoor, loadBrainDoorPolicy, overPace, thisHost } from '../brain-door/index.js';
+import { capsuleReady } from '../brain-door/capsule-ready.js';
+import { keyReady, liveRelayBackends, missionAgentProbe, missionAgentVerdict, missionBrainFor, type MissionAsk, type MissionBodies, type MissionBrain } from './mission-brain.js';
+import { brainKey, accountPinFor, ACP_HQ_RELAY, type BrainSpread, type CapsuleBrain, type CapsulePin } from './account-pin.js';
 import { readBatchOutcome, readBatchScript } from './batch-read.js';
 import type { PregateRow } from './pregate-ledger.js';
 import { fileURLToPath } from 'node:url';
 import { parse as parseYaml } from 'yaml';
 import { opsNumber, withOpsValuesText } from '../ops-values/reader.js';
+import { relayLaunchEnv } from '../../worker/subagent-relay-live.js';
+import { wrapLaunchEnv } from '../../worker/body-wrap.js';
+import { noticeNarrowingExpiries } from '../ops-values/expiry-notice.js';
 import { dispatchPath, executionYield, preferredExecution, type ExecutionBatch, type ExecutionPath, type HostClass } from './execution-yield.js';
 import { hostCostClass } from '../resource-facts/cost-class.js';
-import { missionPad } from './mission-pad.js';
-import { relayPreparationFor, type MissionDoor, type MissionDoorDecision, type MissionLaunch, type RelayPreparation } from './mission-door.js';
+import { subagentPadRefusal } from './subagent-pad.js';
+import { bodyOpen, missionPad } from './mission-pad.js';
+import { missionPathEnv } from './mission-path.js';
+import { relayLeaseLive, relayPreparationFor, type MissionDoor, type MissionDoorDecision, type MissionLaunch, type RelayLeaseRow, type RelayPreparation } from './mission-door.js';
 import { fleetBoards } from './release-line.js';
 import { classifyPregateRed, readPregateRed } from './pregate-red.js';
 import { readTar } from '../../land-graph/autofix.js';
 import { findSameHeadPregateReceipt, pregateLaneDir } from '../receipt/index.js';
 import { workerMarket } from '../resource-facts/spot-fact.js';
 import { repairStage } from './repair-stage.js';
+import { goalFactReader, liveGoalFactPorts, type GoalFactPorts } from './goal-facts.js';
+import { predecessorFiles, predecessorText, type PredecessorFiles } from './predecessor-files.js';
 import { proofRequestPath, waitingCells, repairDepth, repairKey, type SpotProofRequest } from './spot-proof.js';
 import { loadRepairCellPolicy, repairCellContract } from '../../land-graph/repair-cell.js';
 import type { ChecklistAddInput } from '../../release-loop/checklist.js';
 import { compareVersions } from '../../directives/version-at.js';
 import { graphRunPath } from '../../graph-runner/runner/state-store.js';
 import { spotDrain, spotSafety } from '../../worker/spot-park.js';
-import { checkpointPass, emptyCheckpointState, liveFetchCheckpoints, liveSeedResume, pruneCheckpoints, resumeFor, resumeGoalText, type CheckpointRow, type CheckpointState, type PulledRef } from './spot-checkpoint-hq.js';
+import { checkpointPass, checkpointRow, emptyCheckpointState, keepsCheckpoint, liveFetchCheckpoints, liveSeedResume, pruneCheckpoints, resumeFor, resumeGoalText, type CheckpointRow, type CheckpointState, type PulledRef } from './spot-checkpoint-hq.js';
 import { loadSpotCheckpointPolicy, spotCheckpointPolicyPath, type SpotCheckpointPolicy } from '../../worker/spot-checkpoint.js';
 import { hostPathAbsolute } from '../../worker/host-layout.js';
 import { contractDocumentBlock, contractFromDocument, type GoalContract } from '../goal-contract/index.js';
 import { coreContract, liveCellAdd, loadGoalSizePolicy, planCoreEdgeSplit, type CoreEdgeSplitPolicy, type EdgeCell } from './core-edge-split.js';
 import { supervise, type FleetDoors } from './fleet-lead.js';
 import { spawnElanousSync } from '../../instance/spawn-elanous.js';
-import { dispatchOrder, wavePaused } from '../director-catch/axes.js';
-import { bulkHeld, hostKey, installingHosts, launchCanary, launchIfOpen } from '../../worker/fleet-canary-ledger.js';
+import { waitedLong, wavePaused } from '../director-catch/axes.js';
+import { endedGatewayJobs, endedScript, noticeEndedBodies, type PlacedBody } from './body-ended.js';
+import { launchCanary, launchIfOpen } from '../../worker/fleet-canary-ledger.js';
+import { canaryPolicy } from '../pr-steward/fleet-canary.js';
 import { liveClaimFreezePolicy } from '../work-pull/claim-freeze-live.js';
 import { liveRepairRowFor, retireContractlessRepairRows } from './external-goal.js';
 import { droppedHeadOf, queueDropFile, queueDropReader } from '../../land-graph/train/queue-drop.js';
 import { appendHarvestRow, claimHarvest, harvestPaths, parseHarvestRoutePolicy, readEnvelope, writeEnvelope, type HarvestPaths, type HarvestRoutePolicy } from '../fleet-harvest-route/index.js';
 import { dispatchOverlap } from '../feature-overlap/inventory.js';
 import { fileBlocker } from '../../worker/fleet-file-lanes.js';
-import { claimHolds, fillHarvest, harvestVerdict, landedPrOf, lanePriority, loadMissionHarvestPolicy, missionInMainOf, missionTriesOf, openPrNumberOf, pendingLaneWrites, readMissionInbox, relaunchVerdict, type MissionHarvestPolicy, type MissionInMain, type MissionTry } from './mission-harvest.js';
+import { parseMissionResult, type MissionResult, claimHolds, fillHarvest, harvestVerdict, landedPrOf, lanePriority, loadMissionHarvestPolicy, missionInMainOf, missionTriesOf, openPrNumberOf, pendingLaneWrites, readMissionInbox, relaunchVerdict, type MissionHarvestPolicy, type MissionInMain, type MissionTry } from './mission-harvest.js';
 import { pushProposal } from './proposal-push.js';
 import { sweepProposals, type ProposalSweepPorts, type ProposalSweep, hqLaneHead, prePushHook, proposalComment, proposalGoalText, repairPushRight, type PushRight, type RepairPrFacts } from './foreign-pr.js';
 import { cellBusyWhy, claimsFromHistory, evidencePrNumbers, holdingPr, loadCellBusyPolicy, openPrCellMap, type CellBusyFacts, type CellBusyPolicy, type CellLease, type ClaimHistoryRow, type OpenPrLike } from '../cell-busy/index.js';
 import { liveCellLeases } from '../cell-busy/leases-live.js';
+import { builtScenes, mainSceneIds } from '../cell-busy/main-scenes.js';
 import { liftRosterRank, openPredecessors } from '../work-pull/roster-lift.js';
+import { carriedSplit, registerSplit } from './split-harvest.js';
+import { namedPrereqs, settlePrereq, type GoalPrereq } from './goal-prereq.js';
 import { batchSlots, loadFleetBatchPolicy, type BatchHost } from '../../worker/fleet-batch.js';
 import { enableWorktreeConfigShellLines } from '../../git-fs/worktree-config-shell.js';
 import {
-  admitBoardCells, boardCandidateEligible, boardCellWhy, ineligibleWhy, rosterRowCmp, CONTRACTLESS_CELL_REASON, NEEDS_CONTRACT_REASON, briefOf, capacityAskOf, featureWant, isRepairKind, kindOf, worldOf, mergeCapacityAsk, mixBatch, roomWhy, childResultOf, graphOpenedPrOf, fleetCheckoutScript, fleetMissionCheckoutScript, goalsWanted, mergeBoards, shellQuote, classifyEnvelope, infraFailureOf, repairPrOf, remoteHomePath, salvageRepairOf, fleetYield, evidenceDone, nextPregateHost, pregateRoom, pregateFactsFromResource, parseBatchOut, parseFleetConductorPolicyText, pickCandidates, sshArgvFor,
-  pregateVerdict, routeCandidate, shipBranchOf, cellContractOf, shipGoalText, verifyGoal, writeGoal, type BoardItem, type Candidate, type ChildResult, type FleetConductorPolicy, type Route, goalTextContract, inheritedContract
+  admitBoardCells, boardCandidateEligible, causeFirst, boardCellWhy, ineligibleWhy, rosterRowCmp, CONTRACTLESS_CELL_REASON, NEEDS_CONTRACT_REASON, briefOf, capacityAskOf, featureWant, isRepairKind, kindOf, worldOf, mergeCapacityAsk, mixBatch, roomWhy, childResultOf, graphOpenedPrOf, conflictMarkerFiles, fleetCheckoutScript, fleetMissionCheckoutScript, goalsWanted, mergeBoards, shellQuote, classifyEnvelope, infraFailureOf, repairPrOf, remoteHomePath, salvageRepairOf, fleetYield, fleetAbortRows, evidenceDone, nextPregateHost, pregateRoom, pregateFactsFromResource, parseBatchOut, parseFleetConductorPolicyText, pickCandidates, sshArgvFor,
+  pregateVerdict, routeCandidate, shipBranchOf, refusedShipment, cellContractOf, shipGoalText, verifyGoal, writeGoal, type BatchEnvelopeLite, type BoardItem, type Candidate, type ChildResult, type FleetConductorPolicy, type Route, goalTextContract, inheritedContract
 } from './index.js';
 
-export { accountPinFor, ACP_HQ_RELAY, liveCapsuleDraw, preemptiblePin, relayPin, type CapsuleBrain, type CapsuleDraw, type RelayPinFacts } from './account-pin.js';
+import { antigen, handoff, replacementGuard, stoppedDuring, type Replacement } from './dead-host.js';
+
+export { accountPinFor, ACP_HQ_RELAY, preemptiblePin, relayPin, type CapsuleBrain, type CapsulePin, type RelayPinFacts } from './account-pin.js';
 export { readBatchOutcome, readBatchScript } from './batch-read.js';
 export type { PregateRow, PregateState } from './pregate-ledger.js';
 
@@ -114,32 +140,55 @@ export const DEAD_BATCH_OUT = '{"plan":{"slots":{"slots":0}},"envelopes":[],"dea
 export const loadFleetConductorPolicy = (path = fleetConductorPolicyPath(), stateRoot?: string): FleetConductorPolicy => parseFleetConductorPolicyText(withOpsValuesText('fleet-conductor.yaml', readFileSync(path, 'utf8'), { stateRoot }));
 
 // ── ports (live = ssh · gh door · board CLI · authoring door · resource facts · msg store; sim = fakes) ─────────────
-export interface BatchGoalRow { readonly parent?: string; readonly id: string; readonly goal: string; readonly files: readonly string[]; readonly cellId?: string;
+export interface BatchGoalRow extends SchedulerInput { readonly parent?: string; readonly id: string; readonly goal: string; readonly files: readonly string[]; readonly cellId?: string;
   /** FLEET-DECOMPOSE-FLEET-FAILURES: the goal's spent attempts across the fleet → the host's goal-decompose size node */
   readonly pastFailures?: number;
   /** HARNESS-ASK-FLEET: an individually submitted `harness ask` goal keeps its caller's base · seat · correlation · run id */
   readonly base?: string; readonly seat?: string; readonly correlation?: string; readonly askRunId?: string;
   /** the open PR this goal repairs on its own branch (`eln fleet batch` goals file `pr`) */
-  readonly pr?: number; readonly gatewayRepair?: GatewayRepair }
+  readonly pr?: number; readonly gatewayRepair?: GatewayRepair;
+  /** the brain door's order for this host — the worker's supply ladder walks it instead of drawing its own */
+  readonly brains?: readonly string[] }
 /** One board read: the cells, or why they could not be read. */
 export type BoardRead = BoardItem[] | { readonly error: string };
 const boardError = (r: BoardRead): string | null => (Array.isArray(r) ? null : r.error);
 type MissionRead =
   | { status: 'running'; id?: string; lastReplyAt?: string }
-  | { status: 'done' | 'failed'; summary: string; /** the provider it ended on (`eln mission status` agent) */ agent?: string;
+  | { status: 'done' | 'failed'; id?: string; summary: string; /** the provider it ended on (`eln mission status` agent) */ agent?: string;
       /** MISSION-AUTO-HARVEST C2: the worker's body tries (structural · shape-checked) */ tried?: readonly MissionTry[] }
   | { unreachable: string };
 
 export interface ConductorPorts extends ProposalSweepPorts {
+  /** What the host has installed · null = could not be read (the batch then runs the host's current version, unpinned). */
+  installedVersions?(host: string, good: readonly string[], blocked: readonly string[], since: string): InstalledVersions | null;
+  /** LAND-REPAIR-CONFLICT-HANDOFF: files of a delivered repair head that still carry conflict markers · null = unknown. */
+  conflictMarkers?(pr: number, head: string): string[] | null;
+  schedulerUsage?(batch: string, goal: string): SchedulerUsage | null;
   openRepairs?(): Repair[];
   mergedOnMain?(pr: number): boolean;
+  /** Files a landed PR changed · null = not landed or unreadable. */
+  mergedFiles?(pr: number): string[] | null;
+  /** FLEET-GOAL-CARRIES-CELL: the failure inbox and the cell body a goal takes to its host. */
+  failureFacts?: GoalFactPorts['failureFacts'];
+  cellBodies?: GoalFactPorts['cellBodies'];
+  customerNames?: GoalFactPorts['customerNames'];
   fleetLead?: FleetDoors;
   authorCap?(now: number): number | null;
+  implementationCap?(now: number, ledger: Pick<Ledger, 'batches'>): number | FleetStageCap;
   authorSignal?(row: Record<string, unknown>): boolean;
+  resourceRoom?(host: string, inflight: number, body?: PlacementBody, bodies?: readonly RunningBody[]): PlacementRoom;
   missionAvailable?(host: string): MissionDoorDecision;
+  /** Can any fleet body start on this host now (capsule or mission bundle measured)? */
+  bodyDoor?(host: string): boolean;
   prepareRelayMission?(host: string): RelayPreparation;
-  launchMission?(host: string, batchId: string, goal: string, launch: MissionLaunch, repairPr: number | null, guard?: PushGuard | null, resume?: string, scoped?: BatchGoalRow): { ok: true; id?: string } | { ok: false; detail: string; notStarted?: true };
+  /** FLEET-MISSION-BRAIN-BY-PACE: the brain door's answer for one mission · absent = a world without the door */
+  missionBrain?(ask: MissionAsk, relay: MissionBodies['relay']): MissionBrain | { readonly wait: string };
+  /** the HQ relay door of a host whose native door is open */
+  relayDoor?(host: string): MissionDoorDecision;
+  launchMission?(host: string, batchId: string, goal: string, launch: MissionLaunch, repairPr: number | null, guard?: PushGuard | null, resume?: string, scoped?: BatchGoalRow, version?: PlacementVersion): { ok: true; id?: string } | { ok: false; detail: string; notStarted?: true };
   readMission?(host: string, batchId: string, missionId?: string): MissionRead;
+  /** the ids of the listed batches that ended on that host · null = no answer */
+  endedBodies?(host: string, rows: readonly PlacedBody[]): string | null;
   cancelMission?(host: string, batchId: string, missionId?: string): boolean;
   /** the boards to read: the working board, then the next `board.lookahead` scheduled boards (release line order) */
   boards(lookahead: number): string[] | { readonly error: string };
@@ -159,10 +208,12 @@ export interface ConductorPorts extends ProposalSweepPorts {
    *  boards this tick reads */
   crossStatus?(): ReadonlyMap<string, string> | undefined;
   boardSet(cell: string, version: string, done: string): boolean;
+  /** FLEET-GOAL-PREREQ-GATE: the cell's whole predecessor list (empty = none) */
+  boardPredecessors?(cell: string, version: string, predecessors: readonly string[]): boolean;
   /** one brain turn through the authoring door · null = no answer (the template brief is used) */
   brain(prompt: string): Promise<string | null>;
   /** eligible hosts for a resource-facts route purpose, in route order */
-  hosts(purpose: string, placement?: { candidates: PlacementCandidate[]; key: string }): string[];
+  hosts(purpose: string, placement?: { candidates: PlacementCandidate[]; key: string; body?: PlacementBody }): string[];
   proofAllowed?(host: string): boolean;
   /** CONDUCTOR-ROOM-FROM-SLOTS: the host facts `batchSlots` reads (cpus · load · RAM) · null = unmeasured (placement.batch_goals_unmeasured) */
   batchHost?(host: string): BatchHost | null;
@@ -171,17 +222,21 @@ export interface ConductorPorts extends ProposalSweepPorts {
   /** the account the llm-accounts route picks for a placement on this host · null = no pin (with why) · `env` = the brain env to
    *  launch with instead of the account pin (SPOT-IMPLEMENT-ROLE: a preemptible host runs the `placement.account.preemptible`
    *  provider — never a copied codex login) */
-  accountPin(host: string): { account: string | null; why: string; env?: Record<string, string>; brain?: CapsuleBrain };
-  /** FLEET-CAPSULE-MIX: a capsule's result on a mix-drawn brain → the host's brain door (a host without the key is held there after
+  accountPin(host: string, spread?: BrainSpread): CapsulePin;
+  /** FLEET-CAPSULE-MIX: a capsule's result on its brain → the host's brain door (a host without the key is held there after
    *  its first auth failure · a success clears it) · absent = not reported. */
   brainReport?(host: string, brain: CapsuleBrain, result: { readonly ok: true } | { readonly ok: false; readonly error: string }): void;
+  /** BRAIN-BY-NEEDS: did the brain get its goal done? Its measured success rate (no hold, no sign-in) · absent = not measured. */
+  brainWorked?(host: string, brain: CapsuleBrain, result: { readonly ok: true } | { readonly ok: false; readonly error: string }): void;
   /** THE placement port — today `eln fleet batch` on the host (its fleet checkout made first when missing); the fleet pool later */
   gateway?(host: string): boolean;
-  launch(host: string, batchId: string, goals: readonly BatchGoalRow[], env: Readonly<Record<string, string>>): { ok: boolean; detail: string; notStarted?: true };
+  launch(host: string, batchId: string, goals: readonly BatchGoalRow[], env: Readonly<Record<string, string>>, kind?: 'child-harness' | 'subagent', version?: PlacementVersion): { ok: boolean; detail: string; notStarted?: true };
   /** the batch result text · null = not finished yet (or unreachable this tick) · `{ died }` = no batch process and no result,
    *  only an error (e.g. «setsid: command not found» on macOS 12-04) — nothing ran */
   /** batch.out text · null = still running · `died` = no batch process and no output (FLEET-BATCH-LIVENESS: an empty batch.err no
    *  longer reads as running) · `unreachable` = the host did not answer (ssh failed) */
+  /** BODY-LEASE: rewrites the mark of these batches on `host` · batch id → its build obeys it · null = the host was not reached */
+  renewLeases?(host: string, batchIds: readonly string[], text: string): Map<string, boolean> | null;
   readBatch(host: string, batchId: string, gateway?: boolean): string | null | { readonly died: string } | { readonly unreachable: string };
   pregateStart(pr: number, host: string): { ok: boolean; detail: string };
   /** a finished pregate's exit code ⊕ last output line · null = still running */
@@ -197,6 +252,12 @@ export interface ConductorPorts extends ProposalSweepPorts {
   market?(host: string): ReturnType<typeof workerMarket> | undefined;
   /** SPOT-SHIP-VIA-HQ: the resource fact `preemptible` of a host (the guardian's spot row) · absent = no preemptible host here */
   preemptible?(host: string): boolean;
+  /** BODY-LEASE: the cloud says this host's machine ended after `since` */
+  machineEnded?(host: string, since: string): boolean;
+  /** CAPSULE-REMOTE-TYPECHECK: the readiness probe's last answer on «can this host run a type check» · undefined = never measured */
+  typecheckSlot?(host: string): boolean | undefined;
+  /** The readiness probe's last answer on «is this host logged in to GitHub» · undefined = never measured */
+  githubLogin?(host: string): boolean | undefined;
   /** SPOT-SHIP-VIA-HQ: fetch `branch` from the host's fleet checkout into HQ, push it (never forced) and open its draft PR (or find the
    *  open one) with HQ's own git remote and gh · absent = this world cannot ship (the goal is carded) */
   shipToHq?(input: { readonly host: string; readonly branch: string; readonly goalId: string; readonly title: string; readonly body: string;
@@ -228,7 +289,7 @@ export interface ConductorPorts extends ProposalSweepPorts {
   /** MISSION-AUTO-HARVEST: one line appended to a cell's evidence (the checklist door · never overwrites) · true = written */
   evidenceAdd?(version: string, cell: string, line: string): boolean;
   /** MISSION-AUTO-HARVEST C2: start an ended mission again on another provider on its host (`eln mission relaunch`) · the new id */
-  relaunchMission?(host: string, checkout: string, missionId: string, agent: string): { ok: true; id: string } | { ok: false; detail: string };
+  relaunchMission?(host: string, checkout: string, missionId: string, agent: string, version?: PlacementVersion): { ok: true; id: string } | { ok: false; detail: string };
   /** MISSION-AUTO-HARVEST C2: a provider failure fact for this host in the world ledger (the brain door's brain-observed row) */
   degrade?(host: string, provider: string, error: string): void;
   /** FLEET-SPOT-IDLE-LOST-BATCH: the graph run that holds the lock has ended (done · failed) — a node killed at its recipe bound never
@@ -239,7 +300,7 @@ export interface ConductorPorts extends ProposalSweepPorts {
   /** SPOT-WORK-CHECKPOINT-TO-HQ: fetch a host's checkpoint refs into HQ's store · absent = this world keeps no checkpoint */
   fetchCheckpoints?(host: string): { ok: true; refs: readonly PulledRef[] } | { ok: false; detail: string };
   /** SPOT-WORK-CHECKPOINT-TO-HQ: push a checkpoint commit from HQ's store into a host's fleet checkout · absent = no resume */
-  seedResume?(host: string, ck: CheckpointRow): { ok: true; ref: string } | { ok: false; detail: string };
+  seedResume?(host: string, ck: CheckpointRow): { ok: true; ref: string } | { ok: false; detail: string; broken?: true };
   /** SPOT-WORK-CHECKPOINT-TO-HQ: the host has a going-away fact now (guardian-spot-watch) · absent = none */
   goingAway?(host: string): boolean;
   drain?(host: string): ReturnType<typeof spotDrain>;
@@ -254,6 +315,8 @@ export interface ConductorPorts extends ProposalSweepPorts {
   /** MISSION-HARVEST-OPEN-PR-DEDUP: the same snapshot read strictly — throws when no snapshot can be read (never «none») · absent =
    *  openPrs is used (test worlds) */
   missionOpenPrs?(): readonly OpenPrLike[];
+  /** The green proof scenes origin/main has (kit/cell-busy/main-scenes) · absent / null = not read. */
+  mainScenes?(): ReadonlyMap<string, string> | null;
   /** CELL-CLAIM-BLOCKS-FLEET-PICK C2: cell id → its live writer lease (the instance's lease ledger) · absent / throws = not read. */
   cellLeases?(): ReadonlyMap<string, CellLease>;
   /** DSP-KPI-PICKABLE-HONEST: the open PRs from the snapshot ONLY when it was read (null = unread — never the empty fallback
@@ -264,6 +327,8 @@ export interface ConductorPorts extends ProposalSweepPorts {
   mergedPrs?(): ReadonlySet<number> | null;
 }
 export interface ConductorDeps {
+  readonly seatState?: string;
+  readonly verifyReplay?: (sha: string) => boolean;
   readonly now: Date;
   /** state home ({stateRoot}/loop-agents/fleet-conductor) */
   readonly dir: string;
@@ -283,6 +348,8 @@ export interface ConductorDeps {
   readonly cellBusy?: CellBusyPolicy;
   /** MISSION-AUTO-HARVEST: graphs/policies/mission-harvest.yaml · absent = no supervisor missions are adopted in this world */
   readonly missionHarvest?: MissionHarvestPolicy;
+  /** SUBAGENT-CODE-COUNT-CAP: code subagents that may still start in this tick · absent = no cap */
+  readonly codeSubagentRoom?: () => number;
 }
 
 // ── ledger ──────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -292,8 +359,11 @@ export interface ShipRow { host: string; branch: string; tries: number; pr?: num
   /** MISSION-AUTO-HARVEST: the supervisor mission's checkout (fetched from) · its seat · the open PR it is stacked on (→ a draft) ·
    *  MISSION-HARVEST-LANDED-BY-COMMIT: its goal when not the cell · the commit it ended on · its batch (the stranded report names them) */
   repo?: string; mission?: { seat: string; stackedOn?: number; goal?: string; head?: string; batch?: string; summaryFirstLine?: string; summaryNotices?: string[] } }
-export interface GoalRow {
+export interface GoalRow extends SchedulerInput {
+  replacement?: Replacement;
   missionAgent?: string;
+  /** FLEET-MISSION-BRAIN-BY-PACE: why the last place tick left this goal without a mission brain (cleared when it is placed) */
+  brainWait?: { at: string; host: string; why: string };
   triage?: Park[];
   verdicts?: Verdict[];
   mainRedLaunchedAt?: string;
@@ -310,10 +380,15 @@ export interface GoalRow {
   goal?: string; brain?: 'llm' | 'template'; batch?: string; host?: string; triedHosts: string[];
   askRunId?: string; askHost?: string; base?: string; seat?: string; correlation?: string; repairHead?: string;
   pr?: number | null; cls?: string; summary?: string; ship?: ShipRow;
+  /** The report «pr@head» was read and is not this goal's open work (ended, or at another head): harvest does not ask GitHub again.
+   *  A later try that reports another head of the same PR is a new question. */
+  unreadPrSettled?: string;
   /** DSP-KPI-PICKABLE-HONEST: the ended row this goal replaced (its cell was released: PR closed unmerged) */
   retaken?: { status: GoalStatus; pr: number | null; at: string };
   /** DSP-KPI-PICKABLE-HONEST: the ended rows this cell's goals replaced, newest first (board.retaken_history_max) */
   retakenHistory?: RetakenSummary[];
+  /** A lighter body could not deliver this goal: what stopped it, for the heavier body that continues it. */
+  promotion?: { readonly from: string; readonly to: string; readonly reason: string };
   /** SPOT-WORK-CHECKPOINT-TO-HQ: the checkpoint this goal's last placement resumed from (host lost mid-work) */
   resumedFrom?: { branch?: string; host: string; head: string; ref: string; at: string };
   /** FLEET-INFRA-FAILURE-NO-ATTEMPT: re-places after a host fault (never counted in `attempts`) · the revive's undo note */
@@ -352,17 +427,32 @@ export function dropGoalText(d: ConductorDeps, g: GoalRow, count: boolean): Cont
 }
 export function batchGoalFromRow(g: GoalRow, text: string, pr: number | null): BatchGoalRow {
   const files = Array.isArray(g.files) ? g.files.filter((f): f is string => typeof f === 'string' && f.trim() !== '') : [];
-  return { id: g.id, goal: text, files, ...(g.split ? { parent: g.split.parent } : {}), ...(g.askRunId ? {} : { cellId: g.id }),
+  return { id: g.id, goal: text + evidenceCloseInstruction(g), files, isolationTags: g.isolationTags, isolationLevel: g.isolationLevel, verb: g.verb, expectedMinutes: g.expectedMinutes, ...(g.split ? { parent: g.split.parent } : {}), ...(g.askRunId ? {} : { cellId: g.id }),
     ...(g.base !== undefined ? { base: g.base } : {}), ...(g.seat !== undefined ? { seat: g.seat } : {}),
     ...(g.correlation !== undefined ? { correlation: g.correlation } : {}), ...(g.askRunId ? { askRunId: g.askRunId } : {}), ...(pr ? { pr } : {}) };
 }
 export type BatchState = 'placed' | 'refused' | 'harvested' | 'unreadable' | 'lost';
-export interface BatchRow extends ExecutionBatch { gatewayRepair?: GatewayRepair; gateway?: true; market?: ReturnType<typeof workerMarket>; proofRequest?: string; id: string; host: string; goals: string[]; at: string; state: BatchState; account: string | null; ship?: boolean; brain?: CapsuleBrain;
+export interface BatchRow extends ExecutionBatch {
+  /** The installation this batch runs on, and whether a goal of it was finished there (fleet-placement-version.ts). */
+  version?: PlacementVersion; versionTrial?: true; versionWorked?: true; versionFault?: string | null; /** the subscription a trial thought with, as the brain draw names it */ versionBrain?: string;
+  scheduler?: Record<string, PlacementReceipt>; resourceBody?: PlacementBody; gatewayRepair?: GatewayRepair; gateway?: true; market?: ReturnType<typeof workerMarket>; proofRequest?: string; id: string; host: string; goals: string[]; at: string; state: BatchState; account: string | null; ship?: boolean; brain?: CapsuleBrain;
+  /** FLEET-MISSION-BRAIN-BY-PACE: why `brain` pays for this mission · its measured pace at launch (null = not measured) */
+  brainWhy?: string; brainPace?: number | null;
+  /** the mission agent that really did the work (`eln mission status` agent — the worker may have moved on from `brain`) */
+  brainRan?: string;
   /** FLEET-BATCH-LIVENESS: consecutive harvest ticks the host did not answer (reset by any answer) */
   silentTicks?: number;
+  /** HQ could not read the PR of this finished batch: since when, how often, and the last reason */
+  unread?: { since: string; times: number; why: string };
+  /** BODY-LEASE: HQ's last renewal that reached the host · obeys = the body's build stops without it */
+  lease?: { at: string; obeys: boolean };
+  replacementAttempted?: boolean;
+  immuneSignal?: string;
   /** SPOT-WORK-CHECKPOINT-TO-HQ: when the batch was called lost (the checkpoint pull keeps trying its host a little longer) */
   lostAt?: string;
   missionDoor?: Exclude<MissionDoor, 'none'>;
+  /** null = awaiting status; absent = a batch written before launch verification. */
+  missionVerifiedAt?: string | null;
   missionId?: string; lastReplyAt?: string; repairHeads?: Record<string, string>;
   /** FLEET-NO-PUSH-FOREIGN-PR: repair goals of this batch that work as a proposal (the PR belongs to another seat) */
   proposals?: Record<string, ProposalRow>;
@@ -370,6 +460,7 @@ export interface BatchRow extends ExecutionBatch { gatewayRepair?: GatewayRepair
   adopted?: { cell: string; branch: string; checkout: string; base: string; seat: string; claimUntil?: string;
     /** MISSION-HARVEST-LANDED-BY-COMMIT E1: the goal it builds when not the cell */
     goal?: string;
+    verifiedAt?: string; verifyCarded?: boolean; result?: MissionResult;
     /** C2: the provider it was relaunched on · relaunches spent */
     agent?: string; relaunches?: number;
     /** MISSION-HARVEST-CLAIM-NO-SLOT: when the harvest first read the mission ended (done · failed — no worker process) · a claim may
@@ -386,7 +477,7 @@ export interface PushGuard { readonly pr: number; readonly branch: string; reado
   readonly head: string }
 /** FLEET-INFRA-FAILURE-NO-ATTEMPT: a host out of placement until `until` (a host fault seen on it · infra_failure.host_cooldown_min). */
 export interface HostHold { until: string; why: string; at: string }
-export interface Ledger { rosterRevives?: Record<string, { n: number; at?: string; seenStuck?: string }>; proposalSweep?: ProposalSweep; goals: Record<string, GoalRow>; batches: Record<string, BatchRow>; pregates: Record<string, PregateRow>; pregateNextPoll?: number; hostHolds?: Record<string, HostHold>; hostHoldCounts?: Record<string, number>; missionDoors?: { run: string; hosts: Record<string, MissionDoorDecision> };
+export interface Ledger { /** new versions that have not finished work yet (fleet-placement-version.ts) */ versionWatch?: VersionWatch; /** FLEET-GOAL-PREREQ-GATE: goal → the earlier cells its brain found missing */ prereqs?: Record<string, GoalPrereq>; /** cells asked for registration (once each) */ prereqAsked?: Record<string, string>; rosterRevives?: Record<string, { n: number; at?: string; seenStuck?: string }>; proposalSweep?: ProposalSweep; goals: Record<string, GoalRow>; batches: Record<string, BatchRow>; pregates: Record<string, PregateRow>; pregateNextPoll?: number; hostHolds?: Record<string, HostHold>; hostHoldCounts?: Record<string, number>; missionDoors?: { run: string; hosts: Record<string, MissionDoorDecision> };
   /** MISSION-AUTO-HARVEST: the inbox bytes already adopted */
   missionInbox?: number }
 type Out = Record<string, unknown> & { outcome: string };
@@ -396,7 +487,7 @@ function writeJson(p: string, v: unknown): void { mkdirSync(dirname(p), { recurs
 export const ledgerPath = (d: Pick<ConductorDeps, 'dir'>): string => join(d.dir, 'ledger.json');
 export function readLedger(d: Pick<ConductorDeps, 'dir'>): Ledger {
   const l = readJson<Partial<Ledger>>(ledgerPath(d), {});
-  return { ...(l.rosterRevives ? { rosterRevives: l.rosterRevives } : {}), ...(l.proposalSweep ? { proposalSweep: l.proposalSweep } : {}), goals: l.goals ?? {}, batches: l.batches ?? {}, pregates: l.pregates ?? {}, pregateNextPoll: l.pregateNextPoll, hostHolds: l.hostHolds ?? {}, hostHoldCounts: l.hostHoldCounts ?? {}, missionDoors: l.missionDoors, ...(l.missionInbox !== undefined ? { missionInbox: l.missionInbox } : {}) };
+  return { ...(l.versionWatch ? { versionWatch: l.versionWatch } : {}), ...(l.prereqs ? { prereqs: l.prereqs } : {}), ...(l.prereqAsked ? { prereqAsked: l.prereqAsked } : {}), ...(l.rosterRevives ? { rosterRevives: l.rosterRevives } : {}), ...(l.proposalSweep ? { proposalSweep: l.proposalSweep } : {}), goals: l.goals ?? {}, batches: l.batches ?? {}, pregates: l.pregates ?? {}, pregateNextPoll: l.pregateNextPoll, hostHolds: l.hostHolds ?? {}, hostHoldCounts: l.hostHoldCounts ?? {}, missionDoors: l.missionDoors, ...(l.missionInbox !== undefined ? { missionInbox: l.missionInbox } : {}) };
 }
 const saveLedger = (d: ConductorDeps, l: Ledger): void => writeJson(ledgerPath(d), l);
 /** SUPPLY-KPI-PICKABLE-PER-IDLE r1b m1: absent (a first run) · ok · corrupt (present but not a JSON object) — readLedger itself never says. */
@@ -436,10 +527,10 @@ export function heldHosts(d: Pick<ConductorDeps, 'now'>, l: Ledger): Set<string>
 }
 /** A goal that died of its host: no attempt spent · the host held · placed again (another host first) — or, past
  *  infra_failure.requeue_max such re-places, one card. Returns the goal's new status. */
-function infraRequeue(d: ConductorDeps, l: Ledger, g: GoalRow, host: string | null, pattern: string): GoalStatus {
-  if (host) { holdHost(d, l, host, `infra: ${pattern}`); g.triedHosts = [...new Set([...g.triedHosts, host])]; }
+function infraRequeue(d: ConductorDeps, l: Ledger, g: GoalRow, host: string | null, pattern: string, hold = true): GoalStatus {
+  if (host) { if (hold) holdHost(d, l, host, `infra: ${pattern}`); g.triedHosts = [...new Set([...g.triedHosts, host])]; }
   g.infraRequeues = (g.infraRequeues ?? 0) + 1;
-  g.cls = 'infra';
+  g.cls = /git worktree base sync failed/i.test(g.summary ?? '') ? 'worktree' : 'infra';
   if (g.infraRequeues <= d.policy.infraFailure.requeueMax) { g.status = 'verified'; g.progressAt = d.now.toISOString(); g.why = `infra on ${host ?? '?'}: ${pattern} — placed again (attempt not counted)`; }
   else { g.status = 'card'; g.cls = 'infra-persistent'; g.why = `infra failures ${g.infraRequeues}× (last ${host ?? '?'}: ${pattern})`; }
   event(d, { kind: 'infra-requeue', cell: g.id, host, pattern, requeues: g.infraRequeues, status: g.status });
@@ -632,15 +723,26 @@ export function takeLock(d: ConductorDeps): { ok: true } | { ok: false; holder: 
 }
 
 /** Guardian capacity may include total RAM; retain the uncertainty when only available RAM is known. */
-export function batchHostFromFact(f: { host: string; spotProfile?: { ramGiB?: number }; ncpu?: number | null; load1?: number | null; memAvailGb?: number | null; guardian?: Readonly<Record<string, unknown>> } | undefined): BatchHost | null {
+export function batchHostFromFact(f: { host: string; spotProfile?: { ramGiB?: number }; ncpu?: number | null; load1?: number | null; loadAt?: string | null; memAvailGb?: number | null; guardian?: Readonly<Record<string, unknown>> } | undefined): BatchHost | null {
   if (!f || typeof f.ncpu !== 'number' || !Number.isFinite(f.ncpu) || f.ncpu <= 0 || typeof f.load1 !== 'number' || !Number.isFinite(f.load1) || f.load1 < 0 || typeof f.memAvailGb !== 'number' || !Number.isFinite(f.memAvailGb) || f.memAvailGb < 0) return null;
   const capacity = f.guardian?.capacity;
   const total = f.spotProfile?.ramGiB ?? (capacity && typeof capacity === 'object' ? (capacity as Record<string, unknown>).memGb : null);
   const totalRamMb = typeof total === 'number' && Number.isFinite(total) && total > 0 ? total * 1024 : null;
-  return { hostname: f.host, cpus: f.ncpu, load1: f.load1, freeRamMb: f.memAvailGb * 1024, totalRamMb };
+  return { hostname: f.host, cpus: f.ncpu, load1: f.load1, freeRamMb: f.memAvailGb * 1024, totalRamMb, ...(f.loadAt ? { measuredAt: f.loadAt } : {}) };
+}
+
+function admissionBody(d: ConductorDeps, host: string): PlacementBody {
+  try {
+    return d.ports.launchMission && d.ports.missionAvailable?.(host).door === 'native' ? 'codex-mission' : 'child-harness';
+  } catch { return 'child-harness'; }
 }
 
 export function hostBatchCapacity(d: ConductorDeps, host: string): { host: string; slots: number; limitedBy: string; reason?: string } {
+  if (d.ports.resourceRoom) {
+    const room = d.ports.resourceRoom(host, 0, admissionBody(d, host));
+    return { host, slots: room.slots, limitedBy: 'guardian' };
+  }
+  // COMPAT(injected-batch-facts) · introduced: 2026-12-22 · remove after node fixtures supply resourceRoom; liveDeps always supplies it.
   const reserved = reviewReservations(d.dir, +d.now, host) + (d.ports.testReservedSlots?.(host) ?? 0);
   const capacity = (slots: number) => Math.max(0, slots - reserved);
   let facts: BatchHost | null | undefined;
@@ -655,28 +757,48 @@ export function hostBatchCapacity(d: ConductorDeps, host: string): { host: strin
 /** MISSION-HARVEST-CLAIM-NO-SLOT (12-17 06:56: three RTCU missions done 17h ago, held only by their supervisor's claim, filled 3 of
  *  msb1's 5 batch slots — 8 verified goals waited with 0 placed): a placed batch takes a host slot unless it is an adopted supervisor
  *  mission the harvest has read as ended (no worker process runs for it; only the claim keeps the row). */
-export const takesSlot = (b: Pick<BatchRow, 'adopted'>): boolean => !b.adopted?.endedAt;
+export const takesSlot = (b: Pick<BatchRow, 'adopted' | 'unread'>): boolean => !b.adopted?.endedAt && !b.unread;
 
 // Keep placement and the read node's busy list on the same definition of occupancy.
 const occupiesBatchSlot = (b: BatchRow): boolean => b.state === 'placed' && takesSlot(b);
+/** What runs on a host, for admission to charge. */
+const runningBodies = (l: Pick<Ledger, 'batches'>, host: string): RunningBody[] => Object.values(l.batches)
+  .filter(b => b.host === host && occupiesBatchSlot(b)).flatMap(bodiesOf);
 
 /** FLEET-HOST-MULTI-BATCH (OP 12-11: one placed batch made a 32-core host «busy» — 1 goal per 20 min with 11 slots free): how many
  *  batches this host runs at once — the fleet-goal profile's CPU baseline, or on a spot the larger RAM room
  *  (SPOT-HAND-FLEET-BODY), bounded by batches_max · an unmeasured host keeps the old one batch · `left` = cap − batches placed there now. */
-export function hostBatchRoom(d: ConductorDeps, l: Pick<Ledger, 'batches'>, host: string): { cap: number; placed: number; left: number } {
+export function hostBatchRoom(d: ConductorDeps, l: Pick<Ledger, 'batches'>, host: string, body?: PlacementBody): { cap: number; placed: number; left: number; why?: string; detail?: string; all?: readonly string[] } {
+  if (d.ports.resourceRoom) {
+    const bodies = runningBodies(l, host);
+    const { cap, left, why, detail, all } = d.ports.resourceRoom(host, bodies.length, body ?? admissionBody(d, host), bodies);
+    return { cap, placed: bodies.length, left, ...(why ? { why } : {}), ...(detail ? { detail } : {}), ...(all ? { all } : {}) };
+  }
+  // COMPAT(injected-batch-facts) · introduced: 2026-12-22 · remove after node fixtures supply resourceRoom; no live placement uses this path.
+  const placed = Object.values(l.batches).filter(b => b.host === host && occupiesBatchSlot(b)).length;
   const p = d.policy.placement;
   let measured: BatchHost | null | undefined;
   try { measured = d.ports.batchHost?.(host); } catch { measured = null; }
   // Available RAM is a lower bound when the guardian has no total. Keep existing CPU room.
   const spotGib = measured && d.ports.preemptible?.(host) ? (measured.totalRamMb ?? measured.freeRamMb) / 1024 : null;
   const cap = fleetBatchCap(measured?.cpus ?? null, p.hostBatchesMax, p.hostCoresPerBatch, spotGib, p.spotGibPerBatch);
-  const placed = Object.values(l.batches).filter(b => b.host === host && occupiesBatchSlot(b)).length;
   return { cap, placed, left: Math.max(0, cap - placed) };
 }
+/** The room of a light capsule (subagent) on this host · null = the body has no measured size there. */
+export function lightBatchRoom(d: ConductorDeps, l: Pick<Ledger, 'batches'>, host: string, placed: number): PlacementRoom | null {
+  return !d.ports.gateway?.(host) && d.ports.batchHost?.(host) ? d.ports.resourceRoom?.(host, placed, 'subagent', runningBodies(l, host)) ?? null : null;
+}
 // A route query lists workers for harvest. A placement query admits and ranks only the offered workers.
-function fleetOrder(d: ConductorDeps, candidates: PlacementCandidate[]): string[] {
+// Admission is always told which bodies run: from a bare count it charges every one of them again.
+function fleetOrder(d: ConductorDeps, l: Pick<Ledger, 'batches'>, offers: PlacementCandidate[], body?: PlacementBody): string[] {
+  const candidates = d.ports.resourceRoom ? offers.map(c => ({ ...c, bodies: runningBodies(l, c.host) })) : offers;
+  if (body) return d.ports.hosts(d.policy.placement.purpose, { candidates, key: d.runId, body }).filter(h => candidates.some(c => c.host === h));
   const offered = new Set(candidates.map(c => c.host));
-  return d.ports.hosts(d.policy.placement.purpose, { candidates, key: d.runId }).filter(h => offered.has(h));
+  if (!d.ports.resourceRoom) return d.ports.hosts(d.policy.placement.purpose, { candidates, key: d.runId }).filter(h => offered.has(h));
+  return (['child-harness', 'codex-mission'] as const).flatMap(body => {
+    const group = candidates.filter(c => admissionBody(d, c.host) === body);
+    return group.length ? d.ports.hosts(d.policy.placement.purpose, { candidates: group, key: d.runId, body }).filter(h => group.some(c => c.host === h)) : [];
+  }).filter(h => offered.has(h));
 }
 
 // A ticket admits one capsule, never general placement. Recheck the live route except for the role being proved.
@@ -706,13 +828,15 @@ export async function nodeRead(d: ConductorDeps): Promise<Out> {
   const placedBatches = Object.values(l.batches).filter(occupiesBatchSlot);
   const held = heldHosts(d, l);   // FLEET-INFRA-FAILURE-NO-ATTEMPT: a host held after a host fault has no room
   const hosts = d.ports.hosts(d.policy.placement.purpose).filter(h => !held.has(h));
+  const draining = new Set(hosts.filter(h => d.ports.drain?.(h) || d.ports.goingAway?.(h)));
   const allCapacity = hosts.map(h => ({ ...hostBatchCapacity(d, h), batches: hostBatchRoom(d, l, h) }));
-  const admitted = new Set(fleetOrder(d, allCapacity.filter(h => h.batches.left > 0)
+  const admitted = new Set(fleetOrder(d, l, allCapacity.filter(h => h.batches.left > 0 && !draining.has(h.host))
     .map(h => ({ host: h.host, free: h.slots, inflight: h.batches.placed }))));
   const excludedWhy = (row: typeof allCapacity[number]) => row.batches.left <= 0 ? 'busy'
+    : draining.has(row.host) ? 'draining'
     : admitted.has(row.host) ? null : 'placement refused';
   const hostCapacity = allCapacity.filter(row => excludedWhy(row) === null);
-  const full = allCapacity.filter(row => row.batches.left <= 0).map(row => row.host);
+  const full = allCapacity.filter(row => row.batches.left <= 0 || draining.has(row.host)).map(row => row.host);
   const hostRows = [...allCapacity.map(row => { const why = excludedWhy(row); return why ? { ...row, excluded: why } : row; }),
     ...d.ports.hosts(d.policy.placement.purpose).filter(h => held.has(h)).map(host => ({ ...hostBatchCapacity(d, host), excluded: 'held' }))];
   const freeHosts = hostCapacity.filter(row => row.slots > 0).length;
@@ -787,6 +911,7 @@ export async function nodeRead(d: ConductorDeps): Promise<Out> {
       reads.push({ v, items });
       if (Array.isArray(items)) for (const x of items) { if (!roster.onBoard.has(x.id)) { roster.onBoard.set(x.id, x); roster.statusById.set(x.id, x.status ?? ''); } }
     }
+    settlePrereqs(d, l, reads, taken);
     if (rp) {
       let ids: readonly string[] | undefined;
       try { ids = rp.follow ? d.ports.roster?.() : undefined; } catch { ids = undefined; }
@@ -799,9 +924,9 @@ export async function nodeRead(d: ConductorDeps): Promise<Out> {
       }
     }
   }
-  const dispatch = dispatchOrder(d.dir, +d.now);
+  const longWaiters = waitedLong(d.dir, +d.now);
   const rank = new Map(roster.rank);
-  for (const id of dispatch) rank.set(id, -1);
+  for (const id of longWaiters) rank.set(id, -1);
   const before = readJson<{ unowned?: Record<string, string> }>(join(d.dir, 'candidates.json'), {}).unowned;
   const unowned: Record<string, string> = {};
   const predOpen = (x: BoardItem): string[] => openPredecessors({ id: x.id, predecessors: x.predecessors ?? [] }, roster.statusById, roster.cross);
@@ -855,7 +980,7 @@ export async function nodeRead(d: ConductorDeps): Promise<Out> {
           // (terra r1) the clock is the first tick that SAW the goal stuck (carded / failed), never its creation time
           const prev = l.rosterRevives?.[x.id];
           if (!prev?.seenStuck) { l.rosterRevives = { ...(l.rosterRevives ?? {}), [x.id]: { n: prev?.n ?? 0, ...(prev?.at ? { at: prev.at } : {}), seenStuck: d.now.toISOString() } }; roster.stuckSeen = true; continue; }
-          if (busy.has(x.id) || predOpen(x).length) continue;
+          if (busy.has(x.id) || predOpen(x).length || l.prereqs?.[x.id]?.unregistered?.length) continue;
           if (prev.n >= rp.reviveMax || minutesSince(d.now, prev.seenStuck) < rp.reviveAfterH * 60) continue;
           delete l.goals[x.id]; taken.delete(x.id);
           l.rosterRevives = { ...(l.rosterRevives ?? {}), [x.id]: { n: prev.n + 1, at: d.now.toISOString() } };
@@ -930,7 +1055,7 @@ export async function nodeRead(d: ConductorDeps): Promise<Out> {
   const featIn = general.filter(c => !isRepairKind(c.kind, d.policy)).length;
   const extraFeat = mergeBoards(perBoardFeat, d.policy, fWant, rank).filter(c => !general.some(x => x.id === c.id)).slice(0, Math.max(0, fWant - featIn));
   const candidates = [...general, ...extraFeat].slice(0, d.policy.board.goalsPerTickMax);
-  const rosterBlocked = rp && roster.rank ? rosterBlockedRows(d, l, roster, candidates, busySkipped, predOpen, topOf) : [];
+  const rosterBlocked = rp && roster.rank ? rosterBlockedRows(d, l, roster, candidates, busySkipped, predOpen, topOf, holds.why) : [];
   if (rosterBlocked.length) event(d, { kind: 'roster-blocked', to: 'BRD', cells: rosterBlocked });
   const from: Record<string, number> = {};
   for (const c of candidates) from[c.version] = (from[c.version] ?? 0) + 1;
@@ -962,7 +1087,7 @@ export function unreadableHeld(d: Pick<ConductorDeps, 'dir' | 'runId'>): Readonl
  *  blocked. Pure over its inputs. */
 export function rosterBlockedRows(d: Pick<ConductorDeps, 'policy' | 'now'>, l: Pick<Ledger, 'goals'>,
   roster: { rank?: ReadonlyMap<string, number>; own?: ReadonlyMap<string, number>; liftedFor: ReadonlyMap<string, string>; onBoard: ReadonlyMap<string, BoardItem>; statusById: ReadonlyMap<string, string>; cross?: ReadonlyMap<string, string>; predBlocked: Record<string, string[]>; contractless: ReadonlySet<string> },
-  candidates: readonly Candidate[], busy: Readonly<Record<string, string>>, predOpen: (x: BoardItem) => string[], topOf: (id: string) => number): { id: string; rank: number; liftedFor?: string; why: string; brd?: true }[] {
+  candidates: readonly Candidate[], busy: Readonly<Record<string, string>>, predOpen: (x: BoardItem) => string[], topOf: (id: string) => number, heldBy: Readonly<Record<string, string | null>> = {}): { id: string; rank: number; liftedFor?: string; why: string; brd?: true }[] {
   const p = d.policy; const top = p.board.roster?.blockedTop ?? 0;
   const picked = new Set(candidates.map(c => c.id));
   const out: { id: string; rank: number; liftedFor?: string; why: string; brd?: true }[] = [];
@@ -982,16 +1107,29 @@ export function rosterBlockedRows(d: Pick<ConductorDeps, 'policy' | 'now'>, l: P
       row(`unmet-predecessors:${open.slice(0, 4).join(',')}${stranded.length ? ` (not on a walked board: ${stranded.slice(0, 3).join(',')})` : ''}`, stranded.length > 0);
       continue;
     }
+    if (g?.status === 'done') { row(`fleet-done:${doneWhy(g, heldBy[id])}`); continue; }
     if (g) { row(`fleet-${g.status}:${(g.why ?? '').slice(0, 80)}`); continue; }
     if (roster.contractless.has(id)) { row('needs-contract', true); continue; }
     const inel = ineligibleWhy(x, p, d.now.getTime());
     if (inel) { row(inel, inel.startsWith('dispatch kind')); continue; }
     if (!p.board.priorities.includes(x.priority ?? '')) { row(`priority ${x.priority ?? 'unset'}`, true); continue; }
+    if (causeFirst(id, p)) { row('cause-first', true); continue; }
     if (p.board.skip.some(s => id.includes(s))) { row('skip-list', true); continue; }
     if ((x.doneCriterion ?? '').includes(p.board.evidenceMarker)) { row('evidence-marker', true); continue; }
     // eligible, only past this tick's room — waiting its turn, not blocked
   }
   return out;
+}
+
+/** FLEET-CANDIDATES-TRUTH: `done` in the conductor ledger means «the capsule's work ended», so the row says where that work stands and
+ *  who moves it next (12-22: «small cell — one capsule», the routing note, read as a reason to hold 108 of 250 roster cells). */
+export function doneWhy(g: Pick<GoalRow, 'pr' | 'why'>, held: string | null | undefined): string {
+  const pr = g.pr ?? Number(/^(?:not opened: )?Merged on main in PR #(\d+)/.exec(g.why ?? '')?.[1] ?? NaN);
+  if (!Number.isInteger(pr)) return `ended without a PR (${(g.why ?? '').slice(0, 60)}) · BRD re-registers or closes it`;
+  if (held === 'merged' || typeof g.pr !== 'number') return `landed in #${pr} · JUDGE-BUTLER judges it`;
+  if (held === 'pr-open' || held === 'repair') return `PR #${pr} open · TRAIN-MANAGER lands it`;
+  if (held === null) return `PR #${pr} closed unmerged · returns to the queue by itself`;
+  return `PR #${pr} state not confirmed yet · re-read every tick`;
 }
 
 // ── FLEET-SKIP-CLAIMED-CELLS ────────────────────────────────────────────────────────────────────────────────────────
@@ -1089,8 +1227,10 @@ export function cellBusyFacts(d: Pick<ConductorDeps, 'now' | 'ports' | 'cellBusy
   const open = prs.filter(pr => holdingPr(pr, d.now.getTime(), d.cellBusy!));
   let leases: ReadonlyMap<string, CellLease> | undefined;
   try { leases = d.ports.cellLeases?.(); } catch { leases = undefined; }
+  let mainScenes: ReadonlyMap<string, string> | null | undefined;
+  try { mainScenes = d.ports.mainScenes?.(); } catch { mainScenes = null; }
   return { nowMs: d.now.getTime(), openByCell: openPrCellMap(open), openNumbers: new Set(open.flatMap(pr => typeof pr.number === 'number' ? [pr.number] : [])),
-    ...(leases ? { leases } : {}) };
+    ...(leases ? { leases } : {}), ...(mainScenes ? { mainScenes } : {}), ...(d.ports.mergedOnMain ? { merged: d.ports.mergedOnMain } : {}) };
 }
 /** cell id → why it is busy (a live claim on the item · an open PR naming it · its evidence `pr:N` open) for the board's cells
  *  the fleet would build (repair kinds excluded). */
@@ -1099,7 +1239,7 @@ export function busyBoardCells(items: readonly BoardItem[], facts: CellBusyFacts
   if (!d.cellBusy) return out;
   for (const x of items) {
     if (!busyCheckable({ id: x.id, kind: kindOf(x.id, d.policy) }, d)) continue;
-    const why = cellBusyWhy({ id: x.id, owner: x.owner ?? null, evidence: x.evidence ?? null, claim: x.claim ?? null, ...(version ? { version } : {}) }, facts, d.cellBusy);
+    const why = cellBusyWhy({ id: x.id, owner: x.owner ?? null, evidence: x.evidence ?? null, claim: x.claim ?? null, contract: cellContractOf(x), ...(version ? { version } : {}) }, facts, d.cellBusy);
     if (why) out.set(x.id, why);
   }
   return out;
@@ -1154,7 +1294,43 @@ function tickFreeze(d: Pick<ConductorDeps, 'dir' | 'runId'>): string | undefined
 // Hold pre-freeze board work before authoring and launch. Older external rows predate the marker.
 function tickGoals(d: ConductorDeps, l: Ledger): GoalRow[] {
   const rows = Object.values(l.goals);
-  return tickFreeze(d) || bulkHeld(dirname(dirname(d.dir))) ? rows.filter(g => exemptFromHold(d, g)) : rows;
+  return tickFreeze(d) ? rows.filter(g => exemptFromHold(d, g)) : rows;
+}
+function versionWorked(d: ConductorDeps, b: BatchRow): void {
+  if (!b.version || b.versionWorked) return;
+  b.versionWorked = true;
+  recordVersionWork(dirname(dirname(d.dir)), b.version.sha, b.id, d.now);
+}
+/** Every finished trial says once whether it worked, failed on the version, or ended for a reason that is not the version's. */
+function settleTrials(d: ConductorDeps, l: Ledger): void {
+  const { notVersion } = canaryPolicy().trial;
+  for (const b of Object.values(l.batches)) {
+    if (!b.versionTrial || b.state === 'placed' || b.versionWorked || b.versionFault !== undefined) continue;
+    if (b.outcomes?.some(o => ['pr', 'no-change', 'closed-with-evidence'].includes(o.class))) { versionWorked(d, b); continue; }
+    b.versionFault = trialFault(b, o => notVersion.classes.has(o.failureClass ?? '') || notVersion.reason.test(o.reason) || infraFailureOf(o.reason, d.policy) !== null);
+    event(d, { kind: 'version-trial', batch: b.id, host: b.host, version: b.version?.sha, counted: b.versionFault !== null, why: b.versionFault ?? b.outcomes?.[0]?.reason?.slice(-160) ?? 'nothing was started' });
+  }
+}
+/** The fleet working on with the old version is no reason to stay silent about the new one: its owners hear once why it is not used. */
+function tellVersions(d: ConductorDeps): void {
+  const l = readLedger(d), trial = canaryPolicy().trial;
+  if (!Object.keys(l.versionWatch ?? {}).length) return;
+  const batches = Object.values(l.batches), state = versionState(dirname(dirname(d.dir)), batches);
+  let changed = false;
+  const newest = Object.keys(l.versionWatch!).at(-1);   // a version that a newer one replaced needs no trial
+  for (const [sha, w] of Object.entries(l.versionWatch!)) {
+    const blocked = state.blocked.includes(sha), told = blocked ? 'blocked' : 'untested';
+    if (w.told === told || w.told === 'blocked' || state.good.includes(sha)) continue;
+    if (!blocked && (sha !== newest || minutesSince(d.now, w.since) <= trial.waitMin || batches.some(b => b.version?.sha === sha && (b.state === 'placed' || b.versionWorked)))) continue;
+    const last = batches.filter(b => b.version?.sha === sha && b.versionTrial).at(-1);
+    const why = blocked ? state.why[sha] : last ? `its last trial ended without a verdict: ${last.outcomes?.[0]?.reason?.replace(/\s+/g, ' ').slice(-160) ?? 'nothing was started'}` : 'no goal could be placed on it';
+    const body = blocked ? `[FLEET-CONDUCTOR] The new version ${sha.slice(0, 12)} is blocked and gets no work. Reason: ${why}. The fleet runs on the version before it. Fix it and install again.`
+      : `[FLEET-CONDUCTOR] The new version ${sha.slice(0, 12)} has not been tried for ${Math.round(minutesSince(d.now, w.since))} min: ${why}. The fleet runs on the version before it.`;
+    const sent = trial.tell.map(to => d.ports.mail(`fleet-version-${told}:${sha}:${to}`, d.policy.cards.from, to, body));
+    event(d, { kind: 'version-told', version: sha, state: told, why, to: trial.tell, sent });
+    if (sent.some(Boolean)) { w.told = told; changed = true; }
+  }
+  if (changed) saveLedger(d, l);
 }
 function exemptFromHold(d: ConductorDeps, g: GoalRow) {
   return isRepairKind(g.kind, d.policy) || g.external || g.askRunId || g.why?.startsWith('elan overflow — ');
@@ -1230,6 +1406,83 @@ function splitsWhenSpent(d: ConductorDeps, g: GoalRow, cls: string): boolean {
   g.splitTried = d.now.toISOString(); g.cls = cls; g.status = 'verified'; g.progressAt = d.now.toISOString(); g.why = `${cls} · retries spent → split on the host`;
   event(d, { kind: 'split-placed', cell: g.id, cls, attempts: g.attempts });
   return true;
+}
+
+/** FLEET-GOAL-PREREQ-GATE: what is already there — green / done on a board, or named by a commit on main. */
+function prereqFacts(d: ConductorDeps): { met(id: string): boolean; known(id: string): boolean } | null {
+  let cross: ReadonlyMap<string, string> | undefined;
+  try { cross = d.ports.crossStatus?.(); } catch { cross = undefined; }
+  if (!cross?.size) return null;   // no board statuses → nothing can be judged this tick
+  const statuses = cross;
+  const subjects = d.ports.mainSubjectsRead?.(d.policy.autopsy.onMainScan) ?? [];
+  return { known: id => statuses.has(id), met: id => ['green', 'verified', 'done'].includes(statuses.get(id) ?? '') || landedPrOf(subjects, id) !== null };
+}
+
+/** true = the answer names an earlier cell that is really missing: the goal waits. An answer that names only cells already there or
+ *  already marked circular is judged as before (split). */
+function recordPrereqs(d: ConductorDeps, l: Ledger, g: GoalRow): boolean {
+  const p = d.policy.autopsy.prerequisite;
+  const facts = p && d.ports.boardPredecessors && !repairPrOf(g.id, d.policy) ? prereqFacts(d) : null;
+  if (!p || !facts) return false;
+  const prev = l.prereqs?.[g.id];
+  const names = namedPrereqs(g.summary ?? '', g.id, p, facts.known).filter(n => !facts.met(n) && !prev?.cyclic?.includes(n));
+  if (!names.length) return false;
+  l.prereqs = { ...(l.prereqs ?? {}), [g.id]: { ...prev, version: g.version, at: d.now.toISOString(), names: [...new Set([...(prev?.names ?? []), ...names])] } };
+  g.status = 'failed'; g.progressAt = d.now.toISOString(); g.why = `waits for ${names.join(', ')}`;
+  event(d, { kind: 'prereq-recorded', cell: g.id, version: g.version, waitsFor: names });
+  return true;
+}
+
+/** SPLIT-CARRIED-TO-HQ: true = the split its body could not write is on the board now and the goal waits for it. A row the door
+ *  refuses, or a split whose cells are all in already (split once before), leaves the goal to autopsy. */
+function takeSplit(d: ConductorDeps, l: Ledger, g: GoalRow, envelope: unknown): boolean {
+  const { loadFleetDecomposePolicy } = require('../../worker/fleet-decompose.js') as typeof import('../../worker/fleet-decompose.js');
+  const facts = d.ports.cellAdd && d.ports.boardPredecessors ? prereqFacts(d) : null;
+  const cells = facts ? carriedSplit(envelope, g, loadFleetDecomposePolicy().plan.maxSubcells) : null;
+  if (!facts || !cells) return false;
+  const r = 'error' in cells ? { added: [], exists: [], refused: cells.error } : registerSplit(cells, c => d.ports.cellAdd!(c));
+  const names = [...r.added, ...r.exists].filter(id => !facts.met(id));
+  const waits = !r.refused && names.length > 0;
+  event(d, { kind: 'split-registered', cell: g.id, host: g.host, ...r, waits });
+  if (r.refused) g.summary = `split not registered at HQ: ${r.refused} · ${g.summary}`.slice(0, 600);
+  if (!waits) return false;
+  l.prereqs = { ...(l.prereqs ?? {}), [g.id]: { ...l.prereqs?.[g.id], version: g.version, at: d.now.toISOString(), names } };
+  g.status = 'failed'; g.progressAt = d.now.toISOString(); g.why = `split into ${names.join(', ')}`;
+  return true;
+}
+
+/** Each read tick: recorded prerequisites → the board's own predecessor gate, landed ones off again. */
+function settlePrereqs(d: ConductorDeps, l: Ledger, reads: readonly { v: string; items: BoardRead }[], taken: { delete(id: string): boolean }): void {
+  const p = d.policy.autopsy.prerequisite;
+  const rows = Object.entries(l.prereqs ?? {});
+  const facts = rows.length && p && d.ports.boardPredecessors ? prereqFacts(d) : null;
+  if (!p || !facts) return;
+  const boards = reads.flatMap(({ v, items }) => Array.isArray(items) ? items.map(x => ({ v, x })) : []);
+  const cells = new Map(boards.map(({ x }) => [x.id, x]));
+  let changed = false;
+  for (const [id, row] of rows) {
+    const at = boards.find(b => b.x.id === id && b.v === row.version) ?? boards.find(b => b.x.id === id);
+    if (!at) continue;   // its board was not read this tick
+    const s = settlePrereq(at.x, row, { ...facts, cells });
+    if (s.predecessors) {
+      if (!d.ports.boardPredecessors!(id, at.v, s.predecessors)) { event(d, { kind: 'prereq-write-failed', cell: id, version: at.v }); continue; }
+      (at.x as { predecessors?: readonly string[] }).predecessors = s.predecessors;   // this tick's gate reads it too
+    }
+    for (const n of s.row?.unregistered ?? []) {
+      if (l.prereqAsked?.[n]) continue;
+      const body = `[FLEET-CONDUCTOR] register candidate · ${n} — ${id} (${at.v}) waits for it and it is on no board. Register it, or fix the name.`;
+      if (d.ports.mail(`fleet-prereq:${n}`, d.policy.cards.from, p.to, body)) { l.prereqAsked = { ...(l.prereqAsked ?? {}), [n]: d.now.toISOString() }; changed = true; }
+    }
+    // the board gate (or nothing) holds the cell now → the spent goal row goes, so the cell is offered again once the gate opens
+    const g = l.goals[id];
+    if (!s.held && g?.status === 'failed' && !g.pr) { delete l.goals[id]; taken.delete(id); changed = true; }
+    if (JSON.stringify(s.row) !== JSON.stringify(row)) {
+      changed = true;
+      if (s.row) l.prereqs![id] = s.row; else delete l.prereqs![id];
+      event(d, { kind: 'prereq-settled', cell: id, version: at.v, met: s.met, waitsFor: s.row?.names ?? [], unregistered: s.row?.unregistered ?? [], cyclic: s.row?.cyclic ?? [] });
+    }
+  }
+  if (changed) saveLedger(d, l);
 }
 
 /** FLEET-SALVAGE-TO-REPAIR: the goal's work lives on an open PR now → a repair goal on that PR (routed · written and placed like any
@@ -1335,6 +1588,16 @@ export async function nodeWrite(d: ConductorDeps): Promise<Out> {
   const width = Math.max(1, Math.min(concurrency, cap));
   // Preserve the existing upper bound on waves inside the write recipe timeout.
   const pick = all.slice(0, Math.min(perTick, width * Math.ceil(perTick / concurrency)));
+  // A refused capsule loses its goal text on reauthoring. The board title carries only the incident ID.
+  const recovery = new Map<string, string>();
+  const ids = new Set(pick.filter(g => g.id.startsWith('FU-RECOVERY-')).map(g => g.id));
+  if (ids.size) {
+    const { failures, recoveryBrief } = await import('../failure-inbox/index.js');
+    for (const row of failures(dirname(dirname(d.dir)))) {
+      const id = 'FU-RECOVERY-' + row.id;
+      if (ids.has(id)) recovery.set(id, recoveryBrief(row));
+    }
+  }
   let timeouts = 0;
   const timeoutMs = d.policy.write.brainTimeoutSec * 1000;
   const inflight = new Set<Promise<unknown>>();
@@ -1350,7 +1613,13 @@ export async function nodeWrite(d: ConductorDeps): Promise<Out> {
     if (g.split && g.contract) {
       g.files = g.split.files;
       g.goal = `${g.split.text}\n\n${d.policy.templates.rules}\n\n${contractDocumentBlock(g.contract)}`;
-    } else g.goal = writeGoal(cand, briefOf(brain, cand, d.policy), d.policy);
+    } else {
+      let earlier: PredecessorFiles[] = [];
+      try { earlier = isRepairKind(g.kind, d.policy) || !d.ports.mergedFiles ? [] : predecessorFiles(cand, d.ports.mergedFiles); } catch { /* unreadable history = the goal names no path */ }
+      const { target, hint } = predecessorText(earlier);
+      g.goal = writeGoal(cand, [briefOf(brain, cand, d.policy), recovery.get(g.id), target].filter(Boolean).join(' '), d.policy, hint);
+      if (earlier.length) event(d, { kind: 'predecessor-files', cell: g.id, prs: earlier.map(e => ({ pr: e.pr, named: e.named, others: e.others.length })) });
+    }
     g.brain = brain && brain.trim() ? 'llm' : 'template';
     g.status = 'written';
     g.progressAt = d.now.toISOString();
@@ -1371,6 +1640,7 @@ export async function nodeWrite(d: ConductorDeps): Promise<Out> {
     catch { turn = Promise.resolve(null); }
     const held: Promise<unknown> = turn.finally(() => { inflight.delete(held); });
     inflight.add(held);
+    d.ports.authorSignal?.({ at: d.now.toISOString(), stage: 'author', cap: width, waiting: all.length - written.length, done: 0, inflight: inflight.size });
     results.push(Promise.race([turn, sleep(timeoutMs).then(() => undefined)]).then(brain => {
       if (brain === undefined) timeouts++;
       save(g0.id, brain ?? null);
@@ -1379,7 +1649,7 @@ export async function nodeWrite(d: ConductorDeps): Promise<Out> {
   await Promise.all(results);
   const left = all.length - written.length;
   d.ports.authorSignal?.({
-    at: d.now.toISOString(), stage: 'author', cap: width,
+    at: d.now.toISOString(), stage: 'author', cap: width, inflight: inflight.size,
     waiting: Math.max(left, all.length - width),
     done: written.length - timeouts, refused: timeouts ? { 'author-timeout': timeouts } : {},
     waitMinutes: all.flatMap(g => queueAgeMinutes(d.now.getTime(), g.at)),
@@ -1411,6 +1681,14 @@ export function nodeVerify(d: ConductorDeps): Out {
   const l = readLedger(d);
   const pass: string[] = []; const fail: string[] = [];
   for (const g of Object.values(l.goals).filter(x => x.status === 'written')) {
+    // Restore only omitted canonical data; never invent evidence or replace the owner's instructions.
+    if (g.contract && g.goal && !/^## CONTRACT\s*$/m.test(g.goal)) {
+      const repaired = `${g.goal.trimEnd()}\n\n${contractDocumentBlock(g.contract)}\n`;
+      if (verifyGoal(g.id, repaired, d.policy).length === 0) {
+        g.goal = repaired;
+        event(d, { kind: 'goal-contract-restored', id: g.id, source: 'board-contract' });
+      }
+    }
     const errors = verifyGoal(g.id, g.goal ?? '', d.policy);
     if (errors.length === 0) { g.status = 'verified'; g.progressAt = d.now.toISOString(); pass.push(g.id); continue; }
     g.status = 'card'; g.why = `goal contract: ${errors.join(' · ')}`; fail.push(g.id);
@@ -1424,12 +1702,63 @@ export function nodeVerify(d: ConductorDeps): Out {
 type ExecutionPlan = {
   run: string;
   paths: Record<HostClass, Record<string, ExecutionPath>>;
+  subagentShare?: number;
   limited: Record<HostClass, boolean>;
 };
 
 const executionPlanPath = (d: ConductorDeps): string => join(d.dir, 'execution.json');
 const usesRelay = (b: BatchRow): boolean =>
   b.executionPath === 'mission' && (b.missionDoor === 'relay' || (!b.missionDoor && b.ship === true));
+
+/** A failure of HQ itself (ship.hq_fault): the caller keeps the work waiting, the owner gets one mail an hour. */
+function hqFault(d: ConductorDeps, detail: string, first: string, row: Record<string, unknown> & { kind: string }): boolean {
+  const { owner, patterns } = d.policy.ship.hqFault;
+  if (!patterns.some(p => p.test(detail))) return false;
+  const why = detail.slice(0, 300);
+  const mailed = d.ports.mail(`hq-ship-fault:${d.now.toISOString().slice(0, 13)}`, d.policy.cards.from, owner,
+    `[FLEET-CONDUCTOR · HQ cannot reach GitHub] ${why}. Finished goals wait with their work kept; no try is counted. First: ${first}. They go on by themselves once HQ works.`);
+  event(d, { ...row, owner, mailed, detail: why });
+  return true;
+}
+type PrViews = Map<number, NonNullable<ReturnType<ConductorPorts['prView']>>>;
+/** HQ could not read the PR a finished goal names: «not read» is not «not there», so the batch waits and is read again next tick. */
+function prUnread(d: ConductorDeps, b: BatchRow, goal: string, pr: number, views: PrViews): boolean {
+  const { owner, prAbsent, readWaitMin } = d.policy.ship.hqFault;
+  const view = d.ports.prView?.(pr);
+  if (view) views.set(pr, view);   // the judgement below uses this answer, not a second read that may fail
+  // Only GitHub's own words say a PR is not there; a failure without a word, or an answer that does not read, is «not read».
+  const why = d.ports.prViewFault?.()?.trim() || 'no readable answer';
+  if (view || prAbsent.test(why)) { delete b.unread; return false; }
+  const since = b.unread?.since ?? d.now.toISOString(), times = (b.unread?.times ?? 0) + 1;
+  b.unread = { since, times, why: why.slice(0, 200) };
+  const row = { batch: b.id, host: b.host, cell: goal, pr, since, times };
+  if (minutesSince(d.now, since) < readWaitMin) {
+    if (!hqFault(d, why, `${goal} (PR #${pr})`, { kind: 'mission-harvest-held', ...row })) event(d, { kind: 'mission-harvest-held', ...row, owner, detail: why.slice(0, 300) });
+    return true;
+  }
+  const mailed = d.ports.mail(`unread-pr:${b.id}:${times}`, d.policy.cards.from, owner, `[FLEET-CONDUCTOR] ${goal} finished with PR #${pr}, and HQ could not read it for ${readWaitMin} min (${times} tries): ${why.slice(0, 300)}. The goal is judged without the PR now.`);
+  event(d, { kind: 'mission-harvest-unread', ...row, owner, mailed, detail: why.slice(0, 300) });
+  return !mailed;   // no owner knows yet: held, and told on the next tick
+}
+const UNREAD_PR = 'mission PR/head could not be verified: ';
+/** Goals that were charged for a PR HQ could not read: once GitHub answers and the PR stands as reported, it goes to its pregate. */
+function reclaimUnreadPrs(d: ConductorDeps, l: Ledger, queued: number[]): void {
+  for (const g of Object.values(l.goals)) {
+    if (!g.summary?.includes(UNREAD_PR) || g.pr || !['failed', 'autopsy', 'card', 'carded', 'verified'].includes(g.status)) continue;
+    const cr = childResultOf(g.summary.split('\n').map(x => x.trim()).filter(x => x.startsWith(`CHILD_RESULT ${g.id} `)).at(-1) ?? '');
+    // FLEET-PLACE-IN-TWO-MINUTES (12-22: 111 such goals, most of PRs merged or closed days ago, cost every harvest over 80 s of gh
+    // views before a freed seat could be filled). A definite answer is kept; only a PR GitHub did not show is asked for again.
+    if (!cr?.pr || !cr.head || repairPrOf(g.id, d.policy)) continue;
+    const report = `${cr.pr}@${cr.head}`;
+    if (g.unreadPrSettled === report) continue;
+    const pr = d.ports.prView(cr.pr);
+    if (!pr) continue;
+    if (pr.state !== 'OPEN' || !pr.head.startsWith(cr.head)) { g.unreadPrSettled = report; continue; }
+    recordOutput(l, g, cr.pr, pr.head, false);
+    queuePregate(d, l, g, cr, queued);
+    event(d, { kind: 'unread-pr-reclaimed', cell: g.id, pr: cr.pr, head: pr.head });
+  }
+}
 
 function missionResult(summary: string, batch: BatchRow, goalId: string): ChildResult | null {
   // FLEET-CONDUCTOR-PIN-AND-MISSION-RESULT: the last CHILD_RESULT line of the reply (a note after it no longer hides the PR —
@@ -1518,7 +1847,9 @@ export function missionLaunchScript(o: { pathEnv: string; work: string; checkout
     // core.hooksPath from the checkout's config)
     ...(o.guard ? missionPushGuardLines(o.guard) : []),
     capsulePushSetup(),
-    'if [ -n "${repair_head:-}" ]; then printf "%s\\n" "$repair_head" > "$dir/repair-head" || exit 1; ln -s "$w" "$dir/mission" || exit 1; fi',
+    // The push check compares with the main this checkout was built on. Main keeps landing while the body works, and any fetch moves the
+    // tracking ref that all worktrees of this host share.
+    'if [ -n "${repair_head:-}" ]; then printf "%s\\n" "$repair_head" > "$dir/repair-head" && git -C "$w/tree" merge-base HEAD refs/remotes/origin/main > "$dir/repair-base" || exit 1; ln -s "$w" "$dir/mission" || exit 1; fi',
     o.command,
     'mv "$w/receipt.tmp" "$w/receipt.json"',
   ].join('\n');
@@ -1528,13 +1859,17 @@ const yieldSince = (d: Pick<ConductorDeps, 'now' | 'policy'>): string => new Dat
 
 export function nodeExecution(d: ConductorDeps): Out {
   const l = readLedger(d);
+  const kpi = schedulerKpi(d, l); event(d, kpi);
+  for (const proposal of kpi.proposals) event(d, proposal);
   const batches = Object.values(l.batches);
   const rates = executionYield(batches, yieldSince(d));
   const previous = readJson<ExecutionPlan | null>(executionPlanPath(d), null);
-  const plan: ExecutionPlan = { run: d.runId, paths: { local: {}, spot: {} }, limited: { local: false, spot: false } };
+  const ready = Object.values(l.goals).filter(g => g.status === 'verified');
+  const share = ready.length ? ready.filter(g => schedulerRank(d, g) < 3).length / ready.length : 0;
+  const plan: ExecutionPlan = { run: d.runId, subagentShare: share, paths: { local: {}, spot: {} }, limited: { local: false, spot: false } };
   const kinds = new Set(Object.values(l.goals).filter(g => g.status === 'verified').map(g => g.kind));
   for (const hostClass of ['local', 'spot'] as const) {
-    const silent = batches.filter(b => b.executionPath === 'mission' && b.hostClass === hostClass && b.state === 'placed'
+    const silent = batches.filter(b => b.executionPath === 'mission' && b.hostClass === hostClass && b.state === 'placed' && !b.unread
       && minutesSince(d.now, b.lastReplyAt ?? b.at) >= d.policy.yield.noReplyMin);
     plan.limited[hostClass] = silent.length >= d.policy.yield.maxSilentMissions;
     if (plan.limited[hostClass] || previous?.limited[hostClass]) {
@@ -1563,30 +1898,56 @@ export function nodePlace(d: ConductorDeps): Out {
     throw error;
   }
   const placed = Number(result.goals ?? 0);
-  const l = readLedger(d), held = heldHosts(d, l), installing = installingHosts(root);
+  const l = readLedger(d), held = heldHosts(d, l);
   const spare = d.ports.hosts(d.policy.placement.purpose).some(h =>
-    !held.has(h) && !installing.has(hostKey(h)) && hostBatchRoom(d,l,h).left > 0 && hostBatchCapacity(d,h).slots > 0);
+    !held.has(h) && !d.ports.drain?.(h) && !d.ports.goingAway?.(h) && hostBatchRoom(d,l,h).left > 0 && hostBatchCapacity(d,h).slots > 0);
   const idle = !placed && spare;
-  // FLEET-ROOM-EXCLUDE-STUCK: what this tick left verified while a host still had room → the read node's room skips it next tick
-  const stuck = spare ? Object.values(l.goals).filter(g => g.status === 'verified').map(g => g.id) : [];
-  writeJson(join(d.dir, PLACE_STUCK_FILE), { run: d.runId, at: d.now.toISOString(), ids: stuck });
+  const holds = placeHolds(result.holds as PlaceHold[] | undefined, d.policy.placement.holdOwners);
+  const top = holds[0];
+  // FLEET-ROOM-EXCLUDE-STUCK: what this tick left verified while a host still had room → the read node's room skips it next tick.
+  // Global holds (stage-cap, wave-paused) stop every goal equally, so marking verified goals stuck only triggers excess goal minting.
+  // Also after a partial placement: the goals behind the cap wait for room, they are not stuck.
+  const globalHold = result.why === 'outcome_fail_ratio_1h' || holds.some(h => h.code === 'stage-cap');
+  const stuck = spare && !globalHold ? Object.values(l.goals).filter(g => g.status === 'verified').map(g => g.id) : [];
+  // The guardian sizes the VM fleet from this pair: goals only a new host can move (no goal-side hold, no ceiling) · 0 is written too.
+  const waits = { placeable: Number(result.placeable ?? 0), placeableRepairs: Number(result.placeableRepairs ?? 0) };
+  writeJson(join(d.dir, PLACE_STUCK_FILE), { run: d.runId, at: d.now.toISOString(), ids: stuck, ...waits });
   if (stuck.length) event(d, { kind: 'place-stuck', goals: stuck.length });
   const read = readJson<{ run?: string; capacity?: { room: number } }>(join(d.dir,'candidates.json'), {});
   const full = read.run === d.runId && read.capacity?.room === 0;
-  const reason = placed ? 'placed' : bulkHeld(root) ? 'bulk-held' : tickFreeze(d) || (full || !idle ? 'room 0'
-    : result.why === 'no verified goal' ? 'no candidates' : result.why || 'no candidates');
-  event(d, { kind: 'place-tick', repair: repairs.row, placed, reason, idle });
+  // FLEET-CANDIDATES-TRUTH (12-22 11:34: 921 goals queued, two hosts with room 34, «no candidates»): «no candidates» means an empty
+  // queue. A queue nothing left names its largest hold and the owner whose door opens it.
+  const queued = Object.values(l.goals).filter(g => g.status === 'verified').length;
+  const reason = placed ? 'placed' : tickFreeze(d) || (full || !idle ? 'room 0'
+    : !queued ? 'no candidates' : result.why && result.why !== 'no verified goal' ? result.why as string : top?.why ?? 'unnamed hold');
+  const red = idle && queued > 0;
+  event(d, { kind: 'place-tick', repair: repairs.row, placed, pending: Number(result.started ?? 0), reason, idle, queued, ...waits, ...(red ? { red } : {}), ...(holds.length ? { holds } : {}) });
   const path = join(d.dir, 'place-watch.json');
   const prev = readJson<{ since?: number; sent?: boolean }>(path, {});
   const since = idle ? prev.since ?? +d.now : undefined;
   let sent = idle && prev.sent;
   if (since !== undefined && !sent && +d.now - since > opsNumber('fleet-canary.yaml#bulk_open.idle_min', root) * 60_000) {
-    const body = `WATCH: idle fleet has placed zero goals since ${new Date(since).toISOString()} (${reason})`;
-    sent = d.ports.mail('fleet-place-stall:' + since, d.policy.cards.from, d.policy.cards.to, body);
+    const body = `WATCH: idle fleet has placed zero goals since ${new Date(since).toISOString()} (${reason})${red && top ? ` · ${queued} goals queued · top hold: ${top.why} (${top.goals} goals, ${top.hosts.length} hosts) · owner ${top.owner}: ${top.door}` : ''}`;
+    sent = d.ports.mail('fleet-place-stall:' + since, d.policy.cards.from, red && top ? top.owner : d.policy.cards.to, body);
     event(d, { kind: 'fleet-place-stall', since, reason, sent });
   }
   writeJson(path, { since, sent });
+  try { tellVersions(d); } catch (error) { event(d, { kind: 'version-told', error: String(error).slice(0, 300) }); }
+  try {
+    const due = noticeNarrowingExpiries(root, d.now, (key, to, body) => d.ports.mail(key, d.policy.cards.from, to, body));
+    if (due.length) event(d, { kind: 'ops-expiry', due });
+  } catch (error) { event(d, { kind: 'ops-expiry', error: String(error).slice(0, 300) }); }
   return result;
+}
+
+export type HoldCode = 'no-detail' | 'repair-cap' | 'repair-running' | 'repairs-unread' | 'file-lane' | 'same-failure' | 'host-draining' | 'host-room' | 'mission-door' | 'brain-wait' | 'repair-refused'
+  | 'repair-share' | 'stage-cap' | 'place-time' | 'board-unread' | 'checkpoint-wait' | 'host-unfit' | 'launch-closed' | 'cause-first' | 'body-environment';
+/** One reason verified goals stayed in the queue: how many goals it held and on which hosts it was met. */
+export interface PlaceHold { code: HoldCode; why: string; goals: number; hosts: string[] }
+/** The tick's holds, largest first, each with the owner and door that clears it (placement.hold_owners). */
+export function placeHolds(holds: readonly PlaceHold[] | undefined, owners: FleetConductorPolicy['placement']['holdOwners']): Array<PlaceHold & { owner: string; door: string }> {
+  return [...holds ?? []].filter(h => h.goals > 0).sort((a, b) => b.goals - a.goals || b.hosts.length - a.hosts.length)
+    .map(h => ({ ...h, ...owners[h.code]! }));
 }
 
 export const PLACE_STUCK_FILE = 'place-stuck.json';
@@ -1597,42 +1958,166 @@ export function stuckGoals(d: Pick<ConductorDeps, 'dir' | 'now' | 'policy'>): Se
   return Number.isFinite(at) && +d.now - at <= d.policy.placement.stuckTtlMin * 60_000 ? new Set(row.ids ?? []) : new Set();
 }
 
-function placeTick(d: ConductorDeps, l: Ledger, repairs: ReturnType<typeof repairStage>): Out {
+/** The worker found the work done on main and changed nothing. Its answer is a claim: the scene must be green on main, and the cell goes to
+ *  the judge with that scene as evidence, never to green. No line on the board = the claim is not taken and the goal ends as before. */
+function toldBuilt(d: ConductorDeps, g: GoalRow, e: BatchEnvelopeLite): boolean {
+  try { return foundOnMain(d, g, e); }
+  catch (error) { event(d, { kind: 'on-main-unread', cell: g.id, why: String(error).slice(0, 200) }); return false; } // not read = not known; the other goals are still harvested
+}
+
+function foundOnMain(d: ConductorDeps, g: GoalRow, e: BatchEnvelopeLite): boolean {
+  if (!isCellGoal(d, g) || !busyCheckable(g, d) || childResultOf(e.summary)?.pr) return false;
+  const named = alreadyOnMain(e, g.id);
+  if (!named && !noChange(e)) return false;
+  const main = d.ports.mainScenes?.() ?? null;
+  const evidence = readJson<{ prs?: Record<string, number[]> }>(join(d.dir, CELL_EVIDENCE_FILE), {}).prs?.[g.id] ?? [];
+  const scenes = !main ? null : named ? [...main.values()].filter(id => id === named) : builtScenes(g.contract, main, evidence.some(n => d.ports.mergedOnMain?.(n)));
+  if (!scenes?.length) return false;
+  const line = `[on-main → judge] 작업자가 «이미 main 에 있음» 이라 답함 · main 의 초록 장면 ${scenes.join(' ')} (후보 근거 · 미검증) — 판정 집사가 계약대로 서명 또는 거절`;
+  if (!d.ports.evidenceAdd?.(g.version, g.id, line)) { event(d, { kind: 'on-main-judge-unwritten', cell: g.id, scenes }); return false; }
+  event(d, { kind: 'on-main-judge', cell: g.id, cls: 'already-on-main', scenes });
+  g.status = 'done'; g.progressAt = d.now.toISOString(); g.why = `not opened: on main as ${scenes.join(' ')} → judge`;
+  return true;
+}
+
+function completedGoals(d: ConductorDeps, goals: readonly GoalRow[]): Map<string, string> {
+  const statuses = d.ports.crossStatus?.();
+  const subjects = d.ports.mainSubjectsRead?.(d.policy.autopsy.onMainScan) ?? [];
+  return new Map(goals.flatMap(g => {
+    const status = statuses?.get(g.id);
+    const pr = landedPrOf(subjects, g.id);
+    const why = pr ? `Merged on main in PR #${pr}` : ['green', 'verified', 'done'].includes(status ?? '') ? `Board row is ${status}` : null;
+    return why ? [[g.id, why] as const] : [];
+  }));
+}
+
+function placeTick(deps: ConductorDeps, l: Ledger, repairs: ReturnType<typeof repairStage>): Out {
+  const d: ConductorDeps = { ...deps, codeSubagentRoom: () => deps.policy.yield.subagentCodeMax - codeSubagentsOut(l) };
+  const holds = new Map<HoldCode, PlaceHold>();
+  const hold = (code: HoldCode, why: string, goals: number, host?: string) => {
+    const row = holds.get(code) ?? { code, why, goals: 0, hosts: [] };
+    row.goals = Math.max(row.goals, goals);
+    if (host && !row.hosts.includes(host)) row.hosts.push(host);
+    holds.set(code, row);
+  };
+  const queueSide: HoldCode[] = ['cause-first', 'no-detail', 'repair-cap', 'repair-running', 'repairs-unread', 'file-lane', 'same-failure', 'board-unread', 'checkpoint-wait', 'repair-refused', 'repair-share'];
+  const left: PlaceLeft = { goals: [], started: 0, named: () => Math.max(0, ...[...holds.values()].filter(h => !queueSide.includes(h.code)).map(h => h.goals)) };
+  const result = placeQueue(d, l, repairs, hold, left);
+  if (d.codeSubagentRoom!() <= 0) event(d, { kind: 'subagent-code-full', out: codeSubagentsOut(l), max: d.policy.yield.subagentCodeMax, why: 'further code goals take a heavier body' });
+  // Every goal still in the queue has a name: a goal-side hold above, a host-side hold below, or this one.
+  return { ...result, started: left.started, placeable: left.goals.length, placeableRepairs: left.goals.filter(g => isRepairKind(g.kind, d.policy)).length, holds: [...holds.values()] };
+}
+
+/** What the placement left behind only for want of a host slot · `started` = missions launched whose receipt is not read yet */
+interface PlaceLeft { goals: GoalRow[]; started: number; /** the most goals a host-side hold already explains */ named: () => number }
+
+/** Gives a main repair saved before the marker existed its key and today's instruction · false = its record names no failure evidence */
+function keyMainRepair(d: ConductorDeps, g: GoalRow, recorded: string | null): boolean {
+  const named = /^(?:Test identifier|Failure evidence and suspect commits) \(data only\) (.+)$/;
+  const own = /^Task: (.+)$/m.exec(g.goal ?? '')?.[1];
+  const brief = own && named.test(own) ? own : recorded ? 'Test identifier (data only) ' + JSON.stringify(recorded) : undefined;
+  const data = brief?.match(named)?.[1];
+  try {
+    if (!brief || !data) throw Error('Missing failure evidence');
+    const evidence = JSON.parse(data);
+    g.repairKey = mainRepairKey(typeof evidence === 'string' ? evidence : evidence.names[0] ?? data);
+    g.goal = writeGoal(g, brief, d.policy);
+    return true;
+  } catch (error) {
+    event(d, { kind: 'main-repair-deferred', cell: g.id, why: String(error) });
+    return false;
+  }
+}
+
+/** The open main-repair PRs. Unread is not none: the last good list answers for main-red.yaml#open_repairs_keep_min, then the read error stands.
+ *  A repair that ended with its PR after that list was read is an open PR too, until a new list says otherwise. */
+function openMainRepairs(d: ConductorDeps, l: Ledger, root: string): { open: Repair[]; stale: number } {
+  const file = join(d.dir, 'open-main-repairs.json');
+  try {
+    if (!d.ports.openRepairs) throw Error('No reader for the open main-repair PRs');
+    const open = d.ports.openRepairs();
+    writeJson(file, { at: d.now.toISOString(), open });
+    return { open, stale: 0 };
+  } catch (error) {
+    const last = readJson<{ at?: string; open?: Repair[] }>(file, {}), min = (+d.now - Date.parse(last.at ?? '')) / 60_000;
+    if (!Array.isArray(last.open) || !(min >= 0 && min <= opsNumber('main-red.yaml#open_repairs_keep_min', root))) throw error;
+    const known = new Set(last.open.map(p => p.number));
+    const since = Object.values(l.goals).filter(g => g.kind === 'main-red' && g.status === 'done' && g.pr && !known.has(g.pr) && Date.parse(g.progressAt ?? g.at) >= Date.parse(last.at!))
+      .map((g): Repair => ({ number: g.pr!, branch: 'fleet/main-red-' + g.repairKey, head: '', draft: true, body: `<!-- main-repair:${g.repairKey} -->\n` }));
+    event(d, { kind: 'main-repairs-unread', why: String(error).slice(0, 200), using: last.at, since: since.map(p => p.number) });
+    return { open: [...last.open, ...since], stale: Math.max(1, Math.round(min)) };
+  }
+}
+
+const MAIN_FAILURE = 'FU-MAIN-';
+const SAME_FILE = 'The same file is also red in (data only):';
+/** The failing test a main repair names, and its file · undefined = the record names a commit or a suite, not one test */
+const redTest = (g: GoalRow): string | undefined => {
+  // Three saved forms: a test name, a commit's failure evidence (names[0]), and a row of the failure inbox (ref, or line).
+  const task = /^Task: .+$/m.exec(g.goal ?? '')?.[0] ?? '';
+  const raw = /(?:"ref":|"line":|"names":\[|\(data only\) )("(?:[^"\\]|\\.)*")/.exec(task)?.[1];
+  try { return raw ? JSON.parse(raw) as string : undefined; } catch { return undefined; }
+};
+const redFile = (g: GoalRow): string | undefined => /^(\S+\.[cm]?tsx?)(?: > |$)/.exec(redTest(g) ?? '')?.[1];
+
+function placeQueue(d: ConductorDeps, l: Ledger, repairs: ReturnType<typeof repairStage>,
+  hold: (code: HoldCode, why: string, goals: number, host?: string) => void, left: PlaceLeft): Out {
+  // Counted before the pause below: a paused tick still says how many goals wait for a cause.
+  const longWaiters = waitedLong(d.dir, +d.now), verified = tickGoals(d, l).filter(g => g.status === 'verified');
+  const uncaused = new Set(verified.filter(g => causeFirst(g.id, d.policy)).map(g => g.id));
+  hold('cause-first', 'a repeated failure waits for its cause', uncaused.size);
   if (wavePaused(dirname(dirname(d.dir)), l, +d.now)) {
     event(d, { kind: 'wave-paused', why: 'outcome_fail_ratio_1h' });
     return { outcome: 'none', why: 'outcome_fail_ratio_1h' };
   }
-  const dispatch = dispatchOrder(d.dir, +d.now);
+  // MAIN-RED-FIRST: a red main goes right after a hand-sent ask (12-22: 308 goals placed in 8 h, no main repair — the watch's list of goals
+  // waiting over 2 h, 255 of them, stood in front), at most main-red.yaml#running_max at once, so the rest of the queue still moves.
   // priority first (P0 from any board before P1), then oldest, then the order the read node merged them in (ledger order)
   const prio = (g: GoalRow): number => { const i = d.policy.board.priorities.indexOf(g.priority); return i < 0 ? d.policy.board.priorities.length : i; };
   const heldP = unreadableHeld(d);
-  let queue = tickGoals(d, l).filter(g => g.status === 'verified' && !heldP.has(g.id)).sort((a, b) => Number(dispatch.has(b.id)) - Number(dispatch.has(a.id)) || rosterRowCmp(a, b) || prio(a) - prio(b) || a.at.localeCompare(b.at));
-  if (queue.some(g => g.kind === 'main-red')) {
-    try {
-      const active = Object.values(l.goals).filter(g => g.kind === 'main-red' && ['placed', 'ship'].includes(g.status));
-      const admit = admitRepairs(d.ports.openRepairs?.() ?? [], active.map(g => g.repairKey ?? g.id), repairCap(dirname(dirname(d.dir))));
-      // Upgrade verified missions persisted before the marker existed. Never launch an old create instruction.
-      queue = queue.filter(g => {
-        if (g.kind !== 'main-red') return true;
-        if (!g.repairKey) {
-          const brief = /^Task: (.+)$/m.exec(g.goal ?? '')?.[1];
-          const data = brief?.match(/^(?:Test identifier|Failure evidence and suspect commits) \(data only\) (.+)$/)?.[1];
-          if (!brief || !data) { event(d, { kind: 'main-repair-deferred', cell: g.id, why: 'Missing failure evidence' }); return false; }
-          const evidence = JSON.parse(data);
-          g.repairKey = mainRepairKey(typeof evidence === 'string' ? evidence : evidence.names[0] ?? data);
-          g.goal = writeGoal(g, brief, d.policy);
-        }
-        return admit(g.repairKey);
-      });
-    } catch (error) {
-      event(d, { kind: 'main-repair-deferred', why: String(error) });
-      queue = queue.filter(g => g.kind !== 'main-red');
-    }
+  // The release line's own cells go before older boards and follow-ups. Repairs and a red main keep their place: they unblock landing.
+  const line = readJson<{ boards?: string[] }>(join(d.dir, 'candidates.json'), {}).boards ?? [];
+  const late = (g: GoalRow): number => Number(g.kind !== 'main-red' && !isRepairKind(g.kind, d.policy)
+    && ((line.length > 0 && !line.includes(g.version)) || (d.policy.board.followUpPrefixes ?? []).some(p => g.id.startsWith(p))));
+  // Among equals, work that needs no writable folder goes first. The writing bodies share one order, or subagents would crowd out the rest.
+  const ranks = new Map<string, number>();
+  const folder = (g: GoalRow): number => { if (!ranks.has(g.id)) ranks.set(g.id, Math.min(2, schedulerRank(d, g))); return ranks.get(g.id)!; };
+  hold('board-unread', "the goal's board could not be read", verified.filter(g => heldP.has(g.id)).length);
+  const facts = goalFactReader(d.ports, d.policy.write.factsMaxChars, row => event(d, row));
+  // The inbox writes a repair to the board, then to this ledger. When another run held the ledger the second write failed, and the board
+  // row came back as ordinary work (12-22: 84 waiting). It is a main repair again as soon as its record names the red test.
+  for (const g of verified) if (g.id.startsWith(MAIN_FAILURE) && g.kind !== 'main-red') {
+    const was = g.kind, test = facts.failing(g.id);
+    g.kind = 'main-red';
+    if (!test || !keyMainRepair(d, g, test)) g.kind = was;
+    else event(d, { kind: 'main-repair-kind', cell: g.id, was });
+  }
+  let queue = verified.filter(g => !heldP.has(g.id) && !uncaused.has(g.id)).sort((a, b) => Number(!!b.askRunId) - Number(!!a.askRunId) || Number(b.kind === 'main-red') - Number(a.kind === 'main-red') || Number(longWaiters.has(b.id)) - Number(longWaiters.has(a.id)) || rosterRowCmp(a, b) || late(a) - late(b) || prio(a) - prio(b) || folder(a) - folder(b) || a.at.localeCompare(b.at));
+  // Re-read completion facts after routing/verification and before either body launches.
+  const completed = completedGoals(d, queue);
+  queue = queue.filter(g => {
+    const reason = completed.get(g.id) ?? facts.closed(g.id);
+    if (!reason) return true;
+    g.status = 'done'; g.progressAt = d.now.toISOString(); g.why = reason;
+    event(d, { kind: 'skip-already-verified', goal: g.id, reason });
+    return false;
+  });
+  const told = queue.filter(g => facts.detail(g.id));
+  const untold = queue.length - told.length;
+  hold('no-detail', 'the failure record does not say what went wrong', untold);
+  queue = told;
+  saveLedger(d, l);
+  // Upgrade verified missions persisted before the marker existed. Never launch an old create instruction.
+  const unkeyed = queue.filter(g => g.kind === 'main-red' && !g.repairKey && !keyMainRepair(d, g, facts.failing(g.id)));
+  if (unkeyed.length) {
+    hold('no-detail', 'the failure record does not say what went wrong', untold + unkeyed.length);
+    queue = queue.filter(g => !unkeyed.includes(g));
   }
   // SPOT-WORK-CHECKPOINT-TO-HQ: a goal just lost with its spot waits (≤ hq.resume_wait_min) for HQ's first pull after the loss, so
   // the next host never starts from main while the spot's last checkpoint is still on its way
   const waiting = d.checkpoint ? new Set(queue.filter(g => awaitsCheckpoint(d, l, g)).map(g => g.id)) : new Set<string>();
   queue = queue.filter(g => !waiting.has(g.id));
+  hold('checkpoint-wait', "the lost spot's last checkpoint is not pulled yet", waiting.size);
   // FLEET-SKIP-CLAIMED-CELLS: right before placement — an open PR that names the goal's cell now (opened since the read node)
   // takes the goal off the queue (the read node checked the claim ledger this tick)
   const pinned = queue.some(g => g.files?.length);
@@ -1645,7 +2130,7 @@ function placeTick(d: ConductorDeps, l: Ledger, repairs: ReturnType<typeof repai
     const evidence = readJson<{ prs?: Record<string, number[]> }>(join(d.dir, CELL_EVIDENCE_FILE), {}).prs ?? {};
     for (const g of queue) {
       if (!busyCheckable(g, d)) continue;
-      const why = cellBusyWhy({ id: g.id, version: g.version, evidence: (evidence[g.id] ?? []).map(n => `pr:${n}`).join(' ') }, busyFacts, d.cellBusy);
+      const why = cellBusyWhy({ id: g.id, version: g.version, evidence: (evidence[g.id] ?? []).map(n => `pr:${n}`).join(' '), contract: g.contract ?? null }, busyFacts, d.cellBusy);
       if (why) { dropped[g.id] = why; delete l.goals[g.id]; }
     }
     if (Object.keys(dropped).length) {
@@ -1668,7 +2153,64 @@ function placeTick(d: ConductorDeps, l: Ledger, repairs: ReturnType<typeof repai
     return !why;
   };
   queue = queue.filter(available);
+  hold('file-lane', 'an open PR or a running batch holds the same files', deferred.size);
   if (!queue.length) return { outcome: 'none', why: 'waiting for shared files' };
+  // One goal per cause (12-22: six reports of «Body hand-tab: failed» went out in one tick and came back as six PRs). The others wait
+  // while the first runs, waits to ship or has its PR open, at most placement.same_failure_wait_hours.
+  const carriers = new Map<string, string>();
+  const since = +d.now - d.policy.placement.sameFailureWaitHours * 3_600_000;
+  for (const g of Object.values(l.goals)) {
+    const open = g.pr != null && Date.parse(g.progressAt ?? '') > since && !['closed', 'merged'].includes(l.pregates[String(g.pr)]?.state ?? '') && !d.ports.mergedOnMain?.(g.pr);
+    const cause = ['placed', 'ship'].includes(g.status) || open ? facts.cause(g.id) : null;
+    if (cause) carriers.set(cause, g.id);
+  }
+  const twins = queue.filter(g => {
+    const cause = facts.cause(g.id), carrier = cause ? carriers.get(cause) : undefined;
+    if (cause && !carrier) carriers.set(cause, g.id);
+    return !!carrier && carrier !== g.id;
+  });
+  if (twins.length) {
+    event(d, { kind: 'same-failure-wait', goals: twins.map(g => ({ cell: g.id, carrier: carriers.get(facts.cause(g.id)!) })) });
+    hold('same-failure', 'another goal already repairs the same failure', twins.length);
+    queue = queue.filter(g => !twins.includes(g));
+    if (!queue.length) return { outcome: 'none', why: 'waiting for the goal that repairs the same failure' };
+  }
+  // The open-PR cap is asked last: a goal that waits for a file or for its twin must not hold a slot another repair could use.
+  if (queue.some(g => g.kind === 'main-red')) {
+    try {
+      const active = Object.values(l.goals).filter(g => g.kind === 'main-red' && ['placed', 'ship'].includes(g.status));
+      const root = dirname(dirname(d.dir)), { open, stale } = openMainRepairs(d, l, root), cap = repairCap(root);
+      // MAIN-RED-FIRST: one goal per test file, then the open-PR cap, then at most running_max at work. A file's second goal takes no slot.
+      const working = active.filter(g => g.status === 'placed'), files = new Map(active.map(g => [redFile(g) ?? g.id, g.id]));
+      const reds = queue.filter(g => g.kind === 'main-red'), same: Array<{ cell: string; carrier: string }> = [];
+      const leads = reds.filter(g => {
+        const file = redFile(g) ?? g.id, carrier = files.get(file);
+        if (carrier) same.push({ cell: g.id, carrier }); else files.set(file, g.id);
+        return !carrier;
+      });
+      const admit = admitRepairs(open, active.map(g => g.repairKey ?? g.id), cap);
+      const over = new Set(leads.filter(g => !admit(g.repairKey!)));
+      const max = opsNumber('main-red.yaml#running_max', root);
+      const later = leads.filter(g => !over.has(g)).slice(Math.max(0, max - working.length));
+      const wait = new Set([...over, ...later].map(g => g.id).concat(same.map(r => r.cell)));
+      // The goal that goes names the file's other red tests, those that wait included.
+      for (const g of leads) if (!wait.has(g.id) && !g.goal!.includes(SAME_FILE)) {
+        const more = reds.filter(o => o !== g && redFile(o) && redFile(o) === redFile(g)).map(redTest);
+        if (more.length) g.goal += `\n\n${SAME_FILE} ${JSON.stringify(more)}. Repair them in the same PR when one cause explains them.`;
+      }
+      if (same.length) event(d, { kind: 'same-file-wait', goals: same });
+      hold('same-failure', 'another goal already repairs the same test file', same.length);
+      hold('repair-running', `${max} main repairs may run at once`, later.length);
+      queue = queue.filter(g => !wait.has(g.id));
+      const front = queue.filter(g => g.kind === 'main-red').length;
+      hold('repair-cap', `${open.length} open main-repair PRs${stale ? ` (read ${stale} min ago)` : ''} and ${active.length} running of ${cap} · ${front} goals ahead hold the other slots`, over.size);
+    } catch (error) {
+      event(d, { kind: 'main-repair-deferred', why: String(error) });
+      hold('repairs-unread', 'the open main-repair PRs could not be read', queue.filter(g => g.kind === 'main-red').length);
+      queue = queue.filter(g => g.kind !== 'main-red');
+    }
+    if (!queue.length) return { outcome: 'none', why: 'waiting for a main-repair slot' };
+  }
   const proof = pendingProof(d, l);
   const hosts = [...d.ports.hosts(d.policy.placement.purpose)];
   if (proof) hosts.unshift(proof.host);
@@ -1692,17 +2234,36 @@ function placeTick(d: ConductorDeps, l: Ledger, repairs: ReturnType<typeof repai
   const tried = new Set(queue.flatMap(g => g.triedHosts));
   const held = heldHosts(d, l);   // FLEET-INFRA-FAILURE-NO-ATTEMPT: never place on a host held after a host fault
   // FLEET-HOST-MULTI-BATCH: busy = no batch room left (hostBatchRoom), not «any batch placed». The load guard applies even before the first batch.
-  const rooms = new Map(hosts.map(h => [h, hostBatchRoom(d, l, h)]));
-  const installing = installingHosts(dirname(dirname(d.dir)));
-  const eligible = hosts.filter(h => rooms.get(h)!.left > 0 && !held.has(h) && !installing.has(hostKey(h)));
-  const capacities = new Map(eligible.map(host => [host, hostBatchCapacity(d, host)]));
+  const lightReady = queue.some(g => schedulerRank(d, g) < 3);
+  // Without measured host facts a capsule has no size. Such a host keeps the existing mission or child-harness path for every goal.
+  const gateOf = (path: ExecutionPath) => bodyGate(Object.values(l.batches), path, d.now, d.policy.environment);
+  const subagentsHeld = gateOf('subagent') === 'held';
+  const capsuleReady = new Map(hosts.map(h => [h, !subagentsHeld && !d.ports.gateway?.(h) && !!d.ports.batchHost?.(h)]));
+  const rooms = new Map(hosts.map(h => {
+    const room = hostBatchRoom(d, l, h);
+    const light = lightReady ? lightBatchRoom(d, l, h, room.placed) : null;
+    return [h, light?.left ? { ...room, cap: light.cap, left: light.left } : room];
+  }));
+  const eligible = hosts.filter(h => rooms.get(h)!.left > 0 && !held.has(h));
+  // A host with no light slot can still have room for a mission.
+  const capacities = new Map(eligible.map(host => {
+    const light = lightReady && capsuleReady.get(host) ? schedulerCapacity(d, host, 'L0') : null;
+    return [host, light?.slots ? light : hostBatchCapacity(d, host)];
+  }));
+  const lightFull = new Set<string>(), heavyFull = new Set<string>();
   const free = eligible.filter(h => capacities.get(h)!.slots > 0);
+  // Why each host took nothing, in admission's own words (overloaded · outside fixed fallback · batch cap …).
+  const out = Object.fromEntries(hosts.filter(h => !free.includes(h)).map(h => [h, held.has(h) ? 'held after a host fault' : rooms.get(h)!.why ?? 'no batch slot']));
+  if (Object.keys(out).length) event(d, { kind: 'hosts-out', hosts: out });
+  if (!free.length) for (const h of hosts) hold('host-room', 'no host has room', queue.length, h);
+  if (!free.length) left.goals = repairs.admit(queue);
   if (!free.length) return { outcome: 'none', why: eligible.length ? 'no host has available batch slots' : `no free host for ${d.policy.placement.purpose}` };
   const candidates = free.map(host => ({ host, free: host === proof?.host ? 1 : capacities.get(host)!.slots,
     inflight: rooms.get(host)!.placed, spent: 0, proof: host === proof?.host, tried: tried.has(host),
     idleSpot: !rooms.get(host)!.placed && d.ports.preemptible?.(host) === true }));
   let remaining = stageOrder(queue, d.policy.mix.stageShare, g => g.kind,
-    g => dispatch.has(g.id) || g.rosterRank != null || g.askRunId ? g.id : g.priority);
+    g => longWaiters.has(g.id) || g.rosterRank != null || g.askRunId ? g.id : g.priority);
+  remaining = repairs.spread(remaining, 1 - d.policy.mix.featureShare, g => longWaiters.has(g.id) || !!g.askRunId || g.kind === 'main-red');
   const overlap = dispatchOverlap(dirname(dirname(d.dir)));
   const paths = (g: GoalRow) => overlap.files(g, repairPrOf(g.id, d.policy));
   // Within one capsule batch hotFileLanes serializes peers. Across batches reserve the paths until harvest.
@@ -1712,12 +2273,53 @@ function placeTick(d: ConductorDeps, l: Ledger, repairs: ReturnType<typeof repai
     if (g.status === 'placed' && b && b.state === 'placed' && takesSlot(b)) for (const f of paths(g)) busy.add(f);   // a placed row without a batch holds no lane (#49139 file-lane retry)
   }
   const overlapFree = (g: GoalRow) => !paths(g).some(f => busy.has(f));
+  const laneWaits = () => remaining.filter(g => !overlapFree(g)).length;
+  if (!remaining.some(overlapFree)) hold('file-lane', 'an open PR or a running batch holds the same files', deferred.size + remaining.length);
   if (!remaining.some(overlapFree)) return { outcome: 'none', why: 'Shared files reserved until the active batch finishes' };
   const failed: Array<{ host: string; detail: string }> = [];
   const pending: string[] = [];
   const placed: Array<{ host: string; batch: string; goals: number }> = [];
   const plan = readJson<ExecutionPlan | null>(executionPlanPath(d), null);
   const resumingMission = (g: GoalRow) => g.why === 'infra_interrupted' && l.batches[g.batch ?? '']?.missionDoor === 'native';
+  // FLEET-MISSION-BRAIN-BY-PACE: the agent a resumed native mission started with · hosts and goals no payer can serve this tick.
+  const providerBody = loadBrainDoorPolicy().policy?.providers[d.policy.placement.account.provider]?.mission ?? undefined;
+  // COMPAT(mission-batch-without-brain) · native batches written before `brain` ran the policy provider's agent · remove when they have drained.
+  const startedBrain = (g: GoalRow): string | undefined => {
+    const prior = l.batches[g.batch ?? ''];
+    if (prior?.missionDoor !== 'native' || !(resumingMission(g) || (d.checkpoint && prior.lostAt && resumeFor(readCheckpointState(d), g, '')))) return undefined;
+    return prior.brain?.route ?? providerBody;
+  };
+  const brainless = new Set<string>();
+  let brainWait: string | undefined;
+  // The HQ relay of a host, asked only when the door's next brain would think there. Shut once = shut for this tick.
+  const relayShut = new Map<string, string>();
+  const relayFor: MissionBodies['relay'] = host => {
+    if (relayPlaced >= d.policy.yield.relayMissionsMax) return { why: `quota ${relayPlaced}/${d.policy.yield.relayMissionsMax}` };
+    const shut = relayShut.get(host);
+    if (shut) return { why: shut };
+    let why = 'preparation failed';
+    try {
+      const door = d.ports.relayDoor?.(host) ?? { door: 'none', why: 'no relay door port' };
+      if (door.door !== 'relay') why = door.why;
+      else {
+        const prepared = d.ports.prepareRelayMission?.(host) ?? { ok: false as const, why: 'HQ relay lease port unavailable' };
+        if (prepared.ok) return { url: prepared.url };
+        why = prepared.why;
+      }
+    } catch { /* the reason above */ }
+    relayShut.set(host, why);
+    return { why };
+  };
+  const missionBrain = (g: GoalRow, host: string, native: boolean, relay = relayFor, avoid?: readonly string[]): MissionBrain | { readonly wait: string } => {
+    const started = native ? startedBrain(g) : undefined;
+    const agent = (native ? g.missionAgent : undefined) ?? started;
+    if (d.ports.missionBrain) return d.ports.missionBrain({ host, native, ...(agent ? { agent, named: !!g.missionAgent } : {}),
+      relay: !native || !(agent || g.triage || proposalOf(g) || isRepairKind(g.kind, d.policy)),
+      ...(avoid?.length ? { avoid } : {}), needs: { work: 'implement', body: 'mission' } }, relay);
+    // a world without the brain door (sims): the policy provider's own body
+    return agent || providerBody ? { door: 'native', agent: agent ?? providerBody!, route: null, payer: null, model: null, account: null, pace: null, why: 'no brain door in this world' }
+      : { wait: 'no brain door in this world' };
+  };
   const ordinal = { local: new Map<string, number>(), spot: new Map<string, number>() };
   const count = (hostClass: HostClass, kind: string) => ordinal[hostClass].get(kind) ?? 0;
   const bump = (hostClass: HostClass, kind: string) => ordinal[hostClass].set(kind, count(hostClass, kind) + 1);
@@ -1738,23 +2340,95 @@ function placeTick(d: ConductorDeps, l: Ledger, repairs: ReturnType<typeof repai
   };
   let relayPlaced = Object.values(l.batches).filter(b => b.state === 'placed' && usesRelay(b)).length;
   let quotaReported = false;
+  const capRead = d.ports.implementationCap?.(+d.now, l);
+  const stage = typeof capRead === 'number' ? { cap: capRead, limit: 'stage-table' as const, why: '' } : capRead;
+  const stageCap = stage?.cap;
+  const runningGoals = Object.values(l.batches).filter(b => b.state === 'placed' && takesSlot(b) && !b.adopted)
+    .reduce((n, b) => n + b.goals.length, 0);
+  let stageLeft = stageCap === undefined ? Infinity : Math.max(0, Math.floor(stageCap) - runningGoals);
+  // Named with its numbers wherever it stops the tick: at the start, or after some launches with hosts still free (12-22 13:27).
+  const doorless = new Set<string>(), thoughtless = new Set<string>();   // hosts named for a missing mission door · a missing brain
+  const freeHosts = candidates.map(c => c.host);
+  // `late` = the time budget ended the tick, not the hosts
+  const settle = (late = false) => {
+    const waits = remaining.filter(overlapFree);
+    const share = waits.filter(g => repairs.key(g));
+    const refused = share.length - repairs.admit(share).length;
+    hold('file-lane', 'an open PR or a running batch holds the same files', deferred.size + laneWaits());
+    hold('repair-share', 'the repair share of this tick is used up', refused);
+    const free = waits.length - refused, started = Object.values(l.batches).filter(b => b.at === d.now.toISOString() && b.state === 'placed').reduce((n, b) => n + b.goals.length, 0);
+    if (stageLeft <= 0) {
+      if (free) event(d, { kind: 'stage-cap-held', stage: 'fleet-impl', limit: stage!.limit, why: stage!.why, cap: stageCap, running: runningGoals, started, waiting: free, hostsFree: candidates.map(c => c.host) });
+      hold('stage-cap', `the fleet stage cap ${stageCap} is reached (${stage!.limit} · ${runningGoals} running, ${started} started${stage!.why ? ` · ${stage!.why}` : ''})`, free);
+    } else if (late) hold('place-time', `placing used its ${d.policy.placement.placeBudgetSec} s with hosts still free`, free);
+    else if (free > left.named()) for (const h of hosts) hold('host-room', 'every host that could take work is full', free, h);
+    // A new host moves these goals unless a ceiling or the time stopped the tick, or no host at all found a brain. A missing mission
+    // door is that host's own fault: one such fixed host must not hide the demand for the rest.
+    const admitted = new Set(repairs.admit(waits));
+    if (!freeHosts.every(h => thoughtless.has(h)) && !(stageLeft <= 0 ? stage!.limit === 'ceiling' || stage!.limit === 'unreadable' : late)) left.goals = waits.filter(g => admitted.has(g));
+  };
+  if (!stageLeft) {
+    settle();
+    return { outcome: 'none', why: `Fleet implementation stage has no free slots (cap ${stageCap} · ${stage!.limit})` };
+  }
+  // As in admission: a body the host's measurement already holds is not taken off it a second time.
+  const reserved = new Map<string, { memory: number; cpu: number }>(), factWindowMs = placementPolicy().policy.maxFactAgeMin * 60_000;   // not-policy: unit conversion
+  const measuredAt = new Map(hosts.map(h => [h, d.ports.batchHost?.(h)?.measuredAt]));
+  for (const b of Object.values(l.batches).filter(b => occupiesBatchSlot(b) && unsettled([b], measuredAt.get(b.host), factWindowMs).length)) for (const receipt of Object.values(b.scheduler ?? {})) {
+    const used = reserved.get(b.host) ?? { memory: 0, cpu: 0 };
+    used.memory += receipt.memoryMb ?? 0; used.cpu += schedulerCapacity(d, b.host, receipt.level).cpu; reserved.set(b.host, used);
+  }
+  const capacityFor = (host: string, level: PlacementReceipt['level']) => schedulerCapacity({ ...d, ports: { ...d.ports, batchHost: h => {
+    const facts = d.ports.batchHost?.(h); const used = reserved.get(h);
+    return facts && used ? { ...facts, freeRamMb: Math.max(0, facts.freeRamMb - used.memory), load1: (facts.load1 ?? 0) + used.cpu } : facts ?? null;
+  } } }, host, level);
   const started = Date.now();
   // one batch on `host` with at most `budget` goals → the goals placed (0 = nothing more for this host this tick) · `stop` = the
   // launch failed there (its goals move on to the next host)
+  const trialRule = canaryPolicy().trial;
+  const versions = versionState(dirname(dirname(d.dir)), Object.values(l.batches));
+  const installed = new Map<string, InstalledVersions | null>();
   const placeOne = (host: string, budget: number, next?: string): { goals: number; stop?: true } => {
-    if (d.ports.drain?.(host) || d.ports.goingAway?.(host)) return { goals: 0 };
+    if (stageLeft <= 0) return { goals: 0 };
+    budget = Math.min(budget, stageLeft);
+    const asked = budget;
+    if (d.ports.drain?.(host) || d.ports.goingAway?.(host)) {
+      hold('host-draining', 'the guardian is draining the host', remaining.length, host);
+      return { goals: 0 };
+    }
     const gateway = d.ports.gateway?.(host) === true;
     const capsuleShips = gateway || d.ports.preemptible?.(host) === true;
     const hostClass: HostClass = capsuleShips ? 'spot' : 'local';
     // Gateway repairs ship through HQ. Other spot repairs still require a native mission.
     // HARNESS-ASK-FLEET: an ask goal runs alone, as a capsule, only on its planned (non-preemptible) host.
     const proving = host === proof?.host;
-    const pool = remaining.filter(g => overlapFree(g) && (!proving || !repairKey(g, d.policy)) && !gate.blockedKnown(g) &&
+    // The gateway image carries its own version, so nothing is chosen there and its work is never refused for it.
+    if (!gateway && d.ports.installedVersions && !installed.has(host)) installed.set(host, d.ports.installedVersions(host, versions.good, versions.blocked, trialRule.oldest(d.now)));
+    const found = installed.get(host);
+    if (found?.stopped) watchVersion(l.versionWatch ??= {}, found.stopped, versions, d.now);
+    const pick = found ? chooseVersion(found, versions, Object.values(l.batches)) : undefined;
+    if (pick === null) {
+      event(d, { kind: 'placement-version-unavailable', host, why: 'Every version installed on this host failed' });
+      hold('host-unfit', 'every version installed on the host failed its canary', remaining.length, host);
+      return { goals: 0 };
+    }
+    let pool = remaining.filter(g => (!lightFull.has(host) || schedulerRank(d, g) === 3) && (!heavyFull.has(host) || schedulerRank(d, g) < 3) && (!gateway || schedulerRank(d, g) === 3) && (!g.replacement || normalized(g.replacement.source) !== normalized(host)) && !brainless.has(`${host}/${g.id}`) && overlapFree(g) && (!proving || !repairKey(g, d.policy)) && !gate.blockedKnown(g) &&
       (!g.askRunId || (!capsuleShips && !!g.askHost && normalized(g.askHost) === normalized(host))));
+    // A new version starts with a few goals that are easy to undo. None queued = it waits, and the work goes to the last good version.
+    const small = pick?.trial ? pool.filter(g => !isRepairKind(g.kind, d.policy) && !g.askRunId && paths(g).length && paths(g).every(f => trialRule.files.some(x => f.startsWith(x) || f.endsWith(x)))) : [];
+    // After wait_min one ordinary goal stands in, a new one before a repair: a version nobody tries never brings its fixes to the fleet.
+    const waited = pick?.trial ? minutesSince(d.now, watchVersion(l.versionWatch ??= {}, pick.trial.sha, versions, d.now).toISOString()) : 0;
+    if (!small.length && pick?.trial && waited >= trialRule.waitMin) {
+      const ordinary = pool.filter(g => !g.askRunId), one = ordinary.find(g => !isRepairKind(g.kind, d.policy)) ?? ordinary[0];
+      if (one) small.push(one);
+    }
+    const version = small.length ? pick!.trial! : pick?.version;
+    if (small.length) { pool = small; budget = Math.min(budget, trialRule.goalsMax); }
     const first = pool[0];
-    if (!first) return { goals: 0 };
+    const unfit = () => { if (!doorless.has(host) && !thoughtless.has(host) && !lightFull.has(host)) hold('host-unfit', 'the queued work may not run on the host (no GitHub login, native mission door or repair share there)', remaining.length, host); return { goals: 0 }; };
+    if (!first) return unfit();
     const ask = !!first.askRunId;
-    // The door probe decides native vs relay itself (missionDoorFor reads yield.mission_relay) — gating the probe on mission_relay
+    // Guardian capability evidence decides native vs relay — gating the view on mission_relay
     // here would also hide an authenticated native hand on a preemptible worker (#43622 r9 review).
     const canInspect = !proving && !ask && plan?.run === d.runId && !plan.limited[hostClass] &&
       d.ports.launchMission && d.ports.missionAvailable;
@@ -1762,16 +2436,43 @@ function placeTick(d: ConductorDeps, l: Ledger, repairs: ReturnType<typeof repai
     if (canInspect && !decision) {
       try { decision = gateway ? { door: d.policy.yield.missionRelay ? 'relay' : 'none', why: 'Gateway lease' }
         : d.ports.missionAvailable!(host); }
-      catch { decision = { door: 'none', why: 'worker capability probe failed' }; }
+      catch { decision = { door: 'none', why: 'guardian capability view unavailable' }; }
     }
     const preferredPath = (kind: string, extra = 0): ExecutionPath =>
       kind === 'main-red' ? 'mission' : dispatchPath(plan?.paths[hostClass][kind] ?? 'capsule', count(hostClass, kind) + extra, d.policy.yield.explorationShare);
-    const eligibleGoals = pool.filter(g => !g.askRunId && (!(resumingMission(g) || g.triage || g.missionAgent) || decision?.door === 'native') && (!capsuleShips || !isRepairKind(g.kind, d.policy) ||
+    // READY-GH-OR-HARVEST: without a GitHub login HQ can publish a new branch from here, but nothing here can push to an existing PR.
+    const noLogin = !gateway && d.ports.githubLogin?.(host) === false;
+    const eligibleGoals = pool.filter(g => !g.askRunId && (!noLogin || !(g.triage || repairPrOf(g.id, d.policy) || proposalOf(g))) && (!(resumingMission(g) || g.triage || g.missionAgent) || decision?.door === 'native') && (!capsuleShips || !isRepairKind(g.kind, d.policy) ||
       decision?.door === 'native' || (gateway && g.kind === 'land-repair' && !!gate.target(g))));
-    const mixed = ask ? [first] : mixBatch(repairs.admit(eligibleGoals), gateway ? 1 : budget, g => !isRepairKind(g.kind, d.policy), d.policy);
+    // A repair this host cannot start (no native mission door, no brain) never hides the small cells behind it.
+    const lead = eligibleGoals.find(g => !isRepairKind(g.kind, d.policy) || !decision || (decision.door === 'native' && !brainless.has(host))) ?? first;
+    const light = capsuleReady.get(host) === true && gateOf('subagent') !== 'held' && !ask && !proving && !isRepairKind(lead.kind, d.policy) && !lead.missionAgent && !lead.triage && schedulerRank(d, lead) < 3;
+    const level = light ? scheduled(d, lead).level : 'L3';
+    const capacity = capacityFor(host, level);
+    // The guardian's room admitted this host. The batch formula (load ⊕ test reserve) may still trim a child-harness batch, but not
+    // to zero: two measures that disagree left msb1 (room 32) and minim5 (room 2) refused in silence every tick.
+    if (light || capacity.memoryMb !== null) budget = Math.min(budget, light || !d.ports.resourceRoom ? capacity.slots : Math.max(1, capacity.slots));
+    if (light && level === 'L2b' && d.codeSubagentRoom) {
+      const room = d.policy.yield.subagentHostMax - (codeSubagentLoad(l).hosts.get(host) ?? 0);
+      if (room <= 0) hold('host-room', 'the host already runs its share of code subagents', pool.filter(g => schedulerRank(d, g) === 2).length, host);
+      budget = Math.min(budget, room, d.codeSubagentRoom(), d.policy.yield.subagentBatchMax);
+    }
+    if (light && budget <= 0) {
+      hold('host-room', 'no capsule slot on the host', pool.filter(g => schedulerRank(d, g) < 3).length, host);
+      lightFull.add(host);
+      return placeOne(host, asked, next);
+    }
+    const sameLevel = eligibleGoals.filter(g => scheduled(d, g).level === level);
+    // The queue carries the shares between batches: a repair at its head brings the other repairs, a small cell its feature share.
+    const batchOf = (rows: GoalRow[], size: number) => isRepairKind(lead.kind, d.policy) && rows.includes(lead)
+      ? [...rows.filter(g => isRepairKind(g.kind, d.policy)), ...rows.filter(g => !isRepairKind(g.kind, d.policy))].slice(0, size)
+      : mixBatch(rows, size, g => !isRepairKind(g.kind, d.policy), d.policy);
+    // A subagent batch takes only what the shared order gives this host next, never same-level goals from further back.
+    const window = new Set((eligibleGoals.includes(lead) ? eligibleGoals.slice(eligibleGoals.indexOf(lead)) : pool).slice(0, budget));
+    const mixed = light ? sameLevel.filter(g => window.has(g)) : ask ? [first] : batchOf(repairs.admit(capsuleReady.get(host) && !proving ? sameLevel : eligibleGoals), gateway ? 1 : budget);
     if (!mixed.length) {
       if (decision) rememberDoor(host, decision);
-      return { goals: 0 };
+      return unfit();
     }
     const goals: GoalRow[] = [];
     const explored: string[] = [];
@@ -1781,18 +2482,19 @@ function placeTick(d: ConductorDeps, l: Ledger, repairs: ReturnType<typeof repai
     // → 15 PRs) and spent an attempt; the same goals as missions 38–63 %). yield.forced_capsule false = such a goal is not placed on
     // this host this tick — it waits for a mission door. Exploration capsules and ask goals are untouched; with no plan for this run
     // (the execution node did not run) or no mission ports, placement is as before.
-    const missionFirst = !gateway && !proving && !ask && !d.policy.yield.forcedCapsule && plan?.run === d.runId && !!d.ports.launchMission && !!d.ports.missionAvailable;
+    const missionFirst = !light && !gateway && !proving && !ask && !d.policy.yield.forcedCapsule && plan?.run === d.runId && !!d.ports.launchMission && !!d.ports.missionAvailable;
     let held = 0;
     for (const g of mixed) {
       if (repairBlocked(g)) continue;
       const canChoose = decision?.door === 'native' || (decision?.door === 'relay' && !isRepairKind(g.kind, d.policy));
       if (missionFirst && !canChoose) { held++; continue; }
-      let path = canChoose
+      let path: ExecutionPath = light ? 'subagent' : canChoose
         ? preferredPath(g.kind, explored.filter(kind => kind === g.kind).length)
         : 'capsule';
       // FLEET-NO-PUSH-FOREIGN-PR: a proposal has one door — the native mission (its own branch and PR). Never left to the yield
       // draw, or a capsule-preferred kind would skip it every tick.
       if ((resumingMission(g) || g.triage || g.missionAgent || (capsuleShips && isRepairKind(g.kind, d.policy)) || proposalOf(g)) && decision?.door === 'native') path = 'mission';
+      if (path === 'capsule' && canChoose && gateOf('capsule') === 'held') path = 'mission';
       if (path === 'mission' && decision?.door === 'relay' && relayPlaced >= d.policy.yield.relayMissionsMax) {
         if (!quotaReported) {
           event(d, { kind: 'execution-inspector', door: 'relay', limited: true, why: 'relay quota', placed: relayPlaced });
@@ -1806,25 +2508,50 @@ function placeTick(d: ConductorDeps, l: Ledger, repairs: ReturnType<typeof repai
       // FLEET-NO-PUSH-FOREIGN-PR: a proposal needs the mission door (its own branch · its own PR) — a capsule pushes the PR branch
       if (proposalOf(g) && path !== 'mission') continue;
       if (path === 'mission' && goals.length) break;
+      if (path === 'mission' && brainless.has(host) && !(decision?.door === 'native' && (g.missionAgent || startedBrain(g)))) continue;
       goals.push(g);
       executionPath = path;
       if (path === 'mission') break;
     }
     // `held` = goals this host evaluated and left waiting this tick (a goal can be counted again on the next door-less host)
+    if (held) { hold('mission-door', 'no mission door on the host', pool.length, host); doorless.add(host); }
     if (held) event(d, { kind: 'execution-inspector', host, hostClass, why: 'forced capsule off — no mission door for these goals',
       door: decision?.door ?? (plan?.limited[hostClass] ? 'limited' : 'uninspected'), held });
     // FLEET-NO-PUSH-FOREIGN-PR: every drawn goal was a repair the fleet may not take here — those now known blocked leave the pool
     // and the host draws again (they never come back, so the draw ends)
     if (!goals.length && mixed.some(g => gate.blockedKnown(g))) {
+      hold('repair-refused', 'the PR owner keeps the branch or the PR is unread', remaining.filter(g => gate.blockedKnown(g)).length);
       if (decision) rememberDoor(host, decision);
       return placeOne(host, budget);
     }
     if (!goals.length && !missionFirst) {
       if (decision) rememberDoor(host, decision);
-      return { goals: 0 };
+      return unfit();
     }
     let mission: MissionLaunch | undefined;
-    if (executionPath === 'mission' && decision?.door === 'relay') {
+    let brain: MissionBrain | undefined;
+    // The gateway relay runs the brain of its own queue, and a world without a draw leaves the relay worker's own order in place.
+    if (executionPath === 'mission' && !gateway && goals[0] && (decision?.door !== 'relay' || d.ports.missionBrain)) {
+      const g = goals[0];
+      // A trial leaves out the brains that already failed on this version, when another one can start here.
+      const failedOn = small.length ? Object.values(l.batches).flatMap(b => b.version?.sha === version?.sha && b.versionFault && b.versionBrain ? [b.versionBrain] : []) : [];
+      const other = failedOn.length ? missionBrain(g, host, decision?.door !== 'relay', relayFor, failedOn) : null;
+      const choice = other && !('wait' in other) ? other : missionBrain(g, host, decision?.door !== 'relay');
+      if ('wait' in choice) {
+        // A resumed goal waits alone; otherwise no drawn mission can start here this tick. Goals that need no draw still go.
+        brainless.add(decision?.door !== 'relay' && (g.missionAgent || startedBrain(g)) ? `${host}/${g.id}` : host);
+        g.brainWait = { at: d.now.toISOString(), host, why: choice.wait };
+        brainWait = `${host}: ${choice.wait}`;
+        event(d, { kind: 'mission-brain-wait', host, cell: g.id, why: choice.wait });
+        hold('brain-wait', 'no brain can start a mission', pool.length, host);
+        thoughtless.add(host);
+        if (decision) rememberDoor(host, decision);
+        return placeOne(host, budget, next);
+      }
+      brain = choice;
+      if (choice.door === 'relay') mission = { agent: ACP_HQ_RELAY, relayUrl: choice.relayUrl!, backend: choice.agent };
+    }
+    if (executionPath === 'mission' && !mission && decision?.door === 'relay') {
       let prepared: RelayPreparation;
       try { prepared = gateway ? { ok: true, url: '' } : d.ports.prepareRelayMission?.(host) ?? { ok: false, why: 'HQ relay lease port unavailable' }; }
       catch { prepared = { ok: false, why: 'HQ relay preparation failed' }; }
@@ -1841,20 +2568,62 @@ function placeTick(d: ConductorDeps, l: Ledger, repairs: ReturnType<typeof repai
         goals.splice(0, goals.length, ...mixed.filter(g => !g.missionAgent && !repairBlocked(g) && !proposalOf(g)));
         explored.length = 0;
       }
-    } else if (executionPath === 'mission') {
-      mission = { agent: goals[0]?.missionAgent ?? 'codex' };
+    } else if (brain) {
+      mission ??= { agent: brain.agent, ...(brain.account ? { account: brain.account } : {}) };
     }
+    if (!mission) brain = undefined;   // the relay was not prepared: a capsule carries its own brain
     if (missionFirst && !goals.length) {
       // every goal here waits for a mission door — an ask planned on this host still runs alone, as a capsule (HARNESS-ASK-FLEET)
       const hostAsk = pool.find(g => !!g.askRunId);
       if (decision) rememberDoor(host, decision);
-      if (!hostAsk) return { goals: 0 };
+      if (!hostAsk) return held ? { goals: 0 } : unfit();
       goals.push(hostAsk);
       executionPath = 'capsule';
     }
     if (decision) rememberDoor(host, decision);
+    const bodyState = gateway || executionPath === 'mission' ? 'open' : gateOf(executionPath);
+    if (bodyState === 'held') {
+      hold('body-environment', 'this kind of body has no working environment', goals.length, host);
+      return { goals: 0 };
+    }
+    if (bodyState === 'probe') { goals.length = Math.min(goals.length, 1); explored.length = Math.min(explored.length, 1); }
+    const resourceBody: PlacementBody = executionPath === 'subagent' ? 'subagent' : gateway ? 'ta-pod' : mission?.agent === ACP_HQ_RELAY ? 'subagent' : mission ? 'codex-mission' : 'child-harness';
+    if (d.ports.resourceRoom) {
+      const bodies = runningBodies(l, host);
+      const { left: free } = d.ports.resourceRoom(host, bodies.length, resourceBody, bodies);
+      if (free <= 0) {
+        hold('host-room', `no guardian room for a ${resourceBody}`, light ? pool.filter(g => schedulerRank(d, g) < 3).length : pool.length, host);
+        if (!light && (heavyFull.has(host) || lightFull.has(host) || !capsuleReady.get(host) || !pool.some(g => schedulerRank(d, g) < 3))) return { goals: 0 };
+        (light ? lightFull : heavyFull).add(host);
+        return placeOne(host, asked, next);
+      }
+      if (goals.length > free) {   // each goal is a body with its own RAM and folder: the batch takes what the host still has
+        const later = new Set(goals.splice(free).map(g => g.id));
+        explored.splice(0, explored.length, ...explored.filter(id => !later.has(id)));
+      }
+    }
+    const thinking = executionPath === 'subagent' && level === 'L2b' ? codeSubagentLoad(l).brains : null;
+    const spread: BrainSpread | undefined = thinking ? { busy: [...thinking.keys()], full: [...thinking].filter(([, n]) => n + goals.length > d.policy.yield.subagentBrainMax).map(([id]) => id) } : undefined;
+    const pin: CapsulePin = executionPath !== 'mission' ? d.ports.accountPin(host, spread) : { account: null, why: 'mission runtime' };
+    if (pin.wait && spread?.full.length) {
+      // Every subscription that can think here has its share: these goals wait, and the host may still take heavier work.
+      hold('brain-wait', 'every subscription that can think there already has its share of code subagents', goals.length, host);
+      event(d, { kind: 'subagent-brain-full', host, cells: goals.map(g => g.id), full: spread.full, why: pin.wait });
+      lightFull.add(host);
+      return placeOne(host, asked, next);
+    }
+    if (pin.wait) {
+      for (const g of goals) g.brainWait = { at: d.now.toISOString(), host, why: pin.wait };
+      brainWait = `${host}: ${pin.wait}`;
+      hold('brain-wait', 'no brain can start a capsule', goals.length, host);
+      thoughtless.add(host);
+      event(d, { kind: 'capsule-brain-wait', host, cells: goals.map(g => g.id), why: pin.wait });
+      return { goals: 0 };
+    }
     const missionDoor = mission?.agent === ACP_HQ_RELAY ? 'relay' : mission ? 'native' : undefined;
-    const ship = mission ? missionDoor === 'relay' : capsuleShips;
+    const noTypecheck = !mission && d.ports.typecheckSlot?.(host) === false;
+    const ship = mission ? missionDoor === 'relay' || noLogin : capsuleShips || noTypecheck || noLogin;
+    const shipText = (text: string) => shipGoalText(text, d.policy, noTypecheck);
     const batchId = `fc-${d.now.toISOString().replace(/[-:T]/g, '').slice(0, 12)}-${goals.length}${Object.keys(l.batches).length + failed.length}`;
     const repairHeads: Record<string, string> = {};
     const proposals: Record<string, ProposalRow> = {};
@@ -1875,19 +2644,29 @@ function placeTick(d: ConductorDeps, l: Ledger, repairs: ReturnType<typeof repai
     });
     const market = d.ports.market?.(host);
     const resumed = gateway ? {} as Record<string, string> : resumeTexts(d, goals, host);
-    if (!resumed) return { goals: 0 };
-    const pin = executionPath === 'capsule' ? d.ports.accountPin(host) : { account: null, why: 'mission runtime' };
-    const env: Record<string, string> = capsuleLaunchEnv(d.policy, pin, ship);
-    const batch: BatchRow = {
+    if (!resumed) { hold('checkpoint-wait', 'the lost goal\'s checkpoint could not be seeded on the host', goals.length, host); return { goals: 0 }; }
+    const env: Record<string, string> = { ...capsuleLaunchEnv(d.policy, pin, ship), ...relayLaunchEnv(), ...wrapLaunchEnv(goals.map(g => g.id)), ...(noTypecheck ? d.policy.ship.noTypecheckEnv : {}) };
+    const scheduler = Object.fromEntries(goals.map(g => {
+      const receipt = scheduled(d, g);
+      // A host fallback is not a finding about the goal: the next placement may still choose a capsule.
+      if (executionPath !== 'subagent' && receipt.level !== 'L3') return [g.id, { ...receipt, level: 'L3' as const }];
+      g.isolationLevel = receipt.level;
+      g.isolationTags = receipt.level !== 'L3' ? receipt.tags.filter(t => t !== 'size:large') : receipt.tags;
+      return [g.id, { ...receipt, memoryMb: schedulerCapacity(d, host, receipt.level).memoryMb }];
+    }));
+    const batch: BatchRow = { resourceBody, scheduler, ...(version ? { version } : {}), ...(small.length ? { versionTrial: true as const, ...(brain ? { versionBrain: brainKey(brain.payer ?? brain.agent, brain.account) } : {}) } : {}),
       ...(gateway ? { gateway: true as const, gatewayRepair: gate.target(goals[0]!) } : {}),
       ...(proof?.host === host ? { proofRequest: proof.at } : {}),
       id: batchId, host, market, goals: goals.map(g => g.id), at: d.now.toISOString(), state: 'placed',
-      account: pin.account, executionPath, hostClass, explored, goalKinds: Object.fromEntries(goals.map(g => [g.id, g.kind])),
-      repairHeads, ...(Object.keys(proposals).length ? { proposals } : {}), ...(missionDoor ? { missionDoor } : {}), ...(ship ? { ship: true } : {}), ...(pin.brain && !ship ? { brain: pin.brain } : {}),
+      account: brain?.account ?? pin.account, executionPath, hostClass, explored, goalKinds: Object.fromEntries(goals.map(g => [g.id, g.kind])),
+      repairHeads, ...(Object.keys(proposals).length ? { proposals } : {}), ...(missionDoor ? { missionDoor } : {}), ...(ship ? { ship: true } : {}), ...(pin.brain ? { brain: pin.brain, brainWhy: pin.why, brainPace: pin.pace ?? null } : {}),
+      ...(brain ? { brain: { route: brain.agent, payer: brain.payer ?? brain.agent, ...(brain.model ? { model: brain.model } : {}) }, brainWhy: brain.why, brainPace: brain.pace } : {}),
     };
     const reserve = () => {
+      const used = reserved.get(host) ?? { memory: 0, cpu: 0 };
+      used.memory += (capacity.memoryMb ?? 0) * goals.length; used.cpu += capacity.cpu * goals.length; reserved.set(host, used);
       l.batches[batchId] = batch;
-      for (const g of goals) { g.status = 'placed'; g.progressAt = d.now.toISOString(); g.batch = batchId; g.host = host; }
+      for (const g of goals) { g.status = 'placed'; g.progressAt = d.now.toISOString(); g.batch = batchId; g.host = host; delete g.brainWait; }
     };
     let r!: { ok: boolean; detail: string };
     const launch = () => {
@@ -1897,57 +2676,60 @@ function placeTick(d: ConductorDeps, l: Ledger, repairs: ReturnType<typeof repai
         const g = goals[0]!;
         const pr = repairPrOf(g.id, d.policy);
         const proposal = proposalOf(g);
-        const own = ship ? shipGoalText(resumed[g.id] ?? g.goal ?? '', d.policy) : resumed[g.id] ?? g.goal ?? '';
+        const full = facts.text(g, resumed[g.id] ?? g.goal ?? '');
+        const own = promotedText(g, ship ? shipText(full) : full);
         // FLEET-NO-PUSH-FOREIGN-PR: another seat's PR → the proposal opening and steps · its branch refused by the mission's hook
         const text = proposal && pr ? proposalGoalText(own, pr, proposal, d.policy.foreignPr) : own;
         const guard: PushGuard | null = proposal && pr ? { pr, branch: proposal.branch, owner: proposal.owner, proposal: proposal.proposal, head: proposal.head } : null;
         const hand = pr && !proposal
-          ? `Repair PR #${pr}. This worktree merges its PR head into fresh origin/main. Push the changed head to the actual PR head branch yourself and verify it before reporting.
+          ? `Repair PR #${pr}. This worktree merges its PR head into fresh origin/main. If ../conflicts.txt exists, that merge stopped on conflicts in the files it lists and resolving them is part of this repair: keep both sides' intent, \`git add\` each file and finish with \`git commit --no-edit\` (one merge commit, never a rebase). A head that still carries conflict markers is refused. Push the changed head to the actual PR head branch yourself and verify it before reporting.
 
 `
           : '';
         const prompt = g.triage ? text.split('\n## CONTRACT')[0]! : mission.agent === ACP_HQ_RELAY
           ? `${text}\n\nKeep all changes local. Do not push or run gh. HQ opens the PR and the mission worker records its receipt. Include test evidence in your reply and leave the PR number and head to the worker.\n`
+          : ship
+          ? `${text}\n\nThis host has no GitHub access: commit on a local branch (create one if HEAD is detached), never push and never run gh. HQ pushes the commit and opens the PR. End your final mission reply with this one line (the conductor reads only it): CAPSULE_SHIP ${g.id} branch=<that branch>\n`
           : `${hand}${text}\n\nEnd your final mission reply with this one line (the conductor reads only it): CHILD_RESULT ${g.id} pr=<PR number or none> head=<the PR head commit sha, 40 hex>\n`;
-        const greenExit = g.kind === 'main-red' && g.why.startsWith('failure-inbox ')
-          ? '\nIf all named tests already pass, use the test-green result format above instead.\n' : '';
+        const greenExit = evidenceCloseInstruction(g);
         const launched = d.ports.launchMission!(host, batchId, overlap.brief(g, pr) + prompt + greenExit, mission, pr, guard, resumed[g.id] ? g.resumedFrom?.branch : undefined,
-          gateway ? { id: g.id, files: paths(g), goal: prompt } : undefined);
+          gateway ? { id: g.id, files: paths(g), goal: prompt } : undefined, version);
         if (launched.ok) {
-          // A transport acknowledgement reserves the goal. Only status with a receipt ID confirms it.
+          // A receipt is a locator, not proof of running. Keep the reservation even when status is unreadable.
           batch.missionId = launched.id;
-          if (!launched.id) {
-            pending.push(batchId);
-            try {
-              const status = d.ports.readMission?.(host, batchId);
-              if (status && 'status' in status && status.status === 'running' && status.id) {
-                batch.missionId = status.id;
-                pending.pop();
-              }
-            } catch { /* harvest retries the same locator */ }
-          }
-          if (batch.missionId && g.kind === 'main-red') g.mainRedLaunchedAt ??= d.now.toISOString();
-          r = { ok: true, detail: batch.missionId ? 'mission running' : 'awaiting mission receipt' };
+          batch.missionVerifiedAt = null;
+          let why = 'mission status unavailable';
+          try {
+            const status = d.ports.readMission?.(host, batchId, batch.missionId);
+            if (status && 'status' in status) {
+              batch.missionId = status.id ?? batch.missionId;
+              if (batch.missionId && (status.status === 'running' || status.status === 'done')) {
+                batch.missionVerifiedAt = d.now.toISOString();
+                why = `mission ${status.status}`;
+              } else why = status.status === 'failed' ? status.summary : 'mission receipt unavailable';
+            } else if (status && 'unreachable' in status) why = status.unreachable;
+          } catch (e) { why = e instanceof Error ? e.message : String(e); }
+          if (!batch.missionVerifiedAt) pending.push(batchId);
+          event(d, { kind: 'mission-launch-verify', host, batch: batchId, missionId: batch.missionId,
+            verified: !!batch.missionVerifiedAt, why });
+          if (batch.missionVerifiedAt && g.kind === 'main-red') g.mainRedLaunchedAt ??= d.now.toISOString();
+          r = { ok: true, detail: why };
         }
         else r = launched;
       } else {
         r = d.ports.launch(host, batchId, goals.map(g => {
           const pr = repairPrOf(g.id, d.policy);
-          const text = resumed[g.id] ?? g.goal ?? '';
-          return { ...batchGoalFromRow(g, overlap.brief(g, pr) + (ship ? shipGoalText(text, d.policy) : text), pr), files: paths(g),
+          const text = promotedText(g, facts.text(g, resumed[g.id] ?? g.goal ?? ''));
+          return { ...batchGoalFromRow(g, overlap.brief(g, pr) + (ship ? shipText(text) : text), pr), files: paths(g), ...(pin.ladder?.length ? { brains: pin.ladder } : {}),
             ...(batch.gatewayRepair ? { gatewayRepair: batch.gatewayRepair } : {}),
             ...(resumed[g.id] ? { base: g.resumedFrom!.branch ?? g.resumedFrom!.head } : {}),
             ...(!pr && (g.attempts > 0 || g.splitTried) ? { pastFailures: g.splitTried ? Math.max(g.attempts, d.policy.placement.retryMax) : g.attempts } : {}) };
-        }), env);
+        }), env, executionPath === 'subagent' ? 'subagent' : 'child-harness', version);
       }
     };
     try {
-      const exempt = goals.every(g => exemptFromHold(d, g));
-      if (!launchIfOpen(dirname(dirname(d.dir)), launch, host, exempt)) {
-        if (exempt || installingHosts(dirname(dirname(d.dir))).has(hostKey(host))) return { goals: 0 };
-        remaining = remaining.filter(g => exemptFromHold(d, g));
-        return placeOne(host, budget);
-      }
+      // The version was chosen above: an install that is still being checked never stops a dispatch (exempt = true).
+      launchIfOpen(dirname(dirname(d.dir)), launch, host, true, d.policy.placement.launchTimeoutSec);
     } catch (e) { r = { ok: false, detail: e instanceof Error ? e.message : String(e) }; }
     if (!r.ok) {
       if (executionPath === 'mission') {
@@ -1968,32 +2750,72 @@ function placeTick(d: ConductorDeps, l: Ledger, repairs: ReturnType<typeof repai
       const infra = infraFailureOf(r.detail, d.policy);
       if (infra) holdHost(d, l, host, `launch: ${infra}`);
       failed.push({ host, detail: r.detail.slice(0, 300) });
+      for (const g of goals) if (g.replacement) {
+        const sent = handoff(d, g.replacement.batch, 'Replacement launch failed');
+        event(d, { kind: 'immune-handoff', antigen, cell: g.id, host, sent });
+      }
       event(d, { kind: 'launch-failed', host, batch: batchId, detail: r.detail.slice(0, 300), next: next ?? null });
       return { goals: 0, stop: true };
     }
     reserve();
+    stageLeft -= goals.length;
     repairs.reserve(goals);
     for (const g of goals) for (const file of paths(g)) busy.add(file);
     for (const g of goals) if (g.why.startsWith('failure-inbox ')) g.inboxLaunchedAt ??= d.now.toISOString();
     if (missionDoor === 'relay') relayPlaced++;
     for (const kind of explored) bump(hostClass, kind);
     for (const g of goals) for (const file of g.files ?? []) running.set(file, batchId);
-    remaining = remaining.filter(g => !goals.includes(g) && available(g) && overlapFree(g));
-    if (mission && !batch.missionId) {
+    remaining = remaining.filter(g => !goals.includes(g) && available(g) && (overlapFree(g) || !deferred.add(g.id)));
+    for (const g of goals) if (g.replacement) {
+      const { detectedAt, source, memory, batch: previous } = g.replacement;
+      event(d, { kind: 'immune-treatment', antigen, detectedAt, source, memory, previous, cell: g.id,
+        action: 're-place', host, batch: batchId, mttrMs: +d.now - Date.parse(detectedAt) });
+      delete g.replacement;
+    }
+    if (mission && !batch.missionVerifiedAt) {
       saveLedger(d, l);
-      event(d, { kind: 'mission-start-pending', host, batch: batchId });
+      event(d, { kind: 'mission-start-pending', host, batch: batchId, brain: batch.brain, brainWhy: batch.brainWhy, brainPace: batch.brainPace });
       return { goals: goals.length };
     }
     placed.push({ host, batch: batchId, goals: goals.length });
     saveLedger(d, l);
-    event(d, { kind: 'placed', host, market, recovered, batch: batchId, executionPath, hostClass, missionDoor, missionId: batch.missionId, goals: goals.map(g => g.id), boards: [...new Set(goals.map(g => g.version))], account: pin.account, pinWhy: pin.why, ...(pin.env ? { brainEnv: pin.env } : {}), ...(ship ? { ship: 'hq' } : {}),
+    event(d, { kind: 'placed', host, market, recovered, batch: batchId, executionPath, hostClass, missionDoor, missionId: batch.missionId, goals: goals.map(g => g.id), boards: [...new Set(goals.map(g => g.version))], account: batch.account, pinWhy: pin.why, ...(batch.brain ? { brain: batch.brain, brainWhy: batch.brainWhy, brainPace: batch.brainPace } : {}), ...(pin.env ? { brainEnv: pin.env } : {}), ...(ship ? { ship: 'hq' } : {}),
       ...(failed.length ? { after: failed.map(f => f.host) } : {}) });
     return { goals: goals.length };
   };
+  // FLEET-HOST-BY-BRAIN-ROOM (12-22 13:03: the host was chosen by cost alone, then its brain: 8 missions went to the one host whose only
+  // brain was a codex login at 1.52 × its pace). 0 = a brain with room there · 1 = only one over pace · 2 = none. Asked once per tick,
+  // without preparing a relay (that is the launch's own step).
+  const brainRooms = new Map<string, number>();
+  const relayPeek: MissionBodies['relay'] = host => {
+    const door = d.ports.relayDoor?.(host);
+    return door?.door === 'relay' && relayPlaced < d.policy.yield.relayMissionsMax ? { url: host } : { why: door?.why ?? 'relay quota' };
+  };
+  const brainRoom = (g: GoalRow, host: string): number => {
+    if (!d.ports.missionBrain) return 0;
+    if (d.ports.gateway?.(host)) return 2;
+    const known = brainRooms.get(host);
+    if (known !== undefined) return known;
+    let room = 2;
+    try {
+      const door = doors.get(host) ?? d.ports.missionAvailable?.(host);
+      const brain = !door || door.door === 'none' ? null : missionBrain(g, host, door.door === 'native', relayPeek);
+      if (brain && !('wait' in brain)) room = Number(overPace(brain.pace));
+    } catch { /* no answer = last */ }
+    brainRooms.set(host, room);
+    return room;
+  };
   const paid = new Set(costOrder(dirname(dirname(d.dir)), d.now)?.impl);
   while (remaining.length && candidates.length && Date.now() - started <= d.policy.placement.placeBudgetSec * 1000) {
-    const ranked = fleetOrder(d, candidates).sort((a,b) => Number(paid.has(b)) - Number(paid.has(a)));
+    const small = !!remaining[0] && schedulerRank(d, remaining[0]) < 3, order = (body?: PlacementBody) => fleetOrder(d, l, candidates, body);
+    const ready = candidates.some(c => capsuleReady.get(c.host));
+    // No host admits the head's body, yet one may admit the other body's goals behind it.
+    let offered = order(small && ready ? 'subagent' : undefined);
+    if (!offered.length && ready && remaining.some(g => (schedulerRank(d, g) < 3) !== small)) offered = order(small ? undefined : 'subagent');
+    const ranked = offered.sort((a,b) => Number(paid.has(b)) - Number(paid.has(a)));
     const first = repairs.admit(remaining)[0];
+    // SUBAGENT-SPREAD: code subagents go to a host that has none yet; a host that has some is used again only when no other can.
+    if (first && schedulerRank(d, first) === 2) { const { hosts } = codeSubagentLoad(l); ranked.sort((a, b) => (hosts.get(a) ?? 0) - (hosts.get(b) ?? 0)); }
     if (first && !first.askRunId && !proof && plan?.run === d.runId && d.ports.market && d.ports.launchMission &&
         (resumingMission(first) || first.missionAgent || first.triage || !d.policy.yield.forcedCapsule)) {
       // Keep gate admission and load order within a tier. Paid capacity and repair preferences cannot invert pad order.
@@ -2001,7 +2823,17 @@ function placeTick(d: ConductorDeps, l: Ledger, repairs: ReturnType<typeof repai
         const market = d.ports.market!(h);
         return [h, d.ports.gateway?.(h) ? Infinity : hostCostClass({ paid: market !== 'local', preemptible: market === 'spot' })];
       }));
-      ranked.sort((a, b) => rank.get(a)! - rank.get(b)!);
+      const byCost = [...ranked].sort((a, b) => rank.get(a)! - rank.get(b)!);
+      ranked.splice(0, ranked.length, ...byCost);
+      // A goal bound to its brain (named or resumed) has nothing to choose, and one host has no order. Asked cheapest first, and no further
+      // than the first host with room: a brain question can be an ssh probe, and this loop has a time budget.
+      if (ranked.length > 1 && !first.missionAgent && !startedBrain(first)) {
+        const asked: string[] = [];
+        for (const h of byCost) { asked.push(h); if (!brainRoom(first, h)) break; }
+        const best = asked.reduce((x, h) => brainRoom(first, h) < brainRoom(first, x) ? h : x);
+        ranked.splice(ranked.indexOf(best), 1); ranked.unshift(best);
+      }
+      if (ranked[0] !== byCost[0]) event(d, { kind: 'host-by-brain-room', host: ranked[0], instead: byCost[0], rooms: Object.fromEntries(brainRooms) });
     } else if (first && repairs.key(first)) {
       const spot = (h: string) => Number(d.ports.preemptible?.(h) || d.ports.gateway?.(h) || false);
       ranked.sort((a, b) => spot(a) - spot(b));
@@ -2012,11 +2844,18 @@ function placeTick(d: ConductorDeps, l: Ledger, repairs: ReturnType<typeof repai
     const c = candidates[index]!;
     const r = placeOne(host, paid.delete(host) ? 1 : c.free, next);
     c.free -= r.goals;
-    if (r.goals) { c.spent++; c.inflight++; c.idleSpot = false; }
-    if (!r.goals || !c.free || c.inflight >= rooms.get(host)!.cap) candidates.splice(index, 1);
+    if (r.goals) { c.spent++; c.inflight += d.ports.resourceRoom ? r.goals : 1; c.idleSpot = false; }   // room counts bodies, one per goal
+    // A spent stage cap stops the tick, not the host: the host stays listed as free in the event.
+    if (stageLeft <= 0) break;
+    // The cap at the start of the tick was one body's. With measured room every batch asks again for its own body, so a host full of
+    // small cells still gets asked for a repair; it leaves when it takes nothing.
+    if (!r.goals || !c.free || (!d.ports.resourceRoom && c.inflight >= rooms.get(host)!.cap)) candidates.splice(index, 1);
   }
+  settle(candidates.length > 0 && remaining.length > 0 && Date.now() - started > d.policy.placement.placeBudgetSec * 1000);
+  left.started = pending.length;
   saveLedger(d, l);
   if (!placed.length && pending.length) return { outcome: 'none', why: 'Awaiting mission status', pending };
+  if (!placed.length && !failed.length && brainWait) return { outcome: 'none', why: brainWait };
   if (!placed.length && !failed.length && candidates.length) return { outcome: 'none', why: 'no eligible fleet capacity' };
   if (placed.length) return { outcome: 'placed', host: placed[0]!.host, batch: placed[0]!.batch, goals: placed.reduce((n, p) => n + p.goals, 0), batches: placed, left: remaining.length + deferred.size, ...(failed.length ? { failed } : {}) };
   return { outcome: 'refused', hosts: failed.map(f => f.host), why: failed.map(f => `${f.host}: ${f.detail}`).join(' · ').slice(0, 600) };
@@ -2151,23 +2990,46 @@ export function nodeCheckpoint(d: ConductorDeps, noticeHost?: string, lockHeld =
 function awaitsCheckpoint(d: ConductorDeps, l: Ledger, g: GoalRow): boolean {
   if (!d.checkpoint || g.cls !== 'infra' || g.why === 'infra_interrupted') return false;
   const b = l.batches[g.batch ?? ''];
-  if (!b || b.state !== 'lost' || !b.ship || !b.lostAt || minutesSince(d.now, b.lostAt) >= d.checkpoint.hq.resumeWaitMin) return false;
+  if (!b || b.state !== 'lost' || !keepsCheckpoint(b) || !b.lostAt || minutesSince(d.now, b.lostAt) >= d.checkpoint.hq.resumeWaitMin) return false;
   const pulled = readCheckpointState(d).hosts[b.host]?.pulledAt;
   const wait = !pulled || Date.parse(pulled) < Date.parse(b.lostAt);
   if (wait) event(d, { kind: 'resume-wait', cell: g.id, host: b.host, lostAt: b.lostAt });
   return wait;
 }
 
+/** The unfinished files of a body that is replaced by a heavier one: HQ takes them from its host now, before that host cleans up. */
+function saveUnfinished(d: ConductorDeps, g: GoalRow): void {
+  if (!d.checkpoint || !d.ports.fetchCheckpoints || !g.host) return;
+  const r = d.ports.fetchCheckpoints(g.host);
+  if (!r.ok) { event(d, { kind: 'checkpoint-pull-failed', host: g.host, cell: g.id, detail: r.detail.slice(0, 200) }); return; }
+  const ref = r.refs.find(x => x.goal === g.id); if (!ref) return;
+  const s = readCheckpointState(d); s.goals[g.id] = checkpointRow(d.checkpoint.hq, g.host, ref, d.now); writeJson(checkpointStatePath(d), s);
+  event(d, { kind: 'checkpoint', host: g.host, cell: g.id, head: ref.head, reason: ref.reason });
+}
+
 /** goal id → the resumed goal text for the goals of one placement on `host` (a seed that fails is named and skipped). */
 function resumeTexts(d: ConductorDeps, goals: readonly GoalRow[], host: string): Record<string, string> | null {
   const out: Record<string, string> = {};
-  if (!d.checkpoint || !d.ports.seedResume) return out;
+  if (!d.checkpoint) return out;
   const s = readCheckpointState(d);
   for (const g of goals) {
-    if (g.cls === 'infra' && s.goals[g.id]?.host === host) return null;
+    if (g.cls === 'infra' && !g.promotion && s.goals[g.id]?.host === host) return null;
     const ck = resumeFor(s, g, host);
     if (!ck) continue;
-    const seeded = d.ports.seedResume(host, ck);
+    // A saved child must never restart from main because its transfer door is unavailable.
+    // Keep it queued: the next placement tick can retry the same checkpoint and goal identity.
+    let seeded: ReturnType<NonNullable<ConductorPorts['seedResume']>>;
+    try {
+      seeded = d.ports.seedResume?.(host, ck) ?? { ok: false, detail: 'checkpoint transfer unavailable' };
+    } catch (error) {
+      seeded = { ok: false, detail: `checkpoint transfer threw: ${String(error)}` };
+    }
+    if (!seeded.ok && seeded.broken) {
+      // The saved work is unreadable, so waiting cannot help: the goal starts over instead of being held forever, and says so.
+      delete s.goals[g.id]; writeJson(checkpointStatePath(d), s);
+      event(d, { kind: 'resume-abandoned', cell: g.id, host, from: ck.host, head: ck.head, detail: seeded.detail.slice(0, 200) });
+      continue;
+    }
     if (!seeded.ok) { event(d, { kind: 'resume-seed-failed', cell: g.id, host, from: ck.host, head: ck.head, detail: seeded.detail.slice(0, 200) }); return null; }
     out[g.id] = resumeGoalText(d.checkpoint.hq, ck, g.goal ?? '');
     g.resumedFrom = { branch: ck.branch, host: ck.host, head: ck.head, ref: seeded.ref, at: d.now.toISOString() };
@@ -2177,14 +3039,17 @@ function resumeTexts(d: ConductorDeps, goals: readonly GoalRow[], host: string):
 }
 
 // ── ship (SPOT-SHIP-VIA-HQ) ─────────────────────────────────────────────────────────────────────────────────────────
-/** A goal whose capsule ran on a preemptible host (resource fact) and left a branch there (`ship.branch_lines`) → status `ship`. */
-function markShip(d: ConductorDeps, g: GoalRow, host: string, gateway?: boolean): boolean {
-  if (!gateway && d.ports.preemptible?.(host) !== true && !d.ports.gateway?.(host)) return false;
+/** An explicit ship receipt from a subagent, gateway or preemptible capsule uses the common HQ publication door. */
+function markShip(d: ConductorDeps, g: GoalRow, host: string, gateway?: boolean, body?: string): boolean {
+  if (body !== 'subagent' && !gateway && d.ports.preemptible?.(host) !== true && !d.ports.gateway?.(host)) return false;
   const branch = shipBranchOf(g.summary ?? '', d.policy);
   if (!branch) return false;
   g.status = 'ship'; g.ship = { host, branch, tries: 0 };
   return true;
 }
+
+/** `shipToHq` found the branch without one commit of its own. */
+const NOTHING_TO_SHIP = 'nothing to ship';
 
 /** Every goal waiting to be shipped: HQ fetches the branch, pushes it, opens (or finds) the draft PR → pregate queued like any capsule
  *  PR · a failure is tried again next tick, then carded (`ship.retry_max`). Returns goal → PR number or the failure. */
@@ -2217,15 +3082,29 @@ function shipPending(d: ConductorDeps, l: Ledger, queued: number[], noticeHost?:
         ...(mission.summaryFirstLine && !(g.summary ?? '').slice(-300).includes(mission.summaryFirstLine) ? ['', `Mission first line: ${mission.summaryFirstLine}`] : []),
         '', `Mission end: ${(g.summary ?? '').slice(-300)}`, '', 'No shadow mode.', '', '지도 갱신 메모: none'].join('\n'),
     }) : d.ports.shipToHq({
-      host: s.host, branch: s.branch, goalId: g.id, repairKey: g.repairKey,
+      host: s.host, branch: s.branch, goalId: g.id, repairKey: g.repairKey, ...(s.repo ? { repo: s.repo } : {}),
       ...(batch?.gateway ? { gatewayBatch: batch.id } : {}),
       ...(repair ? { expectedHead: pin?.[2], repair: { ...repair, stillOpen: () => stillAuthorized(d, repair) } } : {}),
       title: `${d.policy.ship.titlePrefix} ${firstLine}`,
-      body: [...repairLines, `Shipped by the HQ fleet conductor (SPOT-SHIP-VIA-HQ): capsule goal \`${g.id}\` (${g.version} · ${g.priority}) ran on a preemptible host, which never pushes or opens a PR — HQ fetched its branch \`${s.branch}\` and opened this draft.`,
+      body: [...repairLines, `Shipped by the HQ fleet conductor (SPOT-SHIP-VIA-HQ): capsule goal \`${g.id}\` (${g.version} · ${g.priority}) handed publication to HQ — HQ fetched its branch \`${s.branch}\` and opened this draft.`,
         '', `Cell: ${g.title.slice(0, 300)}`, '', `Done-when: ${g.done.slice(0, 600)}`, '', `Capsule end: ${(g.summary ?? '').slice(-300)}`,
         '', 'DRAFT — the landing train still needs its pregate.', '', '지도 갱신 메모: none'].join('\n'),
     });
-    s.tries += 1; s.at = d.now.toISOString();
+    s.at = d.now.toISOString();
+    if (!r.ok && r.detail.startsWith(NOTHING_TO_SHIP)) {
+      // The capsule named a branch and left no commit on it: its own last answer decides (split, retry, card). `ship` stays, so a card
+      // with the same summary is not shipped again.
+      s.why = r.detail; g.status = 'autopsy'; out[g.id] = r.detail;
+      event(d, { kind: 'hq-ship-empty', cell: g.id, host: s.host, branch: s.branch, detail: r.detail });
+      continue;
+    }
+    if (!r.ok && hqFault(d, r.detail, `${g.id} (${s.host}:${s.branch})`, { kind: 'hq-ship-held', cell: g.id, host: s.host, branch: s.branch, tries: s.tries })) {
+      s.why = r.detail.slice(0, 300); out[g.id] = `held: ${s.why}`;
+      continue;
+    }
+    s.tries += 1;
+    const outcome = updateShippedOutcome(batch, g.id, r, s.branch);
+    if (outcome) event(d, { kind: 'harvest-outcome-updated', batch: batch!.id, outcome });
     if (r.ok) {
       s.pr = r.pr; s.head = r.head; delete s.why;
       const existing = l.pregates[String(r.pr)];
@@ -2312,6 +3191,26 @@ function adoptMissions(d: ConductorDeps, l: Ledger): void {
   }
 }
 
+/** FLEET-MISSION-BRAIN-BY-PACE: which agent really ran a finished native mission, and what the brain door learns from it — a success, or
+ *  a provider that never worked. A mission that failed on its own merits, or thought through the HQ relay, teaches the door nothing. */
+function missionBrainRan(d: ConductorDeps, b: BatchRow, m: { status: 'done' | 'failed'; agent?: string; tried?: readonly MissionTry[] }): void {
+  const ran = m.tried?.at(-1)?.body ?? m.agent;
+  if (!ran) return;
+  b.brainRan = ran;
+  if (m.status === 'done') versionWorked(d, b);
+  const provider = Object.values(loadBrainDoorPolicy().policy?.providers ?? {}).find(p => p.mission === ran)?.usage;
+  const fault = m.status === 'failed' && d.missionHarvest ? relaunchVerdict({ status: m.status, tried: m.tried ?? [], relaunches: 0 }, d.missionHarvest) : null;
+  if (!provider) return;
+  const own = { route: `mission:${ran}`, payer: provider };
+  // The provider's own fault is not the brain's work; any other end is — also when it thought through the HQ relay.
+  if (!fault) try { d.ports.brainWorked?.(b.host, own, m.status === 'done' ? { ok: true } : { ok: false, error: 'the mission ended without its goal' }); } catch { /* never blocks harvest */ }
+  if (b.missionDoor === 'relay' || (m.status === 'failed' && !fault)) return;
+  try {
+    d.ports.brainReport?.(b.host, { route: `mission:${ran}`, payer: provider, ...(b.account && ran === b.brain?.route ? { account: b.account } : {}) },
+      m.status === 'done' ? { ok: true } : { ok: false, error: fault!.reason.slice(-300) });
+  } catch { /* the report never blocks harvest */ }
+}
+
 /** MISSION-HARVEST-OPEN-PR-DEDUP: the open PR (naming the batch's cell) whose head already holds this mission's work · null = none ·
  *  error = a candidate could not be read (the harvest holds — a guess would open the duplicate). Candidates = the open-PR snapshot. */
 export function missionOpenPr(d: ConductorDeps, b: BatchRow, head: string): { pr: number; via: string } | null | { error: string } {
@@ -2344,10 +3243,25 @@ function harvestAdopted(d: ConductorDeps, l: Ledger, b: BatchRow, harvested: str
     delete a.endedAt;
     event(d, { kind: 'mission-harvest-resumed', batch: b.id, cell: a.cell, host: b.host });
   }
-  if ('unreachable' in m || m.status === 'running') return;
+  if ('unreachable' in m) {
+    if (!a.verifiedAt && !a.verifyCarded && d.now.getTime() - Date.parse(b.at) >= mp.verifyMinutes * 60_000) {
+      a.verifyCarded = true;
+      g.status = 'card'; g.why = `Launch not verified within ${mp.verifyMinutes} minutes: ${m.unreachable}`;
+      event(d, { kind: 'mission-launch-unverified', batch: b.id, cell: a.cell, host: b.host, why: g.why });
+    }
+    return; // Unknown does not release the slot or launch a duplicate; continue observing next tick.
+  }
+  if (m.status === 'running') {
+    if (!a.verifiedAt) {
+      a.verifiedAt = d.now.toISOString();
+      event(d, { kind: 'mission-launch-verified', batch: b.id, cell: a.cell, host: b.host, mission: b.missionId });
+    }
+    if (a.verifyCarded) { delete a.verifyCarded; g.status = 'placed'; }
+    return;
+  }
   if (!a.endedAt) {   // MISSION-HARVEST-CLAIM-NO-SLOT: ended = no worker process · from the next read the batch takes no host slot
     a.endedAt = d.now.toISOString();
-    event(d, { kind: 'mission-harvest-ended', batch: b.id, cell: a.cell, host: b.host, status: m.status, claimUntil: a.claimUntil ?? null });
+    event(d, { kind: 'mission-harvest-ended', batch: b.id, cell: a.cell, host: b.host, status: m.status, claimUntil: a.claimUntil ?? null, ...(m.status === 'failed' ? { why: m.summary } : {}) });
   }
   if (claimHolds(a.claimUntil, d.now)) { event(d, { kind: 'mission-harvest-claimed', batch: b.id, cell: a.cell, until: a.claimUntil }); return; }
   // C2: the provider never worked (the last body try: failed ⊕ no result file ⊕ a start failure or zero provider items) → that body's
@@ -2356,13 +3270,47 @@ function harvestAdopted(d: ConductorDeps, l: Ledger, b: BatchRow, harvested: str
   const fault = relaunchVerdict({ status: m.status, tried: m.tried ?? [], relaunches: a.relaunches ?? 0 }, mp);
   if (fault) {
     try { d.ports.degrade?.(b.host, fault.from, fault.reason.slice(-300)); } catch { /* the mark never blocks the harvest */ }
-    const r = fault.to && b.missionId ? d.ports.relaunchMission?.(b.host, a.checkout, b.missionId, fault.to) ?? { ok: false as const, detail: 'no relaunch port in this world' } : null;
+    const r = fault.to && b.missionId ? d.ports.relaunchMission?.(b.host, a.checkout, b.missionId, fault.to, b.version) ?? { ok: false as const, detail: 'no relaunch port in this world' } : null;
     if (r) a.relaunches = (a.relaunches ?? 0) + 1;
     event(d, { kind: r?.ok ? 'mission-harvest-relaunched' : 'mission-harvest-provider-fault', batch: b.id, cell: a.cell, host: b.host, why: fault.why, from: fault.from,
       to: fault.to, ...(r ? (r.ok ? { from_mission: b.missionId, mission: r.id } : { detail: r.detail.slice(0, 160) }) : {}) });
-    if (r?.ok) { b.missionId = r.id; a.agent = fault.to!; delete a.endedAt; return; }   // running again → takes its slot
+    if (r?.ok) { b.missionId = r.id; a.agent = fault.to!; b.at = d.now.toISOString(); delete a.endedAt; delete a.verifiedAt; delete a.verifyCarded; return; }   // running again → takes its slot
   }
   const goal = a.goal ?? a.cell;
+  const result = parseMissionResult(m.summary, goal);
+  if (result) {
+    if (!a.result) {
+      a.result = result;
+      event(d, { kind: 'mission-result-collected', batch: b.id, cell: a.cell, mission: b.missionId, result });
+    }
+    if (result.kind === 'blocked' || result.kind === 'invalid') {
+      b.state = 'harvested'; b.finishedAt = d.now.toISOString(); harvested.push(b.id);
+      const waits = result.kind === 'blocked' && m.status === 'done' ? approvalWait({ status: 'completed', result: m.summary, tried: m.tried as MissionBodyTry[] | undefined }) : null;
+      if (waits) event(d, { kind: 'mission-awaiting-approval', batch: b.id, cell: a.cell, host: b.host, mission: b.missionId, why: waits });
+      g.status = 'card'; g.summary = m.summary; g.why = waits ? `waiting for approval: ${waits}` : result.reason;
+      return;
+    }
+    if (result.kind === 'pr') {
+      let actual: ReturnType<ConductorPorts['prView']> = null;
+      try { actual = d.ports.prView?.(result.pr) ?? null; } catch { /* unknown: retry next tick */ }
+      if (!actual) {
+        event(d, { kind: 'mission-result-unread', batch: b.id, cell: a.cell, pr: result.pr });
+        return;
+      }
+      if (m.status !== 'done' || actual.state !== 'OPEN' || actual.branch !== a.branch || !actual.head.startsWith(result.head)) {
+        b.state = 'harvested'; b.finishedAt = d.now.toISOString(); harvested.push(b.id);
+        g.status = 'card'; g.why = `RESULT PR #${result.pr} is not open on the registered branch and reported head`;
+        event(d, { kind: 'mission-result-refused', batch: b.id, cell: a.cell, why: g.why });
+        return;
+      }
+      b.state = 'harvested'; b.finishedAt = d.now.toISOString(); harvested.push(b.id);
+      g.summary = m.summary; g.why = `Collected PR #${result.pr} head=${actual.head}; awaiting pregate`;
+      queuePregate(d, l, g, { id: g.id, cell: a.cell, world: g.world, pr: result.pr, head: actual.head }, []);
+      event(d, { kind: 'mission-result-queued', batch: b.id, cell: a.cell, pr: result.pr, head: actual.head });
+      return;
+    }
+    // already-done is a report, not proof: the existing branch/main checks below still decide.
+  }
   const br = d.ports.missionBranch?.(b.host, a.checkout, a.branch, a.base) ?? { error: 'no branch port in this world' };
   // MISSION-HARVEST-LANDED-BY-COMMIT: landed = THIS mission's commit (or its patch-id) in main, read against a freshly fetched main —
   // a failed read is read again next tick, never «landed» (12-16 01:55: the cell's #46681 was taken for mission 47735931's landing)
@@ -2438,17 +3386,38 @@ export function nodeHarvest(d: ConductorDeps, noticeHost?: string): Out {
     // SPOT-SHIP-VIA-HQ: a carded goal from a preemptible host whose summary names a branch it left there (and never shipped) → ship it
     if (!g.ship && g.host && markShip(d, g, g.host)) event(d, { kind: 'ship-found', cell: g.id, host: g.host, branch: g.ship!.branch, from: g.cls ?? null });
   }
+  let replacements = 0;
   let live: Set<string> | null;
   try { live = noticeHost ? null : new Set(d.ports.hosts(d.policy.placement.purpose)); } catch { live = null; }   // unknown = no batch is called lost
+  const views: PrViews = new Map();
+  // Batches whose host started nothing for them. Judged after every batch is read (below).
+  const faults: Array<{ batch: BatchRow; why: string; known: boolean }> = [];
+  if (!noticeHost) renewLeases(d, l);
+  /** A new body may start only when the old one is known to be gone. */
+  const mayStillRun = (b: BatchRow): boolean => {
+    const why = oldBodyUnconfirmed(d, b);
+    if (why) event(d, { kind: 'old-body-unconfirmed', batch: b.id, host: b.host, goals: b.goals, why });
+    return why !== null;
+  };
   for (const b of Object.values(l.batches).filter(x => x.state === 'placed')) {
     if (noticeHost && (b.host !== noticeHost || b.executionPath === 'mission' || b.adopted)) continue;
     if (!noticeHost && !b.gateway && !b.adopted && d.ports.drain?.(b.host)?.signal === 'interrupt') continue; // checkpoint owns this handoff
-    if (b.adopted) { harvestAdopted(d, l, b, harvested); continue; }   // MISSION-AUTO-HARVEST: a supervisor's mission
+    if (b.adopted) {
+      harvestAdopted(d, l, b, harvested);
+      if (b.state === 'harvested') {
+        b.outcomes = harvestOutcomes(b, l.goals, b.goals.map(id => ({ id, state: l.goals[id]?.status === 'done' ? 'done' : 'failed', summary: l.goals[id]?.summary ?? '' })), d.policy, d.now);
+        event(d, { kind: 'batch-harvested', batch: b.id, host: b.host, envelopes: b.outcomes.length, outcomes: b.outcomes });
+      }
+      continue;
+    }   // MISSION-AUTO-HARVEST: a supervisor's mission
     // FLEET-SPOT-IDLE-LOST-BATCH: the host left the placement purpose (a reclaimed spot) long ago — the batch is gone with it; its goals
     // are placed again without an attempt (a host fault) and the host is never read again
     if (!b.gateway && live && !live.has(b.host) && minutesSince(d.now, b.at) > d.policy.placement.lostAfterMin &&
         !(b.proofRequest && d.ports.proofAllowed?.(b.host))) {
-      b.state = 'lost'; b.lostAt = d.now.toISOString();
+      if (mayStillRun(b)) continue;
+      b.state = 'lost'; b.finishedAt = b.lostAt = d.now.toISOString();
+      b.outcomes = harvestOutcomes(b, l.goals, [], d.policy, d.now, 'host lost before envelope collection');
+      event(d, { kind: 'batch-harvested', batch: b.id, host: b.host, envelopes: 0, outcomes: b.outcomes });
       if (b.executionPath === 'mission') b.finishedAt = d.now.toISOString();
       for (const id of b.goals) { const g = l.goals[id]; if (g && g.status === 'placed' && g.batch === b.id) infraRequeue(d, l, g, b.host, 'host gone from placement'); }
       event(d, { kind: 'batch-lost', batch: b.id, host: b.host, ageMin: Math.round(minutesSince(d.now, b.at)) });
@@ -2457,15 +3426,18 @@ export function nodeHarvest(d: ConductorDeps, noticeHost?: string): Out {
     let text: ReturnType<ConductorPorts['readBatch']>;
     if (b.executionPath === 'mission' && !b.gateway) {
       const mission = d.ports.readMission?.(b.host, b.id, b.missionId) ?? { unreachable: 'mission status port unavailable' };
+      if ('status' in mission && mission.status !== 'failed' &&
+          (b.missionVerifiedAt === null || !b.missionId) && (mission.id ?? b.missionId)) {
+        b.missionId = mission.id ?? b.missionId;
+        b.missionVerifiedAt = d.now.toISOString();
+        event(d, { kind: 'placed', host: b.host, batch: b.id, executionPath: 'mission', missionId: b.missionId, goals: b.goals });
+        for (const id of b.goals) {
+          const g = l.goals[id];
+          if (g?.kind === 'main-red') g.mainRedLaunchedAt ??= d.now.toISOString();
+        }
+      }
       if ('unreachable' in mission) text = mission;
       else if (mission.status === 'running') {
-        if (!b.missionId && mission.id) {
-          event(d, { kind: 'placed', host: b.host, batch: b.id, executionPath: 'mission', missionId: mission.id, goals: b.goals });
-          for (const id of b.goals) {
-            const g = l.goals[id];
-            if (g?.kind === 'main-red') g.mainRedLaunchedAt ??= b.at;
-          }
-        }
         b.missionId = mission.id ?? b.missionId;
         b.lastReplyAt = mission.lastReplyAt ?? b.lastReplyAt;
         delete b.silentTicks;
@@ -2477,6 +3449,11 @@ export function nodeHarvest(d: ConductorDeps, noticeHost?: string): Out {
         event(d, { kind: 'mission-cancelled', host: b.host, batch: b.id, why: 'mission deadline exceeded' });
         text = JSON.stringify({ plan: { slots: { slots: 1 } }, envelopes: [{ id: b.goals[0], state: 'failed', summary: 'mission deadline exceeded' }] });
       } else {
+        // The mission named its PR and HQ itself could not read GitHub: the work stays with the batch until HQ can (12-22: 13 PRs in one
+        // hour became failed goals; at 20:00 four more, behind a rate limit).
+        const claimed = mission.status === 'done' ? missionResult(mission.summary, b, b.goals[0]!) : null;
+        if (claimed?.pr && prUnread(d, b, b.goals[0]!, claimed.pr, views)) continue;
+        missionBrainRan(d, b, mission);
         text = JSON.stringify({ plan: { slots: { slots: 1 } }, envelopes: [{ id: b.goals[0], state: mission.status, summary: mission.summary }] });
       }
     } else text = d.ports.readBatch(b.host, b.id, b.gateway);
@@ -2500,9 +3477,34 @@ export function nodeHarvest(d: ConductorDeps, noticeHost?: string): Out {
         if (b.silentTicks === d.policy.placement.unreachableTicks) {
           event(d, { kind: 'mission-unreachable', batch: b.id, host: b.host, why: text.unreachable.slice(0, 160) });
         }
-        continue; // Keep its slot while the host is eligible and the hand may still be working.
+        const g = l.goals[b.goals[0]!];
+        if (!live?.has(b.host) || b.goals.length !== 1 || !g || g.status !== 'placed' || g.batch !== b.id || g.askRunId) continue;
+        const signal = (reason: string) => {
+          if (b.immuneSignal === reason) return;
+          const sent = handoff(d, b.id, reason);
+          if (sent) b.immuneSignal = reason;
+          event(d, { kind: 'immune-handoff', antigen, batch: b.id, host: b.host, reason, sent });
+        };
+        let guard;
+        try {
+          if (!stoppedDuring(d, b)) continue;
+          guard = replacementGuard(d, l, b, replacements);
+        } catch { signal('Unreadable host recovery evidence'); continue; }
+        if (!guard.allow) { signal(guard.reason); continue; }
+        const detectedAt = d.now.toISOString();
+        b.state = 'lost'; b.finishedAt = b.lostAt = detectedAt;
+        b.replacementAttempted = true;
+        replacements++;
+        if (infraRequeue(d, l, g, b.host, antigen) === 'verified') {
+          g.replacement = { source: b.host, batch: b.id, detectedAt, memory: guard.memory };
+        } else signal('Infrastructure retries exhausted');
+        event(d, { kind: 'batch-lost', antigen, batch: b.id, host: b.host, detectedAt, memory: guard.memory });
+        continue;
       }
-      b.state = 'lost'; b.lostAt = d.now.toISOString();
+      if (mayStillRun(b)) continue;
+      b.state = 'lost'; b.finishedAt = b.lostAt = d.now.toISOString();
+      b.outcomes = harvestOutcomes(b, l.goals, [], d.policy, d.now, 'host lost before envelope collection');
+      event(d, { kind: 'batch-harvested', batch: b.id, host: b.host, envelopes: 0, outcomes: b.outcomes });
       for (const id of b.goals) { const g = l.goals[id]; if (g && g.status === 'placed' && g.batch === b.id) infraRequeue(d, l, g, b.host, `host silent ${b.silentTicks} ticks`); }
       event(d, { kind: 'batch-lost', batch: b.id, host: b.host, ageMin: Math.round(minutesSince(d.now, b.at)), why: `unreachable ${b.silentTicks} ticks · ${text.unreachable.slice(0, 160)}` });
       continue;
@@ -2514,22 +3516,57 @@ export function nodeHarvest(d: ConductorDeps, noticeHost?: string): Out {
     const out = died !== null ? { slots: 0, envelopes: [] } : parseBatchOut(text as string);
     if (died !== null) event(d, { kind: 'batch-died', batch: b.id, host: b.host, detail: died.slice(0, 300) });
     if (!out) {
-      b.state = 'unreadable';
+      b.state = 'unreadable'; b.finishedAt = d.now.toISOString();
+      b.outcomes = harvestOutcomes(b, l.goals, [], d.policy, d.now, 'batch output unreadable');
+      event(d, { kind: 'batch-harvested', batch: b.id, host: b.host, envelopes: 0, outcomes: b.outcomes });
       for (const id of b.goals) { const g = l.goals[id]; if (g) { g.status = 'card'; g.why = `batch ${b.id} output unreadable`; } }
       event(d, { kind: 'batch-unreadable', batch: b.id, host: b.host });
       continue;
+    }
+    // BODY-ENVIRONMENT-ERROR: nothing was measured about these goals — no attempt, no yield row, one alert a day per kind of body. A
+    // subagent goal goes on in a heavier body; a mission starts from the pad's own shell, so there the pad is what is wrong.
+    const environment = environmentErrors(b, died, out.envelopes, d.policy.environment);
+    if (environment.size) {
+      const [id0, why0] = [...environment][0]!;
+      for (const [id, why] of environment) {
+        delete b.goalKinds?.[id]; delete b.scheduler?.[id];
+        const g = l.goals[id]; if (!g || g.batch !== b.id || g.status !== 'placed') continue;
+        if (b.executionPath === 'subagent') g.isolationLevel = 'L3';
+        if (died !== null && !g.triedHosts.includes(b.host)) g.triedHosts.push(b.host);
+        g.status = 'verified'; g.cls = 'environment'; g.progressAt = d.now.toISOString();
+        g.why = `environment error on ${b.host}: ${why} — waits to be placed again (attempt not counted)`;
+      }
+      if (b.executionPath === 'mission') holdHost(d, l, b.host, `environment: ${why0}`);
+      else if (died !== null) faults.push({ batch: b, why: died, known: false }); // judged with the host's other batches below
+      const body = b.executionPath === 'capsule' ? 'child harness' : b.executionPath ?? 'fleet';
+      event(d, { kind: 'environment-error', batch: b.id, host: b.host, body, goals: [...environment.keys()], why: why0,
+        said: (died ?? out.envelopes.find(e => e.id === id0)?.summary ?? '').slice(0, 300) });
+      d.ports.mail?.(`fleet-environment:${body}:${d.now.toISOString().slice(0, 10)}`, d.policy.cards.from, d.policy.cards.to, `[FLEET-CONDUCTOR] ${environment.size} ${body} goal(s) on ${b.host} had no working environment (${b.id} · ${id0}: ${why0}) — not counted; the launch path of that body needs a repair`);
+      if (environment.size === b.goals.length) {
+        b.state = 'refused'; b.finishedAt = d.now.toISOString(); refused.push(b.id);
+        b.outcomes = harvestOutcomes(b, l.goals, out.envelopes, d.policy, d.now, died ?? undefined, environment);
+        event(d, { kind: 'batch-harvested', batch: b.id, host: b.host, envelopes: out.envelopes.length, outcomes: b.outcomes });
+        continue;
+      }
     }
     // FLEET-SLOTS0-WITH-ENVELOPES (OP 12-12 20:0x KST): the batch plan may read slots 0 at start (load from the host's other batch) and
     // still launch every lane — aws2 fc-202612120945-101591 «slots 0 · launched 10 of 10 · failed 10» · fc-202612120737-11547 «slots 0 ·
     // launched 1 of 1» ran 160 min. Those were read as «nothing ran»: 11 goals re-placed with their results dropped and aws2 held
     // 11 times. Nothing ran only when every envelope is `refused` (or none was written); a launched lane is harvested like any batch.
     if (out.slots === 0 && out.envelopes.every(e => e.state === 'refused')) {   // the host had no slot — nothing ran: place the same goals again on the next host
-      b.state = 'refused'; refused.push(b.id);
+      b.state = 'refused'; b.finishedAt = d.now.toISOString(); refused.push(b.id);
+      b.outcomes = harvestOutcomes(b, l.goals, out.envelopes, d.policy, d.now, died ?? 'no envelope: batch refused');
+      event(d, { kind: 'batch-harvested', batch: b.id, host: b.host, envelopes: out.envelopes.length, outcomes: b.outcomes });
       // FLEET-INFRA-FAILURE-NO-ATTEMPT · FLEET-SPOT-IDLE-LOST-BATCH: a host with no slot is the host's state, never the goal's — no
       // attempt is spent (12-06 mbp refused 4 batches in 2 h at load 0.8/core, each one burning an attempt of 6 goals) and the host
       // leaves placement for infra_failure.host_cooldown_min, so the next tick places on a host with room
-      const infra = (died !== null ? infraFailureOf(died, d.policy) : null) ?? 'no slots';
+      const hostFault = died !== null ? infraFailureOf(died, d.policy) : null;
+      const infra = hostFault ?? died ?? 'no slots';
       const prelaunch = died !== null && d.policy.infraFailure.noHoldPatterns.some(pattern => pattern.test(died));
+      if (died !== null && !prelaunch && b.executionPath === 'subagent') {
+        b.state = 'lost'; b.finishedAt = b.lostAt = d.now.toISOString();
+        event(d, { kind: 'subagent-parent-lost', batch: b.id, host: b.host, goals: b.goals });
+      }
       for (const id of b.goals) {
         const g = l.goals[id]; if (!g) continue;
         const receipt = out.envelopes.find(e => e.id === id);
@@ -2537,20 +3574,30 @@ export function nodeHarvest(d: ConductorDeps, noticeHost?: string): Out {
         if (prelaunch) {
           g.status = 'verified';
           g.why = `batch ${b.id} died before launch on ${b.host}; ready to place again`;
-        } else infraRequeue(d, l, g, b.host, infra);
+        } else infraRequeue(d, l, g, b.host, infra, false);
       }
+      if (!prelaunch) faults.push({ batch: b, why: infra, known: hostFault !== null });
       if (prelaunch) event(d, { kind: 'batch-died-prelaunch', batch: b.id, host: b.host });
-      event(d, { kind: 'batch-refused', batch: b.id, host: b.host });
+      // The host's own words, so «refused» can be read without opening the host (12-22: 14 child-harness batches refused with no reason written).
+      const said = died ?? out.envelopes.find(e => e.summary)?.summary ?? 'no slot and no words from the host';
+      event(d, { kind: 'batch-refused', batch: b.id, host: b.host, body: b.executionPath ?? 'capsule', why: said.slice(0, 300) });
       continue;
     }
     b.state = 'harvested'; b.finishedAt = d.now.toISOString(); harvested.push(b.id);
     const rawEnvelopes: unknown[] = died === null ? JSON.parse((text as string).slice((text as string).indexOf('{'))).envelopes : [];
+    const completed = completedGoals(d, b.goals.flatMap(id => l.goals[id] ? [l.goals[id]!] : []));
     const seen = new Set<string>();
     const yieldRows: Array<{ pr: number | null; summary: string }> = [];
     for (const e of out.envelopes) {
       const g = l.goals[e.id];
       if (!g || g.batch !== b.id || !b.goals.includes(e.id) || seen.has(e.id)) continue;
       seen.add(e.id);
+      if (environment.has(e.id)) continue;
+      const measured = (rawEnvelopes.find(x => x && typeof x === 'object' && (x as { id?: unknown }).id === e.id) as { measurement?: { rss_mb?: number; minutes?: number } } | undefined)?.measurement;
+      const allocation = b.scheduler?.[e.id];
+      if (allocation && measured && Number.isFinite(measured.rss_mb) && measured.rss_mb! >= 0 && Number.isFinite(measured.minutes) && measured.minutes! >= 0) {
+        allocation.memoryMb = measured.rss_mb!; allocation.hours = measured.minutes! / 60;
+      }
       if (e.summary.includes('repair-diff-refused')) {
         const { recordFailure } = require('../failure-inbox/index.js') as typeof import('../failure-inbox/index.js');
         recordFailure(e.summary.replace(/\s+/g, ' '), { by: 'fleet-conductor', ref: e.id }, dirname(dirname(d.dir)), +d.now);
@@ -2564,15 +3611,22 @@ export function nodeHarvest(d: ConductorDeps, noticeHost?: string): Out {
       g.stage = e.stage; g.reason = e.reason; g.owner = e.owner;
       reportMission(dirname(dirname(d.dir)), b.missionId ?? b.id, d.now, e.summary);
       g.summary = e.summary.slice(-600);
+      if (e.state !== 'done' && takeSplit(d, l, g, rawEnvelopes.find(x => x && typeof x === 'object' && (x as { id?: unknown }).id === e.id))) continue;
       // An inbox test already green on main ends with a measured receipt, without a placeholder PR.
       const green = /^CHILD_RESULT (\S+) pr=none test-green ([a-f0-9]{40}) ([1-9]\d*) pass 0 fail$/.exec(e.summary.trim().split('\n').at(-1) ?? '');
-      if (e.state === 'done' && g.kind === 'main-red' && g.external && g.why.startsWith('failure-inbox ') && green?.[1] === g.id) {
+      if (evidenceClose(g, e) && green) {
         g.greenReceipt = 'test green ' + green[2] + ' ' + green[3] + ' pass 0 fail';
         g.status = 'done';
         g.progressAt = d.now.toISOString();
         event(d, { kind: 'failure-test-green', goal: g.id, evidence: g.greenReceipt });
         continue;
       }
+      if (completed.has(g.id) && !childResultOf(e.summary)?.pr) {
+        g.status = 'done'; g.progressAt = d.now.toISOString();
+        g.why = `not opened: ${completed.get(g.id)}`;
+        continue;
+      }
+      if (toldBuilt(d, g, e)) continue;
       if (g.triage) {
         const rows = e.state === 'done' && b.executionPath === 'mission' ? verdicts(e.summary, g.triage) : null;
         g.progressAt = d.now.toISOString();
@@ -2582,6 +3636,7 @@ export function nodeHarvest(d: ConductorDeps, noticeHost?: string): Out {
         event(d, { kind: 'pr-lead-triage', goal: g.id, status: g.status });
         continue;
       }
+      if (e.state === 'done') versionWorked(d, b);
       const cr = b.executionPath === 'mission'
         ? missionResult(e.summary, b, g.id)
         : childResultOf(e.summary) ?? graphOpenedPrOf(e.summary, g, isCellGoal(d, g));
@@ -2597,7 +3652,7 @@ export function nodeHarvest(d: ConductorDeps, noticeHost?: string): Out {
           event(d, { kind: 'foreign-pr-head-moved', cell: g.id, pr: proposal.pr, from: baseline, to: owner.head, batch: b.id });
           g.summary = `FLEET-NO-PUSH-FOREIGN-PR: #${proposal.pr} head moved ${baseline.slice(0, 12)} → ${owner.head.slice(0, 12)} during the proposal · ${g.summary}`.slice(0, 600);
         }
-        const view = e.state === 'done' && cr?.pr && cr.pr !== proposal.pr && cr.id === g.id ? d.ports.prView(cr.pr) : null;
+        const view = e.state === 'done' && cr?.pr && cr.pr !== proposal.pr && cr.id === g.id ? views.get(cr.pr) ?? d.ports.prView(cr.pr) : null;
         // Older in-flight proposals were stacked on the owner. New drafts target main.
         if (view && cr?.pr && view.state === 'OPEN' && view.isDraft && view.branch === proposal.proposal && (view.base === d.policy.ship.base || view.base === proposal.branch)
           && !!cr.head && /^[0-9a-f]{7,40}$/i.test(cr.head) && view.head.startsWith(cr.head)) {
@@ -2612,9 +3667,16 @@ export function nodeHarvest(d: ConductorDeps, noticeHost?: string): Out {
       }
       if (!proposal && e.state === 'done' && cr?.pr && (b.executionPath !== 'mission' || cr.id === g.id)) {
         const needsView = b.executionPath === 'mission' || !!repairPr;
-        const actual = needsView ? d.ports.prView?.(cr.pr) : null;
+        const actual = needsView ? views.get(cr.pr) ?? d.ports.prView?.(cr.pr) : null;
         const matchesHead = !!actual && !!cr.head && /^[a-f0-9]{7,40}$/i.test(cr.head) && actual.head.startsWith(cr.head);
-        const validRepair = !repairPr || (repairPr === cr.pr && !!b.repairHeads?.[g.id] && actual?.head !== b.repairHeads[g.id]);
+        let validRepair = !repairPr || (repairPr === cr.pr && !!b.repairHeads?.[g.id] && actual?.head !== b.repairHeads[g.id]);
+        // LAND-REPAIR-CONFLICT-HANDOFF: a repair delivered with conflict markers left in its changed files is refused.
+        const markers = repairPr && validRepair && actual?.head ? d.ports.conflictMarkers?.(cr.pr, actual.head) ?? null : null;
+        if (markers?.length) {
+          validRepair = false;
+          event(d, { kind: 'repair-conflict-markers', cell: g.id, pr: cr.pr, head: actual!.head, files: markers.slice(0, 20), batch: b.id });
+          g.summary = `LAND-REPAIR-CONFLICT-HANDOFF: delivery refused — conflict markers left in ${markers.slice(0, 5).join(', ')}${markers.length > 5 ? ` (+${markers.length - 5})` : ''} · ${g.summary}`.slice(0, 600);
+        }
         if (b.executionPath !== 'mission' || (actual?.state === 'OPEN' && matchesHead && validRepair)) {
           if (validRepair && (!repairPr || !!actual && (!cr.head || matchesHead))) {
             recordOutput(l, g, cr.pr, actual?.head ?? cr.head, !!repairPr);
@@ -2627,10 +3689,16 @@ export function nodeHarvest(d: ConductorDeps, noticeHost?: string): Out {
           queuePregate(d, l, g, cr, queued);
           continue;
         }
-        g.summary = `mission PR/head could not be verified: ${g.summary}`;
+        g.summary = `${UNREAD_PR}${g.summary}`;
       }
       // SPOT-SHIP-VIA-HQ: no PR from a preemptible host is the contract there — its branch is shipped by HQ below
-      if ((b.gateway || b.executionPath !== 'mission') && markShip(d, g, b.host, b.gateway)) { event(d, { kind: 'ship-found', cell: g.id, host: b.host, branch: g.ship!.branch, state: e.state }); continue; }
+      if ((b.gateway || b.executionPath !== 'mission' || (b.ship && b.missionDoor === 'native')) && markShip(d, g, b.host, b.gateway || b.ship, e.body ?? e.measurement?.driver)) { event(d, { kind: 'ship-found', cell: g.id, host: b.host, branch: g.ship!.branch, state: e.state }); continue; }
+      const kept = b.executionPath === 'mission' && !b.gateway && !repairPr ? refusedShipment(e.summary, d.policy) : null;
+      if (kept) {
+        g.status = 'ship'; g.ship = { host: b.host, ...kept, tries: 0 };
+        event(d, { kind: 'ship-found', cell: g.id, host: b.host, branch: kept.branch, state: e.state, from: 'refused-shipment' });
+        continue;
+      }
       if (!g.failureHistory) { g.failureHistory = []; g.failureHistoryComplete = g.attempts === 0; }
       g.failureHistory.push(g.summary);
       g.status = 'autopsy'; failures.push(g.id);
@@ -2648,19 +3716,34 @@ export function nodeHarvest(d: ConductorDeps, noticeHost?: string): Out {
       g.status = 'autopsy';
       failures.push(id);
     }
-    // FLEET-CAPSULE-MIX: every capsule on a mix-drawn brain tells the host's brain door how it went (the door classifies the error —
+    b.outcomes = harvestOutcomes(b, l.goals, out.envelopes, d.policy, d.now, undefined, environment);
+    // CAPSULE-BRAIN-BY-DOOR: every capsule tells the host's brain door how its brain went (the door classifies the error —
     // a task that failed on its own merits holds nothing · a missing key holds that brain on that host)
-    if (b.brain && d.ports.brainReport) for (const e of out.envelopes) {
-      try { d.ports.brainReport(b.host, b.brain, e.state === 'done' ? { ok: true } : { ok: false, error: e.summary.slice(-300) }); } catch { /* the report never blocks harvest */ }
+    if (b.brain && !b.brain.relay && b.executionPath !== 'mission' && d.ports.brainReport) for (const e of out.envelopes) {
+      try { d.ports.brainReport(b.host, ranBrain(b.brain, e.brainRan), e.state === 'done' ? { ok: true } : { ok: false, error: e.summary.slice(-300) }); } catch { /* the report never blocks harvest */ }
+    }
+    // BRAIN-BY-NEEDS: the success rate counts only a brain the worker's receipt names and the catalog knows (a fixture brain is neither).
+    if (b.brain && b.executionPath !== 'mission' && d.ports.brainWorked) for (const e of out.envelopes) {
+      const ran = workedBrain(b.brain, e.brainRan);
+      if (ran) try { d.ports.brainWorked(b.host, ran, e.state === 'done' ? { ok: true } : { ok: false, error: e.summary.slice(-300) }); } catch { /* never blocks harvest */ }
     }
     // FLEET-SCAFFOLD-PR-FILTER: the batch reports its yield — usable PRs / goals (scaffold-only = no PR · scaffold-partial draft = not usable)
     if (b.goals.every(id => l.goals[id]?.triage)) continue;
     const y = batchYield(yieldRows);
     batchYields.push(y);
-    event(d, { kind: 'batch-harvested', batch: b.id, host: b.host, envelopes: out.envelopes.length,
-      goals: y.goals, usablePrs: y.usable, scaffold: y.scaffold, scaffoldPartial: y.partial, yield: y.ratio });
+    event(d, { kind: 'batch-harvested', batch: b.id, host: b.host, ...(b.executionPath === 'mission' ? { brain: b.brain, brainRan: b.brainRan } : {}), envelopes: out.envelopes.length,
+      aborts: fleetAbortRows(out.envelopes), outcomes: b.outcomes, goals: y.goals, usablePrs: y.usable, scaffold: y.scaffold, scaffoldPartial: y.partial, yield: y.ratio });
   }
+  // One failed launch is not a dead host: 828a sat out 20 min (12-22 13:57) for one of its eight batches while the other seven delivered.
+  // A named host fault (disk, ssh, git) still holds it, whatever the others did.
+  for (const { batch, why, known } of faults) {
+    const works = !known && Object.values(l.batches).some(o => o.id !== batch.id && o.host === batch.host && o.state === 'harvested' && (o.finishedAt ?? '') >= batch.at);
+    if (works) event(d, { kind: 'host-fault-not-held', host: batch.host, batch: batch.id, why });
+    else holdHost(d, l, batch.host, `infra: ${why}`);
+  }
+  settleTrials(d, l);
   saveLedger(d, l);   // FLEET-SPOT-IDLE-LOST-BATCH: what was harvested is kept even if a ship below outruns the node's bound
+  if (!noticeHost) reclaimUnreadPrs(d, l, queued);
   const shipped = shipPending(d, l, queued, noticeHost);
   saveLedger(d, l);
   if (noticeHost) return { outcome: 'ok', harvested, shipped };
@@ -2677,14 +3760,28 @@ export function nodeAutopsy(d: ConductorDeps): Out {
   const l = readLedger(d);
   const decided: Record<string, string> = {};
   for (const g of Object.values(l.goals).filter(x => x.status === 'autopsy')) {
+    const promoted = escalation(d, g);
+    if (promoted) {
+      const receipt = l.batches[g.batch ?? '']?.scheduler?.[g.id];
+      if (receipt) receipt.escalated = true;
+      const from = g.isolationLevel; g.isolationLevel = promoted;
+      g.promotion = promotionOf(g, from!, promoted); saveUnfinished(d, g);
+      decided[g.id] = infraRequeue(d, l, g, null, `isolation-insufficient ${from} → ${promoted}`);
+      event(d, { kind: 'isolation-escalation', cell: g.id, from, to: promoted, attempts: g.attempts }); continue;
+    }
+    delete g.promotion;
     // FLEET-INFRA-FAILURE-NO-ATTEMPT: a host fault first — never an attempt, never an autopsy class
-    const infra = infraFailureOf(g.summary ?? '', d.policy);
+    const content = contentFailure(g.summary ?? '');
+    const infra = content ? null : infraFailureOf(g.summary ?? '', d.policy);
     if (infra) { decided[g.id] = `infra→${infraRequeue(d, l, g, g.host ?? null, infra)}`; continue; }
     const c = classifyEnvelope(g.summary ?? '', d.policy, g);
+    if (content && c.action !== 'retry') g.attempts += 1;
     g.cls = c.cls;
     if (c.organ) event(d, { kind: 'organ-evidence', organ: c.organ, cell: g.id, owner: g.owner, cls: c.cls, summary: (g.summary ?? '').slice(-200) });
     if (c.action === 'repair' && c.pr && handToRepair(d, l, g, c.pr, c.cls)) { decided[g.id] = `${c.cls}→repair #${c.pr}`; continue; }
     // FLEET-DECOMPOSE-FLEET-FAILURES: the child's own «needs-decompose» verdict → the split placement now (never the same goal again)
+    // FLEET-GOAL-PREREQ-GATE: the verdict names an earlier cell that is not on main → wait for it (a split would meet the same wall)
+    if (d.policy.autopsy.splitNow.includes(c.cls) && recordPrereqs(d, l, g)) { decided[g.id] = `${c.cls}→prerequisite`; continue; }
     if (d.policy.autopsy.splitNow.includes(c.cls) && splitsWhenSpent(d, g, c.cls)) { decided[g.id] = `${c.cls}→split`; continue; }
     if (c.action === 'retry' && g.attempts < d.policy.placement.retryMax) {
       g.attempts += 1;
@@ -3188,7 +4285,13 @@ export async function runConductorNode(command: string, d: ConductorDeps): Promi
       return report;
     }
     case 'revive-infra': return reviveInfraCarded(d);   // one-shot (not a graph node)
-    case 'checkpoint': return nodeCheckpoint(d);   // SPOT-WORK-CHECKPOINT-TO-HQ: its own trigger (graphs/triggers/spot-checkpoint.yaml)
+    case 'checkpoint': {
+      const started = Date.now(), out = nodeCheckpoint(d);
+      if (!d.ports.endedBodies || !d.checkpoint) return out;
+      const seen = noticeEndedBodies({ ...d, staleMin: d.policy.lock.staleMin }, Object.values(readLedger(d).batches), d.ports.endedBodies, () => Date.now() - started < d.checkpoint!.hq.budgetSec * 1000);
+      if (seen.ended.length) event(d, { kind: 'body-ended', batches: seen.ended });
+      return { ...out, ...seen };
+    }   // SPOT-WORK-CHECKPOINT-TO-HQ ⊕ body-ended.ts: its own trigger (graphs/triggers/spot-checkpoint.yaml)
     default: return { outcome: 'error', error: `unknown fleet-conductor node: ${command}` };
   }
 }
@@ -3286,6 +4389,10 @@ fi
       return push.status === 0 ? { ok: true, pr: repair.pr, head } : { ok: false, detail: why('push', push) };
     } finally { rmSync(hooks, { recursive: true, force: true }); }
   }
+  // A capsule that ended «needs-decompose» still named its branch: three such branches stood at the main they were cut from (12-22).
+  const mainRef = `${sh.fetchRefPrefix}base/${sh.base}`;
+  if (git(['fetch', '-q', '--no-tags', '--refmap=', sh.remote, `+refs/heads/${sh.base}:${mainRef}`]).status === 0
+    && git(['merge-base', '--is-ancestor', head, mainRef]).status === 0) return { ok: false, detail: `${NOTHING_TO_SHIP}: ${input.branch} at ${head.slice(0, 12)} has no commit that ${sh.base} lacks` };
   const p = git(['push', '-q', sh.remote, `${head}:refs/heads/${input.branch}`]);
   if (p.status !== 0) return { ok: false, detail: why('push', p) };
   // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -3334,6 +4441,14 @@ function refreshLeadMain(cwd: string, policy: FleetConductorPolicy): boolean {
   const sh = policy.ship;
   return spawnSync('git', ['fetch', '-q', '--no-tags', '--no-write-fetch-head', '--refmap=', sh.remote, `+refs/heads/${sh.base}:${CONDUCTOR_MAIN_REF}`],
     { cwd, encoding: 'utf8', timeout: sh.timeoutSec * 1000 }).status === 0;
+}
+
+/** The green proof scenes of main as it is now: fetched first (a scene can land between the read and the launch) · null = no fresh read. */
+export function liveMainScenes(cwd: string, policy: FleetConductorPolicy): ReadonlyMap<string, string> | null {
+  if (!refreshLeadMain(cwd, policy)) return null;
+  const git = (args: string[]) => spawnSync('git', args, { cwd, encoding: 'utf8', timeout: policy.ship.timeoutSec * 1000, maxBuffer: policy.placement.spawnMaxBufferBytes });
+  // exit 1 = no match, which is an answer
+  return mainSceneIds(args => { const r = git(args); return r.status === 0 || r.status === 1 ? r.stdout : null; }, CONDUCTOR_MAIN_REF);
 }
 
 /** Harvest refreshes main before reading its subjects. */
@@ -3431,28 +4546,108 @@ const capsuleRelayFacts = (body?: { kind: string; onHq: boolean; host: string })
   return relay.liveRelayPinFacts(body);
 };
 
-export function liveCapsulePin(policy: FleetConductorPolicy, host: string, spot = false) {
+/** One readiness probe per host and agent for as long as the caller keeps it (a tick) · its answer is also a sign-in fact for the brain door. */
+export function hostBodyProbe(policy: FleetConductorPolicy): MissionBodies['probe'] {
+  const ready = new Map<string, string | null>();
+  const { sshArgv, readTimeoutSec, spawnMaxBufferBytes } = policy.placement;
+  return (host, agent) => {
+    const key = `${host}/${agent}`;
+    if (!ready.has(key)) {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const { isBodyName, loadBodyLoginPolicy } = require('../body-login/index.js') as typeof import('../body-login/index.js');
+      const [ssh, ...args] = sshArgvFor(sshArgv, false);
+      const r = SAFE.test(host) && isBodyName(agent) ? spawnSync(ssh!, [...args, host, missionAgentProbe(agent, loadBodyLoginPolicy().bodies[agent], missionPathEnv)],
+        { encoding: 'utf8', maxBuffer: spawnMaxBufferBytes, timeout: readTimeoutSec * 1000 }) : null;
+      const why = missionAgentVerdict(host, r?.status === 0 ? String(r.stdout) : null);
+      ready.set(key, why);
+      const provider = Object.values(loadBrainDoorPolicy().policy?.providers ?? {}).find(p => p.mission === agent)?.usage;
+      if (provider && r?.status === 0) liveBrainDoor().signin(host, provider, why === null, 'fleet-conductor.mission-probe');
+    }
+    return ready.get(key) ?? null;
+  };
+}
+
+/** The brain door's route check (kit/brain-door/capsule-ready) over this conductor's ssh, once per host and route for as long as the caller keeps it. */
+export function hostRouteReady(policy: FleetConductorPolicy): NonNullable<MissionBodies['ready']> {
+  const seen = new Map<string, string | null | undefined>();
+  const { sshArgv, spawnMaxBufferBytes, account } = policy.placement;
+  return (host, c) => {
+    const key = `${host}/${c.id}`;
+    if (!seen.has(key)) {
+      const [ssh, ...args] = sshArgvFor(sshArgv, false);
+      seen.set(key, SAFE.test(host) ? capsuleReady({ host, route: c.id, ...(c.accounts[0] ? { account: { env: account.env, name: c.accounts[0] } } : {}), path: missionPathEnv }, script => {
+        const r = spawnSync(ssh!, [...args, host, script], { encoding: 'utf8', maxBuffer: spawnMaxBufferBytes, timeout: policy.missionDoor.probeTimeoutSec * 1000 });
+        return r.status === 0 ? String(r.stdout) : null;
+      }) : 'unsafe worker host');
+    }
+    return seen.get(key);
+  };
+}
+
+/** CAPSULE-BRAIN-BY-DOOR (live): the same `implement` ask as a mission, with a capsule's doors on this host — the host's own logins
+ *  and keys, or an HQ relay session. `probe` = the tick's readiness probe (binary · login). */
+export function liveCapsulePin(policy: FleetConductorPolicy, host: string, spot = false, probe = hostBodyProbe(policy), ready = hostRouteReady(policy), spread?: BrainSpread): CapsulePin {
   const pl = policy.placement;
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  /* eslint-disable @typescript-eslint/no-require-imports */
   const { livePick } = require('../resource-facts/llm-pick.js') as typeof import('../resource-facts/llm-pick.js');
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
   const rf = require('../resource-facts/index.js') as typeof import('../resource-facts/index.js');
+  const { isBodyName } = require('../body-login/index.js') as typeof import('../body-login/index.js');
+  /* eslint-enable @typescript-eslint/no-require-imports */
   const use = pl.account.use as Parameters<typeof livePick>[0]['use'];
+  const pick = (provider: string) => livePick({ use, provider, host });
   const facts = rf.resourceFacts();
   const hostFact = facts.hosts.find(h => h.host === host);
   const preemptible = spot || hostFact?.preemptible === true;
   const hq = rf.hqHosts(facts);
   const relay = preemptible
-    ? (pl.account.preemptible.provider === ACP_HQ_RELAY ? capsuleRelayFacts() : undefined)
+    ? (pl.account.preemptible.provider === ACP_HQ_RELAY ? capsuleRelayFacts(spot ? undefined : { kind: 'spot-capsule', onHq: false, host }) : undefined)
     : hostFact && hq.length
       ? capsuleRelayFacts({ kind: 'fleet-capsule', onHq: hq.includes(host), host })
       : { url: null, backend: null, why: 'HQ placement unknown in world facts' };
-  return accountPinFor(preemptible, pl.account, (provider) => livePick({ use, provider, host }), preemptible ? undefined : liveCapsuleDraw(pl.account, host), relay);
+  const door = liveBrainDoor(), here = thisHost();
+  const spotBackend = (require('../../llm/brain-relay/policy.js') as typeof import('../../llm/brain-relay/policy.js')).liveRelayPolicy().policy.spotKey?.backend; // eslint-disable-line @typescript-eslint/no-require-imports
+  const thinkWith = (shun: readonly string[]) => missionBrainFor(door, { backends: liveRelayBackends(door).filter(b => !preemptible || spot || !spotBackend || b.id === spotBackend), hqHost: here,
+    relay: () => relay?.url ? { url: relay.url } : { why: relay?.why ?? 'not the spot provider' },
+    ready,
+    probe: (h, agent) => isBodyName(agent) ? probe(h, agent) : keyReady(h, agent, here),
+    // Any account the route allows and that is signed in on the host may think; which one is the brain door's choice, not the first that fits.
+    account: (_h, _provider, account) => { const p = livePick({ use, provider: pl.account.provider, account, host }); return p.verdict !== 'refused' ? null : `${account} cannot think there: ${p.why}`; },
+  }, { host, native: !preemptible, relay: !!relay, capsule: true, avoid: shun, needs: { work: 'implement', body: 'capsule' } });
+  const other = spread?.busy.length ? thinkWith([...spread.busy, ...spread.full]) : null, brain = other && !('wait' in other) ? other : thinkWith(spread?.full ?? []);
+  if (spread?.full.length && 'wait' in brain) return { account: null, why: brain.wait, wait: brain.wait };
+  // A spot thinks through the relay only; with no relay brain left its own provider env stands (preemptible.fallback_provider).
+  if (preemptible) return accountPinFor(true, pl.account, pick, 'wait' in brain ? relay && { url: null, backend: null, why: brain.wait } : relay && { ...relay, backend: brain.agent }, brain);
+  return accountPinFor(false, pl.account, pick, relay, brain);
+}
+
+/** The brain that really ran: the worker's ladder may have moved past the one HQ picked. */
+function ranBrain(picked: CapsuleBrain, ran?: string): CapsuleBrain {
+  if (!ran || ran === picked.route) return picked;
+  const { policy } = loadBrainDoorPolicy();
+  const c = policy && catalogCandidate(policy, ran);
+  return c ? { route: ran, payer: c.provider, model: c.model, ...(c.accounts[0] ? { account: c.accounts[0] } : {}) } : picked;
+}
+
+/** The brain a capsule's receipt proves, or null. A relay capsule's receipt names the HQ session (`hq:<backend>`), which HQ picked. */
+function workedBrain(picked: CapsuleBrain, ran?: string): CapsuleBrain | null {
+  if (!ran) return null;
+  if (picked.relay && ran.startsWith('hq')) return picked;
+  const { policy } = loadBrainDoorPolicy();
+  return policy && catalogCandidate(policy, ran) ? ranBrain(picked, ran) : null;
+}
+
+/** The last answer of one readiness probe for a host, from the shared resource facts · undefined = never measured. */
+function probeAnswer(host: string, probe: string): boolean | undefined {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const rf = require('../resource-facts/index.js') as typeof import('../resource-facts/index.js');
+  const seen = rf.resourceFacts().hosts.find(h => h.host === host)?.capability as Record<string, { ok?: unknown } | undefined> | undefined;
+  const ok = seen?.[probe]?.ok;
+  return typeof ok === 'boolean' ? ok : undefined;
 }
 
 export function capsuleLaunchEnv(policy: FleetConductorPolicy, pin: ReturnType<ConductorPorts['accountPin']>, ship: boolean) {
   const env = { ...(pin.env ?? (pin.account ? { [policy.placement.account.env]: pin.account } : {})), ...(ship ? policy.ship.env : {}) };
-  return capsuleProvenance({ stage: 'launch', env }).env;
+  return capsuleProvenance({ stage: 'launch', env: { ...env, ELANOUS_CAPSULE_PROD_DISPATCH: '1' } }).env;
 }
 
 /** `override.policy` = the same live ports on another policy (a test swaps placement.ssh_argv for a local fake hop · never a host). */
@@ -3467,6 +4662,20 @@ export function liveDeps(ctx: NodeContext, override: { readonly policy?: FleetCo
   const dir = join(stateRoot, 'loop-agents', 'fleet-conductor');
   const at = (t: string): string => t.replace('{seatState}', seatState);
   const pl = policy.placement;
+  const missionReady = hostBodyProbe(policy);
+  /** The relay-token rows of HQ's lease ledger (names and times · no value). No ledger = no rows. */
+  const relayLeases = (): { item: string; leases: readonly RelayLeaseRow[] } => {
+    const argv = policy.missionDoor.leaseArgv;
+    const item = argv[argv.indexOf('lease') + 1] ?? '';
+    try {
+      /* eslint-disable @typescript-eslint/no-require-imports */
+      const { readStaticLeaseRecords } = require('../../secret/static-lease.js') as typeof import('../../secret/static-lease.js');
+      const { getElanousConfigDir } = require('../../elanous-config-dir.js') as typeof import('../../elanous-config-dir.js');
+      /* eslint-enable @typescript-eslint/no-require-imports */
+      return { item, leases: readStaticLeaseRecords(getElanousConfigDir()) };
+    } catch { return { item, leases: [] }; }
+  };
+  const routeReady = hostRouteReady(policy);
   let checkpoint: SpotCheckpointPolicy | undefined;
   try { checkpoint = loadSpotCheckpointPolicy(spotCheckpointPolicyPath(REPO)); } catch { checkpoint = undefined; }   // no policy = no pull, no resume
   let goalSize: CoreEdgeSplitPolicy | undefined;
@@ -3500,7 +4709,6 @@ export function liveDeps(ctx: NodeContext, override: { readonly policy?: FleetCo
   };
   let captured: ReturnType<typeof captureCurrentUniverse> | undefined;
   const missionPath = (batchId: string) => remoteHomePath(`${pl.remoteWork}/${batchId}`);
-  const missionPathEnv = 'export PATH="$HOME/.local/share/elanous/bin:$HOME/.bun/bin:$PATH"';
   const missionIdValid = (id: string | undefined): id is string => !!id && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id);
   const heldLaunchReason = (host: string): { ok: false; notStarted: true; detail: string } | null => {
     if (override.hostHoldReason) {
@@ -3546,11 +4754,14 @@ export function liveDeps(ctx: NodeContext, override: { readonly policy?: FleetCo
     const { runGhCliWithResult } = require('../../git-fs/gh-cli.js') as typeof import('../../git-fs/gh-cli.js');
     return runGhCliWithResult(['api', '--method', 'PATCH', 'repos/{owner}/{repo}/pulls/' + pr, '-f', field], { cwd }).ok;
   };
-  const { mergedOnMain, gitAt } = require('../../land-graph/landed-local.js') as typeof import('../../land-graph/landed-local.js');
+  const { mergedOnMain, mergedFiles, gitAt } = require('../../land-graph/landed-local.js') as typeof import('../../land-graph/landed-local.js');
   let place: ReturnType<typeof gatePlacement> | undefined;
+  let prFault: string | null = null;   // why the last PR read failed
   const ports: ConductorPorts = {
     openRepairs: () => repairIo(at(policy.ship.cwd)).open(),
     mergedOnMain: mergedOnMain(stateRoot, gitAt(cwd)),
+    mergedFiles: mergedFiles(stateRoot, gitAt(cwd)),
+    ...liveGoalFactPorts(stateRoot),
     prepareActivity: async () => {
       activity = undefined;
       try {
@@ -3604,18 +4815,12 @@ export function liveDeps(ctx: NodeContext, override: { readonly policy?: FleetCo
       let target: number | null = null;
       try { target = liveThroughputTargets().landsPerHour; } catch { target = null; }
       // FLEET-YIELD-CAPACITY: lands = git main first-parent «(#N)» in the last hour (the same reading as `eln fed kpi` · #42751) —
-      // null only when git cannot answer; then the throughput controller's last row (if fresh)
+      // null (unknown) when git cannot answer
       // eslint-disable-next-line @typescript-eslint/no-require-imports
       const kpi = require('../../fed-state/kpi.js') as typeof import('../../fed-state/kpi.js');
       const now = new Date();
       let lands: number | null = null;
       try { lands = kpi.gitLandCount(new Date(now.getTime() - 3_600_000), now); } catch { lands = null; }
-      if (lands !== null) return { lands, target };
-      try {
-        const rows = readFileSync(join(stateRoot, 'loops', 'throughput-controller.jsonl'), 'utf8').trim().split('\n');
-        const last = JSON.parse(rows.at(-1) ?? '{}') as { at?: string; lands?: unknown };
-        if (typeof last.lands === 'number' && last.at && minutesSince(new Date(), last.at) <= policy.board.throughputFreshMin) lands = last.lands;
-      } catch { lands = null; }
       return { lands, target };
     },
     capacityAskRead: () => {
@@ -3657,6 +4862,7 @@ export function liveDeps(ctx: NodeContext, override: { readonly policy?: FleetCo
       const { crossVersionStatusMap } = require('../../release-loop/feature-store.js') as typeof import('../../release-loop/feature-store.js');
       return crossVersionStatusMap();
     },
+    implementationCap: (now, ledger) => liveFleetSlots({ now, stateRoot, inflight: fleetInflight(ledger) }),
     authorCap: now => liveAuthorSlots({ now, stateRoot })?.cap ?? null,
     authorSignal: row => recordStageSignal(row, { path: stageSignalsPath(stateRoot) }),
     ...(goalSize ? { cellAdd: (cell: EdgeCell) => liveCellAdd(cell, goalSize!, {
@@ -3665,6 +4871,7 @@ export function liveDeps(ctx: NodeContext, override: { readonly policy?: FleetCo
     }) } : {}),
     // CELL-CLAIM-BLOCKS-FLEET-PICK C2: the claims' (and hands') live leases — one read of the lease ledger per call
     cellLeases: () => liveCellLeases(stateRoot),
+    mainScenes: () => liveMainScenes(cwd, policy),
     // DSP-KPI-PICKABLE-HONEST: the same snapshot, but unread = null (never an empty list standing in for «no open PR»)
     openPrsStrict: () => {
       try {
@@ -3708,6 +4915,11 @@ export function liveDeps(ctx: NodeContext, override: { readonly policy?: FleetCo
       const r = spawnSync(bin!, [...args, cell, '--version', version, '--done', done], { encoding: 'utf8', maxBuffer: policy.placement.spawnMaxBufferBytes, timeout: policy.board.timeoutSec * 1000, env: { ...process.env, ...policy.board.env } });
       return r.status === 0;
     },
+    boardPredecessors: (cell, version, predecessors) => {
+      const [bin, ...args] = policy.board.setArgv;
+      const r = spawnSync(bin!, [...args, cell, '--version', version, ...(predecessors.length ? ['--predecessor', ...predecessors] : ['--no-predecessor'])], { encoding: 'utf8', maxBuffer: policy.placement.spawnMaxBufferBytes, timeout: policy.board.timeoutSec * 1000, env: { ...process.env, ...policy.board.env } });
+      return r.status === 0;
+    },
     brain: async (prompt) => {
       const { streamAuthoringLlm } = await import('../authoring-llm/index.js');
       const role = policy.write.role as Parameters<typeof streamAuthoringLlm>[0];
@@ -3723,7 +4935,8 @@ export function liveDeps(ctx: NodeContext, override: { readonly policy?: FleetCo
       if (request) {
         if (purpose !== 'ta-launch') return [];
         place ??= gatePlacement(Date.now(), undefined, stateRoot);
-        return place({ ...request, action: 'fleet-goal', kind: 'fleet-batch', purpose });
+        return place({ ...request, body: request.body ?? 'child-harness',
+          action: request.body === 'codex-mission' ? 'mission' : 'fleet-goal', kind: 'fleet-batch', purpose });
       }
       // eslint-disable-next-line @typescript-eslint/no-require-imports
       const rf = require('../resource-facts/index.js') as typeof import('../resource-facts/index.js');
@@ -3748,20 +4961,27 @@ export function liveDeps(ctx: NodeContext, override: { readonly policy?: FleetCo
       try { return pregateFactsFromResource(f, Date.now(), loadCapacityPolicy().maxFactAgeMin); } catch { return null; }
     },
     gateway: host => !!gateway(host),
-    accountPin: (host) => liveCapsulePin(policy, host, !!gateway(host)),
+    accountPin: (host, spread) => liveCapsulePin(policy, host, !!gateway(host), missionReady, routeReady, spread),
     brainReport: (host, brain, result) => {
       // eslint-disable-next-line @typescript-eslint/no-require-imports
       const live = require('../brain-door/live.js') as typeof import('../brain-door/live.js');
-      live.liveBrainDoor().report({ host, candidate: { id: brain.route, provider: brain.payer }, result, consumer: 'fleet-capsule' });
+      live.liveBrainDoor().report({ host, candidate: { id: brain.route, provider: brain.payer, ...(brain.account ? { account: brain.account } : {}) }, result, consumer: 'fleet-capsule' });
     },
-    missionAvailable: host => missionPad(host, ports.market?.(host) !== 'local', policy, missionPathEnv, ACP_HQ_RELAY, {
-      run: (cmd, timeout) => {
-        const r = remote(host, cmd, timeout);
-        return r.status === 0 ? String(r.stdout) : null;
-      },
-      owner: argv => spawnElanousSync(argv, { stateDir: stateRoot, stdio: 'ignore', timeout: pl.readTimeoutSec * 1000 }).status === 0,
-      relayUrl: () => capsuleRelayFacts().url,
-    }),
+    brainWorked: (host, brain, result) => {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const live = require('../brain-door/live.js') as typeof import('../brain-door/live.js');
+      live.liveBrainDoor().worked({ host, candidate: { id: brain.route, provider: brain.payer, ...(brain.account ? { account: brain.account } : {}) }, work: 'implement', result, consumer: 'fleet' });
+    },
+    resourceRoom: (host, inflight, body, bodies) => fleetResourceRoom(host, inflight, body, Date.now(), stateRoot, undefined, undefined, bodies),
+    bodyDoor: host => {
+      const rf = require('../resource-facts/index.js') as typeof import('../resource-facts/index.js');
+      return bodyOpen(rf.resourceFacts({ fresh: true }).hosts.find(f => f.host === host));
+    },
+    missionAvailable: host => {
+      const rf = require('../resource-facts/index.js') as typeof import('../resource-facts/index.js');
+      return missionPad(rf.resourceFacts({ fresh: true }).hosts.find(f => f.host === host),
+        policy.yield.missionRelay, capsuleRelayFacts().url);
+    },
     prepareRelayMission: (host) => {
       if (!SAFE.test(host)) return { ok: false, why: 'unsafe worker host' };
       const url = capsuleRelayFacts().url;
@@ -3772,16 +4992,22 @@ export function liveDeps(ctx: NodeContext, override: { readonly policy?: FleetCo
       });
       // BRAIN-RELAY-SOURCE-MISSING (12-08): a spot host is not in the static allow-list, so the renewal above always refuses there —
       // its relay token is the guardian's onboarding lease (guardian-spot-workers.yaml relay_leases) in this HQ's lease ledger.
-      // eslint-disable-next-line @typescript-eslint/no-require-imports
-      const sl = require('../../secret/static-lease.js') as typeof import('../../secret/static-lease.js');
-      // eslint-disable-next-line @typescript-eslint/no-require-imports
-      const { getElanousConfigDir } = require('../../elanous-config-dir.js') as typeof import('../../elanous-config-dir.js');
-      const item = args[args.indexOf('lease') + 1] ?? '';
-      let leases: ReturnType<typeof sl.readStaticLeaseRecords> = [];
-      try { leases = sl.readStaticLeaseRecords(getElanousConfigDir()); } catch { /* no ledger = renewal alone decides */ }
+      const { item, leases } = relayLeases();
       return relayPreparationFor({ url, renewed: lease.status === 0, leases, item, host, nowMs: Date.now(), needMs: policy.yield.missionDeadlineMin * 60_000 });
     },
-    launchMission: (host, batchId, goal, mission, repairPr, guard, resume, scoped) => {
+    relayDoor: host => {
+      const rf = require('../resource-facts/index.js') as typeof import('../resource-facts/index.js');
+      return missionPad(rf.resourceFacts({ fresh: true }).hosts.find(f => f.host === host),
+        policy.yield.missionRelay, capsuleRelayFacts().url, Date.now(), true, () => relayLeaseLive({ ...relayLeases(), host, nowMs: Date.now(), needMs: 0 }));
+    },
+    missionBrain: (ask, relay) => missionBrainFor(liveBrainDoor(), { backends: liveRelayBackends(liveBrainDoor()), hqHost: thisHost(), relay, probe: missionReady }, ask),
+    installedVersions: (host, good, blocked, since) => {
+      const code = `console.log(JSON.stringify((${installedVersions.toString()})(process.argv[1],${JSON.stringify(good)},${JSON.stringify(blocked)},${JSON.stringify(since)})))`;
+      const r = remote(host, `${missionPathEnv}
+bun -e ${shellQuote(code)} "\${ELANOUS_HOME:-\${ELANOUS_INSTALL_PREFIX:-$HOME/.local/share/elanous}}"`, pl.readTimeoutSec);
+      try { return r.status === 0 ? JSON.parse(String(r.stdout)) as InstalledVersions | null : null; } catch { return null; }
+    },
+    launchMission: (host, batchId, goal, mission, repairPr, guard, resume, scoped, version) => {
       if (!SAFE.test(host) || !SAFE.test(batchId)) return { ok: false, notStarted: true, detail: 'unsafe host or batch id' };
       const held = heldLaunchReason(host);
       if (held) return held;
@@ -3792,14 +5018,19 @@ export function liveDeps(ctx: NodeContext, override: { readonly policy?: FleetCo
         const repo = at(policy.ship.cwd), ref = 'refs/remotes/' + policy.ship.remote + '/' + policy.ship.base;
         const head = gitText(repo, ['rev-parse', ref]);
         const { queueWork } = require('../compute-grant/spot-work.js') as typeof import('../compute-grant/spot-work.js');
-        queueWork({ id: batchId, repo, host, head, kind: 'mission',
-          budget: policy.yield.missionDeadlineMin * 60_000, steps: [{ ...scoped, goal }] }, () => instance);
+        queueWork(gatewayMission(batchId, repo, host, head, policy.yield.missionDeadlineMin * 60_000, scoped, goal), () => instance);
         return { ok: true };
       }
+      const refusal = subagentPadRefusal(mission.agent, missionPathEnv, script => {
+        const r = remote(host, script, policy.missionDoor.probeTimeoutSec);
+        return r.status === 0 ? String(r.stdout) : null;
+      });
+      if (refusal) return { ok: false, notStarted: true, detail: refusal };
       const relayUrl = 'relayUrl' in mission ? mission.relayUrl : null;
       const work = missionPath(batchId);
-      const missionCommand = `${relayUrl ? `ELANOUS_BRAIN_RELAY_URL=${shellQuote(relayUrl)} ELANOUS_MISSION_RELAY_HOST=${shellQuote(host)} ` : ''}eln mission run --agent ${shellQuote(mission.agent)} --prompt-file "$w/prompt.txt" --out "$w/result.md" --json > "$w/receipt.tmp" || exit 1`;
-      const launch = missionLaunchScript({ pathEnv: missionPathEnv, work, checkout: fleetMissionCheckoutScript(policy, repairPr ?? null, undefined, resume), guard, command: missionCommand });
+      const limits = Object.entries(workLimitsEnv()).map(([k, v]) => `${k}=${shellQuote(v)} `).join('');
+      const missionCommand = `${limits}${relayUrl ? `ELANOUS_BRAIN_RELAY_URL=${shellQuote(relayUrl)} ELANOUS_MISSION_RELAY_HOST=${shellQuote(host)} ${'backend' in mission && mission.backend ? `${pl.account.preemptible.modelEnv}=${shellQuote(`hq:${mission.backend}`)} ` : ''}` : 'account' in mission && mission.account ? `ELANOUS_CODEX_ACCOUNT=${shellQuote(mission.account)} ` : ''}${fleetVersionCommand(version)} mission run --agent ${shellQuote(mission.agent)} --prompt-file "$w/prompt.txt" --out "$w/result.md" --json > "$w/receipt.tmp" || exit 1`;
+      const launch = missionLaunchScript({ pathEnv: `${missionPathEnv}\n${BODY_ENVIRONMENT_GUARD}`, work, checkout: fleetMissionCheckoutScript(policy, repairPr ?? null, undefined, resume), guard, command: missionCommand });
       const local = join(dir, 'batches', `${batchId}.prompt.txt`);
       mkdirSync(dirname(local), { recursive: true });
       writeFileSync(local, goal);
@@ -3816,6 +5047,13 @@ while [ "$n" -gt 0 ] && [ ! -s ${work}/receipt.json ] && [ ! -e ${work}/failed ]
       // A disconnected SSH may have started the worker. Let harvest recover the receipt.
       if (started.status === 0 || started.status === 255 || started.error) return { ok: true };
       return { ok: false, detail: 'mission startup shell failed' };
+    },
+    endedBodies: (host, rows) => {
+      if (!SAFE.test(host) || rows.some(b => !SAFE.test(b.id) || (b.missionId && !missionIdValid(b.missionId)))) return null;
+      const door = !!gateway(host), direct = rows.filter(b => !b.gateway && !door), queued = rows.filter(b => b.gateway || door);
+      const r = direct.length ? remote(host, endedScript(direct, missionPath), pl.endedReadSec) : { status: 0, stdout: '' };
+      const jobs = queued.length ? endedGatewayJobs(queued.map(b => b.id), pl.endedReadSec, Math.floor(Date.now() / 60_000), hqGateway) : [];
+      return r.status === 0 && jobs ? [String(r.stdout), ...jobs].join('\n') : null;
     },
     readMission: (host, batchId, missionId) => {
       if (!SAFE.test(host) || !SAFE.test(batchId)) return { unreachable: 'invalid mission locator' };
@@ -3849,7 +5087,7 @@ ${cmd}`, pl.readTimeoutSec);
         if (status.status === 'running') return { status: 'running', id: missionId, lastReplyAt: status.replies?.at(-1)?.createdAt };
         if (refusal) return { status: 'failed', summary: 'repair-diff-refused ' + refusal };
         const reply = status.replies?.find(event => event.done)?.text;
-        if (status.status === 'done' && status.doneReceived && reply) return { status: 'done', summary: reply, ...agent };
+        if (status.status === 'done' && status.doneReceived && reply) return { status: 'done', id: missionId, summary: reply, ...agent };
         return { status: 'failed', summary: status.body ?? 'mission ended without a verified final reply', ...agent };
       } catch {
         return { unreachable: 'unreadable mission status or receipt' };
@@ -3864,7 +5102,7 @@ ${cmd}`, pl.readTimeoutSec);
       return remote(host, `${missionPathEnv}
 ${cmd}`, pl.readTimeoutSec).status === 0;
     },
-    launch: (host, batchId, goals, env) => {
+    launch: (host, batchId, goals, env, kind = 'child-harness', version) => {
       if (!SAFE.test(host) || !SAFE.test(batchId)) return { ok: false, notStarted: true, detail: 'unsafe host or batch id' };
       const held = heldLaunchReason(host);
       if (held) return held;
@@ -3881,8 +5119,11 @@ ${cmd}`, pl.readTimeoutSec).status === 0;
         hqGateway().enqueue(repo, input, main);
         return { ok: true, detail: 'Gateway enqueued' };
       }
-      const universe = captured ??= captureCurrentUniverse(stateRoot);
-      if ('error' in universe) return { ok: false, notStarted: true, detail: universe.error };
+      const own = captured ??= captureCurrentUniverse(stateRoot);
+      if ('error' in own) return { ok: false, notStarted: true, detail: own.error };
+      const universe = bodyUniverse(own, stateRoot);
+      const unfit = dispatchRefusal(universe, env);
+      if (unfit) return { ok: false, notStarted: true, detail: unfit };
       const work = `${pl.remoteWork}/${batchId}`;
       const local = join(dir, 'batches', `${batchId}.goals.json`);
       writeJson(join(dir, 'batches', `${batchId}.dispatch.json`), { host, universe: universe.stamp, goals: goals.map((goal) => goal.id) });
@@ -3891,9 +5132,15 @@ ${cmd}`, pl.readTimeoutSec).status === 0;
       if (mk.status !== 0) return { ok: false, notStarted: true, detail: `mkdir: ${String(mk.stderr || mk.error || mk.status).trim()}` };
       const cp = spawnSync(pl.scpArgv[0]!, [...pl.scpArgv.slice(1), local, `${host}:${work.replace(/^~\//, '')}/goals.json`], { encoding: 'utf8', maxBuffer: policy.placement.spawnMaxBufferBytes, timeout: pl.readTimeoutSec * 1000 });
       if (cp.status !== 0) return { ok: false, notStarted: true, detail: `scp: ${String(cp.stderr || cp.error || cp.status).trim()}` };
-      const script = fleetBatchScript({ universe, workDir: work, runId: batchId }, loadRemoteUniversePolicy(), fleetCheckoutScript(policy), env);
+      const script = fleetBatchScript({ universe, workDir: work, runId: batchId, kind, version }, loadRemoteUniversePolicy(), fleetCheckoutScript(policy, undefined, universe.stamp.kind === 'prod' ? universe.stamp.headSha : undefined), env);
       const r = remote(host, `bash -l -s && test -s ${remoteHomePath(`${work}/batch.pid`)}`, pl.launchTimeoutSec, script);
       return r.status === 0 ? { ok: true, detail: 'launched' } : { ok: false, detail: String(r.stderr || r.error || `exit ${r.status}`).trim() };
+    },
+    renewLeases: (host, batchIds, text) => {
+      const ids = batchIds.filter(id => SAFE.test(id));
+      if (!SAFE.test(host) || !ids.length || !/^\d+ [\dTZ:.-]+$/.test(text)) return null;
+      const r = remote(host, leaseScript(ids.map(id => ({ id, work: remoteHomePath(`${pl.remoteWork}/${id}`) })), text), pl.readTimeoutSec);
+      return r.status === 0 ? leaseReply(r.stdout) : null;
     },
     readBatch: (host, batchId, queued) => {
       if (!SAFE.test(host) || !SAFE.test(batchId)) return null;
@@ -3985,16 +5232,24 @@ ${cmd}`, pl.readTimeoutSec).status === 0;
       if (!pregateVersions.includes(version)) pregateVersions.push(version);
       return version;
     },
+    prViewFault: () => prFault,
     prView: (pr, timeoutMs) => {
       // eslint-disable-next-line @typescript-eslint/no-require-imports
       const { runGhCliWithResult } = require('../../git-fs/gh-cli.js') as typeof import('../../git-fs/gh-cli.js');
       // FLEET-GH-CWD (12-07): the trigger runs in the installed package dir (no .git) — gh there cannot resolve the repo, every view
       // was null and every mission PR was carded «PR/head could not be verified». gh runs in the HQ checkout (ship.cwd) instead.
       const r = runGhCliWithResult(['pr', 'view', String(pr), '--json', 'state,isDraft,headRefOid,headRefName,baseRefName,title,body,labels,createdAt,updatedAt,isCrossRepository,changedFiles'], { cwd: at(policy.ship.cwd), timeoutMs });
+      prFault = r.ok ? null : r.stderr.toString('utf8');
       const view = r.ok ? prViewOf(r.stdout.toString('utf8')) : null;
       if (!view) return null;
       const { createdAt, updatedAt, isCrossRepository, changedFiles } = JSON.parse(r.stdout.toString('utf8')) as { changedFiles?: number; createdAt?: string; updatedAt?: string; isCrossRepository?: boolean };
       return { ...view, changedFiles, ...(createdAt ? { createdAt } : {}), updatedAt, isCrossRepository };
+    },
+    conflictMarkers: (pr, head) => {
+      const cwd = at(policy.ship.cwd);
+      const fetched = spawnSync('git', ['fetch', '-q', policy.ship.remote, `+pull/${pr}/head:refs/fleet-conflict-check/${pr}`], { cwd, encoding: 'utf8', timeout: pl.readTimeoutSec * 1000 });
+      if (fetched.status !== 0) return null;
+      return conflictMarkerFiles(cwd, `refs/remotes/${policy.ship.remote}/${policy.ship.base}`, head);
     },
     // FLEET-NO-PUSH-FOREIGN-PR: the train's own queue file · a missing file = no car on the lane · unreadable = null
     hqLaneText: () => {
@@ -4026,11 +5281,18 @@ ${cmd}`, pl.readTimeoutSec).status === 0;
       const f = rf.resourceFacts().hosts.find(h => h.host === host);
       return f ? workerMarket(f) : undefined;
     },
+    machineEnded: (host, since) => {
+      const { spotEndedSince } = require('../../res-graphs/spot-workers.js') as typeof import('../../res-graphs/spot-workers.js');
+      const { resRoot } = require('../../res-graphs/burst.js') as typeof import('../../res-graphs/burst.js');
+      return spotEndedSince(resRoot(seatState), host, since);
+    },
     preemptible: (host) => {
       // eslint-disable-next-line @typescript-eslint/no-require-imports
       const rf = require('../resource-facts/index.js') as typeof import('../resource-facts/index.js');
       return rf.resourceFacts().hosts.some(h => h.host === host && (h.preemptible || workerMarket(h) === 'spot'));
     },
+    typecheckSlot: host => probeAnswer(host, 'tsc_slot'),
+    githubLogin: host => probeAnswer(host, 'gh_auth'),
     shipToHq: input => !input.gatewayBatch && gateway(input.host) ? { ok: false, detail: 'Missing verified gateway branch' } : liveShipToHq(input, policy, at(policy.ship.cwd)),
     // MISSION-AUTO-HARVEST: the mission branch on its host (ssh) · main's subjects in the HQ checkout · the parent PR (gh) · the
     // GREEN receipt (pregate evidence root) · the lane line (the train's queue door, both locks) · the cell evidence (checklist door)
@@ -4078,9 +5340,11 @@ ${cmd}`, pl.readTimeoutSec).status === 0;
       const q = require('../../land-graph/train/queue.js') as typeof import('../../land-graph/train/queue.js');
       return q.enqueueCanonical(q.landTrainQueuePath(stateRoot), { pr, note }).ok;
     },
-    relaunchMission: (host, checkout, missionId, agent) => {
+    relaunchMission: (host, checkout, missionId, agent, version) => {
       if (!SAFE.test(host) || !missionIdValid(missionId) || !SAFE.test(agent)) return { ok: false, detail: 'unsafe relaunch locator' };
-      const r = remote(host, `${missionPathEnv}\ncd ${remoteHomePath(checkout)} && eln mission relaunch ${missionId} --agent ${agent} --json`, pl.readTimeoutSec);
+      const next = missionBrainFor(liveBrainDoor(), { backends: [], hqHost: thisHost(), relay: () => ({ why: 'not for a relaunch' }), probe: missionReady }, { host, native: true, relay: false, agent, named: true });
+      if ('wait' in next) return { ok: false, detail: `relaunch: ${next.wait}`.slice(0, 200) };
+      const r = remote(host, `${missionPathEnv}\ncd ${remoteHomePath(checkout)} && ${next.account ? `ELANOUS_CODEX_ACCOUNT=${shellQuote(next.account)} ` : ''}${fleetVersionCommand(version)} mission relaunch ${missionId} --agent ${agent} --json`, pl.readTimeoutSec);
       try { const id = (JSON.parse(String(r.stdout).trim().split('\n').at(-1) ?? '{}') as { missionId?: string }).missionId; if (r.status === 0 && missionIdValid(id)) return { ok: true, id }; } catch { /* below */ }
       return { ok: false, detail: `relaunch: ${String(r.stderr || r.stdout || `exit ${r.status}`).trim().slice(-200)}` };
     },
@@ -4113,7 +5377,7 @@ ${cmd}`, pl.readTimeoutSec).status === 0;
       goingAway: (host: string) => spotDrain(stateRoot, host)?.signal === 'interrupt' || goingAwayHosts().has(host.toLowerCase().split('.')[0]!),
     } : {}),
   };
-  return { now: new Date(), dir, runId: ctx.runId ?? `pid-${process.pid}`, policy, ports, ...(checkpoint ? { checkpoint } : {}), ...(goalSize ? { goalSize } : {}),
+  return { now: new Date(), dir, seatState, runId: ctx.runId ?? `pid-${process.pid}`, policy, ports, ...(checkpoint ? { checkpoint } : {}), ...(goalSize ? { goalSize } : {}),
     ...(cellBusy ? { cellBusy } : {}), harvestRoute, ...(missionHarvest ? { missionHarvest } : {}) };
 }
 

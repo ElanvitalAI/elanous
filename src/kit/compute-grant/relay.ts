@@ -1,3 +1,7 @@
+import { OrgCodeBatches } from './org-batch.js';
+import { browserMemberReady } from './browser-member.js';
+import { spotStatus } from './spot.js';
+import { bootstrapPolicy, bootstrapRoute, type BootstrapRelay } from './spot-bootstrap.js';
 // kit/compute-grant — the relay: runs on the sharer's machine, holds the key, runs jobs for seat holders. 🔗 내부 문서 `COMPUTE-GRANT` §2
 //
 // Wire (JSON · no-store):
@@ -30,7 +34,9 @@ function acceptsGrantProvider(job: GrantJobSpec, provider: string): boolean {
 export interface GrantAuditRow { event: 'spot' | 'desktop' | 'preview' | 'redeem' | 'run' | 'me' | 'release' | 'file' | 'recover'; grant?: string; seat?: string; job?: string; outcome: 'ok' | 'refused' | 'error'; code?: string; costMicros?: number; seconds?: number; ms?: number; peer?: string | null; detail?: string; request_id?: string }
 
 export interface GrantRelayDeps {
+  orgMembers?: ConstructorParameters<typeof OrgCodeBatches>[1];
   spot?: SpotUpstream;
+  bootstrap?: BootstrapRelay;
   searchProviders?: (signal: AbortSignal) => Promise<import('../../web-search/provider.js').WebSearchProvider[]>;
   store: GrantStore;
   policy(): GrantPolicy;
@@ -161,7 +167,11 @@ export function makeGrantRelay(deps: GrantRelayDeps): { handle(request: Request,
       : role === 'gate' ? ['pregate', 'judge'] : role === 'hand' ? ['fleet-goal', 'land-repair', 'review', 'mission', 'judge', 'rail-canary']
       : role === 'test' ? ['test-shard'] : [role]);
     roles.push('heal-recipe');
-    return { pool: s.pool, seat: s.instanceId, host: s.instanceId, roles };
+    const status = spotStatus(deps.store.db, p!, s.instanceId, now());
+    const browserReady = browserMemberReady(s, status.ready);
+    if (browserReady) roles.push('browser');
+    return { browserReady, capabilities: s.capabilities, pool: s.pool, seat: s.instanceId, host: s.instanceId, roles,
+      subagentSlots: status.ready ? status.subagent.slots : 0, draining: !!status.notice };
   }
   const bundles = new ClassBundles(deps.store);
   const deviceFailures = new Map<string, number[]>();
@@ -246,12 +256,30 @@ export function makeGrantRelay(deps: GrantRelayDeps): { handle(request: Request,
     map.set(key, attempts);
     return true;
   };
+  const orgBatch = new OrgCodeBatches(deps.store, deps.orgMembers ?? (() => { throw new Error('Member service unavailable'); }), now);
   const audit = (row: GrantAuditRow) => { try { deps.record(row); } catch { /* audit never blocks a run */ } };
 
   const feed = desktopFeed(deps.feedFetch, now);
   return {
     async handle(request, onLongRun) {
       const path = new URL(request.url).pathname;
+      if (path.startsWith('/v1/grant/org-batch/')) {
+        try {
+          const response = await orgBatch.handle(request, () => readJson(request, deps.policy().relay.maxBodyBytes));
+          audit({ event: 'redeem', outcome: response.ok ? 'ok' : 'refused', detail: 'org-batch', code: String(response.status) });
+          return response;
+        } catch { return new Response(null, { status: 503 }); }
+      }
+      const boot = /^\/v1\/spot\/(bootstrap|bootstrap-signature|credentials|notice)$/.exec(path)?.[1];
+      if (boot) {
+        const p = deps.policy().spot;
+        if (!p || !deps.bootstrap) return refuseError('not-found', 404);
+        if (request.method !== (boot.startsWith('bootstrap') ? 'GET' : 'POST')) return new Response(null, { status: 405 });
+        const res = await bootstrapRoute(deps.bootstrap, bootstrapPolicy(), boot, spotSeat(deps.store.db, request, p, now()),
+          boot.startsWith('bootstrap') ? {} : await readJson(request, deps.policy().relay.maxBodyBytes) ?? {}, now());
+        audit({ event: 'spot', job: boot, outcome: res.ok ? 'ok' : 'refused', code: String(res.status) });
+        return res;
+      }
       const jobAction = /^\/v1\/spot\/(lease|events|checkpoint|result)$/.exec(path)?.[1];
       if (jobAction) {
         const p = deps.policy().spot;
@@ -273,10 +301,24 @@ export function makeGrantRelay(deps: GrantRelayDeps): { handle(request: Request,
         if (action !== 'heartbeat' && (recentFailures(peerFailures, key, time).length >= limit ||
           !recordFailure(peerFailures, key, limit, time))) return refuse('rate-limited');
         const res = spotRequest(deps.store.db, spot, action, request, body ?? {}, time);
-        if (res.ok && action === 'heartbeat' && body?.lease) {
+        if (res.ok && action === 'heartbeat' && deps.bootstrap) {
+          try {
+            await deps.bootstrap.nexus(spotSeat(deps.store.db, request, spot, time)!, bootstrapPolicy().nexusPort,
+              body?.notice ? 'notice' : 'heartbeat', body ?? {});
+          } catch {
+            deps.store.db.run('UPDATE expected_cells SET heartbeat=NULL WHERE instance=?', [spotSeat(deps.store.db, request, spot, time)!.instanceId]);
+            return new Response(null, { status: 503 });
+          }
+        }
+        if (res.ok && action === 'heartbeat' && (body?.lease || body?.tickets)) {
           queue ??= spotJobs(deps.store.db, pullPolicy(spot), now);
           const owner = identify(request);
-          if (!owner || !queue.submit(owner, action, body)) return new Response(null, { status: 409 });
+          const tickets = body?.tickets ?? [body];
+          if (!owner || !Array.isArray(tickets) || tickets.some(ticket => !ticket || typeof ticket !== 'object'))
+            return new Response(null, { status: 400 });
+          // Renew every owned lane even if another lane finished while the heartbeat was in flight.
+          const renewed = tickets.map(ticket => queue!.submit(owner, action, ticket));
+          if (renewed.some(ok => !ok)) return new Response(null, { status: 409 });
         }
         const { error, seat } = await res.clone().json() as { error?: { code: string }; seat?: string };
         audit({ event: 'spot', job: action, peer, seat, outcome: res.ok ? 'ok' : 'refused', code: error?.code });
@@ -354,6 +396,8 @@ export function makeGrantRelay(deps: GrantRelayDeps): { handle(request: Request,
         };
         const code = normalizeShareCode(String(body?.code ?? ''));
         if (!body || !code || bundles.isPrivate(code)) return failed(refuse('unknown-code'));
+        try { if (!orgBatch.permits(request, code)) return failed(refuse('unknown-code')); }
+        catch { return failed(refuseError('unavailable', 503)); }
         // A redeem that asks for an app never takes a seat on a credit code (the person pasted it in the wrong place).
         if (body.kind === 'app' && !deps.store.appShare(code)) {
           if (!deps.store.code(code)) { audit({ event, outcome: 'refused', code: 'unknown-code', peer, detail: 'app' }); return failed(refuse('unknown-code')); }

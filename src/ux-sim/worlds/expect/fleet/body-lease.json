@@ -1,0 +1,40 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/BODY-LEASE-RENEWED": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A body HQ keeps renewing runs on for two hours."
+    },
+    "fleet/BODY-LEASE-HQ-OUT-35": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "The body stops at 30 minutes and the goal moves only after HQ reads that it stopped."
+    },
+    "fleet/BODY-LEASE-WAKES-AT-40": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A machine that wakes after 40 minutes looks at the mark first and stops; no second body started before that."
+    },
+    "fleet/BODY-LEASE-HQ-BACK": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "HQ renews every body before it judges any, so a 20 minute outage moves nothing."
+    },
+    "fleet/BODY-LEASE-OLD-BUILD": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "A body that does not read the mark keeps its goal for 180 minutes."
+    },
+    "fleet/BODY-LEASE-MACHINE-GONE": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "The cloud's word that the machine is going away moves the goal without the wait."
+    },
+    "fleet/BODY-LEASE-LEFT-BUT-WORKING": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "HQ still renews the body, so the 180 minute reclaim does not take a goal that may run 240 minutes."
+    }
+  }
+}

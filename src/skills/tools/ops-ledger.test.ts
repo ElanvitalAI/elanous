@@ -17,6 +17,7 @@ import { effectiveInstanceRoot, releaseLedgerRoot } from '../../instance/resolve
 import { listChecklist } from '../../release-loop/checklist.js';
 import {
   buildMsgListTool,
+  buildMsgPostTool,
   dispatchMsgAck,
   dispatchMsgList,
   dispatchMsgPost,
@@ -54,7 +55,8 @@ describe('ops-ledger msg tools (우편)', () => {
   });
 
   test('post → list → ack → list 왕복 · 커서 전진 · 300ms 이내', async () => {
-    const posted = await dispatchMsgPost({ from: 'OP', to: 'TC', body: '릴리스 컷 18시 KST' }, msgDeps);
+    // This is an informational notice, not an instruction to a TC act door.
+    const posted = await dispatchMsgPost({ from: 'OP', to: 'TC', body: '릴리스 컷 18시 KST', intent: 'info', refs: ['act:rail-now'] }, msgDeps);
     expect(posted.ok).toBe(true);
     // 출처: #40082 — ledger ids start at 1 (MAIL-ANTI-FLOOD made `message` optional; the bound itself is unchanged).
     expect(posted.message!.id).toBeGreaterThan(0);
@@ -76,6 +78,23 @@ describe('ops-ledger msg tools (우편)', () => {
     const afterAck = await dispatchMsgList({ to: 'TC' }, msgDeps);
     expect(afterAck.count).toBe(0);
     expect(afterAck.after).toBe(posted.message!.id);
+  });
+
+  test('MsgPost carries structured refs through the order gate and rejects invalid doors before storing', async () => {
+    expect(buildMsgPostTool().parameters).toMatchObject({ properties: { refs: { type: 'array', items: { type: 'string' } } } });
+    const request = { from: 'OP', to: 'TC', body: 'Run the rail', intent: 'request', watch: 'seat-idle:TC' };
+    const deps = { ...msgDeps, followUp: async () => ({ commitmentId: 'c', wakerId: 'w', condition: 'seat-idle:TC', merged: false, watch: true }) };
+    await expect(dispatchMsgPost(request, deps)).rejects.toThrow('no-act-door: TC acts only through doors');
+    await expect(dispatchMsgPost({ ...request, refs: ['act:rail-now', 'act:unknown-door'] }, deps))
+      .rejects.toThrow('no-act-door: TC has no door unknown-door');
+    await expect(dispatchMsgPost({ ...request, refs: 'act:rail-now' }, deps)).rejects.toThrow("'refs' must be an array of strings");
+    await expect(dispatchMsgPost({ ...request, refs: [false] }, deps)).rejects.toThrow("'refs' must be an array of strings");
+    expect((await dispatchMsgList({ to: 'TC' }, msgDeps)).messages).toEqual([]);
+    const posted = await dispatchMsgPost({ ...request, refs: ['act:rail-now', 'causeRef:rail-request'] }, deps);
+    expect(posted.message?.refs).toEqual(['act:rail-now', 'causeRef:rail-request']);
+    const listed = await dispatchMsgList({ to: 'TC' }, msgDeps);
+    expect(listed.messages).toHaveLength(1);
+    expect(listed.messages[0]?.refs).toEqual(['act:rail-now', 'causeRef:rail-request']);
   });
 
   test('OP-MAIL-PAGE (11-26 «10 = all» confusion): a 10-message page reports total · hasMore · nextCursor; cursor pages the same unacked view', async () => {
@@ -115,7 +134,7 @@ describe('ops-ledger msg tools (우편)', () => {
   });
 
   test('좌석 정규화 · ALL 발신 거부 · 인자 검증', async () => {
-    const posted = await dispatchMsgPost({ from: 'coo', to: 'cto', body: '별칭 좌석' }, msgDeps);
+    const posted = await dispatchMsgPost({ from: 'coo', to: 'cto', body: '별칭 좌석', refs: ['act:rail-now'] }, msgDeps);
     expect(posted.message!.from).toBe('OP');
     expect(posted.message!.to).toBe('TC');
 
@@ -464,6 +483,9 @@ describe('ops-ledger checklist tools (판)', () => {
 
   test('채워 넣은 인자 — 실측 10-14 gpt-6-sol 의 넓은 채움이 칸을 덮지 않는다', async () => {
     await dispatchChecklistAdd({ dispatchKind: 'decision', id: 'F1', title: 'fill', version: '9.9.8', owner: 'OP', priority: 'P0' });
+    // #46061: incomplete programmatic cells start blocked. A distinct disposition proves Set cannot overwrite it.
+    expect(listChecklist('9.9.8').items.find(item => item.id === 'F1')?.disposition).toBe('block');
+    await dispatchChecklistEdit({ id: 'F1', version: '9.9.8', field: 'disposition', value: 'known-issue' });
     // The exact live ChecklistSet arguments (minih · 13:26:18Z) — every property filled.
     const set = await dispatchChecklistSet({
       id: 'F1', version: '9.9.8', status: 'yellow', evidence: '우편 5통 확인', owner: 'OP', disposition: 'block',
@@ -474,7 +496,7 @@ describe('ops-ledger checklist tools (판)', () => {
     const cell = listChecklist('9.9.8').items.find(item => item.id === 'F1')!;
     expect(cell).toMatchObject({ status: 'yellow', evidence: '우편 5통 확인', owner: 'OP', priority: 'P0' });
     expect(cell.kind).toBeUndefined();
-    expect(cell.disposition).toBeUndefined();
+    expect(cell.disposition).toBe('known-issue');
     expect(cell.dispatchKind).toBe('decision');   // the add's kind — the filled Set's «ops» does not overwrite it
     expect(cell.ceoMinutes).toBeUndefined();
 
@@ -666,7 +688,7 @@ describe('ops-ledger 배선 — 카탈로그 ↔ 런타임 ↔ 등록부', () =>
       expect(names.has('MsgInbox')).toBe(false);
 
       const calls: Array<[string, Record<string, unknown>]> = [
-        ['MsgPost', { from: 'OP', to: 'TC', body: 'probe' }],
+        ['MsgPost', { from: 'OP', to: 'TC', body: 'probe', refs: ['act:rail-now'] }],
         ['MsgList', { to: 'TC' }],
         ['MsgAck', { to: 'TC', id: 1 }],
         ['ChecklistAdd', { dispatchKind: 'ops', id: 'K1', title: 'probe', version: '9.9.8' }],
@@ -685,8 +707,10 @@ describe('ops-ledger 배선 — 카탈로그 ↔ 런타임 ↔ 등록부', () =>
       const asked = await dispatchToolByName('MsgAsk', { from: 'OP', to: 'TC', question: 'follow-up?', waitSeconds: 0 }, { surface: 'tui' });
       expect('ok' in asked && asked.ok).toBe(false);
       expect(String(asked.output)).toMatch(/MsgAsk #\d+ posted/);
-      const received = await dispatchToolByName('MsgList', { to: 'TC' }, { surface: 'tui' });
-      expect(('messages' in received && (received.messages as Array<{ body: string }>).some(message => message.body === 'follow-up?'))).toBe(true);
+      // #47064: this isolated root has no TC body; its deputy COS receives the question.
+      expect('question' in asked && asked.question).toMatchObject({ to: 'COS', body: '[읽는 몸 없는 TC → 주인 COS] follow-up?', refs: expect.arrayContaining(['forwarded-from:TC']) });
+      const received = await dispatchToolByName('MsgList', { to: 'COS' }, { surface: 'tui' });
+      expect('messages' in received && received.messages).toEqual(expect.arrayContaining([expect.objectContaining({ body: '[읽는 몸 없는 TC → 주인 COS] follow-up?' })]));
     } finally {
       if (oldState === undefined) delete process.env.ELANOUS_STATE_DIR; else process.env.ELANOUS_STATE_DIR = oldState;
       if (oldTrack === undefined) delete process.env.ELANOUS_TRACK; else process.env.ELANOUS_TRACK = oldTrack;
@@ -735,7 +759,7 @@ describe('ops-ledger 한 턴 시나리오 — OP 가 우편 5통을 읽고 판�
         ['ChecklistSet', { id: 'T1', version: '9.9.8', status: 'red', evidence: '우편 3 근거' }],
         ['ChecklistEdit', { id: 'T1', version: '9.9.8', field: 'priority', value: 'P0' }],
         ['ChecklistMove', { id: 'T1', from: '9.9.8', to: '9.9.9', reason: '다음 판' }],
-        ['MsgPost', { from: 'OP', to: 'TC', body: '5통 확인' }],
+        ['MsgPost', { from: 'OP', to: 'TC', body: '5통 확인', refs: ['act:rail-now'] }],
         ['MsgAck', { to: 'OP', id: 5 }],
       ];
       // MsgAsk's linked reply path is exercised in its own focused test above; CommitmentClose in src/commitment/close.test.ts;

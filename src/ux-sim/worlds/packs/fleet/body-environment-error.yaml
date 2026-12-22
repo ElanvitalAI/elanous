@@ -1,0 +1,9 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: BODY-ENVIRONMENT-ERROR
+    module: src/ux-sim/sim-world/fleet/body-environment-error.ts
+  - id: BODY-ENVIRONMENT-BREAKER
+    module: src/ux-sim/sim-world/fleet/body-environment-error.ts
+  - id: BODY-BRAIN-PAIR
+    module: src/ux-sim/sim-world/fleet/body-environment-error.ts

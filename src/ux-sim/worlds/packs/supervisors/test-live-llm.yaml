@@ -1,0 +1,9 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-TEST-UNIVERSE-LLM-LIVE-SWITCH-PROOF
+    module: src/ux-sim/sim-world/supervisors/test-live-llm.ts
+  - id: TEST-LIVE-LLM-TOKEN-BOUNDARY
+    module: src/ux-sim/sim-world/supervisors/test-live-llm.ts
+  - id: TEST-LIVE-LLM-STALLED-STREAM
+    module: src/ux-sim/sim-world/supervisors/test-live-llm.ts

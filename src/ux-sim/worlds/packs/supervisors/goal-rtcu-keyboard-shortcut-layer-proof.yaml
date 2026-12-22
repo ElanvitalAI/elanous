@@ -1,0 +1,11 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-RTCU-KEYBOARD-SHORTCUT-LAYER-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-RTCU-KEYBOARD-SHORTCUT-LAYER-PROOF.ts
+  - id: GOAL-RTCU-KEYBOARD-SHORTCUT-LAYER-FIX-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-RTCU-KEYBOARD-SHORTCUT-LAYER-PROOF.ts
+  - id: RTCU-KEYBOARD-SHORTCUT-SCOPE-LOSS
+    module: src/ux-sim/sim-world/supervisors/GOAL-RTCU-KEYBOARD-SHORTCUT-LAYER-PROOF.ts
+  - id: RTCU-KEYBOARD-SHORTCUT-CONFIRMATION
+    module: src/ux-sim/sim-world/supervisors/GOAL-RTCU-KEYBOARD-SHORTCUT-LAYER-PROOF.ts

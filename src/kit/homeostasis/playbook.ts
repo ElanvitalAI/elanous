@@ -21,7 +21,7 @@ import { DEFAULT_CODEX_ACCOUNT, isValidAccountName } from '../../oauth/codex-acc
 
 const REPO = resolve(import.meta.dir, '../../..');
 export const DEFAULT_PLAYBOOK = 'graphs/policies/homeostasis-default-playbook.yaml';
-export const OPS = ['recipe.load', 'disk.measure', 'doors.run', 'disk.after', 'host.exclude', 'host.include', 'hosts.reach', 'creds.scan', 'agent.retick', 'agent.deputy', 'agent.restart', 'card', 'prescriptions.consume', 'rx.door', 'proc.reap', 'load.measure'] as const;
+export const OPS = ['recipe.load', 'disk.measure', 'doors.run', 'disk.after', 'host.exclude', 'host.include', 'hosts.reach', 'creds.scan', 'creds.renew', 'agent.retick', 'agent.deputy', 'agent.restart', 'card', 'prescriptions.consume', 'rx.door', 'proc.reap', 'load.measure'] as const;
 export type Op = typeof OPS[number];
 
 export interface PbNode { readonly id: string; readonly op: Op | 'gate'; readonly doors: readonly (readonly string[])[]; readonly text: string;
@@ -78,6 +78,8 @@ export interface KitPorts {
   runDoor(host: string, argv: readonly string[]): { ok: boolean; line: string };
   setHealth(host: string, health: 'unhealthy' | 'healthy', note: string, confirmedReachHold?: string): boolean;
   creds(): Array<{ id: string; expiresAtMs: number | null }>;
+  /** Queue the existing renewal graph; the live caller drains it before exiting. */
+  renewCredentials?(warnHours: number): void;
   retick(agent: string): { ok: boolean; line: string };
   /** Ladder step 2 for a prescribed agent: its declared deputy runs the agent's late duties' playbooks under the lease. */
   deputy(agent: string, opts?: { readonly skip?: readonly string[] }): { ok: boolean; line: string };
@@ -279,6 +281,17 @@ export function runPlaybook(path: string | null, recipeId: string | null, p: Kit
             }
           } else if (soon.length) {
             card(`creds-expiring:${soon.map(c => c.id).sort().join(',')}`, `[homeostasis] 자격 만료 임박 ${soon.length}: ${detail} · 시도: 자동 갱신 불가(계정 로그인 = 보안) · 결정 필요: 해당 계정 재로그인 (by ${o.by})`);
+          }
+          break;
+        }
+        case 'creds.renew': {
+          const hours = pb.inputs.warn_h;
+          if (!p.renewCredentials || !Number.isFinite(hours) || hours! <= 0) {
+            outcome = 'fail'; detail = 'Credential renewal unavailable';
+            card('credential-renewal-unavailable', detail);
+          } else {
+            p.renewCredentials!(Math.min(24 * 365, hours!));
+            detail = 'Credential renewal graph queued';
           }
           break;
         }

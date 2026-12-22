@@ -30,14 +30,17 @@ families:
   - match: '^([A-Z][A-Z0-9]*)-H-'
     coordinator: '$1'
 
-# Flood guard: one detector with this many unresolved incidents folds every further new key into ONE roll-up incident
-# (flood:<detector>, owner = the detector's coordinator) · ladder mails per tick() are capped, the rest climb next tick ·
+# Flood guard: a detector with open_per_detector_max unresolved incidents folds a further key of a kind it already holds into ONE
+# roll-up incident (flood:<detector>, owner = the detector's coordinator · folded count per kind and the newest key on the row). A kind
+# it does not hold yet still opens under its own name, up to open_kinds_per_detector_max kinds (a detector inventing kinds) · ladder mails per tick() are capped, the rest climb next tick ·
 # 대표 cards per first detector per hour are capped too — a further incident from that detector escalates folded into the
 # latest card (no second card; the incident row names the card it joined).
 flood:
   open_per_detector_max: 12
+  open_kinds_per_detector_max: 24
   mail_per_tick_max: 10
   crown_per_detector_h: 1
+  card_retry_per_tick: 1     # undelivered cards tried again per tick, taking turns (each may use card_timeout_ms)
 
 # WORK-STIMULUS-FLOOD-CAP (0.4.17): a repeat detection of an open incident is counted in place (`<state>/incidents/<domain>.tally.json`
 # · count ⊕ lastSeenAt) instead of one ledger row per repeat (12-15: flood:WORK-STIMULUS-PULL carried 57,913 merge notes). A row is
@@ -97,6 +100,26 @@ auto_resolve:
     - id: readback-met
       fact: readback-met
       match: '^(?:readback|unmeasured):(.+)$'
+    # INCIDENT-CARD-STILL-TRUE (12-22): 26 undelivered CEO cards were days old; most had ended (closed PRs · loops that tick again).
+    - id: pr-closed
+      fact: pr-closed
+      match: '^review-loop:no-result:(\d+)@'
+    - id: loop-ticks-again
+      fact: loop-ticked
+      match: '^loop-stalled:([a-z][a-z0-9-]*)$'
+    # Detectors that report on every tick while the fault holds. min_ticks = ticks each of them must have finished since the last report,
+    # the newest within the hour: a stopped detector is silent too. max_gap_hours = the longest time one may be away inside quiet_hours. Its
+    # tick list keeps 96 rows, about 19 hours for the busiest loop, so 6 is the least that lets a loop that never stopped count. Detectors without a tick ledger (COS commitments · graph:*) stay open.
+    - id: not-seen-again
+      fact: quiet
+      quiet_hours: 24
+      min_ticks: 12
+      max_gap_hours: 6
+      match: '^(flood|blocked-hands|assign-failure|train-no-progress):?'
+
+# The CEO rung takes only what a person must decide (DIRECTOR 12-22): money · going public · customers · security · what cannot be undone.
+# An incident whose key or detail names none of these stops at eln_op and goes back to its owner once. Case-insensitive.
+crown_needs: '\b(money|payment|billing|purchase|refund|publish|customers?|security|secrets?|credentials?|irreversible)\b|비용|결제|예산 초과|구매|환불|대외 공개|고객|보안|비밀|자격 증명|되돌릴 수 없'
 
 # INCIDENT-MAIL-KIND-EVENT (0.4.3 P0): incident notifications default to informational `event` (auto-consumed on delivery);
 # only incidents explicitly requiring owner action go as `request` (with deadline clock enforcement).

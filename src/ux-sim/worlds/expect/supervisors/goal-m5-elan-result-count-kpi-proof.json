@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-M5-ELAN-RESULT-COUNT-KPI-PROOF": {
+      "expect": "green",
+      "reason": "Two distinct PRs have matching pushed-head PASS receipts; retries and unverified outcomes do not inflate the KPI.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

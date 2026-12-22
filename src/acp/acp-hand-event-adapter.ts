@@ -14,7 +14,7 @@ export type HandEventSink = (kind: string, payload: unknown) => void;
 
 export type HandFailureClass = 'gatekeeper' | 'usage_limit' | 'auth' | 'protocol' | 'crash' | 'timeout' | 'policy';
 
-export interface HandFailure { class: HandFailureClass; message: string; resetAt?: string }
+export interface HandFailure { class: HandFailureClass; message: string; resetAt?: string; pool?: string }
 
 /** A peer frame broke the ACP shape the hand reads (acp-hand-wire): a missing
  *  required field, a response without id, a non-JSON line. Always class `protocol`. */
@@ -70,20 +70,19 @@ export function decideHandPermission(req: HandPermissionRequest): HandPermission
 
 /** Failure class from a thrown prompt/handshake error. Only structured or
  *  unambiguous provider wording is classified; everything else is a crash. */
-export function classifyHandFailure(error: unknown, now: () => Date = () => new Date()): HandFailure {
+export function classifyHandFailure(error: unknown, now: () => Date = () => new Date(), pool?: string): HandFailure {
   const message = errorText(error);
   if (isRecord(error) && error.code === 'AGY_GATEKEEPER_HELD') return { class: 'gatekeeper', message };
   if (error instanceof AcpProtocolViolationError || error instanceof AcpProtocolVersionError) return { class: 'protocol', message };
   const code = isRecord(error) && typeof error.code === 'number' ? error.code : undefined;
-  if (error instanceof AcpProtocolVersionError) return { class: 'protocol', message };
   // Claude Code's subscription wall arrives as JSON-RPC -32603 «Internal error: You've hit your weekly limit · resets …»
   // (eln OP 12-05 13:00–13:11Z: 12 calls classified protocol → no route-away). Read before the -32603 protocol rule below.
-  if (/RESOURCE_EXHAUSTED|quota|rate[ _-]?limit|\b429\b|usage limit|too many requests|hit your (?:[\w-]+ )?limit|(?:weekly|daily|session|5-hour|five[ -]hour) limit/i.test(message)) {
+  if (/RESOURCE_EXHAUSTED|quota|rate[ _-]?limit|\b429\b|usage[ _]limit|too many requests|hit your (?:[\w-]+ )?limit|(?:weekly|daily|session|5-hour|five[ -]hour) limit/i.test(message)) {
     const resetAt = parseResetAt(message, now());
-    return { class: 'usage_limit', message, ...(resetAt ? { resetAt } : {}) };
+    return { class: 'usage_limit', message, ...(resetAt ? { resetAt } : {}), ...(pool ? { pool } : {}) };
   }
   if (/timeout|timed out/i.test(message)) return { class: 'timeout', message };
-  if (/auth(?:entication)? required|unauthori[sz]ed|\b401\b|log ?in required|please visit the url to log in/i.test(message) || code === -32000) {
+  if (/auth(?:entication)? required|unauthori[sz]ed|\b401\b|\blog[ -]?in\b|\bsign[ -]?in\b|(?:token|session|credentials?) (?:has |have |is )?(?:been )?(?:expired|revoked)|\bexpired (?:token|session|credentials?)\b/i.test(message)) {
     return { class: 'auth', message };
   }
   if (code !== undefined && code <= -32600 && code >= -32700) return { class: 'protocol', message };
@@ -106,12 +105,15 @@ export function pickHandUsage(usage: unknown): Record<string, number> | undefine
 export class AcpHandEventAdapter {
   private text = '';
   private terminal = false;
+  private readonly tools = new Set<string>();
   private contextUsage: { used: number; size: number } | undefined;
   private requestSeq = 0;
   /** v2: message ids already streamed as chunks — a later whole `agent_message` must not repeat them. */
   private readonly chunkedMessages = new Set<string>();
   constructor(private readonly emit: HandEventSink, private readonly ids: { hand: string; sessionId?: string; turnId?: string } = { hand: 'acp' }) {}
 
+  /** The turn's end was reported: nothing may follow it. */
+  get ended(): boolean { return this.terminal; }
   get agentText(): string { return this.text; }
   get context(): { used: number; size: number } | undefined { return this.contextUsage; }
 
@@ -126,6 +128,7 @@ export class AcpHandEventAdapter {
   }
 
   update(update: SessionUpdate): void {
+    if (this.terminal) return; // the turn's end is its last event; what was still in the pipe comes too late
     const base = { hand: this.ids.hand, sessionId: this.ids.sessionId, turnId: this.ids.turnId };
     const u = update as SessionUpdate & Record<string, unknown>;
     switch (update.sessionUpdate) {
@@ -140,6 +143,7 @@ export class AcpHandEventAdapter {
       }
       case 'tool_call':
       case 'tool_call_update':
+        if (typeof u.toolCallId === 'string') this.tools.add(u.toolCallId);
         this.emit('tool.updated', {
           ...base, toolCallId: u.toolCallId, status: u.status ?? null, kind: u.kind ?? null,
           title: typeof u.title === 'string' ? u.title.slice(0, 200) : null,
@@ -185,23 +189,29 @@ export class AcpHandEventAdapter {
   }
 
   /** Prompt result → terminal. `usage` is the ACP PromptResponse.usage when the peer sends it. */
-  completed(stopReason: string, usage?: unknown): void {
-    if (this.terminal) return;
+  completed(stopReason: string, usage?: unknown, requireTools = false): boolean {
+    if (this.terminal) return false;
     const tokens = pickHandUsage(usage);
     if (tokens) this.emit('usage.updated', { hand: this.ids.hand, sessionId: this.ids.sessionId, turnId: this.ids.turnId, tokens });
     this.terminal = true;
     const base = { hand: this.ids.hand, sessionId: this.ids.sessionId, turnId: this.ids.turnId, stopReason };
-    if (stopReason === 'cancelled') { this.emit('turn.terminal', { ...base, status: 'cancelled', disposition: 'reusable' }); return; }
+    if (stopReason === 'cancelled') { this.emit('turn.terminal', { ...base, status: 'cancelled', disposition: 'reusable' }); return false; }
     if (stopReason === 'refusal') {
       this.emit('turn.terminal', { ...base, status: 'failed', disposition: 'reusable', failure: { class: 'policy', message: 'agent refused' } });
-      return;
+      return false;
+    }
+    if (stopReason === 'max_turn_requests' || stopReason === 'max_tokens' || (stopReason === 'end_turn' && requireTools && this.tools.size === 0)) {
+      this.emit('turn.terminal', { ...base, status: 'interrupted', disposition: 'reusable',
+        reason: stopReason === 'end_turn' ? 'no_tool_calls' : 'length' });
+      return false;
     }
     this.emit('turn.terminal', { ...base, status: 'completed', disposition: 'reusable' });
+    return true;
   }
 
   /** A thrown prompt/handshake error. The runner tears the child down, so the session is broken. */
-  failed(error: unknown, now?: () => Date): HandFailure {
-    const failure = classifyHandFailure(error, now);
+  failed(error: unknown, now?: () => Date, pool?: string): HandFailure {
+    const failure = classifyHandFailure(error, now, pool);
     if (!this.terminal) {
       this.terminal = true;
       this.emit('turn.terminal', {

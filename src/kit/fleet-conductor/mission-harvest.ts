@@ -13,7 +13,7 @@ import { join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 
 export interface MissionHarvestPolicy {
-  readonly inbox: string; readonly base: string; readonly claimMin: number; readonly landedScan: number;
+  readonly verifyMinutes: number; readonly inbox: string; readonly base: string; readonly claimMin: number; readonly landedScan: number;
   readonly title: string; readonly laneNote: string; readonly evidenceLine: string; readonly p0Priorities: readonly string[];
   /** pass ticks a GREEN mission PR keeps retrying its hq-lane line ⊕ cell evidence before it is left to a person */
   readonly passRetryMax: number;
@@ -34,7 +34,7 @@ export function parseMissionHarvestPolicy(doc: unknown): MissionHarvestPolicy {
   const swap = r.swap as Record<string, unknown> | undefined;
   if (!swap || typeof swap !== 'object' || !Object.values(swap).length || Object.values(swap).some(x => typeof x !== 'string' || !x)) throw new Error('mission-harvest policy: relaunch.swap must map a provider to the other');
   if (typeof r.max !== 'number' || !Number.isSafeInteger(r.max) || r.max < 0) throw new Error('mission-harvest policy: relaunch.max must be a non-negative integer');
-  return { inbox: s('inbox'), base: s('base'), claimMin: n('claim_min'), landedScan: n('landed_scan'), title: s('title'),
+  return { verifyMinutes: Math.min(30, Math.max(1, n('verify_minutes'))), inbox: s('inbox'), base: s('base'), claimMin: n('claim_min'), landedScan: n('landed_scan'), title: s('title'),
     laneNote: s('lane_note'), evidenceLine: s('evidence_line'), p0Priorities: p0 as string[], passRetryMax: n('pass_retry_max'),
     relaunch: { max: r.max, swap: swap as Record<string, string>, startClasses: sc as string[] } };
 }
@@ -231,3 +231,23 @@ export const fillHarvest = (template: string, vars: Readonly<Record<string, stri
 /** The hq-lane class of a board priority: p0 rides first. */
 export const lanePriority = (priority: string, policy: MissionHarvestPolicy): 'p0' | 'p1' =>
   policy.p0Priorities.includes(priority.trim().toUpperCase()) ? 'p0' : 'p1';
+
+/** Structured final line only: prose, another cell's RESULT and ambiguous duplicates are never authority. */
+export type MissionResult =
+  | { kind: 'pr'; pr: number; head: string }
+  | { kind: 'blocked'; reason: string }
+  | { kind: 'already-done' }
+  | { kind: 'invalid'; reason: string };
+export function parseMissionResult(summary: string, goal: string): MissionResult | null {
+  const lines = summary.split(/\r?\n/).filter(line => line.startsWith('RESULT:'));
+  if (!lines.length) return null; // Older missions still use branch-based harvest.
+  if (lines.length !== 1) return { kind: 'invalid', reason: 'Multiple RESULT lines' };
+  const prefix = `RESULT: ${goal} `;
+  if (!lines[0]!.startsWith(prefix)) return { kind: 'invalid', reason: 'RESULT goal does not match registration' };
+  const value = lines[0]!.slice(prefix.length).trim();
+  const pr = /^pr=([1-9][0-9]*) head=([0-9a-f]{7,40})$/.exec(value);
+  if (pr && Number.isSafeInteger(Number(pr[1]))) return { kind: 'pr', pr: Number(pr[1]), head: pr[2]! };
+  if (value === 'already-done') return { kind: 'already-done' };
+  if (value.startsWith('blocked=') && value.slice(8).trim()) return { kind: 'blocked', reason: value.slice(8).trim() };
+  return { kind: 'invalid', reason: 'Malformed RESULT line' };
+}

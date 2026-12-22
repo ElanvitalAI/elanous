@@ -1,0 +1,9 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-HEAL-LOOP-POLICY-PATH-INSTALLED-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-HEAL-LOOP-POLICY-PATH-INSTALLED-PROOF.ts
+  - id: GOAL-HEAL-LOOP-POLICY-PATH-INSTALLED-PROOF-EDGE-MISSING
+    module: src/ux-sim/sim-world/supervisors/GOAL-HEAL-LOOP-POLICY-PATH-INSTALLED-PROOF.ts
+  - id: GOAL-HEAL-LOOP-POLICY-PATH-INSTALLED-PROOF-EDGE-INVALID
+    module: src/ux-sim/sim-world/supervisors/GOAL-HEAL-LOOP-POLICY-PATH-INSTALLED-PROOF.ts

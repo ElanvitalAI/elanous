@@ -6,23 +6,25 @@
 //   GET  /v1/graphs/<id>/play/<playId>      → PlayResponse (a past Play — replay / partial-play source)
 // The engines are src/graph-v2/play/** ⊕ src/ux-sim/simkit/assumptions.ts: this file parses requests and maps verdicts to HTTP.
 // The stored graph is only read (pinActiveGraph); a Play never writes it.
+import { compareAv, type AvPorts } from '../../graph-v2/play/av-compare.js';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { debug } from '../../debug/log.js';
 import { pinActiveGraph } from '../../graph-v2/author/apply-history.js';
 import { readEdgeFailure, runEdgeScenarios } from '../../graph-v2/play/edges.js';
-import { playWeave, readPlay } from '../../graph-v2/play/play.js';
+import { playDir, playWeave, readPlay } from '../../graph-v2/play/play.js';
 import { loadWeavePlayPolicy, type WeavePlayPolicy } from '../../graph-v2/play/policy.js';
 import { parseScreenRecordings, type ScreenRecording } from '../../graph-v2/play/screen-recording.js';
 import { loadGraphPublishPolicy, type GraphPublishPolicy } from '../../graph-runner/graph-publish.js';
 import { effectiveInstanceRoot } from '../../instance/resolve.js';
 import { emptyAssumptions, mergeAssumptions, parseAssumptions, pickSet, stringifyAssumptions, validateAssumptions } from '../../ux-sim/simkit/assumptions.js';
 import { jsonResponse } from './json-response.js';
-import type { PlayAssumptionsDoc, PlayRequest, PlayResponse } from './weave-play-wire.js';
+import type { EdgeReport, PlayAssumptionsDoc, PlayRequest, PlayResponse } from './weave-play-wire.js';
 
 export interface WeavePlayApiDeps {
   readonly root?: string;
+  readonly av?: AvPorts;
   readonly publishPolicy?: GraphPublishPolicy;
   readonly policy?: WeavePlayPolicy;
 }
@@ -87,6 +89,15 @@ function refusalStatus(error: string): number {
 export async function handleWeavePlay(method: string, pathname: string, req: Request, deps: WeavePlayApiDeps = {}): Promise<Response> {
   const root = deps.root ?? effectiveInstanceRoot();
   const policy = deps.policy ?? loadWeavePlayPolicy();
+
+  if (PAST.exec(pathname)?.[2] === 'compare-av') {
+    if (method !== 'POST') return jsonResponse({ ok: false, error: 'method-not-allowed' }, 405);
+    const parsed = await body(req);
+    if (parsed instanceof Response) return parsed;
+    const card = await compareAv(parsed, deps.av);
+    debug.log('nexus.weave-play', 'av-comparison', { graph: PAST.exec(pathname)![1], ...card });
+    return jsonResponse({ ok: card.status === 'judged', card });
+  }
 
   const assumptions = ASSUMPTIONS.exec(pathname);
   if (assumptions) {
@@ -153,7 +164,11 @@ export async function handleWeavePlay(method: string, pathname: string, req: Req
     if (!out.ok) return jsonResponse({ ok: false, error: out.error, ...(out.lines ? { lines: out.lines } : {}) } satisfies PlayResponse, refusalStatus(out.error));
     if (!ask.edges) return jsonResponse({ ok: true, play: out.play } satisfies PlayResponse);
     const set = pickSet(mergeAssumptions(stored, ask.assumptions), ask.set, policy.sim.defaultSet);
-    const edges = await runEdgeScenarios({ yaml, root, set, count: ask.edges.count, seed: ask.edges.seed, policy, batch: out.play.playId.replace(/^play-/, '') });
+    const edges = await runEdgeScenarios({ yaml, root, set, count: ask.edges.count, seed: ask.edges.seed, policy, batch: out.play.playId.replace(/^play-/, ''),
+      ...(recipes !== undefined ? { recipes } : {}), ...(screenRecordings ? { screenRecordings } : {}) });
+    writeFileSync(join(playDir(root, out.play.playId), 'edges.json'), JSON.stringify(edges));
+    debug.log('nexus.weave-play', 'edge-report', { id, playId: out.play.playId,
+      completed: edges.robustness?.completed, count: edges.count, repairs: edges.repairs?.length });
     return jsonResponse({ ok: true, play: out.play, edges } satisfies PlayResponse);
   }
 
@@ -164,7 +179,9 @@ export async function handleWeavePlay(method: string, pathname: string, req: Req
     const failure = result ? undefined : readEdgeFailure(root, past[2]!);
     if (failure && failure.graphId === past[1]) return jsonResponse({ ok: false, error: failure.error, ...(failure.lines ? { lines: failure.lines } : {}) } satisfies PlayResponse, refusalStatus(failure.error));
     if (!result || result.graphId !== past[1]) return jsonResponse({ ok: false, error: `play-not-found: ${past[2]}` } satisfies PlayResponse, 404);
-    return jsonResponse({ ok: true, play: result } satisfies PlayResponse);
+    const edgeFile = join(playDir(root, result.playId), 'edges.json');
+    const edges: EdgeReport | undefined = existsSync(edgeFile) ? JSON.parse(readFileSync(edgeFile, 'utf8')) : undefined;
+    return jsonResponse({ ok: true, play: result, ...(edges ? { edges } : {}) } satisfies PlayResponse);
   }
   return jsonResponse({ ok: false, error: 'not-found' }, 404);
 }
